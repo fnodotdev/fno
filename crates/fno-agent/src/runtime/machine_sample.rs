@@ -341,7 +341,7 @@ pub fn read(
             procs
                 .iter()
                 .filter(|row| {
-                    crate::orphan_reap::is_deps_test_binary(&row.command)
+                    crate::orphan_reap::is_cargo_test_binary(&row.command)
                         || row
                             .command
                             .split_whitespace()

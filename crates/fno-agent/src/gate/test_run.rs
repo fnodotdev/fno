@@ -98,12 +98,14 @@ fn holds_build_slot(holder: &str, root: Option<&Path>) -> bool {
 }
 
 /// The program cargo asked the run door to start, from the wrapper. A test
-/// harness lives under `deps/`; a doctest runs from a `rustdoctest` temp dir.
-/// A `cargo run` program or an example is neither.
+/// harness lives under `deps/` or, in cargo's newer build-dir layout, at
+/// `build/<package>/<hash>/out/<name>-<hash>`; a doctest runs from a
+/// `rustdoctest` temp dir. A `cargo run` program or an example is neither.
 fn is_test_program(program: &str) -> bool {
     Path::new(program)
         .components()
         .any(|c| c.as_os_str() == "deps")
+        || crate::orphan_reap::is_build_dir_test_harness(program)
         || program.contains("rustdoctest")
 }
 

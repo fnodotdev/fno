@@ -2,7 +2,7 @@
 //!
 //! A wedged cargo test binary never exits and never reaps its children; its
 //! dead children stack up as `<defunct>` rows until the machine runs out of
-//! pids. A deps binary that is parentless (ppid 1) or holds a zombie pile at
+//! pids. A test binary that is parentless (ppid 1) or holds a zombie pile at
 //! any ppid is always wrong. Confirmation demands a CACHEDIR.TAG in the
 //! owning target dir, because a path-shape match alone is a name match:
 //! `cli/src/fno/target` is a source tree. This module owns the whole question
@@ -62,8 +62,27 @@ fn argv0(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or("")
 }
 
-pub(crate) fn is_deps_test_binary(command: &str) -> bool {
-    deps_binary_re().is_match(argv0(command))
+/// Cargo's newer build-dir layout puts a test harness at
+/// `<profile>/build/<package>/<hash>/out/<name>-<hash>`, never under `deps/`.
+/// A bin target in the same `out/` carries no hash suffix.
+pub(crate) fn is_build_dir_test_harness(program: &str) -> bool {
+    let mut parts = program.rsplit('/');
+    let (Some(name), Some("out"), Some(hash), Some(_), Some("build")) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    name.rsplit_once('-')
+        .is_some_and(|(stem, suffix)| !stem.is_empty() && suffix == hash)
+}
+
+pub(crate) fn is_cargo_test_binary(command: &str) -> bool {
+    let program = argv0(command);
+    deps_binary_re().is_match(program) || is_build_dir_test_harness(program)
 }
 
 /// Parse the `ps etime` forms `DD-HH:MM:SS`, `HH:MM:SS`, `MM:SS`.
@@ -118,7 +137,7 @@ pub fn detect(ps_output: &str) -> Vec<OrphanedTestBinary> {
     let mut candidates: Vec<OrphanedTestBinary> = processes
         .iter()
         .filter(|(pid, ppid, _, command)| {
-            if !is_deps_test_binary(command) {
+            if !is_cargo_test_binary(command) {
                 return false;
             }
             *ppid == 1 || zombies_of.get(pid).copied().unwrap_or(0) >= ORPHAN_MIN_ZOMBIES
@@ -137,10 +156,16 @@ pub fn detect(ps_output: &str) -> Vec<OrphanedTestBinary> {
 /// A candidate is confirmed only when its owning build tree carries
 /// CACHEDIR.TAG. A path-shape match alone is a name match. Under
 /// build.build-dir the grandparent of `deps` is the hash dir, which is where
-/// cargo puts the marker (no ancestor is named `target` there).
+/// cargo puts the marker (no ancestor is named `target` there); a
+/// `build/<package>/<hash>/out` harness sits five levels below it.
 pub fn confirmed(orphan: &OrphanedTestBinary) -> bool {
-    let path = Path::new(argv0(&orphan.command));
-    let Some(build_root) = path.parent().and_then(Path::parent).and_then(Path::parent) else {
+    let program = argv0(&orphan.command);
+    let depth = if is_build_dir_test_harness(program) {
+        6
+    } else {
+        3
+    };
+    let Some(build_root) = Path::new(program).ancestors().nth(depth) else {
         return false;
     };
     build_root.join("CACHEDIR.TAG").is_file()
