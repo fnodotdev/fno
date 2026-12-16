@@ -158,14 +158,14 @@ fn holds_grant_window(key: &str, worktree: &Path, cargo_pid: u32) -> bool {
     let started = i32::try_from(cargo_pid)
         .ok()
         .and_then(crate::claims::process_create_time_ms);
-    repro_window_admits(crate::claims::now_ms(), started, expires_at)
+    grant_window_admits(crate::claims::now_ms(), started, expires_at)
 }
 
 /// The grant window rule: a live grant admits, and so does a lapsed one for
 /// a cargo that started before it lapsed. No lower bound: Linux reads a
 /// create time up to a second early, and a cargo started before the grant
 /// was refused at its first crate.
-fn repro_window_admits(now: i64, cargo_started: Option<i64>, expires_at: i64) -> bool {
+fn grant_window_admits(now: i64, cargo_started: Option<i64>, expires_at: i64) -> bool {
     now < expires_at || cargo_started.is_some_and(|s| s < expires_at)
 }
 
