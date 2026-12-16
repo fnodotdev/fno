@@ -61,3 +61,6 @@ fn a_spent_ceiling_trips_at_the_first_stage_boundary() {
         "the trip reason must carry the elapsed wall: {reason}"
     );
 }
+
+// The ceiling read ladder (flag > env > config > default, env 0 genuine) is
+// owned by the agents_config tests beside merge_gh_read_secs's own ladder.

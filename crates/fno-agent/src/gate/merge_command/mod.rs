@@ -53,6 +53,87 @@ impl Drop for ClearReadFlag {
     }
 }
 
+/// Clears the flow's `--flow-ceiling-secs` on every return, same contract
+/// as [`ClearReadFlag`].
+struct ClearCeilingFlag;
+
+impl Drop for ClearCeilingFlag {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_flow_ceiling_flag(0);
+    }
+}
+
+/// One merge flow's wall ceiling. The pre-effect stage boundaries check it:
+/// past the ceiling the flow trips held, naming the stage it was about to
+/// enter and the elapsed wall. An effect hop already dispatched keeps its
+/// own budget; if the ceiling spends mid-effect, the flow reports the fact
+/// beside the effect's real outcome ([`FlowCeiling::honesty_note`]).
+struct FlowCeiling {
+    start: std::time::Instant,
+    secs: u64,
+}
+
+impl FlowCeiling {
+    fn start(secs: u64) -> Self {
+        FlowCeiling {
+            start: std::time::Instant::now(),
+            secs,
+        }
+    }
+
+    /// Backdated for tests: a ceiling that started `ago` ago.
+    #[cfg(test)]
+    fn backdated(ago: Duration, secs: u64) -> Self {
+        FlowCeiling {
+            start: std::time::Instant::now() - ago,
+            secs,
+        }
+    }
+
+    fn elapsed_s(&self) -> u64 {
+        self.start.elapsed().as_secs()
+    }
+
+    fn spent(&self) -> bool {
+        self.elapsed_s() >= self.secs
+    }
+
+    /// The held reason when the ceiling is spent before `stage`, else None.
+    fn tripped(&self, stage: &str) -> Option<String> {
+        let elapsed = self.elapsed_s();
+        (elapsed >= self.secs).then(|| {
+            format!(
+                "merge flow ceiling ({}s) fired before {stage} after {elapsed}s",
+                self.secs
+            )
+        })
+    }
+
+    /// The wall a hop may still spend: its own budget, never past the
+    /// ceiling's remaining wall.
+    fn clamp(&self, hop: Duration) -> Duration {
+        hop.min(Duration::from_secs(self.secs).saturating_sub(self.start.elapsed()))
+    }
+
+    /// The stderr fact for a ceiling that spent while the effect hop ran:
+    /// the flow reports it before the effect's real outcome.
+    fn honesty_note(&self) -> Option<String> {
+        self.spent().then(|| {
+            format!(
+                "merge flow ceiling ({}s) fired while the effect hop ran; reporting its real outcome",
+                self.secs
+            )
+        })
+    }
+}
+
+/// A ceiling trip: the held receipt naming the ceiling, the live stage and
+/// the elapsed wall, plus the JSON line; exit 2.
+fn emit_ceiling_trip(flow: &mut FlowResult, pr: i64, reason: &str) -> i32 {
+    emit(flow, pr, "held", reason, "none", true, None);
+    2
+}
+
 /// One flow's collected output: every stdout/stderr line in write order, the
 /// final receipt, and the authorized receipt's observed head when one rendered.
 pub struct FlowResult {
@@ -323,6 +404,13 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
 }
 
 fn hold_clear(flow: &mut FlowResult, pr: i64) {
+    flow.receipt = Some(receipt_row(
+        pr,
+        "clear",
+        "no plan dispatch hold",
+        "none",
+        None,
+    ));
     flow.lines
         .push((false, format!("PR {pr}: no plan dispatch hold\n")));
     flow.exit_code = 0;
@@ -332,6 +420,7 @@ fn hold_clear(flow: &mut FlowResult, pr: i64) {
 /// armed auto-merge alone. No verdict was read, so nothing justifies turning
 /// off a merge a green PR already earned; the next gate read decides.
 fn hold_unknown(flow: &mut FlowResult, pr: i64, why: &str) {
+    flow.receipt = Some(receipt_row(pr, "unknown", why, "none", None));
     flow.lines.push((
         true,
         format!("{why}; PR {pr} stays armed, retry the hold read\n"),
@@ -341,6 +430,7 @@ fn hold_unknown(flow: &mut FlowResult, pr: i64, why: &str) {
 
 /// A look refusal retains its queue disarm through the shared scoped owner.
 fn hold_refusal(flow: &mut FlowResult, pr: i64, base: &Path, repo: &str, why: &str) {
+    flow.receipt = Some(receipt_row(pr, "refused", why, "none", None));
     let note = u64::try_from(pr)
         .map(|pr| crate::merge_hold::disarm_automerge(base, pr, repo))
         .unwrap_or_else(|_| "not issued: PR number is invalid".into());
@@ -353,6 +443,25 @@ fn hold_refusal(flow: &mut FlowResult, pr: i64, base: &Path, repo: &str, why: &s
     flow.exit_code = 3;
 }
 
+fn receipt_row(
+    pr: i64,
+    outcome: &str,
+    reason: &str,
+    strategy: &str,
+    warnings: Option<&Value>,
+) -> Value {
+    let mut row = Map::new();
+    row.insert("pr".into(), json!(pr));
+    row.insert("outcome".into(), json!(outcome));
+    row.insert("reason".into(), json!(reason));
+    row.insert("strategy".into(), json!(strategy));
+    row.insert("merge_door_build".into(), merge_door_build());
+    if let Some(warnings) = warnings {
+        row.insert("warnings".into(), warnings.clone());
+    }
+    Value::Object(row)
+}
+
 pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) -> FlowResult {
     let mut flow = FlowResult::new();
     // First line, every outcome: what bytes ran this merge. A post-merge
@@ -363,6 +472,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     let mut accept_flake = false;
     let mut named_repo: Option<String> = None;
     let mut gh_read_secs = 0;
+    let mut flow_ceiling_secs = 0;
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg.starts_with("--invoker=") {
@@ -382,6 +492,27 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
                     flow.lines.push((
                         true,
                         "Error: --gh-read-secs takes a positive number of seconds\n".into(),
+                    ));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
+            continue;
+        }
+        if arg == "--flow-ceiling-secs" || arg.starts_with("--flow-ceiling-secs=") {
+            let value = match arg.strip_prefix("--flow-ceiling-secs=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+            {
+                Some(secs) => flow_ceiling_secs = secs,
+                None => {
+                    flow.lines.push((
+                        true,
+                        "Error: --flow-ceiling-secs takes a positive number of seconds\n".into(),
                     ));
                     flow.exit_code = 1;
                     return flow;
@@ -426,6 +557,8 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     }
     crate::agents_config::set_merge_gh_read_flag(gh_read_secs);
     let _clear_flag = ClearReadFlag;
+    crate::agents_config::set_merge_flow_ceiling_flag(flow_ceiling_secs);
+    let _clear_ceiling = ClearCeilingFlag;
     let Some(raw) = pr_raw.as_deref() else {
         flow.lines.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
@@ -445,6 +578,16 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         return flow;
     }
     let pr: i64 = raw.parse().expect("validated pr digits");
+
+    // The flow's wall ceiling starts here, after the flag parse so
+    // --flow-ceiling-secs outranks the env. Every pre-effect stage boundary
+    // checks it: a spent ceiling trips held with the stage it guarded, so a
+    // flow that cannot advance answers instead of hanging.
+    let ceiling = FlowCeiling::start(crate::agents_config::merge_flow_ceiling_secs(cwd));
+    if let Some(reason) = ceiling.tripped("the pr-worktree resolve") {
+        flow.exit_code = emit_ceiling_trip(&mut flow, pr, &reason);
+        return flow;
+    }
 
     // The merge runs against the cwd checkout's origin. A repo the operand
     // names, or one the session node's rows record for this number, that is
@@ -567,6 +710,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         authority,
         accept_flake,
         timeout_s,
+        &ceiling,
         flake.as_ref(),
         posture_approved,
         &posture_source,
@@ -596,8 +740,8 @@ fn do_merge(
     authority: &str,
     accept_flake: bool,
     timeout_s: u64,
+    ceiling: &FlowCeiling,
     flake: Option<&Value>,
-    posture_approved: Option<bool>,
     posture_source: &str,
     require_checks: bool,
 ) -> i32 {
@@ -614,7 +758,15 @@ fn do_merge(
     // head for the web button, which enforces only the coverage context, so
     // stamping it ahead of a refusal would open the door this flow is about
     // to close.
-    let decision = authorized_merge(pr, repo, &ask, true, timeout_s);
+    if let Some(reason) = ceiling.tripped("the authorized-merge decide hop") {
+        return emit_ceiling_trip(flow, pr, &reason);
+    }
+    // The decide hop may not spend past the ceiling: clamp its budget to
+    // the remaining wall so a stalled decide dies at the clamp (the kill
+    // names the hop through the existing unknown receipt) instead of
+    // hanging past the ceiling while holding the merge lock.
+    let decide_budget = ceiling.clamp(Duration::from_secs(timeout_s)).as_secs();
+    let decision = authorized_merge(pr, repo, &ask, true, decide_budget);
     if decision.get("outcome").and_then(Value::as_str) != Some("authorized") {
         return emit_authorized_outcome(flow, pr, &decision, &strategy);
     }
@@ -666,7 +818,13 @@ fn do_merge(
     // is closed again by the same guards, and the merge stays pinned to the
     // head those guards read. The second pass is the price of that window,
     // not an oversight: do not fold it into one pass.
+    if let Some(reason) = ceiling.tripped("the authorized-merge effect hop") {
+        return emit_ceiling_trip(flow, pr, &reason);
+    }
     let receipt = authorized_merge(pr, repo, &ask, false, timeout_s);
+    if let Some(note) = ceiling.honesty_note() {
+        flow.lines.push((true, format!("{note}\n")));
+    }
     let code = emit_authorized_outcome(flow, pr, &receipt, &strategy);
     if crate::backlog::row_facts::str_field(&receipt, "outcome") == Some("merged") {
         record_folded_pr(flow, pr, repo);
@@ -1047,17 +1205,9 @@ fn emit(
     err: bool,
     warnings: Option<&Value>,
 ) {
-    let mut row = Map::new();
-    row.insert("pr".into(), json!(pr));
-    row.insert("outcome".into(), json!(outcome));
-    row.insert("reason".into(), json!(reason));
-    row.insert("strategy".into(), json!(strategy));
-    row.insert("merge_door_build".into(), merge_door_build());
-    if let Some(warnings) = warnings {
-        row.insert("warnings".into(), warnings.clone());
-    }
-    flow.receipt = Some(Value::Object(row.clone()));
-    flow.lines.push((err, format!("{}\n", Value::Object(row))));
+    let row = receipt_row(pr, outcome, reason, strategy, warnings);
+    flow.receipt = Some(row.clone());
+    flow.lines.push((err, format!("{}\n", row)));
 }
 
 fn is_repo_slug(raw: &str) -> bool {

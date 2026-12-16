@@ -4716,6 +4716,11 @@
       "default": 30,
       "title": "Merge Gh Read Secs",
       "type": "integer"
+     },
+     "merge_flow_ceiling_secs": {
+      "default": 120,
+      "title": "Merge Flow Ceiling Secs",
+      "type": "integer"
      }
     },
     "title": "BoundsBlock",
@@ -10139,6 +10144,17 @@
    "question": "",
    "default_source": "",
    "doc": "Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.",
+   "edit": "editor"
+  },
+  {
+   "path": "bounds.merge_flow_ceiling_secs",
+   "label": "Merge flow ceiling (s)",
+   "type": "int",
+   "default": 120,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
    "edit": "editor"
   },
   {

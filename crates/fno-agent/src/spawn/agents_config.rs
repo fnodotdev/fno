@@ -570,6 +570,45 @@ pub fn merge_gh_read_secs(cwd: &Path) -> u64 {
         .unwrap_or(DEFAULT_MERGE_GH_READ_SECS)
 }
 
+/// Wall ceiling for one whole merge flow: every pre-effect stage boundary
+/// checks it, so a flow that cannot advance trips held with the stage it was
+/// waiting on instead of hanging. Unlike the per-read bound, env and config
+/// accept 0 as a genuine zero ceiling (it walls the flow in at its first
+/// boundary, the deterministic trip tests and tuning probes read); the
+/// `--flow-ceiling-secs` flag refuses 0 as a typo, which keeps the flag's
+/// 0=unset atomic encoding.
+pub const DEFAULT_MERGE_FLOW_CEILING_SECS: u64 = 120;
+
+static MERGE_FLOW_CEILING_FLAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Record one merge flow's `--flow-ceiling-secs`. 0 clears it, so a later
+/// flow in the same process never inherits it.
+pub fn set_merge_flow_ceiling_flag(secs: u64) {
+    MERGE_FLOW_CEILING_FLAG.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn merge_flow_ceiling_flag() -> u64 {
+    MERGE_FLOW_CEILING_FLAG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resolve the merge flow's wall ceiling: the `--flow-ceiling-secs` flag,
+/// env, config, default.
+pub fn merge_flow_ceiling_secs(cwd: &Path) -> u64 {
+    let flag = merge_flow_ceiling_flag();
+    if flag > 0 {
+        return flag;
+    }
+    if let Some(v) = non_empty_env("FNO_MERGE_FLOW_CEILING_SECS")
+        .and_then(|s| s.to_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    {
+        return v;
+    }
+    config_lookup(cwd, &["bounds", "merge_flow_ceiling_secs"])
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u64::try_from(i).ok())
+        .unwrap_or(DEFAULT_MERGE_FLOW_CEILING_SECS)
+}
+
 /// Apply the shared headless confinement boundary for harnesses whose own argv
 /// has no usable sandbox backend. Explicit bypass remains an operator choice;
 /// otherwise the configured policy decides whether the child may spawn.
