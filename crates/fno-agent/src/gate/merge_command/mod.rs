@@ -14,7 +14,6 @@
 //! hop the terminal arm uses, so this command and the terminal arm cannot
 //! disagree about who may merge.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -80,23 +79,6 @@ impl FlowResult {
 pub(crate) struct CommandErr {
     message: String,
     returncode: Option<i32>,
-}
-
-pub(crate) enum ClaimErr {
-    /// rc 1 with `held_by_other`: a real holder, retried by polling callers.
-    Held {
-        holder: String,
-        pid: Value,
-        host: String,
-    },
-    /// The transport itself is down (binary missing, spawn failed): callers
-    /// with a retry loop keep polling, like `CLAIM_UNAVAILABLE` on the
-    /// Python side.
-    Unavailable(String),
-    /// An answer that failed to decode or a failed operation: terminal for
-    /// the merge lock, which degrades to unlocked rather than blocking a
-    /// merge on its own tooling.
-    Verdict(String),
 }
 
 struct MergeLockGuard {
@@ -1193,7 +1175,7 @@ fn resolve_agents_bin() -> Option<PathBuf> {
 
 /// The hop target for a caller whose own exe is `exe`: itself, unless that exe
 /// IS the resident daemon binary, in which case the client sibling beside it.
-/// `command_call` and `native_claim` execute this path.
+/// `command_call` executes this path.
 /// Returning the daemon path here once booted a FULL RESIDENT DAEMON wearing
 /// the hop's argv (`fno-agent-daemon pr-worktree`) that went on to win the
 /// freed singleton and serve as the control plane (observed 2026-11-03); the
@@ -1345,150 +1327,10 @@ fn py_str(v: &Value) -> String {
     }
 }
 
-/// `urllib.parse.quote(key, safe="")`: unreserved bytes pass, everything
-/// else becomes uppercase `%XX`.
-fn encode_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    for b in key.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
-                out.push(*b as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
 fn configured_claim_root() -> Option<PathBuf> {
     std::env::var_os("FNO_CLAIMS_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-}
-
-/// Mirror of `claims.io.claims_dir(None)` through the shared resolver: the
-/// env root wins and nests `.fno/claims` beneath it; without one the repo
-/// space holds the claims directory directly (no nested `.fno` segment).
-/// The merge-lock key carries no global-id prefix, so the resolver never
-/// routes it to the machine-wide root.
-fn claim_path(cwd: &Path, key: &str) -> PathBuf {
-    crate::claims_root::claims_dir_in(
-        key,
-        None,
-        || Ok(cwd.to_path_buf()),
-        std::env::var_os("FNO_CLAIMS_ROOT"),
-        None,
-    )
-    .expect("cwd is in hand, the space fallback cannot fail")
-    .join(format!("{}.lock", encode_key(key)))
-}
-
-fn claim_root_flags() -> Vec<String> {
-    match configured_claim_root() {
-        Some(root) => vec!["--root".to_string(), root.to_string_lossy().to_string()],
-        None => Vec::new(),
-    }
-}
-
-/// One claim operation through the binary: `[bin, claim, operation]` (+ key,
-/// flags, `--json`), JSON on stdout. Empty stdout is an empty object, a
-/// corrupted status row is an answer, and rc 1 with `held_by_other` is the
-/// typed held error the merge lock polls on.
-fn native_claim(operation: &str, key: Option<&str>, flags: &[String]) -> Result<Value, ClaimErr> {
-    let bin = resolve_agents_bin().ok_or_else(|| {
-        ClaimErr::Unavailable(
-            "fno-agent claim unavailable: set FNO_AGENT_BIN or reinstall fno".into(),
-        )
-    })?;
-    let mut argv: Vec<String> = vec!["claim".into(), operation.to_string()];
-    if let Some(k) = key {
-        // The root op's key IS the question and an empty key is legal input;
-        // every other operation skips an empty key. The merge command never
-        // calls root.
-        if !k.is_empty() || operation == "root" {
-            argv.push(k.to_string());
-        }
-    }
-    argv.extend(flags.iter().cloned());
-    argv.push("--json".into());
-    let output = Command::new(&bin)
-        .args(&argv)
-        .stdin(Stdio::null())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|e| ClaimErr::Unavailable(format!("fno-agent claim could not run: {e}")))?;
-    let rc = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let payload: Value = if stdout.trim().is_empty() {
-        Value::Object(Map::new())
-    } else {
-        match serde_json::from_str(stdout.trim()) {
-            Ok(v) => v,
-            Err(e) => {
-                return Err(ClaimErr::Verdict(format!(
-                    "fno-agent claim returned invalid JSON: {e}"
-                )))
-            }
-        }
-    };
-    if rc == 1 && payload.get("outcome").and_then(Value::as_str) == Some("held_by_other") {
-        return Err(ClaimErr::Held {
-            holder: payload
-                .get("holder")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string(),
-            pid: payload.get("pid").cloned().unwrap_or(Value::Null),
-            host: payload
-                .get("host")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string(),
-        });
-    }
-    // A corrupted row is an answer, not a failure: status prints its verdict
-    // and exits 2 so shell callers notice.
-    if operation == "status" && payload.get("state").and_then(Value::as_str) == Some("corrupted") {
-        return Ok(payload);
-    }
-    if rc != 0 {
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("exit {rc}")
-        };
-        return Err(ClaimErr::Verdict(format!(
-            "fno-agent claim {operation} failed: {detail}"
-        )));
-    }
-    if operation == "list" && payload.is_array() {
-        return Ok(json!({ "rows": payload }));
-    }
-    if !payload.is_object() {
-        return Err(ClaimErr::Verdict(
-            "fno-agent claim returned a non-object JSON value".into(),
-        ));
-    }
-    Ok(payload)
-}
-
-fn acquire_flags(holder: &str) -> Vec<String> {
-    // acquire_claim(key, holder, reason="serialized PR merge (LD#9)"): no
-    // ttl, no metadata, no host/harness; pid defaults to this process.
-    let mut flags = vec![
-        "--holder".to_string(),
-        holder.to_string(),
-        "--reason".to_string(),
-        "serialized PR merge (LD#9)".to_string(),
-        "--pid".to_string(),
-        std::process::id().to_string(),
-    ];
-    flags.extend(claim_root_flags());
-    flags
 }
 
 /// The merge lock's repo-wide key: one `merge:<canonical-root>` claim per
@@ -1505,28 +1347,26 @@ fn lock_repo_root(cwd: &Path) -> PathBuf {
 
 /// Best-effort claim age for the held report; any failure just drops the
 /// ", held Ns" suffix from the reason.
-fn read_lock_age(cwd: &Path, key: &str) -> Option<i64> {
-    let path = claim_path(cwd, key);
-    let payload = native_claim("read-path", Some(&path.to_string_lossy()), &[]).ok()?;
-    let acquired_at = payload.get("acquired_at").and_then(Value::as_i64)?;
+fn read_lock_age(key: &str) -> Option<i64> {
+    let (_, record) =
+        crate::claims::status_checked(key, configured_claim_root().as_deref()).ok()?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_millis() as i64;
-    Some(0.max((now_ms - acquired_at) / 1000))
+    Some(0.max((now_ms - record?.acquired_at) / 1000))
 }
 
 impl Drop for MergeLockGuard {
     fn drop(&mut self) {
-        // release_claim strict=False; pid-liveness frees the lock anyway, so
-        // errors are ignored.
-        let mut flags = vec![
-            "--holder".to_string(),
-            self.holder.clone(),
-            "--with-claim".to_string(),
-        ];
-        flags.extend(claim_root_flags());
-        let _ = native_claim("release", Some(&self.key), &flags);
+        // Non-strict release; pid-liveness frees the lock anyway, so errors
+        // are ignored.
+        let _ = crate::claims::release(
+            &self.key,
+            &self.holder,
+            configured_claim_root().as_deref(),
+            None,
+        );
     }
 }
 
@@ -1549,27 +1389,28 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
     let key = merge_lock_key(cwd);
     let holder = format!("pr-merge:pr{pr}:{}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(MERGE_LOCK_WAIT_S);
-    let mut held_detail: Option<(String, Value, String)> = None;
+    let mut held_detail: Option<String> = None;
     loop {
-        match native_claim("acquire", Some(&key), &acquire_flags(&holder)) {
-            Ok(_) => return LockOutcome::Acquired(MergeLockGuard { key, holder }),
-            Err(ClaimErr::Held {
-                holder: h,
-                pid,
-                host,
-            }) => held_detail = Some((h, pid, host)),
-            // Stale claims are stolen by the claims layer, so a held report
-            // always names a holder live at the last poll. A decode failure
-            // degrades to unlocked: the lock is coordination, GitHub stays
-            // the merge authority, and our own tooling failing must never
-            // block a merge.
-            Err(ClaimErr::Verdict(message)) => return LockOutcome::Unavailable(message),
-            Err(ClaimErr::Unavailable(message)) => {
-                // The transport being down still waits out the window: at
-                // the exact moment two mergers race hardest is when the
-                // serialization matters.
-                let _ = message;
+        match crate::claims::acquire(
+            &key,
+            &holder,
+            crate::claims::AcquireOpts {
+                pid: Some(std::process::id()),
+                reason: Some("serialized PR merge (LD#9)".into()),
+                root: configured_claim_root(),
+                ..Default::default()
+            },
+        ) {
+            crate::claims::AcquireOutcome::Acquired(_) => {
+                return LockOutcome::Acquired(MergeLockGuard { key, holder })
             }
+            crate::claims::AcquireOutcome::HeldByOther { holder: h, .. } => held_detail = Some(h),
+            // Stale claims are stolen by the claims layer, so a held report
+            // always names a holder live at the last poll. A store error
+            // waits out the window like any other holder: at the exact moment
+            // two mergers race hardest is when the serialization matters, and
+            // GitHub stays the merge authority regardless.
+            crate::claims::AcquireOutcome::Error(_) => {}
         }
         if Instant::now() >= deadline {
             break;
@@ -1577,9 +1418,9 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
         std::thread::sleep(Duration::from_secs(MERGE_LOCK_POLL_S));
     }
     let reason = match held_detail {
-        Some((h, _pid, _host)) => {
+        Some(h) => {
             let mut age_part = String::new();
-            if let Some(age) = read_lock_age(cwd, &key) {
+            if let Some(age) = read_lock_age(&key) {
                 if age > 0 {
                     age_part = format!(", held {age}s");
                 }
