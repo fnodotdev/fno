@@ -36,11 +36,11 @@ pub(super) fn legs() -> Vec<super::Leg> {
 
 /// The Bash merge backstop: a merge that skipped the gh proxy lands one
 /// `merge_requested` row. In process, so a Bash call costs no extra launch.
+/// The door writes nothing for a payload with no `tool_input.command`, so
+/// every other tool passes through untouched.
 fn merge_capture(_args: &[String]) -> i32 {
     let hook: Value = serde_json::from_str(crate::hook::read_stdin().trim()).unwrap_or(Value::Null);
-    if hook.get("tool_name").and_then(Value::as_str) == Some("Bash") {
-        crate::merge_provenance::run_hook_door(&json!({ "merge_provenance": { "hook": hook } }));
-    }
+    crate::merge_provenance::run_hook_door(&json!({ "merge_provenance": { "hook": hook } }));
     0
 }
 
