@@ -5,16 +5,17 @@
 //! agent and back never loses a comment, and the footer counts what is
 //! waiting to go back to the agent.
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId};
+use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, Stateful};
 
 use super::chat::composer::Draft;
-use super::chat::SessionKey;
 use super::feedback::{Comment, Queue};
 use super::keys::Key;
-use super::palette::{Color, Palette};
+use super::palette::Palette;
 use super::right_pane::{parse_diff, read_diff, DiffFailed, DiffLine, FileDiff};
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
+use fno::proto::chat_event::SessionKey;
+use fno::proto::Color;
 
 /// One session's working diff, open in the main column.
 pub struct DiffView {
@@ -154,7 +155,7 @@ fn line_row(
     n: u64,
     p: &Palette,
     cx: &mut Context<Root>,
-) -> Div {
+) -> Stateful<Div> {
     let (no, sign, text, color) = match line {
         DiffLine::Add { no, text } => (*no, "+", text, p.fg(Color::Indexed(10))),
         DiffLine::Del { no, text } => (*no, "-", text, p.fg(Color::Indexed(9))),
@@ -250,7 +251,7 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
         return true;
     }
     let mut done: Option<MainView> = None;
-    match key.key.as_str() {
+    match key.key {
         "escape" => {
             if v.open_line.take().is_none() {
                 done = Some(v.back);
@@ -326,6 +327,7 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
             draft: Draft::default(),
         });
         let read_cwd = cwd;
+        let check_cwd = read_cwd.clone();
         root._diff = Some(cx.spawn(async move |this, cx| {
             let out = cx
                 .background_executor()
@@ -335,7 +337,7 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
                 // A seat for another directory replaced this one: the
                 // stale read drops instead of clobbering it.
                 if let Some(v) = root.diff.as_mut() {
-                    if v.reading && v.cwd == read_cwd {
+                    if v.reading && v.cwd == check_cwd {
                         v.diff = Some(out);
                         v.reading = false;
                     }

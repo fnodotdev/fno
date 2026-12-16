@@ -342,6 +342,7 @@ pub fn run(opts: Options) -> i32 {
             draft: shot.draft,
             harness: shot.harness,
             first_run: shot.first_run,
+            diff: shot.diff,
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,

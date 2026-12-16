@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, ElementId, Stateful, Task};
 use serde::{Deserialize, Serialize};
 
-use super::chat::SessionKey;
 use super::link::Layout;
 use super::palette::Palette;
 use super::ui::{self, Role};
 use super::window::{Action, MainView, Root};
+use fno::proto::chat_event::SessionKey;
 use fno::proto::AgentRow;
 
 /// The panel's one width, fixed until the pane edges learn to drag.

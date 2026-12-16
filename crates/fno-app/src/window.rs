@@ -397,7 +397,7 @@ pub struct Root {
     _right: Option<Task<()>>,
     /// The diff view in the main column; None while closed.
     pub(super) diff: Option<crate::diff_view::DiffView>,
-    _diff: Option<Task<()>>,
+    pub(super) _diff: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
     pub(super) hosts: Option<hosts::HostsState>,

@@ -6,7 +6,7 @@ use super::keys;
 use super::link::Link;
 use super::window::Root;
 use fno::proto::{self, ClientMsg};
-use gpui::{ClipboardItem, Context, Image};
+use gpui::{ClipboardItem, Context};
 
 /// One queued comment: the file, the line it names, whether that line is
 /// a deleted one (whose number names the old file, not the new one the
@@ -38,10 +38,6 @@ impl Queue {
 
     pub fn len(&self) -> usize {
         self.rows.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 
     /// The batch as one message: a header line, then one `path:line  text`
@@ -83,7 +79,7 @@ impl Root {
     /// clipboard write, and Enter follows after the settle. Returns whether
     /// a turn was armed; a caller clears its draft or queue only on true.
     #[allow(clippy::too_many_arguments)]
-    fn deliver_feedback(
+    pub(super) fn deliver_feedback(
         &mut self,
         pane: u64,
         identity: String,
@@ -225,7 +221,7 @@ mod tests {
         assert_eq!(lines[1], "src/app.rs:40  rename this");
         assert_eq!(lines[2], "src/app.rs:38 (deleted line)  delete that");
         q.clear();
-        assert!(q.is_empty());
+        assert_eq!(q.len(), 0);
         assert_eq!(q.batch(), None);
     }
 
