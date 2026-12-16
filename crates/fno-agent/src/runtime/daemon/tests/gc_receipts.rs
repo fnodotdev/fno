@@ -1596,6 +1596,73 @@ mod retire_removes_session;
 #[path = "gc_receipts/lineage_kind.rs"]
 mod lineage_kind;
 
+/// The settle plan may come from rows the stamp pass read earlier. A node
+/// those rows call done that the store has reopened keeps its open do row;
+/// a node the store still holds done settles.
+#[test]
+fn settle_rereads_each_planned_row_before_it_writes() {
+    let (dir, home) = staged_graph_home();
+    stage_graph(
+        dir.path(),
+        json!([
+            {"id": "x-0pen", "status": "in_progress", "sessions": [open_do_row("claude", "s-open")]},
+            done_node("x-d0ne", json!("merged"), json!([]), vec![open_do_row("claude", "s-done")]),
+        ]),
+    );
+    let preread = vec![
+        done_node(
+            "x-0pen",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("claude", "s-open")],
+        ),
+        done_node(
+            "x-d0ne",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("claude", "s-done")],
+        ),
+    ];
+    let Ok(settled) = gc_sweep::settle_attempt(&gc_sweep::graph_path(&home), Some(preread)) else {
+        panic!("the settle attempt lands");
+    };
+    let nodes: Vec<&str> = settled.iter().map(|row| row.node.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["x-d0ne"],
+        "only the node the store still holds done settles"
+    );
+}
+
+/// A stamp pass that planned no stamp hands its rows to the settle pass:
+/// those rows yield the same stale plan a fresh settle read does.
+#[test]
+fn unchanged_stamp_rows_plan_the_same_settle_as_a_fresh_read() {
+    let (dir, home) = staged_graph_home();
+    stage_graph(
+        dir.path(),
+        json!([
+            done_node("x-d0ne", json!("merged"), json!([]), vec![open_do_row("claude", "s-done")]),
+            {"id": "x-0pen", "status": "in_progress", "sessions": [open_do_row("codex", "s-open")]},
+        ]),
+    );
+    let mut read = |_path: &str, _cwd: &str| -> Option<gc_sweep::PrState> { None };
+    let (refused, unchanged) = crate::additional_prs::stamp_pass(&home, &mut read);
+    assert!(refused.is_empty(), "{refused:?}");
+    let reused = unchanged.expect("no stamp planned, so the rows come back");
+    let Ok(fresh) = gc_sweep::settle_rows(&gc_sweep::graph_path(&home)) else {
+        panic!("the fresh settle read lands");
+    };
+    let plan = |rows: &[Value]| -> Vec<(String, String)> {
+        gc_sweep::stale_open_do_rows(rows)
+            .into_iter()
+            .map(|row| (row.node, row.session_id))
+            .collect()
+    };
+    assert_eq!(plan(&reused), plan(&fresh));
+    assert_eq!(plan(&fresh), [("x-d0ne".to_string(), "s-done".to_string())]);
+}
+
 /// The open-PR reap guard families: keep + resume for the driver with no
 /// termination, alert for the reap that goes through on an open-PR node.
 #[path = "gc_receipts/open_pr_guard.rs"]
