@@ -8,9 +8,6 @@ fn held_waiters_poll_slower_the_deeper_they_queue() {
     assert_eq!(held_poll_sleep(Some(95)), Duration::from_secs(5));
 }
 
-/// Law D3323's compile-refusal parser: the first bare token after the
-/// cargo basename decides, advertised aliases folded. Every shape a
-/// worker types, plus the commands that must stay admitted.
 /// Cargo 1.100's build-dir layout runs a harness from `build/<pkg>/<hash>/out`;
 /// a door that matched only `deps/` admitted it unrefused and unpinned.
 #[test]
@@ -35,6 +32,9 @@ fn the_run_door_classes_both_cargo_harness_layouts_as_tests() {
     }
 }
 
+/// Law D3323's compile-refusal parser: the first bare token after the
+/// cargo basename decides, advertised aliases folded. Every shape a
+/// worker types, plus the commands that must stay admitted.
 #[test]
 fn compile_subcommand_parse_covers_the_shapes_workers_type() {
     assert_eq!(

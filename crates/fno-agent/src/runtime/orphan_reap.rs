@@ -157,7 +157,7 @@ pub fn detect(ps_output: &str) -> Vec<OrphanedTestBinary> {
 /// CACHEDIR.TAG. A path-shape match alone is a name match. Under
 /// build.build-dir the grandparent of `deps` is the hash dir, which is where
 /// cargo puts the marker (no ancestor is named `target` there); a
-/// `build/<package>/<hash>/out` harness sits five levels below it.
+/// `build/<package>/<hash>/out` dir sits five levels below it.
 pub fn confirmed(orphan: &OrphanedTestBinary) -> bool {
     let program = argv0(&orphan.command);
     let depth = if is_build_dir_test_harness(program) {
