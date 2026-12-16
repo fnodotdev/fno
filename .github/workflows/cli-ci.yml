@@ -131,9 +131,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The sizer builds fno-agent from a cold cache when the fleet loads the
     # runners; 5 minutes cut that build off mid-compile and read as a
-    # selector regression. 10 died the same way twice at a 8m23s median
-    # (2026-12-15, killed at 10m0s on both runs of the twin-pinned edge),
-    # so the cold build gets 15.
+    # selector regression. On 2026-12-15 the 10-minute cap killed one run
+    # outright and a sibling run passed with 21s to spare; the day's 21 PR
+    # runs median 8m10s and reach 12m under fleet load, so the cold build
+    # gets 15.
     timeout-minutes: 15
     steps:
       - name: Checkout

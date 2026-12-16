@@ -3,7 +3,7 @@
 //! passes it to every keeper it launches, so the keeper reaps when the test
 //! run ends instead of orphaning as a ppid-1 pane keeper for hours.
 //!
-//! This is the staged twin of fno-agent' `test_run::self_owner_env` +
+//! This is the staged twin of fno-agent's `test_run::self_owner_env` +
 //! `daemon::process_start_time`: it predates the twin-pinned edge (proven by
 //! `the_mux_links_the_runtime_on_a_twin_pinned_edge`) and retires when its
 //! callers fold onto the edge, so until then it stays behavior-identical to
@@ -18,9 +18,8 @@
 /// Microseconds-since-epoch on macOS, clock-ticks-since-boot on Linux -
 /// the pid module's start_time read, shared verbatim with fno-agent
 /// through the build.rs copy. The boundary-forced twin body this used to
-/// carry deleted: the mux never links the runtime, but the generated
-/// `crate::pid` copy is the crate's own module, so one body serves both
-/// crates again.
+/// carry predates the twin-pinned edge: the generated `crate::pid` copy
+/// is the crate's own module, so one body serves both crates again.
 pub(crate) fn process_start_time(pid: u32) -> Option<u64> {
     super::pid::Pid::new(pid).and_then(|p| p.start_time())
 }
