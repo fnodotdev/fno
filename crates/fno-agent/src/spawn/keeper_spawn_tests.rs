@@ -17,10 +17,7 @@ fn fake_worker_bin() -> &'static str {
 }
 
 fn test_worker_launch() -> crate::lane::LaneLaunch {
-    crate::lane::LaneLaunch::for_image(
-        PathBuf::from(fake_worker_bin()),
-        crate::lane::Lane::Worker,
-    )
+    crate::lane::LaneLaunch::for_image(PathBuf::from(fake_worker_bin()), crate::lane::Lane::Worker)
 }
 
 fn no_launch() -> impl Fn(&LaunchSpec) -> Result<u32, String> {

@@ -126,10 +126,16 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
         .chain(lane.env_override_alt())
     {
         if let Some(found) = std::env::var_os(var) {
-            let path = PathBuf::from(found);
+            let path = PathBuf::from(&found);
             if path.is_file() {
                 return Some(LaneLaunch::for_image(path, lane));
             }
+            // A set-but-missing pin is an operator's stale intent: say the
+            // ladder is ignoring it instead of resolving silently.
+            eprintln!(
+                "note: {var} names a missing file ({}); ignoring the pin",
+                found.to_string_lossy()
+            );
         }
     }
     let exe = std::env::current_exe().ok();
@@ -161,12 +167,7 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
             .filter(|p| p.is_file());
         sibling.or_else(|| which(name))
     };
-    if let Some(found) = lane
-        .legacy_names()
-        .iter()
-        .find_map(|name| legacy(name))
-        .or_else(|| legacy(lane.legacy_name()))
-    {
+    if let Some(found) = lane.legacy_names().iter().find_map(|name| legacy(name)) {
         return Some(LaneLaunch::bare(found));
     }
     None
