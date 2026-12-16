@@ -28,9 +28,10 @@ pub(crate) const NEXT_W: f32 = 340.0;
 /// The planning column's width.
 const PLANS_W: f32 = 320.0;
 /// The floors Next, Planning and Questions shrink to in a short window.
-/// Planning's keeps its id, wave cell and open arrow in view.
+/// Planning's keeps its id, a `blocked` state word, its wave cell and open
+/// arrow whole.
 const NEXT_MIN: f32 = 180.0;
-const PLANS_MIN: f32 = 240.0;
+const PLANS_MIN: f32 = 270.0;
 const QUESTIONS_MIN: f32 = 180.0;
 /// The gap between board columns, and a seam's width.
 const GAP: f32 = 16.0;
@@ -83,6 +84,9 @@ struct Widths {
     seat_w: usize,
     node_w: usize,
     title_w: usize,
+    /// Node and Title show. A row too short for four title cells drops
+    /// both whole, so no heading cuts mid-glyph.
+    work: bool,
     /// The narrowest the table column may get: its side padding, the glyph,
     /// Machine, Seat and Status. Next, Planning and Questions outrank the
     /// table, so in a short row its own clip cuts Node and Title first.
@@ -122,6 +126,7 @@ fn widths(root: &Root, machines: &[Machine], node_w: usize) -> Widths {
         seat_w,
         node_w,
         title_w: 0,
+        work: true,
         min_w: px(24.0)
             + adv * (2 + seat_w + 9 + if hosts { host_w } else { 0 }) as f32
             + px(8.0) * if hosts { 3.0 } else { 2.0 },
@@ -166,9 +171,10 @@ struct Side {
 
 /// The side columns' widths in `room` points, what the row holds beside the
 /// seats table at its minimum. Each asks for its stored width. A short row
-/// takes from all three in proportion to how far each sits above its floor,
-/// so a seam drag still moves its column. None goes under its floor; under
-/// all three floors the row overflows.
+/// takes from Planning and Questions first, in proportion to how far each
+/// sits above its floor, so a seam drag still moves its column. Next titles
+/// carry the queue, so Next gives width only once both sit at their floors.
+/// None goes under its floor; under all three floors the row overflows.
 fn side_widths(room: f32, want: Side) -> Side {
     let w = Side {
         next: want.next.max(NEXT_MIN),
@@ -176,13 +182,20 @@ fn side_widths(room: f32, want: Side) -> Side {
         feed: want.feed.max(QUESTIONS_MIN),
     };
     let short = w.next + w.plans + w.feed - room;
-    let slack = (w.next - NEXT_MIN) + (w.plans - PLANS_MIN) + (w.feed - QUESTIONS_MIN);
-    if short <= 0.0 || slack <= 0.0 {
+    if short <= 0.0 {
         return w;
     }
-    let keep = (1.0 - short / slack).max(0.0);
+    let slack = (w.plans - PLANS_MIN) + (w.feed - QUESTIONS_MIN);
+    if short > slack {
+        return Side {
+            next: (w.next - (short - slack)).max(NEXT_MIN),
+            plans: PLANS_MIN,
+            feed: QUESTIONS_MIN,
+        };
+    }
+    let keep = 1.0 - short / slack;
     Side {
-        next: NEXT_MIN + (w.next - NEXT_MIN) * keep,
+        next: w.next,
         plans: PLANS_MIN + (w.plans - PLANS_MIN) * keep,
         feed: QUESTIONS_MIN + (w.feed - QUESTIONS_MIN) * keep,
     }
@@ -209,7 +222,9 @@ fn layout(root: &Root, machines: &[Machine]) -> (Widths, Side) {
         seats.node_w,
         root.adv,
     );
-    seats.title_w = ((seats_w - fixed) / root.adv).floor().max(4.0) as usize;
+    let title_w = ((seats_w - fixed) / root.adv).floor();
+    seats.work = title_w >= 4.0;
+    seats.title_w = title_w.max(4.0) as usize;
     (seats, side)
 }
 
@@ -235,6 +250,7 @@ fn table(root: &Root, w: Widths) -> Div {
         seat_w,
         node_w,
         title_w,
+        work: show_work,
         ..
     } = w;
     let head = |t: &str, chars: usize| col(t.to_string(), chars, Role::Hint, root, adv);
@@ -249,13 +265,11 @@ fn table(root: &Root, w: Widths) -> Div {
     if hosts {
         heads = heads.child(head("Machine", host_w));
     }
-    out = out.child(
-        heads
-            .child(head("Seat", seat_w))
-            .child(head("Status", 9))
-            .child(head("Node", node_w))
-            .child(head("Title", 0)),
-    );
+    heads = heads.child(head("Seat", seat_w)).child(head("Status", 9));
+    if show_work {
+        heads = heads.child(head("Node", node_w)).child(head("Title", 0));
+    }
+    out = out.child(heads);
     if !root.board.read_yet() {
         return out.child(ui::quiet("reading…", &p).px_3());
     }
@@ -274,26 +288,31 @@ fn table(root: &Root, w: Widths) -> Div {
             if hosts {
                 row = row.child(col(host.clone(), host_w, Role::Meta, root, adv));
             }
+            row = row
+                .child(col(seat.name.clone(), seat_w, Role::Name, root, adv))
+                .child(col(seat.status.to_string(), 9, Role::Meta, root, adv));
+            if !show_work {
+                out = out.child(row);
+                continue;
+            }
             out = out.child(
-                row.child(col(seat.name.clone(), seat_w, Role::Name, root, adv))
-                    .child(col(seat.status.to_string(), 9, Role::Meta, root, adv))
-                    .child(col(
-                        work.map(|w| w.id.clone()).unwrap_or_default(),
-                        node_w,
-                        Role::Meta,
-                        root,
-                        adv,
-                    ))
-                    .child(col(
-                        ui::cut(
-                            &work.and_then(|w| w.title.clone()).unwrap_or_default(),
-                            title_w,
-                        ),
-                        0,
-                        Role::Body,
-                        root,
-                        adv,
-                    )),
+                row.child(col(
+                    work.map(|w| w.id.clone()).unwrap_or_default(),
+                    node_w,
+                    Role::Meta,
+                    root,
+                    adv,
+                ))
+                .child(col(
+                    ui::cut(
+                        &work.and_then(|w| w.title.clone()).unwrap_or_default(),
+                        title_w,
+                    ),
+                    0,
+                    Role::Body,
+                    root,
+                    adv,
+                )),
             );
         }
     }
@@ -920,21 +939,26 @@ mod tests {
     }
 
     #[test]
-    fn a_short_board_row_shrinks_every_side_column_and_keeps_the_floors() {
+    fn a_short_board_row_shrinks_planning_and_questions_before_next() {
         let want = Side {
             next: NEXT_W,
             plans: PLANS_W,
             feed: QUESTIONS_W,
         };
         assert_eq!(side_widths(2000.0, want), want, "a roomy row keeps them");
-        // A 1360pt window: 320 sidebar, its seam, the seats table's minimum
-        // and the row chrome leave about 690.
-        let w = side_widths(690.0, want);
-        assert!((w.next + w.plans + w.feed - 690.0).abs() < 0.01, "{w:?}");
-        assert!(w.next > NEXT_MIN && w.plans > PLANS_MIN, "{w:?}");
+        // A 1360pt window: a 300pt sidebar, its seam, the seats minimum and
+        // the row chrome leave about 800.
+        let w = side_widths(800.0, want);
+        assert!((w.next + w.plans + w.feed - 800.0).abs() < 0.01, "{w:?}");
+        assert_eq!(w.next, NEXT_W, "{w:?}");
+        assert!(w.plans > PLANS_MIN && w.feed > QUESTIONS_MIN, "{w:?}");
+        // Past both floors Next gives the rest.
+        let tight = side_widths(690.0, want);
+        assert_eq!((tight.plans, tight.feed), (PLANS_MIN, QUESTIONS_MIN));
+        assert!((tight.next - (690.0 - PLANS_MIN - QUESTIONS_MIN)).abs() < 0.01);
         // A wider Questions want still widens Questions: its seam drag moves.
         let wider = side_widths(
-            690.0,
+            800.0,
             Side {
                 feed: 400.0,
                 ..want

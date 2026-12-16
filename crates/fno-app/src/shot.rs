@@ -15,8 +15,9 @@ use crate::{MainView, ShotOptions};
 const THEME_DARK: &str = "footnote-superscript";
 const THEME_LIGHT: &str = "footnote-paper";
 
-/// The shot window's frame in points.
-const SHOT_SIZE: (f32, f32) = (1280.0, 800.0);
+/// The shot window's frame in points: the default window's size, so a
+/// shot shows the board a user sees at launch.
+const SHOT_SIZE: (f32, f32) = (1360.0, 840.0);
 
 /// How long the shot waits for the board feeds to settle. The questions
 /// read alone may take its own 30 s timeout on a busy machine, so the
@@ -213,7 +214,7 @@ fn quit_shot(cx: &mut App, code: i32) {
     }
 }
 
-/// The shot window: a fixed, undecorated 1280x800 tile at (60, 60).
+/// The shot window: a fixed, undecorated 1360x840 tile at (60, 60).
 fn shot_window_options() -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
