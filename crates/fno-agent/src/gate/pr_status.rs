@@ -229,9 +229,15 @@ pub(crate) fn verdict_for(rollup: &[Value]) -> (String, i32, Value) {
         "unsettled_fail": 0,
         "aggregate_anchored": false,
     });
+    // pending tracks the same bucket counts[kind] bumps, so the anchor below
+    // never re-reads the map.
+    let mut pending = 0_i64;
     for c in &deduped {
         let kind = classify_check(c);
         counts[kind] = json!(counts[kind].as_i64().unwrap_or(0) + 1);
+        if kind == "pending" {
+            pending += 1;
+        }
         if !has_settled_marker(c) {
             counts["unsettled"] = json!(counts["unsettled"].as_i64().unwrap_or(0) + 1);
             if kind == "fail" {
@@ -258,10 +264,11 @@ pub(crate) fn verdict_for(rollup: &[Value]) -> (String, i32, Value) {
     if counts["fail"].as_i64().unwrap_or(0) > 0 {
         return ("red".into(), 1, counts);
     }
-    let anchored =
-        counts["pending"].as_i64().unwrap_or(0) > 0 && ci_required_settled_success(&deduped);
-    counts["aggregate_anchored"] = json!(anchored);
-    if counts["pending"].as_i64().unwrap_or(0) > 0 && !anchored {
+    let anchored = pending > 0 && ci_required_settled_success(&deduped);
+    if let Some(obj) = counts.as_object_mut() {
+        obj.insert("aggregate_anchored".to_string(), Value::Bool(anchored));
+    }
+    if pending > 0 && !anchored {
         return ("pending".into(), 2, counts);
     }
     if counts["check_runs"].as_i64().unwrap_or(0) == 0 {
