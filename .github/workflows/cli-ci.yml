@@ -920,6 +920,7 @@ jobs:
           --test fno_agent_edge_twin --test git_paths_twin
           --test node_vocabulary_twin --test door_argv_twin --test pi_session_identity
           --test codex_shared_daemon_attach --test live_thread_retention
+          --test wizard_term_e2e
 
       - name: fno test binaries are run or excluded
         run: bash scripts/ci/check-fno-test-binaries.sh

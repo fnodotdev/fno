@@ -96,8 +96,9 @@ impl Proposal {
 }
 
 /// Every row code and its fix line - the `next_action` the report names.
-/// Append-only: a code lands here when its step lands, and [`row`] refuses
-/// to build a code this table does not carry.
+/// Append-only: a code lands here when its step lands. [`row`] falls back
+/// for a code this table does not carry, and the scan test keeps every
+/// emitted code on the table so the fallback stays a last resort.
 const CODES: &[(&str, &str)] = &[
     ("gh_not_signed_in", "gh auth login"),
     ("gh_scope_missing", "gh auth refresh -s repo -s workflow"),
@@ -159,6 +160,10 @@ const CODES: &[(&str, &str)] = &[
         "read the messaging line above, then rerun `fno config setup run --only messaging`",
     ),
     (
+        "attention_remote_unfinished",
+        "read the attention line above, then rerun `fno config setup run --only attention-remote`",
+    ),
+    (
         "daemon_start_failed",
         "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),
@@ -173,6 +178,10 @@ const CODES: &[(&str, &str)] = &[
     (
         "skills_channel_missing",
         "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+    ),
+    (
+        "usage_report_consent",
+        "run `fno doctor telemetry on` to see the exact report and answer at the terminal",
     ),
 ];
 
@@ -198,13 +207,15 @@ impl Row {
 }
 
 /// Build a row, pulling its fix from [`CODES`]. A code missing from the
-/// table is a programming error, not a runtime state.
+/// table still builds a row: the apply path runs in the person's terminal,
+/// so the fix names the miss instead of panicking under them. The scan test in `setup_run_tests.rs` holds the table as the
+/// denominator for every emitted code.
 fn row(list: &'static str, code: &'static str, message: String) -> Row {
     let fix = CODES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, f)| *f)
-        .expect("row code missing from CODES");
+        .unwrap_or("report this to the fno team: a setup row code had no fix entry");
     Row {
         list,
         code,

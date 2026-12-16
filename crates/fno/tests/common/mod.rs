@@ -358,20 +358,20 @@ pub struct ClientHarness {
 
 impl ClientHarness {
     pub fn spawn(scratch: &Scratch) -> Self {
-        Self::spawn_sized_full(scratch, 24, 60, &[], &[])
+        Self::spawn_sized_full(scratch, 24, 60, &[], &[], false)
     }
 
     /// The sideline-visible size (panel 28 + min content 40 needs >68 cols):
     /// chrome tests that assert on sideline rows spawn at 24x120.
     #[allow(dead_code)]
     pub fn spawn_sized(scratch: &Scratch, rows: u16, cols: u16) -> Self {
-        Self::spawn_sized_full(scratch, rows, cols, &[], &[])
+        Self::spawn_sized_full(scratch, rows, cols, &[], &[], false)
     }
 
     /// Like [`ClientHarness::spawn`] with extra environment on the client
     /// process (the nested-guard cases need `FNO_SESSION` preset).
     pub fn spawn_with(scratch: &Scratch, envs: &[(&str, &str)]) -> Self {
-        Self::spawn_sized_full(scratch, 24, 60, envs, &[])
+        Self::spawn_sized_full(scratch, 24, 60, envs, &[], false)
     }
 
     /// Like [`ClientHarness::spawn`] but attaching an explicit `--session`.
@@ -381,7 +381,7 @@ impl ClientHarness {
     /// the session outright and bypasses the picker (AC5-FR).
     #[allow(dead_code)]
     pub fn spawn_session(scratch: &Scratch, session: &str) -> Self {
-        Self::spawn_sized_full(scratch, 24, 60, &[], &["--session", session])
+        Self::spawn_sized_full(scratch, 24, 60, &[], &["--session", session], false)
     }
 
     /// A sized spawn with extra client env - the composer e2e tests pin the
@@ -394,7 +394,23 @@ impl ClientHarness {
         cols: u16,
         envs: &[(&str, &str)],
     ) -> Self {
-        Self::spawn_sized_full(scratch, rows, cols, envs, &[])
+        Self::spawn_sized_full(scratch, rows, cols, envs, &[], false)
+    }
+
+    /// Like [`ClientHarness::spawn_sized_with`] but strips `CI` from the
+    /// child env: the setup wizard's raw mode refuses under CI and its e2e
+    /// drives raw keys. `args` names the client command; the wizard lives
+    /// at `do wizard` (a bare `fno` opens the home TUI), while `config
+    /// setup run` is the step-table runner whose Act consents ask first.
+    #[allow(dead_code)]
+    pub fn spawn_sized_ci_free(
+        scratch: &Scratch,
+        rows: u16,
+        cols: u16,
+        envs: &[(&str, &str)],
+        args: &[&str],
+    ) -> Self {
+        Self::spawn_sized_full(scratch, rows, cols, envs, args, true)
     }
 
     fn spawn_sized_full(
@@ -403,6 +419,7 @@ impl ClientHarness {
         cols: u16,
         envs: &[(&str, &str)],
         args: &[&str],
+        ci_free: bool,
     ) -> Self {
         // The default 60 columns sit below the sideline's auto-hide threshold
         // (panel 28 + min content 40), so the panel stays hidden and Phase-1-era
@@ -441,6 +458,11 @@ impl ClientHarness {
         // setsid'd, harness-untracked server and it self-exits within grace.
         for (k, v) in envs {
             cmd.env(k, v);
+        }
+        if ci_free {
+            // The wizard's raw mode refuses under CI. Only the child env
+            // changes; splash and web tests read CI in the test process.
+            cmd.env_remove("CI");
         }
         let child = pty.slave.spawn_command(cmd).unwrap();
         drop(pty.slave);
