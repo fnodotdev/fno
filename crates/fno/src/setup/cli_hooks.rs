@@ -281,11 +281,11 @@ fn sync_object(obj: &CstObject, old: &Map<String, Value>, new: &Map<String, Valu
                 None => prop.set_value(to_input(nv)),
             },
             (Some(Value::Array(oa)), Value::Array(na))
-                if na.len() > oa.len() && na[..oa.len()] == oa[..] =>
+                if na.len() > oa.len() && na.starts_with(oa) =>
             {
                 match prop.array_value() {
                     Some(arr) => {
-                        for item in &na[oa.len()..] {
+                        for item in na.iter().skip(oa.len()) {
                             arr.append(to_input(item));
                         }
                     }
