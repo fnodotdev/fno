@@ -2602,19 +2602,8 @@ fn prerequisite_lines() -> Vec<String> {
                 .into(),
         );
     }
-    match crate::digest_overlay::fno_agent_bin_auto() {
-        None => rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into()),
-        Some(agents) => {
-            let dir = agents.parent().unwrap_or(Path::new("."));
-            for stem in ["fno-agent-daemon", "fno-agent-worker"] {
-                if !dir.join(stem).is_file() {
-                    rows.push(format!(
-                        "missing: {stem} beside {} - fix: `curl -fsSL fno.sh | sh`",
-                        agents.display()
-                    ));
-                }
-            }
-        }
+    if crate::digest_overlay::fno_agent_bin_auto().is_none() {
+        rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
     }
     rows
 }

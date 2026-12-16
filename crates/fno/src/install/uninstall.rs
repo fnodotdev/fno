@@ -51,10 +51,9 @@ const CRON_END: &str = "# END autocorrect-managed";
 /// The plugin name agy knows: the repo plugin.json "name", the same name
 /// `scripts/install/agy-plugin.sh` installs and `agy plugin uninstall` takes.
 const AGY_PLUGIN: &str = "footnote";
-/// The pgrep pattern for the agents daemon, both spellings: the legacy
-/// standalone binary (`crates/fno-agent/src/bin/daemon.rs`, one release)
-/// and the nested lane the `fno` image runs since the one-binary fold.
-const DAEMON_PATTERN: &str = "(^|/)(fno-agent-daemon|fno agent internal runtime daemon)( |$)";
+/// The pgrep pattern for the agents daemon: the nested lane the `fno`
+/// image runs since the one-binary fold.
+const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
@@ -292,7 +291,7 @@ fn serves_root(home_arg: &str, root: &Path, pinned: Option<&Path>) -> bool {
     arg.starts_with(root) || pinned.is_some_and(|p| arg == p)
 }
 
-/// Which install an fno-agent-daemon serves, read from its command line.
+/// Which install a daemon lane serves, read from its command line.
 #[derive(Debug, PartialEq, Eq)]
 enum Serves {
     /// A `--home` under this HOME's state root, or the `FNO_AGENT_HOME`

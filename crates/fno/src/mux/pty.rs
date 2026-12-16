@@ -315,7 +315,8 @@ pub fn shell_candidates(env_shell: Option<&OsStr>) -> Vec<OsString> {
 /// Two ownership forms. `Local` is today's inline master: the mux server
 /// process holds the pty master, and a server death hangs the child up
 /// (SIGHUP through the closing master) - correct for plain shells. `Keeper`
-/// holds only a unix socket to a `fno-agent-worker --pane` process that
+/// holds only a unix socket to a worker-lane keeper process (the fno image
+/// at the nested `agent internal runtime worker --pane` argv) that
 /// owns the master out-of-process; the child survives the server and a
 /// fresh server re-adopts it. No trait: one enum, two variants, and there
 /// will never be a third.
@@ -390,7 +391,7 @@ pub struct LocalPty {
     _shell_rc: Option<ShellRc>,
 }
 
-/// The keeper-hosted form: the master lives in a `fno-agent-worker --pane`
+/// The keeper-hosted form: the master lives in a worker-lane keeper
 /// process; this side holds the single-client unix socket to it.
 pub struct KeeperPty {
     // The socket path, for diagnostics, the keeper list, and the
@@ -708,7 +709,7 @@ impl PtyShell {
     }
 
     /// Spawn `argv` inside a keeper process (the worker-pane path): the
-    /// master is born in `fno-agent-worker --pane`, so the child outlives
+    /// master is born in the worker-lane keeper, so the child outlives
     /// this server. This server holds only the keeper socket. Admission is
     /// recorded against the CHILD's pid (the keeper's Identify answer), so
     /// a fleet count and any later kill aim at the process the user sees.
@@ -2377,7 +2378,7 @@ mod tests {
         // exits. No keeper binary is needed to assert the command shape.
         let cmd = keeper_command(
             &fno_agent::lane::LaneLaunch::for_image(
-                std::path::PathBuf::from("fno-agent-worker"),
+                std::path::PathBuf::from("fno"),
                 fno_agent::lane::Lane::Worker,
             ),
             std::path::Path::new("/tmp/keeper-command-test.sock"),
