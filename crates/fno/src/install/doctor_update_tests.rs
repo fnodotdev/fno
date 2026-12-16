@@ -222,17 +222,16 @@ fn component_lines_extract_only_non_fresh_rows() {
         "converged": false,
         "components": [
             {"component": "fno-agent", "status": "fresh", "line": "fresh line"},
-            {"component": "fno-agent-daemon", "status": "stale", "line": "daemon is stale"},
-            {"component": "fno", "status": "updated", "line": "updated line"},
-            {"component": "fno-agent-worker", "status": "absent", "line": "worker absent"}
+            {"component": "fno", "status": "stale", "line": "image is stale"},
+            {"component": "fno-app", "status": "absent", "line": "app absent"}
         ]
     });
     let lines = component_lines(Some(&report), "fno doctor update");
     assert_eq!(
         lines,
         vec![
-            "fno doctor update: daemon is stale",
-            "fno doctor update: worker absent"
+            "fno doctor update: image is stale",
+            "fno doctor update: app absent"
         ]
     );
     // A None report carries no rows: the call site names the path instead.
@@ -263,7 +262,7 @@ fn mixed_component_line_fires_only_when_two_builds_disagree() {
         "components": [
             {"component": "fno-agent", "observed_rev": REV_A},
             {"component": "fno", "observed_rev": REV_A},
-            {"component": "fno-agent-daemon", "observed_rev": null}
+            {"component": "fno-app", "observed_rev": null}
         ]
     });
     assert_eq!(mixed_component_line(Some(&same)), None);
@@ -601,7 +600,7 @@ fn sync_member_refreshes_differing_real_files_only() {
     std::fs::write(tmp.path().join("real"), b"stale").unwrap();
     std::os::unix::fs::symlink(tmp.path().join("real"), dir.join("link")).unwrap();
     assert!(!sync_member(&src.join("bin"), &dir.join("link"), true));
-    // A triad member the hosting dir lacks is filled; a front door the dir
+    // A pair member the hosting dir lacks is filled; a front door the dir
     // never had is never seeded.
     assert!(sync_member(&src.join("bin"), &dir.join("absent"), true));
     assert!(!sync_member(&src.join("bin"), &dir.join("absent"), false));

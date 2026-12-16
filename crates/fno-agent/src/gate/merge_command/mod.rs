@@ -1176,41 +1176,7 @@ fn resolve_agents_bin() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os("FNO_AGENT_BIN").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(v));
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| hop_client_bin(&exe))
-}
-
-/// The hop target for a caller whose own exe is `exe`: itself, unless that exe
-/// IS the resident daemon binary, in which case the client sibling beside it.
-/// `command_call` and `native_claim` execute this path.
-/// Returning the daemon path here once booted a FULL RESIDENT DAEMON wearing
-/// the hop's argv (`fno-agent-daemon pr-worktree`) that went on to win the
-/// freed singleton and serve as the control plane (observed 2026-11-03); the
-/// daemon entrypoint now refuses such argv outright, so a daemon path would
-/// turn every hop into that refusal. A missing sibling keeps None, so every
-/// hop takes its missing-binary refusal naming FNO_AGENT_BIN instead.
-pub(crate) fn hop_client_bin(exe: &Path) -> Option<PathBuf> {
-    if !is_daemon_exe(exe) {
-        return Some(exe.to_path_buf());
-    }
-    let exe_name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let sibling_name = if exe_name.ends_with(".exe") {
-        "fno-agent.exe"
-    } else {
-        "fno-agent"
-    };
-    let sibling = exe.with_file_name(sibling_name);
-    sibling.is_file().then_some(sibling)
-}
-
-/// The `.exe` arm keeps a Windows build classifying the same way; the plain
-/// name is the only spelling this repo's builds produce today.
-fn is_daemon_exe(exe: &Path) -> bool {
-    matches!(
-        exe.file_name().and_then(|n| n.to_str()),
-        Some("fno-agent-daemon" | "fno-agent-daemon.exe")
-    )
+    std::env::current_exe().ok()
 }
 
 /// One command hop into the fno-agent binary: `[bin, command]` with the JSON
@@ -1610,10 +1576,6 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
     };
     LockOutcome::Held(reason)
 }
-
-#[cfg(test)]
-#[path = "hop_client_bin_tests.rs"]
-mod hop_client_bin_tests;
 
 #[cfg(test)]
 #[path = "warning_receipt_tests.rs"]
