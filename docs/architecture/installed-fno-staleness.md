@@ -28,7 +28,7 @@ The whole decision is now native, in `crates/fno-agent/src/runtime/source_pin.rs
 - An implicit linked-worktree pick must prove its HEAD is an ancestor of the local remote-default ref (`refs/remotes/origin/HEAD`, else `origin/main`). Otherwise update refuses before any install or pin write. Unprovable ancestry refuses too, naming the failed instrument.
 - An implicit main-checkout pick must prove the same ancestry. A proven non-ancestor refuses. That is the canonical checkout after a pull merged a ref origin never merged. The post-merge sync's update then fails and nothing installs. A main checkout whose ancestry cannot be proven keeps installing, as before.
 - A run from inside an fno repo resolves that repo's main checkout before the cache, from a linked worktree too. The post-merge sync and the stale-build repair both run from the canonical checkout. So they install main even after the cache names a reaped or stale worktree. The cache answers only a run from outside any fno checkout.
-- Package identity is proven at resolve time. A candidate is the `cli/` of a checkout whose `crates/fno/Cargo.toml` carries `[package] name = "fno"`. The `cli/pyproject.toml` marker the Python tree once carried is deleted and no longer counts.
+- Package identity is proven at resolve time. A candidate is the `cli/` of a checkout whose `crates/fno/Cargo.toml` carries `[package] name = "fno"`. The Python package marker the old tree carried no longer counts.
 - An explicit `--source` stays the one escape hatch. It is accepted with a warning naming path, branch or detached state, and both heads. `$FNO_SOURCE` alone never bypasses the refusal.
 - Non-git packaged candidates keep their existing behavior.
 - `record` atomically maintains BOTH pins. One is the legacy `source-path` file, kept for rollback. The other is the versioned companion `~/.fno/source-pin.json` with schema, timestamp, origin, worktree kind, branch, both heads, and eligibility. The companion is provenance only. Eligibility is always re-proven live.
@@ -105,11 +105,9 @@ A merge that changes `crates/` has no tarball until its CI build lands, 20 to 25
 
 A second update joins the first. It names the running pid, waits for it to exit, and exits with that run's journaled result. An update that runs past 60 seconds still installs, but exits 1 with a failed step `the 60s budget (took Ns)`.
 
-## Layer 2: the deferrals gate self-explains
+## No gate runs the update
 
-When the `deferrals_captured` gate is unsatisfied in strict mode, the audit probes whether the installed `fno` exposes `backlog capture` (`capture_command_available` in `scripts/lib/gates-reality.sh`). If the command is missing, the message says the installed CLI predates it. It instructs the operator to run `fno doctor update` or `fno doctor --fix`, then retry. `translate_capture_unknown_command` fires only on a non-zero exit carrying Typer's unknown-command signature for `capture` or its legacy `inbox` spelling. A real `empty-pass` runtime error keeps its existing handling.
-
-The gate path **instructs only**. It never invokes `fno doctor update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno doctor update`. It preserves update's refusal during an `IN_PROGRESS` target session.
+No gate invokes `fno doctor update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno doctor update`. It preserves update's refusal during an `IN_PROGRESS` target session.
 
 ## Surfacing staleness inside a running mux
 
@@ -165,7 +163,7 @@ The install can succeed on a local marketplace whose cache is not the live root.
 5. The `installed-rev` marker is written only after a successful install. Absence means "rev unknown", never "fresh".
 6. `fno doctor update --check --json` is the single resolver for mux update readiness. The TUI renders it and computes nothing. Guidance routes restart recovery through `fno agent session restart --mux` only, never `fno mux kill-server` (that routing fix is tracked separately). A command guaranteed to fail in the case it is offered for is worse than no guidance.
 
-Implementation: `crates/fno/src/checks/doctor/`, `crates/fno/src/install/doctor_update.rs`, `crates/fno-agent/src/runtime/restart_run.rs`, `crates/fno/src/ui/client.rs`, `crates/fno/src/mux/mux_cli.rs`, `scripts/lib/gates-reality.sh`, `scripts/lib/gate-audit.sh`.
+Implementation: `crates/fno/src/checks/doctor/`, `crates/fno/src/install/doctor_update.rs`, `crates/fno-agent/src/runtime/restart_run.rs`, `crates/fno/src/ui/client.rs`, `crates/fno/src/mux/mux_cli.rs`, `crates/fno-agent/src/spawn/component_update.rs`.
 
 ## Running processes: what restart reaches
 
