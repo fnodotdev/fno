@@ -756,6 +756,7 @@ mod tests {
             1,
             &[],
         );
+        b.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         b
     }
 
@@ -779,6 +780,7 @@ mod tests {
             1,
             &[],
         );
+        b.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         assert!(!quiet_board(&b));
         // A plan in flight is not in Next, and still blocks the empty state.
         let rows = vec![json!({"id": "x-2", "status": "in_progress", "plan_path": "/v/p.md"})];
@@ -831,6 +833,7 @@ mod tests {
             1,
             &[],
         );
+        b.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         assert!(!quiet_board(&b));
     }
 
