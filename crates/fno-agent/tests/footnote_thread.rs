@@ -10,6 +10,23 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
+
 /// Every test here mutates the process env the spawns inherit; one at a time.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -73,7 +90,11 @@ fn footnote_thread_takes_mail_an_answer_and_a_stop_over_acp_stdio() {
         ),
         (
             "FNO_AGENT_WORKER_BIN",
-            env!("CARGO_BIN_EXE_fno-agent-worker"),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(tmp.path(), "worker")
+                .to_str()
+                .unwrap(),
         ),
         ("FNO_FOOTNOTE_BIN", "/nonexistent/footnote"),
         ("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic"),
@@ -228,7 +249,11 @@ fn the_thread_spawn_names_fnh_the_graph_store() {
         ),
         (
             "FNO_AGENT_WORKER_BIN",
-            env!("CARGO_BIN_EXE_fno-agent-worker"),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(tmp.path(), "worker")
+                .to_str()
+                .unwrap(),
         ),
         ("FNO_FOOTNOTE_BIN", fake.to_str().unwrap()),
         ("FNO_STATE_DIR", state.to_str().unwrap()),
@@ -392,7 +417,11 @@ fn footnote_thread_attaches_to_a_live_serve_and_a_stop_detaches() {
         ),
         (
             "FNO_AGENT_WORKER_BIN",
-            env!("CARGO_BIN_EXE_fno-agent-worker"),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(tmp.path(), "worker")
+                .to_str()
+                .unwrap(),
         ),
         ("FNO_FOOTNOTE_BIN", fake.to_str().unwrap()),
         ("ANTHROPIC_BASE_URL", "https://api.z.ai/api/anthropic"),

@@ -5,25 +5,42 @@
 
 use serde_json::{json, Value};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 fn exec_request(graph: &std::path::Path, body: &str) -> (i32, Option<Value>) {
-    let mut child = Command::new(WORKER_BIN)
-        .env("FNO_STORE_EXEC_LOG", graph.with_file_name("requests.jsonl"))
-        .args([
+    let mut child = common::lane_child_command(
+        "worker",
+        &[
             "--store-exec",
             "--graph",
             &graph.to_string_lossy(),
             "--lock-timeout-secs",
             "2",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        ],
+    )
+    .env("FNO_STORE_EXEC_LOG", graph.with_file_name("requests.jsonl"))
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
     child
         .stdin
         .as_mut()
@@ -31,10 +48,11 @@ fn exec_request(graph: &std::path::Path, body: &str) -> (i32, Option<Value>) {
         .write_all(body.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    let reply = if out.stdout.is_empty() {
+    let stdout = common::lane_child_stdout(&out.stdout);
+    let reply = if stdout.is_empty() {
         None
     } else {
-        Some(serde_json::from_slice(&out.stdout).unwrap())
+        Some(serde_json::from_slice(&stdout).unwrap())
     };
     (out.status.code().unwrap_or(-1), reply)
 }
@@ -48,14 +66,16 @@ fn exec_request_with_home(
     fno_home: Option<&std::path::Path>,
     home: Option<&std::path::Path>,
 ) -> (i32, Option<Value>) {
-    let mut cmd = Command::new(WORKER_BIN);
-    cmd.args([
-        "--store-exec",
-        "--graph",
-        &graph.to_string_lossy(),
-        "--lock-timeout-secs",
-        "2",
-    ]);
+    let mut cmd = common::lane_child_command(
+        "worker",
+        &[
+            "--store-exec",
+            "--graph",
+            &graph.to_string_lossy(),
+            "--lock-timeout-secs",
+            "2",
+        ],
+    );
     match fno_home {
         Some(fno_home) => {
             cmd.env("FNO_HOME", fno_home);
@@ -80,17 +100,17 @@ fn exec_request_with_home(
         .write_all(body.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    let reply = if out.stdout.is_empty() {
+    let stdout = common::lane_child_stdout(&out.stdout);
+    let reply = if stdout.is_empty() {
         None
     } else {
-        Some(serde_json::from_slice(&out.stdout).unwrap())
+        Some(serde_json::from_slice(&stdout).unwrap())
     };
     (out.status.code().unwrap_or(-1), reply)
 }
 
 #[test]
 fn store_exec_serves_read_begin_commit_across_processes() {
-    let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     fno_agent::graph_store::seed_rows(&graph, &[
         json!({"id": "x-exe", "slug": "exec-node", "title": "e", "type": "feature", "status": "ready", "priority": "p2", "tags":["important"], "sessions":[{"phase":"think", "harness":"codex", "session_id":"test-session"}]}),
@@ -231,8 +251,8 @@ fn store_exec_serves_read_begin_commit_across_processes() {
 
 #[test]
 fn store_exec_refuses_without_a_graph() {
-    let out = Command::new(WORKER_BIN)
-        .args(["--store-exec"])
+    let out = common::lane_child_command("worker", &["--store-exec"])
+        .stdin(Stdio::piped())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

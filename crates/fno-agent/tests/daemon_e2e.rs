@@ -19,8 +19,21 @@ use std::time::{Duration, Instant};
 
 mod common;
 
-const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-daemon");
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
+
 const CLIENT_BIN: &str = env!("CARGO_BIN_EXE_fno-agent");
 
 /// Short home root (Unix-socket `sun_path` is ~104 bytes; `/var/folders/...` is
@@ -88,7 +101,8 @@ fn start_daemon(home: &AgentsHome) -> DaemonChild {
 /// an artificially-seeded mid-flight source row intact for a promote-admission
 /// assertion.
 fn start_daemon_env(home: &AgentsHome, extra: &[(&str, &str)]) -> DaemonChild {
-    start_daemon_env_in(home, home.root(), extra, Path::new(DAEMON_BIN))
+    let shim = common::write_lane_shim(home.root(), "daemon");
+    start_daemon_env_in(home, home.root(), extra, &shim)
 }
 
 /// [`start_daemon_env`] with an explicit launch cwd: the daemon keeps whoever
@@ -104,10 +118,11 @@ fn start_daemon_env_in(
     let stderr =
         std::fs::File::create(home.root().join("daemon.stderr")).expect("daemon.stderr creates");
     let mut cmd = Command::new(daemon_bin);
+    let worker_shim = common::write_lane_shim(home.root(), "worker");
     cmd.env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
         .envs(fno_agent::test_run::self_owner_env())
-        .env("FNO_AGENT_WORKER_BIN", WORKER_BIN)
+        .env("FNO_AGENT_WORKER_BIN", &worker_shim)
         .env("FNO_AGENT_IDLE_EXIT_SECS", "3600")
         .env("FNO_EVENTS_PATH", home.root().join(".fno/events.jsonl"))
         // Outside any git checkout, so the daily reclaim sweep's cargo-build-dirs
@@ -124,9 +139,10 @@ fn start_daemon_env_in(
     DaemonChild(child)
 }
 
-/// The launch for a REAL daemon binary: the bare shape, no lane prefix. The
-/// standalone bin parses only its own flags; the nested spelling is what the
-/// `fno` image dispatches, and these tests launch the daemon binary directly.
+/// The bare launch shape, no lane prefix: the image (a lane shim or the
+/// wrapper scripts below, both of which end in the daemon body) parses only
+/// its own flags. The nested spelling is what the `fno` image dispatches,
+/// and these tests hand clients the bare answer directly.
 fn bare_daemon_launch(bin: &Path) -> fno_agent::lane::LaneLaunch {
     fno_agent::lane::LaneLaunch {
         image: bin.to_path_buf(),
@@ -178,10 +194,12 @@ fn daemon_env_bin(
     // `delay=unset` a constant this test printed about itself. With the unset
     // gone the printf reports the environment the daemon actually handed down,
     // so a leak has somewhere to show up.
+    let worker_shim = common::write_lane_shim(home.root(), "worker");
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
     let mut script = String::from("#!/bin/sh\nunset FNO_AGENT_WORKER_BIN\n");
     script.push_str(&format!(
         "export FNO_AGENT_WORKER_BIN={}\n",
-        shell_quote(WORKER_BIN),
+        shell_quote(&worker_shim.display().to_string()),
     ));
     // Every successor forked through this wrapper inherits the test binary as
     // its owner, so the daemon's watchdog reaps it when the test dies - even
@@ -200,7 +218,10 @@ fn daemon_env_bin(
             shell_quote(&marker.display().to_string()),
         ));
     }
-    script.push_str(&format!("exec {} \"$@\"\n", shell_quote(DAEMON_BIN)));
+    script.push_str(&format!(
+        "exec {} \"$@\"\n",
+        shell_quote(&daemon_shim.display().to_string())
+    ));
     std::fs::write(&path, script).expect("write environment probe daemon");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("chmod environment probe daemon");
@@ -217,7 +238,8 @@ fn daemon_env_bin(
 async fn cold_start_reconciles_stale_ask_row_to_exited() {
     let home = short_home();
     home.ensure_root().unwrap();
-    let daemon_bin = bare_daemon_launch(Path::new(DAEMON_BIN));
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
+    let daemon_bin = bare_daemon_launch(&daemon_shim);
 
     // Seed a stale ask row (empty short_id + no pid = one-shot ask) while the
     // daemon is DOWN, status recorded `live` and never reconciled.
@@ -829,12 +851,15 @@ async fn daemon_refuses_merge_gate_hop_argv_instead_of_serving() {
     let home = short_home();
     home.ensure_root().unwrap();
 
-    let mut child = Command::new(DAEMON_BIN)
+    let mut child = Command::new(common::write_lane_shim(home.root(), "daemon"))
         .arg("pr-worktree")
         .env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
         .envs(fno_agent::test_run::self_owner_env())
-        .env("FNO_AGENT_WORKER_BIN", WORKER_BIN)
+        .env(
+            "FNO_AGENT_WORKER_BIN",
+            common::write_lane_shim(home.root(), "worker"),
+        )
         .env("FNO_AGENT_IDLE_EXIT_SECS", "3600")
         .stderr(std::process::Stdio::piped())
         .spawn()
