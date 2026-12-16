@@ -315,6 +315,13 @@ const INTERNAL: &[Node] = &[
     group("names", "Name, term and lead-shape parsers.", INTERNAL_NAMES),
     group("worktree", "Worktree and launch-directory doors.", INTERNAL_WORKTREE),
     group("fleet", "Fleet sweeps, reaps, scratch space and remote hand-offs.", INTERNAL_FLEET),
+    group("runtime", "The daemon and worker entries, run in process.", INTERNAL_RUNTIME),
+];
+
+#[rustfmt::skip]
+const INTERNAL_RUNTIME: &[Node] = &[
+    command("daemon", &[], "Run the fno-agent daemon in process: [--home <dir>] | version [--json]; any other argv refuses before the runtime builds."),
+    command("worker", &[], "Run one fno-agent worker lane in process: --keeper/--pane, --stream, --store-keeper, --store-exec, --law-exec, --law-exec-arg, --mcp-exec, --paths-exec, --footnote-host, --opencode-turn, --muse-host."),
 ];
 
 #[rustfmt::skip]

@@ -2028,6 +2028,10 @@ fn main() {
         let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
         fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
     }
+    // The runtime lanes answer before any door: a matched spelling runs the
+    // fno-agent entry in process and exits from inside it, never falling
+    // through to the pipeline wearing the lane's argv.
+    run_runtime_lane(&args);
     // Under the sandbox pin no store exists to open: the loop's commands
     // forward as typed ops and the rest refuse, before any door runs.
     if let Some(code) = fno::sandbox_door::run(&args) {
@@ -2044,6 +2048,53 @@ fn main() {
     }
     run_role(role, &args, env_session.as_deref());
     fno::cli_usage::exit(0)
+}
+
+/// Runs the fno-agent daemon or worker entry in process when this argv names
+/// one, and never returns in that case: the entry owns the process, and a
+/// normal return means the lane finished, so the exit is 0. Two spellings
+/// name a lane: the nested `agent internal runtime daemon|worker` menu path,
+/// and the one-release argv[0] aliases `fno-agent-daemon` /
+/// `fno-agent-worker`, which wave 4 of the one-binary fold retires with the
+/// bins themselves.
+fn run_runtime_lane(args: &[OsString]) {
+    let nested = if args.len() >= 4
+        && args[0].to_str() == Some("agent")
+        && args[1].to_str() == Some("internal")
+        && args[2].to_str() == Some("runtime")
+    {
+        match args[3].to_str() {
+            Some("daemon") => Some(("daemon", &args[4..])),
+            Some("worker") => Some(("worker", &args[4..])),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let alias = std::env::args_os()
+        .next()
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .and_then(|n| match n {
+            "fno-agent-daemon" => Some(("daemon", args)),
+            "fno-agent-worker" => Some(("worker", args)),
+            _ => None,
+        });
+    let Some((lane, rest)) = nested.or(alias) else {
+        return;
+    };
+    let rest: Vec<String> = rest
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if lane == "daemon" {
+        fno_agent::entry::daemon_main(rest);
+    } else {
+        fno_agent::entry::worker_main(rest);
+    }
+    fno::cli_usage::exit(0);
 }
 
 /// The gates and argv rewrites every command passes before its role is
