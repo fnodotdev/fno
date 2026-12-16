@@ -796,6 +796,16 @@ pub(crate) fn decide_door_write(mut door: DecideDoor, id: DecideIdentity) -> i32
             return 1;
         }
     };
+    // A subject typed as a display number ("x-7123") names its node
+    // ("x-c6f3"), the way the CLI list reader already resolves both sides
+    // and the way --supersedes resolves its number below. Canonicalize
+    // before the authority checks so the scope checks and the stored row
+    // agree; an unresolvable subject stores verbatim, because subjects
+    // name more than nodes.
+    let subject = match crate::numbers::resolve_node(&subject) {
+        Some(id) if id != subject => id,
+        _ => subject,
+    };
     // The authority enum binds where the value is authored; the reader stays
     // permissive (rows on disk carry invented spellings).
     if let Some(a) = &door.authority {

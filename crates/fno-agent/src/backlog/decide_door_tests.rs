@@ -867,3 +867,63 @@ fn a_wide_reach_without_a_user_certificate_refuses() {
         );
     }
 }
+
+#[test]
+fn decide_canonicalizes_a_display_number_subject_to_its_node_id() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
+    save_node(
+        &crate::graph_get::default_graph_path(),
+        "x-c6f3",
+        "quiet-park-subject",
+    );
+    crate::numbers::sweep(&graph, None, vec!["x-c6f3".to_string()], "h").expect("mint");
+    let number = crate::numbers::label("x-c6f3").expect("numbered");
+    assert_ne!(
+        number, "x-c6f3",
+        "the fixture mints a display number, not the id"
+    );
+    let argv = [
+        number.as_str(),
+        "Park x-c6f3 under the merge hold.",
+        "--authority",
+        "agent",
+    ];
+    let code = decide_door_write(
+        decide_argv(&argv),
+        DecideIdentity::Forced(Some("cl-canonical")),
+    );
+    assert_eq!(code, 0);
+    let (rows, _) = all_decision_rows().expect("reads");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        decision_row_str(&rows[0], "subject"),
+        "x-c6f3",
+        "the stored subject is the canonical id, not the typed number"
+    );
+}
+
+#[test]
+fn decide_stores_an_unresolvable_display_shaped_subject_verbatim() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    // The token reads as a display number but nothing holds it, so the
+    // door has no canonical id to substitute: verbatim, not a refusal.
+    let argv = ["x-9999999", "Note for the topic", "--authority", "agent"];
+    let code = decide_door_write(
+        decide_argv(&argv),
+        DecideIdentity::Forced(Some("cl-verbatim")),
+    );
+    assert_eq!(
+        code, 0,
+        "an unresolvable subject stores verbatim, it never refuses"
+    );
+    let (rows, _) = all_decision_rows().expect("reads");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        decision_row_str(&rows[0], "subject"),
+        "x-9999999",
+        "an unresolvable subject stores exactly as typed"
+    );
+}
