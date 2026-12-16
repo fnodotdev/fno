@@ -501,9 +501,9 @@ const DEMO_CHAT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
 /// returns the first file carrying a wanted uuid, so a shared one would
 /// open the claude file.
 const DEMO_PI_SESSION: &str = "00000000-0000-4000-8000-000000000002";
-/// The seeded seat's registry row: a codex thread lane with no local
-/// process. The census keeps such a row alive on its live `worker:<name>`
-/// claim alone, which the seat claim below mints.
+/// The seeded seat's registry row: a harness row with no local process.
+/// The census keeps such a row alive on its live `worker:<name>` claim
+/// alone, which the seat claim below mints.
 const DEMO_SEAT_SESSION: &str = "seat-demo-0001";
 
 /// One front-door call in the world: true on success; a refusal or spawn
@@ -625,8 +625,8 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
 /// panel carries a real row with work. A seat paints only when its
 /// registry row carries a live liveness oracle: a live pid, a roster
 /// match, or a live `worker:<name>` claim. The demo world has no
-/// process, so the register door mints a codex row (status idle, no
-/// pid) whose oracle is the worker claim acquired below.
+/// process, so the register door mints a process-less row (status
+/// idle, no pid) whose oracle is the worker claim acquired below.
 fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
     let claim = world_step(
         root,
@@ -656,15 +656,19 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
         .get(..8)
         .unwrap_or(DEMO_SEAT_SESSION)
         .to_lowercase();
-    // The door resolves identity from harness session markers only, so the
-    // world child carries one uncontended codex marker: the single-family
-    // elimination mints harness=codex, session=DEMO_SEAT_SESSION.
+    // The door resolves identity from harness session markers only, and the
+    // child also inherits the shot's claude ancestry, which the ambient walk
+    // names as the true harness; a foreign-family marker is contradicted and
+    // lands Ambiguous. The marker must speak the launcher's own family: one
+    // uncontended claude marker resolves by the single-family elimination
+    // (harness=claude, session=DEMO_SEAT_SESSION, no pid), and the census's
+    // claim oracle is harness-independent.
     let registered = world_step(
         root,
         front,
         "register",
         &["agent", "registry", "register"],
-        &[("CODEX_SESSION_ID", DEMO_SEAT_SESSION)],
+        &[("CLAUDE_CODE_SESSION_ID", DEMO_SEAT_SESSION)],
     );
     let seat_claim = world_step(
         root,
