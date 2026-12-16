@@ -412,5 +412,7 @@ fn version_field(bin: &str, field: &str) -> serde_json::Value {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|err| panic!("{bin} version --json is not json: {err}"));
-    v[field].unwrap_or_else(|| panic!("{bin} version --json carries no {field} field: {v}"))
+    v.get(field)
+        .cloned()
+        .unwrap_or_else(|| panic!("{bin} version --json carries no {field} field: {v}"))
 }

@@ -16,7 +16,7 @@ use crate::model_catalog::state_dir;
 use crate::update_prebuilt::{self, BINARIES};
 
 /// The front door's member name in the tarball and in `bin_dir()`.
-const FRONT_DOOR: &str = BINARIES[3];
+const FRONT_DOOR: &str = BINARIES[BINARIES.len() - 1];
 /// The uv tool's package name: its venv is `<uv tool dir>/fno`.
 const UV_TOOL: &str = "fno";
 const LOCAL_PROBE_SECS: u64 = 30;
