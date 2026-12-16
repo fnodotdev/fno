@@ -111,6 +111,28 @@ struct Args {
     /// Needs --shot-own-world.
     #[arg(long = "shot-keys", hide = true, requires = "shot_own_world")]
     shot_keys: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Print this build's version and source revision, then exit.
+    Version {
+        /// One JSON object: `fno doctor` compares its `crates_rev` with
+        /// the source checkout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The revision fields come from the linked fno library: its build script
+/// bakes them from the same checkout this binary is built in, so fno-app
+/// needs no build script of its own.
+fn version_json() -> serde_json::Value {
+    let mut v = fno::version::version_json();
+    v["package"] = env!("CARGO_PKG_VERSION").into();
+    v
 }
 
 /// The --shot-first-run values.
@@ -210,6 +232,21 @@ enum ShotSettings {
 
 fn main() {
     let args = Args::parse();
+    if let Some(Command::Version { json }) = &args.command {
+        let v = version_json();
+        if *json {
+            println!("{v}");
+        } else {
+            let rev = v["crates_rev"].as_str().unwrap_or("unknown");
+            let dirty = if v["dirty"] == true { "-dirty" } else { "" };
+            println!(
+                "fno-app {} ({}{dirty})",
+                env!("CARGO_PKG_VERSION"),
+                &rev[..rev.len().min(12)]
+            );
+        }
+        return;
+    }
     if args.shot_host_icon_computer {
         fno_app::set_computer_icon();
     }

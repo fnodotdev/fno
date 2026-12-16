@@ -225,8 +225,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         .parent()
         .unwrap_or(Path::new("/"))
         .join("crates/fno-agent");
-    let argv: Vec<String> = vec![
-        verdict_bin.clone(),
+    let mut argv: Vec<String> = vec![
         "component-verdict".into(),
         "--bindir".into(),
         bindir.to_string_lossy().into_owned(),
@@ -235,10 +234,23 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         "--agents-dir".into(),
         agents_dir.to_string_lossy().into_owned(),
         "--include-mux".into(),
+        "--include-app".into(),
     ];
-    let output = match bounded_output(Command::new(&verdict_bin).args(argv.iter().skip(1)), 30) {
-        Ok(o) if o.status.code() == Some(0) => o,
-        _ => return unknown_components(),
+    let run = |argv: &[String]| match bounded_output(Command::new(&verdict_bin).args(argv), 30) {
+        Ok(o) if o.status.code() == Some(0) => Some(o),
+        _ => None,
+    };
+    // A deployed fno-agent older than the fno-app row refuses
+    // `--include-app` with exit 2; its other rows still answer without it.
+    let output = match run(&argv) {
+        Some(o) => o,
+        None => {
+            argv.pop();
+            match run(&argv) {
+                Some(o) => o,
+                None => return unknown_components(),
+            }
+        }
     };
     let parsed: Value = match serde_json::from_str(&String::from_utf8_lossy(&output.stdout)) {
         Ok(v) => v,
