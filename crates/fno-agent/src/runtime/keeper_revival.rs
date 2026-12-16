@@ -163,7 +163,7 @@ where
         Some(lane) => lane,
         None => {
             eprintln!(
-                "fno agent resume: {row_name}: no fno image or legacy worker binary found; \
+                "fno agent resume: {row_name}: no fno image found; \
                  install the runtime first"
             );
             crate::resume_gate::release_revival_claims(session_id);

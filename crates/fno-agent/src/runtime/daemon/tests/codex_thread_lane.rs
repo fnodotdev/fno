@@ -268,7 +268,7 @@ async fn recovery_resumes_a_young_row_that_never_turned() {
 #[tokio::test(flavor = "current_thread")]
 async fn handle_spawn_thread_attach_without_server_refuses_with_client_pointer() {
     let home = tmp_home("spawn-thread-attach-client");
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(
         1,
         "agent.spawn",

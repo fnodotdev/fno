@@ -117,13 +117,13 @@ impl VerifyReport {
 /// The identity of the BUILD that wrote a receipt: provenance, not the
 /// audit pin. The pin is `retirement_contract`.
 ///
-/// The writer and the verifier are never the same file. `fno-agent-daemon`
-/// writes the receipt; `fno-agent` runs `reap --verify`. One `cargo install`
-/// lays down three separate executables, so any identity read off the
+/// The writer and the verifier are never the same file. The daemon lane
+/// writes the receipt; the fno client runs `reap --verify`. One `cargo
+/// install` lays down two separate executables, so any identity read off the
 /// running exe (its path, its mtime, its own hash) differs between writer
-/// and reader. The build sidesteps that: it is what the whole triad bakes
+/// and reader. The build sidesteps that: it is what the whole pair bakes
 /// at compile time - the crates/ subtree rev from build.rs, the same
-/// quantity `fno doctor update` already uses to prove the three bins are
+/// quantity `fno doctor update` already uses to prove the pair of bins is
 /// ONE build. Two deployments of the same package version still differ
 /// whenever the source moved. A rebuild of identical source shares a
 /// stamp, which is correct - it is the same build. The `-dirty` suffix

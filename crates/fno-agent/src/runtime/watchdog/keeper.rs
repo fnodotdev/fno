@@ -15,11 +15,6 @@ use std::time::{Duration, Instant};
 
 /// A keeper younger than this is left alone: a fresh keeper is a keeper.
 pub const REAP_MIN_AGE_S: f64 = 600.0;
-/// The legacy keeper binary's basename. The keeper lane matches processes
-/// through `lane::is_lane_process` (nested `fno` argv or this basename);
-/// the const stays for one release as the legacy shape's name and the test
-/// fixture's exe field.
-pub const KEEPER_BIN_NAME: &str = "fno-agent-worker";
 const LANE_FLAGS: [(&str, &str); 3] = [
     ("--pane", "pane"),
     ("--keeper", "thread"),

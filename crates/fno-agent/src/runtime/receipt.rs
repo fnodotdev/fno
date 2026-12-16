@@ -42,21 +42,23 @@ impl Writer {
             Writer::RegistryWrite => crate::state::invocation_command(),
         }
     }
-    /// RegistryWrite reads argv0: the daemon binary is unattended, any
-    /// other invocation is a session's call. The stem (not the whole
-    /// name) matches, so `fno-agent-daemon.exe` still classifies.
+    /// RegistryWrite reads the invocation: the daemon lane is unattended,
+    /// any other invocation is a session's call. The lane argv (not the
+    /// exe name) classifies, so any image spelling and any `.exe` suffix
+    /// read the same.
     pub fn trigger(self) -> &'static str {
         match self {
             Writer::RegistryWrite => {
-                // current_exe can fail while the process lives (an exotic
-                // sandbox, a racing self-update); argv0 is how the process
-                // was actually launched and classifies the same way.
-                let exe = std::env::current_exe()
-                    .ok()
-                    .or_else(|| std::env::args_os().next().map(std::path::PathBuf::from))
-                    .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
-                    .unwrap_or_default();
-                if exe == crate::component_update::AGENTS_DAEMON {
+                // argv is how the process was actually launched; the
+                // nested daemon argv names the daemon lane on every image
+                // spelling, `.exe` included.
+                let argv: Vec<String> = std::env::args_os()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                let lane = crate::lane::DAEMON_LANE_ARGV;
+                let nested =
+                    argv.len() > lane.len() && argv[1..].iter().zip(lane).all(|(a, b)| a == b);
+                if nested {
                     "unattended"
                 } else {
                     "session"

@@ -10,7 +10,7 @@ use crate::client_commands::RowLiveness;
 fn tmp_home(tag: &str) -> AgentsHome {
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "fno-agent-daemon-{}-{}-{}",
+        "fno-daemon-{}-{}-{}",
         tag,
         std::process::id(),
         std::time::SystemTime::now()
@@ -178,7 +178,7 @@ async fn rm_requires_the_post_list_to_prove_the_claude_row_is_gone() {
         "aaabbb11-1111-2222-3333-444444444444",
     );
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "stopped-worker"}));
 
     let response = handle_rm_with(
@@ -1081,7 +1081,7 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
         e.result = Some(state::HeadlessResult::Finished);
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
     let response = list_rows::handle_list_with_truth(
         &ctx,
@@ -1162,7 +1162,7 @@ fn list_row_key_set_matches_shared_contract() {
         e.substrate = Some("thread".into());
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
 
     let response =
@@ -1348,7 +1348,7 @@ fn list_renders_family1_truth_instead_of_stored_registry_status() {
         registry.entries[0].status = AgentStatus::Orphaned;
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({"status": "writing"}));
 
     let response = list_rows::handle_list_with_truth(
@@ -1470,7 +1470,7 @@ async fn await_driving_turn(ctx: &Ctx, name: &str) -> String {
 fn handle_report_stores_on_matching_row() {
     let home = tmp_home("report-store");
     seed_stream_row(&home, "worker-A", "repA"); // claude_session_uuid = uuid-repA
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(
         1,
         "agent.report",
@@ -1519,7 +1519,7 @@ fn assert_dnd_follows_the_hold_store() {
     use fno_mail::hold::{Hold, SetBy};
     const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
     let list = |home: &AgentsHome| {
-        let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
         let req = Request::new(1, "agent.list", json!({}));
         let response =
             list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));

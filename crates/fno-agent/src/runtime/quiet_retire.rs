@@ -142,7 +142,7 @@ pub(crate) fn daemon_exited_payload(reason: &str) -> serde_json::Value {
 pub(crate) fn log_exit(reason: &str) {
     let ppid = unsafe { libc::getppid() } as u32;
     eprintln!(
-        "fno-agent-daemon: exiting reason={reason} pid={} ppid={ppid}",
+        "daemon: exiting reason={reason} pid={} ppid={ppid}",
         std::process::id()
     );
 }

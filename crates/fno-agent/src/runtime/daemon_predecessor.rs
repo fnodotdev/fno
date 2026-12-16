@@ -46,12 +46,12 @@ pub fn capture(home: &AgentsHome, pid_alive: impl Fn(u32, Option<u64>) -> bool) 
 pub fn announce_start(home: &AgentsHome, emitter: &crate::events::EventEmitter) {
     let pid = std::process::id();
     eprintln!(
-        "fno-agent-daemon: started pid={pid} at {}",
+        "daemon: started pid={pid} at {}",
         chrono::Utc::now().to_rfc3339()
     );
     if let Some(death) = unexpected_death(home, pid) {
         eprintln!(
-            "fno-agent-daemon: predecessor pid={} died without daemon_exited; quiet {}s; exit code unrecoverable",
+            "daemon: predecessor pid={} died without daemon_exited; quiet {}s; exit code unrecoverable",
             death["old_pid"],
             death["quiet_secs"].as_i64().unwrap_or(-1)
         );

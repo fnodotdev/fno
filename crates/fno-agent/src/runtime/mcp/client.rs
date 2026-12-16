@@ -150,6 +150,7 @@ pub fn is_sidecar_running(sock_path: &Path, timeout: Duration) -> bool {
 fn spawn_detached_sidecar(sock_path: &Path) -> Option<()> {
     use std::os::unix::process::CommandExt;
     let exe = worker_executable()?;
+    let lane = crate::lane::LaneLaunch::for_image(exe, crate::lane::Lane::Worker);
     let log_path = state_log_path();
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -172,8 +173,9 @@ fn spawn_detached_sidecar(sock_path: &Path) -> Option<()> {
         "FNO_SIDECAR_SOCKET".to_string(),
         sock_path.to_string_lossy().into_owned(),
     ));
-    let mut command = std::process::Command::new(exe);
+    let mut command = std::process::Command::new(lane.image);
     command
+        .args(lane.lane_argv)
         .arg("--mcp-exec")
         .arg("sidecar")
         .stdin(std::process::Stdio::null())
@@ -215,11 +217,10 @@ fn state_log_path() -> PathBuf {
     state_home.join("fno").join("sidecar.log")
 }
 
-/// The worker binary that carries the `--mcp-exec` lane: `$FNO_AGENT_WORKER`,
-/// the worker beside the current binary, then PATH. The lazy-start must name
-/// the WORKER, never `current_exe`: when the client answers inside the
-/// daemon, `current_exe` is `fno-agent-daemon`, which has no `--mcp-exec`
-/// door, and the lazy-start would deterministically time out.
+/// The fno image the worker lane execs: `$FNO_AGENT_WORKER`, the fno
+/// image beside the current binary, then PATH. Callers launch the image
+/// with the nested lane argv (`fno agent internal runtime worker ...`),
+/// never a bare-flag invocation.
 pub(crate) fn worker_executable() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("FNO_AGENT_WORKER") {
         let p = PathBuf::from(v);
@@ -228,18 +229,18 @@ pub(crate) fn worker_executable() -> Option<PathBuf> {
         }
     }
     let exe = std::env::current_exe().ok()?;
-    let sibling = exe.parent()?.join("fno-agent-worker");
+    let sibling = exe.parent()?.join("fno");
     if sibling.is_file() {
         return Some(sibling);
     }
     find_on_path()
 }
 
-/// The first executable `fno-agent-worker` on PATH.
+/// The first `fno` image on PATH.
 fn find_on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join("fno-agent-worker"))
+        .map(|dir| dir.join("fno"))
         .find(|p| p.is_file())
 }
 

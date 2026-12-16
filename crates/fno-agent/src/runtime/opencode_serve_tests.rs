@@ -33,7 +33,7 @@ fn bare_model_refuses_before_the_registry_gate() {
         None,
         None,
         &[],
-        "fno-agent-worker",
+        "fno",
     );
     assert_eq!(out.exit_code, 2);
     assert!(
@@ -362,19 +362,23 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
     }
     let launched = std::fs::read_to_string(&argv_path).unwrap();
     let lines: Vec<&str> = launched.lines().collect();
-    assert_eq!(lines[0], "--opencode-turn", "the driver lane: {launched}");
+    assert_eq!(
+        &lines[..5],
+        ["agent", "internal", "runtime", "worker", "--opencode-turn"],
+        "the driver lane: {launched}"
+    );
     assert!(
         !launched.contains("opencode run") && !launched.contains("dangerously"),
         "no opencode writer and no skip flag: {launched}"
     );
     let spec: crate::opencode_turn::TurnSpec =
-        serde_json::from_str(&std::fs::read_to_string(lines[1]).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(lines[5]).unwrap()).unwrap();
     assert_eq!(spec.session_id, "ses_dispatchtest1");
     assert_eq!(spec.worker.as_deref(), Some("wk-serve"));
     assert!(spec.message.contains("hello there"));
     assert_eq!(spec.model.as_deref(), Some(OPENCODE_DEFAULT_MODEL));
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(lines[1]).unwrap().permissions().mode();
+    let mode = std::fs::metadata(lines[5]).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "the spec holds the token: owner-only");
 }
 
@@ -509,7 +513,7 @@ fn dispatch_refuses_name_collision() {
         None,
         None,
         &[],
-        "fno-agent-worker",
+        "fno",
     );
     assert_eq!(out.exit_code, 2);
 }

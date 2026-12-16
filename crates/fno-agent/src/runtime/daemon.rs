@@ -14,7 +14,7 @@
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
-use crate::lane::{runtime_lane, Lane, LaneLaunch};
+use crate::lane::{runtime_lane, Lane, LaneLaunch, IMAGE_NAME};
 use crate::paths::{self, AgentsHome};
 use crate::protocol::{
     read_request, write_request, write_response, ErrorCode, Namespace, Request, Response,
@@ -96,7 +96,7 @@ impl DaemonState {
 pub struct DaemonOptions {
     pub idle_exit: Duration,
     /// The worker lane the daemon launches for stream workers: the fno with the
-    /// nested `agent internal runtime worker` argv (a legacy `fno-agent-worker` keeps the bare spelling). Resolved once at
+    /// nested `agent internal runtime worker` argv. Resolved once at
     /// construction; `FNO_AGENT_WORKER_BIN` names the image directly (tests
     /// point this at the cargo-built binary).
     pub worker_launch: LaneLaunch,
@@ -140,7 +140,7 @@ impl Default for DaemonOptions {
 /// total), falling back to the legacy bare spelling for PATH lookup.
 fn worker_lane_default() -> LaneLaunch {
     runtime_lane(Lane::Worker)
-        .unwrap_or_else(|| LaneLaunch::for_image(PathBuf::from("fno-agent-worker"), Lane::Worker))
+        .unwrap_or_else(|| LaneLaunch::for_image(PathBuf::from(IMAGE_NAME), Lane::Worker))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1208,10 +1208,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         Ok(pair) => pair,
         Err(DaemonError::AlreadyRunning(sock)) => {
             // Race loser: the winner serves. Say so, or a clean exit reads as a dead daemon.
-            eprintln!(
-                "fno-agent-daemon: another daemon serves {}; exiting",
-                sock.display()
-            );
+            eprintln!("daemon: another daemon serves {}; exiting", sock.display());
             return Ok(());
         }
         Err(e) => return Err(e),
