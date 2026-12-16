@@ -167,7 +167,7 @@ fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
         &["[[accounts.records]]\nid = \"codex-main\"\nharness = \"codex\"\n"],
     );
     std::fs::create_dir_all(env.providers()).unwrap();
-    let ev = identity_evidence("codex", &["codex-main".to_string()], env.providers());
+    let ev = identity_evidence("codex", &["codex-main".to_string()], &env.providers());
     assert_eq!(ev["codex-main"], "proven");
     drop(env);
 
@@ -176,7 +176,7 @@ fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
         &["[[accounts.records]]\nid = \"solo\"\nharness = \"claude\"\n"],
     );
     std::fs::create_dir_all(env.providers()).unwrap();
-    let ev = identity_evidence("claude", &["solo".to_string()], env.providers());
+    let ev = identity_evidence("claude", &["solo".to_string()], &env.providers());
     assert!(ev.is_empty(), "claude without a stamp stays unattributed");
     drop(env);
 
@@ -191,7 +191,7 @@ fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
     let ev = identity_evidence(
         "codex",
         &["codex-main".to_string(), "codex-alt".to_string()],
-        env.providers(),
+        &env.providers(),
     );
     assert!(ev.is_empty(), "two candidates re-open the question");
     drop(env);
@@ -202,7 +202,7 @@ fn an_unstamped_single_account_slot_is_proven_by_uniqueness() {
     );
     std::fs::create_dir_all(env.providers()).unwrap();
     std::fs::write(env.providers().join(".active-codex.tainted"), "x").unwrap();
-    let ev = identity_evidence("codex", &["codex-main".to_string()], env.providers());
+    let ev = identity_evidence("codex", &["codex-main".to_string()], &env.providers());
     assert!(ev.is_empty(), "a tainted slot answers nothing");
 }
 
