@@ -1033,21 +1033,20 @@ fn pr_head_receipt(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
 }
 
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
-    let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr});
-    match command_call("pr-worktree", &payload, command_timeout(repo)) {
-        Ok(v) => match v.get("worktree") {
-            Some(w) => Ok(PathBuf::from(py_str(w))),
-            // A zero-exit answer without the key surfaces as the KeyError
-            // text the Python leg would raise.
-            None => Err("'worktree'".to_string()),
-        },
-        Err(e) => {
-            if e.returncode == Some(3) && e.message.contains("no local worktree") {
-                Ok(PathBuf::new())
-            } else {
-                Err(e.message)
-            }
-        }
+    // The pr-worktree leg answers in process: one fno-agent launch per merge
+    // cost 10-20s wall under load, and a failed launch read as a held merge.
+    // The bound stays this door's command_timeout; the "no local worktree"
+    // refusal keeps its empty-answer mapping, and every other refusal keeps
+    // the read's own text for the held receipt.
+    match crate::gate::pr_worktree::resolve_pr_with_timeout(
+        repo,
+        &pr.to_string(),
+        "gh",
+        command_timeout(repo),
+    ) {
+        Ok(path) => Ok(path),
+        Err(e) if e.contains("no local worktree") => Ok(PathBuf::new()),
+        Err(e) => Err(e),
     }
 }
 
