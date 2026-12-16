@@ -39,7 +39,10 @@ use std::time::{Duration, Instant};
 
 pub(crate) const TICK_READ_BUDGET: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_ROWS_PER_TICK: usize = 200;
-pub(crate) const TICK_INTERVAL_S: u64 = 60;
+/// Each tick pays fixed loads (bus and submit indexes, registry, graph) before
+/// it reads a byte of transcript, so a 60s tick spent most of its CPU there.
+/// At 300s the read budget still admits about 768 MB of transcript an hour.
+pub(crate) const TICK_INTERVAL_S: u64 = 300;
 const OUTCOME_INTERVAL_S: u64 = 3_600;
 /// A session's skill, reference and subagent lists stop growing here, so the
 /// one cache file stays small and a row stays under the event size limit.
