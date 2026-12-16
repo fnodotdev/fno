@@ -77,6 +77,7 @@ impl FlowResult {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CommandErr {
     message: String,
     returncode: Option<i32>,
@@ -1011,15 +1012,12 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
 /// preliminary probe so the hop-cut test can pin the leg: the GREEN half
 /// reads the status door in process and drops the child launch.
 #[allow(dead_code)] // RED half: the GREEN commit wires the call site and drops this
-fn flake_probe(repo: &Path, pr: i64) -> Result<Value, String> {
-    match command_call(
+fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
+    command_call(
         "authorized-merge",
         &json!({"op": "status-rerun", "cwd": repo.to_string_lossy(), "pr": pr, "sha": ""}),
         FLAKE_PROBE_TIMEOUT,
-    ) {
-        Ok(v) => Ok(v),
-        Err(e) => Err(e.message),
-    }
+    )
 }
 
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
