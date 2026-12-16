@@ -286,6 +286,36 @@ const SHOT_SEEDS: &[(&str, &str)] = &[
     ("p3", "Document the refund audit flow"),
 ];
 
+/// The plan body every seeded demo node binds: ready frontmatter so the
+/// bind derives the ready rung, and a one-wave Execution Strategy so the
+/// wave stamp lands 1 and the Planning fold renders a wave cell.
+const DEMO_PLAN_BODY: &str = r#"---
+status: ready
+kind: quick-plan
+---
+
+# {TITLE}
+
+A seeded demo plan. The bind stamps its one wave, so the HQ board's
+Planning fold renders the wave cell.
+
+## Execution Strategy
+
+```yaml
+execution_mode: sequential
+waves:
+  - wave: 1
+    mode: sequential
+    name: demo wave
+    difficulty: medium
+    tasks: ['1']
+tasks:
+  - id: '1'
+    title: {TITLE}
+    verify: the seeded task is done when the board shows it
+```
+"#;
+
 /// Identity keys the caller carried: left in, a child would join the
 /// world's fresh store as the real session, or read the caller's own
 /// config and bin overrides into the demo. Each world child strips them.
@@ -471,12 +501,44 @@ const DEMO_CHAT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
 /// returns the first file carrying a wanted uuid, so a shared one would
 /// open the claude file.
 const DEMO_PI_SESSION: &str = "00000000-0000-4000-8000-000000000002";
+/// The seeded seat's registry row: a codex thread lane with no local
+/// process. The census keeps such a row alive on its live `worker:<name>`
+/// claim alone, which the seat claim below mints.
+const DEMO_SEAT_SESSION: &str = "seat-demo-0001";
+
+/// One front-door call in the world: true on success; a refusal or spawn
+/// failure prints and returns false, so a half-seeded world never shoots.
+/// `env` rides the child (the register door reads identity from the
+/// environment); it lands after the world pins, so it wins.
+fn world_step(root: &Path, front: &Path, what: &str, args: &[&str], env: &[(&str, &str)]) -> bool {
+    let mut cmd = world_cmd(root, front);
+    cmd.args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    match cmd.spawn().and_then(|child| child.wait_with_output()) {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            eprintln!(
+                "fno mux app shot: the {what} seed refused: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("fno mux app shot: the {what} seed failed to run: {e}");
+            false
+        }
+    }
+}
 
 /// Seed the world's graph through the front door's own backlog, one
 /// deterministic mint per card. Any refusal tears the world down, so a
 /// half-seeded board never shoots.
 fn seed_world(root: &Path, front: &Path) -> Option<String> {
-    let mut first_id = None;
+    let mut ids: Vec<String> = Vec::new();
     for (i, (prio, title)) in SHOT_SEEDS.iter().enumerate() {
         let mut cmd = world_cmd(root, front);
         cmd.args([
@@ -499,10 +561,11 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
         .stderr(std::process::Stdio::piped());
         match cmd.spawn().and_then(|child| child.wait_with_output()) {
             Ok(out) if out.status.success() => {
-                if i == 0 {
-                    first_id = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
-                        .ok()
-                        .and_then(|seed| seed.id);
+                if let Some(id) = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
+                    .ok()
+                    .and_then(|seed| seed.id)
+                {
+                    ids.push(id);
                 }
             }
             Ok(out) => {
@@ -518,58 +581,109 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
             }
         }
     }
-    first_id
+    if ids.len() != SHOT_SEEDS.len() {
+        eprintln!("fno mux app shot: a seed mint carried no id");
+        return None;
+    }
+    // Bind a seeded one-wave plan to every node: the bind is the ready move
+    // (the rung derives from the plan's frontmatter) and it stamps
+    // waves_declared, so Next and Planning both paint. A ready move on a
+    // plan-less node refuses, so the bind carries the promotion.
+    let plans = root.join("plans");
+    if std::fs::create_dir_all(&plans).is_err() {
+        eprintln!(
+            "fno mux app shot: the seed failed to write {}",
+            plans.display()
+        );
+        return None;
+    }
+    for (i, (_, title)) in SHOT_SEEDS.iter().enumerate() {
+        let plan = plans.join(format!("demo-plan-{}.md", i + 1));
+        let body = DEMO_PLAN_BODY.replace("{TITLE}", title);
+        if std::fs::write(&plan, body).is_err() {
+            eprintln!(
+                "fno mux app shot: the seed failed to write {}",
+                plan.display()
+            );
+            return None;
+        }
+        let bind = format!("plan_path={}", plan.display());
+        if !world_step(
+            root,
+            front,
+            "plan bind",
+            &["backlog", "update", &ids[i], &bind],
+            &[],
+        ) {
+            return None;
+        }
+    }
+    ids.into_iter().next()
 }
 
 /// Claim the first seeded node as a demo seat, so the board's seats
-/// panel carries a real row with work. The transcript is durable
-/// evidence, so the adopt door then writes the registry row the
-/// sideline and seat readers consume.
+/// panel carries a real row with work. A seat paints only when its
+/// registry row carries a live liveness oracle: a live pid, a roster
+/// match, or a live `worker:<name>` claim. The demo world has no
+/// process, so the register door mints a codex row (status idle, no
+/// pid) whose oracle is the worker claim acquired below.
 fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
-    let mut cmd = world_cmd(root, front);
-    cmd.args([
-        "agent",
+    let claim = world_step(
+        root,
+        front,
         "claim",
-        "acquire",
-        &format!("node:{node_id}"),
-        "--holder",
-        "demo-worker",
-    ])
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped());
-    let claim = match cmd.spawn().and_then(|child| child.wait_with_output()) {
-        Ok(out) if out.status.success() => true,
-        Ok(out) => {
-            eprintln!(
-                "fno mux app shot: the claim seed refused: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            false
-        }
-        Err(e) => {
-            eprintln!("fno mux app shot: the claim seed failed to run: {e}");
-            false
-        }
-    };
-    let mut cmd = world_cmd(root, front);
-    cmd.args(["agent", "adopt", DEMO_CHAT_SESSION])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let adopt = match cmd.spawn().and_then(|child| child.wait_with_output()) {
-        Ok(out) if out.status.success() => true,
-        Ok(out) => {
-            eprintln!(
-                "fno mux app shot: the adopt seed refused: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            false
-        }
-        Err(e) => {
-            eprintln!("fno mux app shot: the adopt seed failed to run: {e}");
-            false
-        }
-    };
-    claim && adopt
+        &[
+            "agent",
+            "claim",
+            "acquire",
+            &format!("node:{node_id}"),
+            "--holder",
+            "demo-worker",
+        ],
+        &[],
+    );
+    let adopt = world_step(
+        root,
+        front,
+        "adopt",
+        &["agent", "adopt", DEMO_CHAT_SESSION],
+        &[],
+    );
+    // The seat name is the session id's first 8 chars lowercased, the
+    // register door's own canonical_handle derivation, so the worker
+    // claim key names the row the register door mints.
+    let seat_name = DEMO_SEAT_SESSION
+        .get(..8)
+        .unwrap_or(DEMO_SEAT_SESSION)
+        .to_lowercase();
+    // The door resolves identity from harness session markers only, so the
+    // world child carries one uncontended codex marker: the single-family
+    // elimination mints harness=codex, session=DEMO_SEAT_SESSION.
+    let registered = world_step(
+        root,
+        front,
+        "register",
+        &["agent", "registry", "register"],
+        &[("CODEX_SESSION_ID", DEMO_SEAT_SESSION)],
+    );
+    let seat_claim = world_step(
+        root,
+        front,
+        "seat claim",
+        &[
+            "agent",
+            "claim",
+            "acquire",
+            &format!("worker:{seat_name}"),
+            "--holder",
+            "demo-worker",
+            "--ttl",
+            "24h",
+            "--pid-unavailable",
+        ],
+        &[],
+    );
+    claim && adopt && registered && seat_claim
 }
 
 /// The demo questions in the world's journal: five open asks of different
