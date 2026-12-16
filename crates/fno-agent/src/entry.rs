@@ -8,11 +8,12 @@
 //! A lane owns its process: every refusal path exits the process directly,
 //! exactly as the bin did.
 //!
-//! Daemon usage (unchanged):
+//! Daemon usage:
 //! ```text
 //! fno-agent-daemon                    # start (foreground); lazy-exits when idle
 //! fno-agent-daemon --home <dir>       # name the home in argv; must agree with
 //!                                      # FNO_AGENT_HOME or the daemon refuses
+//! fno-agent-daemon --help             # usage on stdout, exit 0 (help walk)
 //! ```
 //! Any other daemon argv refuses (exit 2) before the runtime builds: the
 //! daemon takes no subcommands, so a hook probe hop that fell back to
@@ -78,6 +79,18 @@ pub fn daemon_main(args: Vec<String>) {
     ) {
         crate::version::print_version(crate::json_output::requested(&args));
         return;
+    }
+
+    // `--help` answers with usage on stdout and exit 0. The runtime lane is a
+    // menu leaf now (`fno agent internal runtime daemon`), and the help walk
+    // holds every listed leaf to answer --help with exit 0; every other argv
+    // still refuses below, before the runtime builds.
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!("usage: fno-agent-daemon [--home <dir>] | version [--json]");
+        println!(
+            "       fno agent internal runtime daemon  (the same entry, in process from the fno image)"
+        );
+        std::process::exit(0);
     }
 
     // Any argv the daemon does not own is a caller that resolved this binary
@@ -301,6 +314,24 @@ pub fn worker_main(args: Vec<String>) {
     ) {
         crate::version::print_version(crate::json_output::requested(&args));
         return;
+    }
+
+    // `--help` answers with the lane catalog on stdout and exit 0: the worker
+    // lane is a menu leaf now (`fno agent internal runtime worker`), and the
+    // help walk holds every listed leaf to answer --help with exit 0. A call
+    // with no lane still refuses on stderr below.
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!(
+            "fno-agent-worker: pass a lane: --keeper (alias --pane), --stream \
+             (claude stream-json adoption), --store-keeper (graph store), \
+             --store-exec (one store request), --law-exec (one decision request on \
+             stdin), or --law-exec-arg <request> (one decision request by argv, \
+             stdin inherited), --paths-exec <command> [args...] (one paths \
+             command, e.g. emit-shell), --footnote-host <spec> <socket> <name> \
+             (one footnote thread session), or --muse-host <spec> <socket> <name> \
+             (one muse thread session)"
+        );
+        std::process::exit(0);
     }
 
     // Four lanes: `--keeper` (the keeper: pty master ownership outlives the
