@@ -182,17 +182,18 @@ pub fn run(opts: ShotOptions) -> i32 {
                 // alpha at composite time (measured: 40-43 distinct
                 // colors captured at one-percent alpha, 244k at full
                 // alpha), so raise alpha, present one fresh frame,
-                // capture, restore. No PRESENT wait: the capture tool's
-                // own spawn latency covers the composite (measured: full
-                // precision with the capture fired right after the
-                // refresh). This instant is the shot's only visible
-                // window, about the capture tool's runtime; the recorded
-                // worker decision for this node keeps it, with the
-                // refusal branch as the recorded reversal.
+                // capture, restore. The recomposite is verified, not
+                // assumed: it lands asynchronously, and the capture tool
+                // fired immediately reads the stale birth-alpha tile (8
+                // distinct colors, measured 2026-12-15), so the
+                // flattened frame's distinct-color count gates
+                // acceptance and a stale tile re-presents and recaptures
+                // (capture_until_full). This instant is the shot's only
+                // visible window, about the capture tool's runtime.
                 // SAFETY: setter on the window this process owns.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
-                handle.update(cx, |_, window, _| window.refresh()).ok();
-                let code = capture_to_png(&out);
+                let mut re_present = || handle.update(cx, |_, window, _| window.refresh()).ok();
+                let code = capture_until_full(&out, &mut re_present);
                 // SAFETY: symmetric restore of the raise above.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
                 code
@@ -629,12 +630,14 @@ fn log_window_live(window_id: u32, when: &str) -> bool {
 /// binary in every process shape it tried, while the same window
 /// captures cleanly from any foreign process. The proof lines land on
 /// stderr: the TCC preflight read, the window-server liveness
-/// before and after the capture, and the helper's own lines.
-fn capture_to_png(out: &std::path::Path) -> i32 {
+/// before and after the capture, and the helper's own lines. Returns
+/// the flattened frame's distinct RGB count for the caller's
+/// verification, or the exit code for a failure no retry heals.
+fn capture_to_png(out: &std::path::Path) -> Result<usize, i32> {
     // SAFETY: NSApp enumeration over this process's own windows only.
     let Some((window_id, _scale, occlusion, _w)) = (unsafe { shot_window_id() }) else {
         eprintln!("fno-app --shot: no capturable fno window in this process");
-        return 1;
+        return Err(1);
     };
     // The occlusion visible bit is the settled frame's precondition: a
     // window covering the shot rect stops gpui's display link, and the
@@ -644,7 +647,7 @@ fn capture_to_png(out: &std::path::Path) -> i32 {
         eprintln!(
             "fno-app --shot: the shot window reads fully occluded (occlusion={occlusion}); a window covers the shot rect, so the frame would hold first paint"
         );
-        return 1;
+        return Err(1);
     }
     // SAFETY: a plain read; it returns a bool and touches no pointer.
     let preflight = unsafe { CGPreflightScreenCaptureAccess() };
@@ -670,32 +673,93 @@ fn capture_to_png(out: &std::path::Path) -> i32 {
                 "fno-app --shot: the capture tool exited {:?} (window lived before: {before})",
                 s.code()
             );
-            return 1;
+            return Err(1);
         }
         Err(e) => {
             eprintln!("fno-app --shot: the capture tool failed to run: {e}");
-            return 1;
+            return Err(1);
         }
     }
     let after = log_window_live(window_id, "after-capture");
     if !after {
         eprintln!("fno-app --shot: the window left the window-server list during the capture");
     }
-    if let Err(e) = flatten_png(out) {
-        eprintln!("fno-app --shot: the frame failed to flatten: {e}");
-        return 1;
-    }
-    println!("shot wrote {}", out.display());
-    0
+    let colors = match flatten_png(out) {
+        Ok(colors) => colors,
+        Err(e) => {
+            eprintln!("fno-app --shot: the frame failed to flatten: {e}");
+            return Err(1);
+        }
+    };
+    Ok(colors)
 }
 
-/// Why a flatten fails: the file layer, the png codec, or a capture
-/// shape the flattener does not parse. Typed, per R6.
+/// A frame under this many distinct RGB triples is a stale composite of
+/// the shot window's birth alpha, not the render the capture meant to
+/// take. The threshold only has to separate the two regimes: the
+/// measured stale tile quantizes to 8 distinct colors and a real
+/// full-alpha frame renders hundreds of thousands.
+const MIN_FRAME_COLORS: usize = 256;
+
+/// How many verified capture attempts the shot spends before it fails
+/// loudly instead of writing a stale artifact.
+const MAX_CAPTURE_ATTEMPTS: usize = 4;
+
+/// The frame verification guard: a count under the minimum reads stale.
+fn stale_frame(count: usize) -> bool {
+    count < MIN_FRAME_COLORS
+}
+
+/// Capture the shot window and verify the frame before accepting it.
+/// Each attempt runs capture_to_png and reads the flattened frame's
+/// distinct RGB triple count; a count under MIN_FRAME_COLORS means the
+/// window server's recomposite has not landed and the capture read the
+/// birth-alpha tile, so the attempt logs the window's server-side
+/// state, re-presents a fresh full-alpha frame, and recaptures after a
+/// short wait. MAX_CAPTURE_ATTEMPTS exhausted below the minimum fails
+/// with StaleFrame naming the count and removes the artifact at `out`,
+/// so a quantized tile never stands in for the shot.
+fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i32 {
+    for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
+        match capture_to_png(out) {
+            Ok(colors) if !stale_frame(colors) => {
+                println!("shot wrote {}", out.display());
+                return 0;
+            }
+            Ok(colors) => {
+                eprintln!(
+                    "fno-app --shot: attempt {attempt}: {colors} distinct colors, below the {MIN_FRAME_COLORS} minimum"
+                );
+                if attempt == MAX_CAPTURE_ATTEMPTS {
+                    eprintln!("fno-app --shot: {}", FrameError::StaleFrame { colors });
+                    let _ = std::fs::remove_file(out);
+                    return 1;
+                }
+                // SAFETY: NSApp enumeration over this process's own
+                // windows only.
+                if let Some((window_id, ..)) = (unsafe { shot_window_id() }) {
+                    log_window_live(window_id, "attempt");
+                }
+                let _ = re_present();
+                // The window server recomposites asynchronously; give
+                // the fresh full-alpha frame a beat to land.
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(code) => return code,
+        }
+    }
+    1
+}
+
+/// Why a flatten fails: the file layer, the png codec, a capture shape
+/// the flattener does not parse, or a frame the verification rejects.
+/// Typed, per R6.
 #[derive(Debug)]
 enum FrameError {
     Io(std::io::Error),
     Png(String),
     Shape,
+    StaleFrame { colors: usize },
 }
 
 impl std::fmt::Display for FrameError {
@@ -704,6 +768,10 @@ impl std::fmt::Display for FrameError {
             FrameError::Io(e) => write!(f, "{e}"),
             FrameError::Png(e) => write!(f, "png: {e}"),
             FrameError::Shape => write!(f, "the capture is not RGBA8"),
+            FrameError::StaleFrame { colors } => write!(
+                f,
+                "stale frame: {colors} distinct colors, below the {MIN_FRAME_COLORS} minimum"
+            ),
         }
     }
 }
@@ -713,8 +781,11 @@ impl std::error::Error for FrameError {}
 /// Composite the captured frame onto the theme fill. The window server
 /// bakes the window's one-percent alpha into the capture's own alpha
 /// channel, so a viewer composites the frame on white and reads it
-/// nearly blank. Every pixel blends over `bg` and lands fully opaque.
-fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
+/// nearly blank. Every pixel's alpha lands fully opaque and the RGB
+/// keeps the pixels as painted. Returns the frame's distinct RGB
+/// triple count, read during this same decode so verification adds no
+/// second pass.
+fn flatten_png(path: &std::path::Path) -> Result<usize, FrameError> {
     let file = std::fs::File::open(path).map_err(FrameError::Io)?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
     let mut reader = decoder
@@ -736,10 +807,12 @@ fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
     // alpha in the tool's output opaque. Blend or rescale the RGB and
     // the content crushes toward the background, so the flatten only
     // ever pins alpha and keeps the pixels.
+    let mut seen = std::collections::HashSet::new();
     for px in buf.chunks_exact_mut(4) {
-        let [_, _, _, a] = px else {
+        let [r, g, b, a] = px else {
             continue;
         };
+        seen.insert([*r, *g, *b]);
         *a = 255;
     }
     let file = std::fs::File::create(path).map_err(FrameError::Io)?;
@@ -755,7 +828,7 @@ fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
     writer
         .finish()
         .map_err(|e| FrameError::Png(e.to_string()))?;
-    Ok(())
+    Ok(seen.len())
 }
 
 /// One real left click at the window-relative logical point. The down
@@ -936,5 +1009,15 @@ mod tests {
         assert_eq!(key_bytes("ls\\n"), b"ls\r");
         assert_eq!(key_bytes("a\nb\\tc\\\\"), b"a\rb\tc\\");
         assert_eq!(key_bytes("echo \\x"), b"echo \\x");
+    }
+
+    #[test]
+    fn stale_frame_below_minimum_reads_stale() {
+        assert!(stale_frame(64));
+    }
+
+    #[test]
+    fn stale_frame_at_or_above_minimum_reads_full() {
+        assert!(!stale_frame(1000));
     }
 }
