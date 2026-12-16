@@ -225,6 +225,24 @@ else
     fail "case D5: expected exit 0 with check: clean, got rc=$rc out='$out'"
 fi
 
+# Case D6: with origin/main readable, a new branch is judged by what it adds
+# over main. An unrelated-only branch runs no drift check, where the empty
+# tree used to run the whole manifest on every first push.
+git checkout -q -b newbr "$MAIN_DRIFT"
+printf 'y\n' > other.txt
+git add other.txt
+git commit -q -m other
+NEWBR="$(git rev-parse HEAD)"
+git update-ref refs/remotes/origin/main "$MAIN_DRIFT"
+out="$(run_hook "refs/heads/newbr $NEWBR refs/heads/newbr $Z
+")"; rc=$?
+if [[ $rc -eq 0 && "$out" != *"check: clean"* && "$out" != *"PUSH BLOCKED"* ]]; then
+    pass "case D6: new branch touching no generated copy -> exit 0, no drift check"
+else
+    fail "case D6: expected exit 0 with no drift check, got rc=$rc out='$out'"
+fi
+git update-ref -d refs/remotes/origin/main
+
 # ---- rustc-read cases: a crate:: path the root never declares ----
 
 RS_REPO="$(new_repo h-rustc)"

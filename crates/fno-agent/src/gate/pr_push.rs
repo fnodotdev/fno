@@ -56,6 +56,11 @@ use crate::gate::preflight_line::{timeout_line, PREFLIGHT_READ};
 /// A `gh` read. Generous next to the stop gate's 30s because a paginated
 /// check-runs read on a busy PR is slower than a single rollup read.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// One `git push`. It runs the repo's pre-push hook, whose drift and rustc-read
+/// gates measured 26s to 41s wall on a machine at load 9, so the gh-read bound
+/// above cut a healthy first push off. A bound hit kills the push, and the
+/// remote tip then decides whether it had already landed.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -845,7 +850,7 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, READ_TIMEOUT) {
+    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT) {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
         // The read died (timeout, spawn failure, budget refusal) with no exit
