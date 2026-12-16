@@ -355,7 +355,9 @@ fn the_ci_required_aggregate_anchors_green_over_pending_siblings() {
             "aggregate anchor verdict"
         );
         assert_eq!(
-            counts.get("aggregate_anchored").and_then(Value::as_bool),
+            counts
+                .pointer("/aggregate_anchored")
+                .and_then(Value::as_bool),
             Some(expected.2),
             "aggregate anchor flag"
         );
