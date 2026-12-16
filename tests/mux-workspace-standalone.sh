@@ -200,7 +200,6 @@ step "leg 2: doctor names missing backends, exit stays 0 (components=none)"
   # strict PATH.
   export PATH="/usr/bin:/bin"
   export FNO_AGENT_BIN="/nonexistent/fno-agent"
-  export FNO_AGENT_WORKER="/nonexistent/fno-agent-worker"
   export FNO_AGENT_FRONT="/nonexistent/fno-agent"
   cd "$TMP_ROOT/work"
   OUT=$("$FNO" mux doctor 2>/dev/null)
@@ -209,14 +208,15 @@ step "leg 2: doctor names missing backends, exit stays 0 (components=none)"
   [ "$RC" = "0" ] || fail "doctor exited $RC with missing optional backends"
   echo "$OUT" | grep -q "optional component fno-agent: warn - fno-agent not found" \
     || fail "doctor does not name the missing runtime"
-  echo "$OUT" | grep -q "optional component fno-agent-worker: warn - fno-agent-worker not found" \
-    || fail "doctor does not name the missing worker"
 ) || fail "leg 2 failed"
 
 # ── Leg 3: full-component control ───────────────────────────────────────────
 step "leg 3: full-component control (components=full)"
 export PATH="/usr/bin:/bin"
 export FNO_AGENT_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
+# The worker pin stays for the control journey below: the S2 server inherits
+# it, so its keepers spawn the standalone worker whose argv the keeper-reap
+# awk still matches. The doctor carries no worker row to assert on anymore.
 export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
 (
   cd "$TMP_ROOT/work"
@@ -226,8 +226,6 @@ export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-work
     || fail "doctor --json carries no dependencies array"
   echo "$OUT" | jq -e '.dependencies[] | select(.component == "fno-agent" and .availability == "available")' >/dev/null \
     || fail "the control fixture does not see the real runtime as available"
-  echo "$OUT" | jq -e '.dependencies[] | select(.component == "fno-agent-worker" and .availability == "available")' >/dev/null \
-    || fail "the control fixture does not see the real worker as available"
 ) || fail "leg 3 doctor failed"
 
 # The control journey: the same pane mechanics with real components present.

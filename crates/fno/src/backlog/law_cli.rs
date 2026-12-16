@@ -255,13 +255,15 @@ pub fn run_decide(args: &[OsString]) -> i32 {
 /// and the exit code; unattended, the request rides a piped stdin. A missing
 /// worker is the door's refused exit (3), never an empty answer.
 fn law_exec(request: &str, attended: Attended) -> i32 {
-    let Some(binary) = crate::store_client::worker_binary() else {
+    let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno inbox decisions: refused: the fno-agent-worker binary is unavailable (set FNO_AGENT_WORKER, or install the worker beside fno)."
+            "fno inbox decisions: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
     };
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(&launch.image);
+    cmd.args(launch.lane_argv);
     let piped = match attended {
         Attended::Yes => {
             cmd.arg("--law-exec-arg").arg(request);

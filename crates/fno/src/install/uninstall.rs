@@ -51,9 +51,10 @@ const CRON_END: &str = "# END autocorrect-managed";
 /// The plugin name agy knows: the repo plugin.json "name", the same name
 /// `scripts/install/agy-plugin.sh` installs and `agy plugin uninstall` takes.
 const AGY_PLUGIN: &str = "footnote";
-/// The pgrep pattern for the agents daemon; the executable is
-/// `crates/fno-agent/src/bin/daemon.rs`.
-const DAEMON_PATTERN: &str = "(^|/)fno-agent-daemon( |$)";
+/// The pgrep pattern for the agents daemon, both spellings: the legacy
+/// standalone binary (`crates/fno-agent/src/bin/daemon.rs`, one release)
+/// and the nested lane the `fno` image runs since the one-binary fold.
+const DAEMON_PATTERN: &str = "(^|/)(fno-agent-daemon|fno agent internal runtime daemon)( |$)";
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
@@ -233,8 +234,9 @@ fn uid() -> u32 {
 }
 
 /// This user's processes whose full command line matches `pattern` (a pgrep
-/// regex), as `(pid, name)`, never this process. `-f` because Linux cuts the
-/// process name to 15 characters, which `fno-agent-daemon` exceeds.
+/// regex), as `(pid, name)`, never this process. `-f` because the pattern
+/// spans the whole command line: the nested daemon's lane argv is several
+/// tokens, and the legacy name exceeds Linux's 15-character process-name cut.
 fn processes(pattern: &str) -> Vec<(u32, String)> {
     let me = std::process::id();
     run(&argv(&[
@@ -266,9 +268,9 @@ fn command_line(pid: u32) -> Option<String> {
 }
 
 /// The `--home <path>` (or `--home=<path>`) value in a daemon command line:
-/// the two spellings `bin/daemon.rs` itself parses, so this read cannot
-/// drift from what the daemon accepted. The daemon client names the home in
-/// argv for exactly this attribution.
+/// the two spellings the daemon's own argv parser accepts, so this read
+/// cannot drift from what the daemon accepted. The daemon client names the
+/// home in argv for exactly this attribution.
 fn daemon_home(command: &str) -> Option<&str> {
     let mut words = command.split_whitespace();
     while let Some(word) = words.next() {

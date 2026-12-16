@@ -66,10 +66,10 @@ echo "$FNO_JSON" | jq -e --arg v "$RUNTIME_VERSION" '
 # ── 3. one availability classifier ──────────────────────────────────────────
 # Scoped grep, not rg: ubuntu-latest runners ship no ripgrep, and both paths
 # are source dirs with no build artifacts or nested checkouts beneath them.
-CLASSIFIER_FILES=$(grep -rl --include='*.rs' "not found (set FNO_AGENT_WORKER" \
+CLASSIFIER_FILES=$(grep -rl --include='*.rs' "WORKER_LANE_REFUSAL: &str" \
     crates/fno/src crates/fno-agent/src | wc -l | tr -d ' ')
 [ "$CLASSIFIER_FILES" = "1" ] ||
-    fail "the worker-missing refusal is defined in $CLASSIFIER_FILES files, expected 1 (product_boundary.rs)"
+    fail "the worker-missing refusal is defined in $CLASSIFIER_FILES files, expected 1 (store_client.rs)"
 
 # ── 4. one PATH walk for paired binaries ────────────────────────────────────
 WALK_FILES=$(grep -rl --include='*.rs' "fn find_on_path" crates/fno/src | wc -l | tr -d ' ')

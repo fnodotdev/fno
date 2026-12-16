@@ -101,7 +101,7 @@ pub fn daemon_main(args: Vec<String>) {
     if let Some(bad) = unknown {
         eprintln!("usage: fno-agent-daemon [--home <dir>] | version [--json]");
         eprintln!(
-            "fno-agent-daemon: unknown argument {bad:?}; the daemon takes no subcommands \
+            "runtime daemon: unknown argument {bad:?}; the daemon takes no subcommands \
              (client doors live in fno-agent) - refusing to start"
         );
         std::process::exit(2);

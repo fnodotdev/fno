@@ -1,6 +1,7 @@
 //! The `fno mux app` doors: an agent's drive surface for the fno-app
-//! desktop app. The CLI resolves the binary the way `resolve_daemon_bin`
-//! resolves the daemon (env override, sibling of the front door, PATH),
+//! desktop app. The CLI resolves the binary the way the daemon lane
+//! resolver (`fno_agent::lane`) resolves the daemon (env override, sibling
+//! of the front door, PATH),
 //! talks to a running app through the control file in the app's own
 //! Application Support dir, and never launches a build: a missing binary
 //! is a named refusal, not a compile.

@@ -970,7 +970,10 @@ pub(super) fn test_ctx(home: AgentsHome, worker_bin: PathBuf) -> Ctx {
         home,
         opts: DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin,
+            worker_launch: crate::lane::LaneLaunch::for_image(
+                worker_bin,
+                crate::lane::Lane::Worker,
+            ),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("/dev/null"),
             // Off in tests: a unit test must never spawn a real `fno inbox notify`.

@@ -52,6 +52,9 @@ fn cargo_install_denies() {
     // A repair rename or a different crate still installs.
     allowed("cargo install --list");
     allowed("cargo install sd");
-    allowed("cargo install --path crates/fno");
-    allowed("cargo install fno");
+    // The fno image joins the protected set with the one-binary fold: it
+    // carries the daemons now, so a cargo-installed copy in the cargo bin
+    // dir shadows the deployed one on PATH for every lane spawn.
+    denied("cargo install --path crates/fno");
+    denied("cargo install fno");
 }

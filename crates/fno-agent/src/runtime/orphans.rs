@@ -58,7 +58,10 @@ const CWD_PROBE_PREFIX: &str = "orphan-probe-cwd-";
 /// Footnote's own daemons. Each runs detached at PPID 1 by design, so PPID 1
 /// says nothing about whether one leaked, and a deliberate-rename test already
 /// shields them from `--reap`. Matched on argv[0] exactly, never by prefix, so
-/// a renamed `fno-agent-daemon-load` is still a finding.
+/// a renamed `fno-agent-daemon-load` is still a finding. The nested
+/// `fno agent internal runtime daemon|worker` spelling matches through
+/// `lane::is_lane_process` (the fold moved the daemons inside the `fno`
+/// image); the basename list stays for one release.
 const OWN_DAEMONS: &[&str] = &["fno-agent-daemon", "fno-agent-worker"];
 
 /// One row of the process table as the sweep reads it. `cwd` is only read for
@@ -430,7 +433,11 @@ pub fn scan(host: &dyn SweepHost, reap: bool, skip_probe: Option<&str>) -> ScanR
         {
             continue; // another sweep's live probe, not an orphan
         }
-        if OWN_DAEMONS.contains(&display) {
+        if OWN_DAEMONS.contains(&display)
+            || (matches!(display, "fno" | "fno.exe")
+                && (crate::lane::is_lane_process(crate::lane::Lane::Daemon, &row.argv)
+                    || crate::lane::is_lane_process(crate::lane::Lane::Worker, &row.argv)))
+        {
             // PPID 1 is these daemons' NORMAL state, so their presence
             // carries no signal at all, and every restart mints a fresh
             // seen-key that speaks again through --quiet-unless-new. Counted,

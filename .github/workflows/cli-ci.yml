@@ -728,7 +728,12 @@ jobs:
     # past 6550 tests and the env-holding fixtures serialize behind one
     # shared lock, so 30 leaves room for a cold cargo cache and a hang
     # still fails sooner than a stuck queue would.
-    timeout-minutes: 30
+    # 2026-12-16: two runs died with every test green - the suite finished
+    # near 25m and the job was killed inside the post-job cache save (the
+    # 6.5 GB tar still at 99 percent when the 30m cap landed). The cost a
+    # raised cap covers here is the save phase after the suite, so 40 fits
+    # the suite-plus-save span while a hang still fails early.
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -1261,7 +1266,11 @@ jobs:
     # passing, so the full serial suite needs more than 15. 25 keeps headroom
     # over the observed span while the schema-parity rollup waits for both
     # shards.
-    timeout-minutes: 25
+    # 2026-12-16: a run died with every test green - the serial suite
+    # finished near 22m and the 25m cap fired while the post-job cache
+    # save was still compressing (its tar had run 3 minutes when the kill
+    # landed at exactly the cap). 35 covers suite plus save.
+    timeout-minutes: 35
 
     steps:
       - name: Checkout
