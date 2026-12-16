@@ -997,7 +997,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin."
+      "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not fno's, so neither value is checked at load time and a typo surfaces when the spawn launches."
     },
     {
       "path": "agents.fallback",
