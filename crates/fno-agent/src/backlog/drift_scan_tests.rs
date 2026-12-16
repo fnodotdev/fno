@@ -357,7 +357,8 @@ fn merged_listing_stop_stops_only_below_the_oldest_candidate() {
     ];
     let cutoff = Some("2026-03-01T00:00:00Z");
     // Newest page still holds rows the candidates could own: keep walking.
-    assert!(!merged_listing_stop(&rows[..2], cutoff));
+    let (newest_page, _) = rows.split_at(2);
+    assert!(!merged_listing_stop(newest_page, cutoff));
     // The oldest row predates every candidate node: deeper pages are dead.
     assert!(merged_listing_stop(&rows, cutoff));
     // No cutoff snapshot: the full page budget stays loud.

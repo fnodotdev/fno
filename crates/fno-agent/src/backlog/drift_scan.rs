@@ -3,6 +3,7 @@
 //! Ported from graph/_reconcile.py.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,16 +60,58 @@ pub(crate) fn gh_executable() -> Option<PathBuf> {
     which_binary("gh")
 }
 
-fn map_pr_state(row: &Value) -> Result<String, String> {
-    if row.get("merged").and_then(Value::as_bool).unwrap_or(false) {
+/// One REST pulls row, typed once at the gh subprocess boundary (R1):
+/// no code past this struct reads `.get` on the raw row. Fields the scans
+/// read are named; everything else deserializes straight past.
+#[derive(Deserialize)]
+struct RestPullRow {
+    #[serde(default)]
+    number: Option<i64>,
+    #[serde(default)]
+    merged: Option<bool>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    head: Option<RestPullHead>,
+    #[serde(default)]
+    base: Option<RestPullBase>,
+}
+
+#[derive(Deserialize)]
+struct RestPullHead {
+    #[serde(default)]
+    r#ref: Option<String>,
+    #[serde(default)]
+    repo: Option<RestPullRepo>,
+}
+
+#[derive(Deserialize)]
+struct RestPullBase {
+    #[serde(default)]
+    repo: Option<RestPullRepo>,
+}
+
+#[derive(Deserialize)]
+struct RestPullRepo {
+    #[serde(default)]
+    full_name: Option<String>,
+}
+
+fn map_pr_state(row: &RestPullRow) -> Result<String, String> {
+    if row.merged.unwrap_or(false) {
         return Ok("MERGED".into());
     }
-    match row
-        .get("state")
-        .and_then(Value::as_str)
-        .map(|s| s.to_ascii_uppercase())
-        .as_deref()
-    {
+    match row.state.as_deref().map(str::to_ascii_uppercase).as_deref() {
         Some("OPEN") => Ok("OPEN".into()),
         Some("CLOSED") => Ok("CLOSED".into()),
         Some(other) => Err(format!("malformed PR state {other:?}")),
@@ -76,10 +119,84 @@ fn map_pr_state(row: &Value) -> Result<String, String> {
     }
 }
 
+/// Fold a failed listing page: page one has read nothing, so the typed
+/// refusal stands; past page one the rows already read survive as a partial
+/// listing, because they can still match nodes and an empty-handed Err
+/// strands exactly those.
+fn keep_partial_rows(
+    state: &str,
+    page: usize,
+    rows: Vec<Value>,
+    message: String,
+) -> Result<Vec<Value>, PrReadError> {
+    if rows.is_empty() {
+        return Err(PrReadError::new(
+            format!("gh api pulls ({state}) failed: {message}"),
+            "",
+        ));
+    }
+    eprintln!(
+        "reconcile: gh api pulls ({state}) failed at page {page} after {} rows; \
+         keeping the rows read so far (partial listing)",
+        rows.len(),
+    );
+    Ok(rows)
+}
+
+/// Map one typed REST row into the detail row the scans read. A row with no
+/// number skips, like the untyped walk did; a malformed head/title/url
+/// fails the whole page loudly.
+fn pull_detail_row(row: RestPullRow, page: usize) -> Result<Option<Value>, PrReadError> {
+    let Some(number) = row.number else {
+        return Ok(None);
+    };
+    let Some(head_ref) = row.head.as_ref().and_then(|h| h.r#ref.clone()) else {
+        return Err(PrReadError::new(
+            format!("gh api pulls list page {page} carried malformed head ref"),
+            "malformed",
+        ));
+    };
+    if row.title.is_none() || row.html_url.is_none() {
+        return Err(PrReadError::new(
+            format!("gh api pulls list page {page} carried malformed title/url"),
+            "malformed",
+        ));
+    }
+    let state_word = map_pr_state(&row).map_err(|e| PrReadError::new(e, "malformed"))?;
+    // The binding verdicts skip a positive true, so a fork PR raises no
+    // advisory; a null head repo (deleted fork) reads true.
+    let head_repo = row
+        .head
+        .as_ref()
+        .and_then(|h| h.repo.as_ref())
+        .and_then(|r| r.full_name.as_deref());
+    let base_repo = row
+        .base
+        .as_ref()
+        .and_then(|b| b.repo.as_ref())
+        .and_then(|r| r.full_name.as_deref());
+    let cross = match (head_repo, base_repo) {
+        (Some(h), Some(b)) => h != b,
+        _ => true,
+    };
+    Ok(Some(json!({
+        "number": number,
+        "state": state_word,
+        "title": row.title,
+        "headRefName": head_ref,
+        "isCrossRepository": cross,
+        "url": row.html_url,
+        "mergedAt": row.merged_at,
+        "createdAt": row.created_at,
+        "body": row.body.unwrap_or_default(),
+    })))
+}
+
 /// One REST pulls listing with the detail rows the scans read:
 /// `{number, state, title, headRefName, isCrossRepository, url, mergedAt,
-/// body}`. A malformed
-/// head/title/url fails the whole page loudly, never an absent answer.
+/// body}`. Rows deserialize once into `RestPullRow` at the gh boundary
+/// (R1); a malformed head/title/url fails the whole page loudly, never an
+/// absent answer.
 fn rest_pr_rows(
     cwd: &Path,
     state: &str,
@@ -130,80 +247,21 @@ fn rest_pr_rows(
         };
         if !ok {
             let message = if err.trim().is_empty() { out } else { err };
-            // Past page one, a failure keeps the rows already read instead
-            // of discarding them: the pages fetched before the failure can
-            // still match nodes, and an empty-handed Err strands exactly
-            // those. Page one has nothing to keep, so the typed refusal
-            // stands.
-            if rows.is_empty() {
-                return Err(PrReadError::new(
-                    format!("gh api pulls ({state}) failed: {message}"),
-                    "",
-                ));
-            }
-            eprintln!(
-                "reconcile: gh api pulls ({state}) failed at page {page} after {} rows; \
-                 keeping the rows read so far (partial listing)",
-                rows.len(),
-            );
-            return Ok(rows);
+            return keep_partial_rows(state, page, rows, message);
         }
-        let payload: Value = serde_json::from_str(out.trim()).map_err(|e| {
+        let rows_page: Vec<RestPullRow> = serde_json::from_str(out.trim()).map_err(|e| {
             PrReadError::new(
-                format!("gh api pulls list page {page} returned output that is not JSON: {e}"),
+                format!("gh api pulls list page {page} is not a JSON array of pull rows: {e}"),
                 "malformed",
             )
         })?;
-        let Some(rows_page) = payload.as_array() else {
-            return Err(PrReadError::new(
-                format!("gh api pulls list page {page} was not a JSON array"),
-                "malformed",
-            ));
-        };
+        let page_rows = rows_page.len();
         for row in rows_page {
-            let Some(number) = row.get("number").and_then(Value::as_i64) else {
-                continue;
-            };
-            let head_ref = row
-                .get("head")
-                .and_then(|h| h.get("ref"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    PrReadError::new(
-                        format!("gh api pulls list page {page} carried malformed head ref"),
-                        "malformed",
-                    )
-                })?;
-            if !row.get("title").map(Value::is_string).unwrap_or(false)
-                || !row.get("html_url").map(Value::is_string).unwrap_or(false)
-            {
-                return Err(PrReadError::new(
-                    format!("gh api pulls list page {page} carried malformed title/url"),
-                    "malformed",
-                ));
+            if let Some(detail) = pull_detail_row(row, page)? {
+                rows.push(detail);
             }
-            let state_word = map_pr_state(row).map_err(|e| PrReadError::new(e, "malformed"))?;
-            // The binding verdicts skip a positive true, so a fork PR raises
-            // no advisory; a null head repo (deleted fork) reads true.
-            let head_repo = row.pointer("/head/repo/full_name").and_then(Value::as_str);
-            let base_repo = row.pointer("/base/repo/full_name").and_then(Value::as_str);
-            let cross = match (head_repo, base_repo) {
-                (Some(h), Some(b)) => h != b,
-                _ => true,
-            };
-            rows.push(json!({
-                "number": number,
-                "state": state_word,
-                "title": row.get("title"),
-                "headRefName": head_ref,
-                "isCrossRepository": cross,
-                "url": row.get("html_url"),
-                "mergedAt": row.get("merged_at"),
-                "createdAt": row.get("created_at"),
-                "body": row.get("body").and_then(Value::as_str).unwrap_or(""),
-            }));
         }
-        if rows_page.len() < 100 {
+        if page_rows < 100 {
             return Ok(rows);
         }
         // A satisfied stop predicate is a complete answer, not a truncation:
