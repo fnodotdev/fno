@@ -7,10 +7,11 @@
 //! repair when it is not". Callers project these observations into their own
 //! surfaces (mux doctor, refusal messages); none of them re-derive
 //! availability from error prose. Resolution itself stays with its existing
-//! owners: the paired-binary resolver in `digest_overlay` and the worker
-//! resolver in `store_client`.
+//! owners: the paired-binary resolver in `digest_overlay` and the agent
+//! runtime's lane resolver (`fno_agent::lane`).
 
 use serde::Serialize;
+#[cfg(feature = "app")]
 use std::path::{Path, PathBuf};
 
 /// The four shipped binaries. The plugin is markdown and ships no binary.

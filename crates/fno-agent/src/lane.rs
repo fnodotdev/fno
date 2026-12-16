@@ -29,6 +29,7 @@
 //!
 //! `None` means nothing resolved; each launcher renders its own refusal.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The argv between the `fno` image and the daemon's own flags. The fno
@@ -45,6 +46,16 @@ pub const WORKER_LANE_ARGV: &[&str] = &["agent", "internal", "runtime", "worker"
 const LEGACY_DAEMON_NAMES: &[&str] = &["fno-agent-daemon", "fno-agent-daemon.exe"];
 const LEGACY_WORKER_NAMES: &[&str] = &["fno-agent-worker", "fno-agent-worker.exe"];
 
+/// The ladder's first rung: the pinned-image env var per lane. UPPER_SNAKE
+/// consts spelled inside the `var_os` calls so the env-registry scanner
+/// (scripts/ci/check_env_registry.py) resolves the ladder's reads to their
+/// docs rows; a name read through a lowercase variable is invisible to it
+/// by design.
+const DAEMON_BIN_ENV: &str = "FNO_AGENT_DAEMON_BIN";
+const WORKER_BIN_ENV: &str = "FNO_AGENT_WORKER_BIN";
+/// The store doors' older spelling of the same worker pin.
+const WORKER_ENV_ALT: &str = "FNO_AGENT_WORKER";
+
 /// Which lane a caller wants to launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -58,22 +69,6 @@ impl Lane {
         match self {
             Lane::Daemon => DAEMON_LANE_ARGV,
             Lane::Worker => WORKER_LANE_ARGV,
-        }
-    }
-
-    /// The override env var this lane reads first.
-    fn env_override(self) -> &'static str {
-        match self {
-            Lane::Daemon => "FNO_AGENT_DAEMON_BIN",
-            Lane::Worker => "FNO_AGENT_WORKER_BIN",
-        }
-    }
-
-    /// The secondary override, the store doors' spelling of the same knob.
-    fn env_override_alt(self) -> Option<&'static str> {
-        match self {
-            Lane::Daemon => None,
-            Lane::Worker => Some("FNO_AGENT_WORKER"),
         }
     }
 
@@ -109,25 +104,47 @@ impl LaneLaunch {
 /// The image name every nested launch resolves to.
 pub const IMAGE_NAME: &str = "fno";
 
+/// One env-pin rung: a pin naming an existing file wins; a set-but-missing
+/// pin is an operator's stale intent, so say the ladder is ignoring it
+/// instead of resolving silently.
+fn pinned_image(lane: Lane, var: &'static str, found: Option<OsString>) -> Option<LaneLaunch> {
+    let Some(found) = found else {
+        return None;
+    };
+    let path = PathBuf::from(&found);
+    if path.is_file() {
+        return Some(LaneLaunch::for_image(path, lane));
+    }
+    eprintln!(
+        "note: {var} names a missing file ({}); ignoring the pin",
+        found.to_string_lossy()
+    );
+    None
+}
+
 /// Resolve the lane: see the module doc for the ladder. The filesystem
 /// probes read the live machine, so tests drive the pure
 /// [`LaneLaunch::for_image`] decision instead of this ladder.
 pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
-    for var in Some(lane.env_override())
-        .into_iter()
-        .chain(lane.env_override_alt())
-    {
-        if let Some(found) = std::env::var_os(var) {
-            let path = PathBuf::from(&found);
-            if path.is_file() {
-                return Some(LaneLaunch::for_image(path, lane));
+    match lane {
+        Lane::Daemon => {
+            if let Some(launch) =
+                pinned_image(lane, DAEMON_BIN_ENV, std::env::var_os(DAEMON_BIN_ENV))
+            {
+                return Some(launch);
             }
-            // A set-but-missing pin is an operator's stale intent: say the
-            // ladder is ignoring it instead of resolving silently.
-            eprintln!(
-                "note: {var} names a missing file ({}); ignoring the pin",
-                found.to_string_lossy()
-            );
+        }
+        Lane::Worker => {
+            if let Some(launch) =
+                pinned_image(lane, WORKER_BIN_ENV, std::env::var_os(WORKER_BIN_ENV))
+            {
+                return Some(launch);
+            }
+            if let Some(launch) =
+                pinned_image(lane, WORKER_ENV_ALT, std::env::var_os(WORKER_ENV_ALT))
+            {
+                return Some(launch);
+            }
         }
     }
     let exe = std::env::current_exe().ok();
@@ -287,10 +304,6 @@ mod tests {
             &["agent", "internal", "runtime", "worker"]
         );
         assert_eq!(Lane::Worker.lane_argv(), WORKER_LANE_ARGV);
-        assert_eq!(Lane::Daemon.env_override(), "FNO_AGENT_DAEMON_BIN");
-        assert_eq!(Lane::Worker.env_override(), "FNO_AGENT_WORKER_BIN");
-        assert_eq!(Lane::Worker.env_override_alt(), Some("FNO_AGENT_WORKER"));
-        assert_eq!(Lane::Daemon.env_override_alt(), None);
         assert!(Lane::Worker.legacy_names().contains(&"fno-agent-worker"));
     }
 
