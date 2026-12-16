@@ -1011,6 +1011,50 @@ pub(crate) fn acquire(
     }
 }
 
+/// Fixture door for the merge-command parity corpus: the "merge lock held"
+/// case stages one live peer holder the in-process lock reads see, which
+/// stub answers can no longer supply now the lock lifecycle rides this
+/// store directly. `acquired_at` is written verbatim so the case freezes
+/// the held report: the case stages a future stamp, which floors the
+/// report's `held Ns` suffix to zero. The row reads exactly like the real
+/// peer it models: a live pid, this machine's identity, no lease. Mirrors
+/// `graph_store::seed_rows` (fixture writer, no production caller).
+#[doc(hidden)]
+pub fn stage_claim_row(
+    key: &str,
+    root: &Path,
+    holder: &str,
+    pid: u32,
+    acquired_at: i64,
+) -> Result<(), String> {
+    let opts = AcquireOpts {
+        pid: Some(pid),
+        reason: Some("merge parity corpus peer holder".into()),
+        root: Some(root.to_path_buf()),
+        // The audit line lands inside the throwaway case root, never in the
+        // test process's cwd.
+        events_dir: Some(root.parent().unwrap_or(root).join("journals")),
+        ..Default::default()
+    };
+    let seeded = acquire(key, holder, &opts, None)?;
+    if !matches!(seeded, AcquireOutcome::Acquired(_)) {
+        return Err(format!("staging {key} must acquire fresh, got {seeded:?}"));
+    }
+    let db = open_for_key(key, Some(root))?;
+    let updated = db.execute(
+        "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
+        &[
+            SqlValue::Integer(acquired_at),
+            SqlValue::Text(key.to_string()),
+            SqlValue::Text(holder.to_string()),
+        ],
+    )?;
+    if updated != 1 {
+        return Err(format!("staging {key} matched {updated} rows, expected 1"));
+    }
+    Ok(())
+}
+
 /// Every column of `record` in [`COLUMNS`] order.
 fn columns_of(record: &ClaimRecord) -> Result<Vec<SqlValue>, String> {
     Ok(vec![

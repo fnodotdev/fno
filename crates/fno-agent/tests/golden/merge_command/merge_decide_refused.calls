@@ -1,1 +1,1 @@
-{"agents":["claim-acquire","authorized-merge","claim-release"],"worker":[],"gh":["api"],"front":[],"asked_keys":[],"events":[]}
+{"agents":["authorized-merge"],"worker":[],"gh":["api"],"front":[],"asked_keys":[],"events":[]}

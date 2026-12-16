@@ -42,20 +42,10 @@
     "entry": "merge",
     "pr": "7",
     "git": true,
-    "answers": {
-      "claim-acquire": {
-        "exit": 1,
-        "json": {"outcome": "held_by_other", "holder": "peer-merge"}
-      },
-      "claim-status": {
-        "json": {
-          "state": "live",
-          "holder": "peer-merge",
-          "pid": 999999999,
-          "host": "stub-host",
-          "machine_id": "stub-machine"
-        }
-      }
+    "stage_claim": {
+      "holder": "peer-merge",
+      "pid": 1,
+      "acquired_at": 4102444800000
     }
   },
   {

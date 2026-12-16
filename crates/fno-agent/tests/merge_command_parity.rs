@@ -218,6 +218,28 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
     // The keeper-reap guard requires every triad-spawning test to declare
     // its owner, so the spawned client is attributed to this test process.
     cmd.envs(fno_agent::test_run::self_owner_env());
+    // A `stage_claim` case plants one live peer holder in the case's
+    // sandboxed claims store before the operand child runs: the lock
+    // lifecycle reads that store in process, so stub answers can no longer
+    // stage a peer. The key mirrors `merge_command::merge_lock_key` on the
+    // child's resolved repo root; STRIP_VARS keeps FNO_REPO_ROOT out of the
+    // child, so both sides canonicalize the same case dir.
+    if let Some(stage) = case.get("stage_claim") {
+        let repo_root = fno_agent::paths::canonical_repo_root(case_dir)
+            .unwrap_or_else(|| fno_agent::paths::worktree_repo_root(case_dir));
+        let key = format!("merge:{}", repo_root.display());
+        fno_agent::runtime::claim_store::stage_claim_row(
+            &key,
+            &case_dir.join("claims"),
+            stage["holder"].as_str().expect("stage_claim holder"),
+            u32::try_from(stage["pid"].as_u64().expect("stage_claim pid"))
+                .expect("stage_claim pid fits u32"),
+            stage["acquired_at"]
+                .as_i64()
+                .expect("stage_claim acquired_at"),
+        )
+        .expect("stage_claim applies to the case store");
+    }
     // `authorized-merge` is the registered top-level command; the entry word
     // below is its operand door, never a command of its own.
     cmd.arg("authorized-merge");
