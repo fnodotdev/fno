@@ -2568,7 +2568,7 @@ struct CountingOnly {
 }
 
 impl crate::pr_status_facts::GhProbe for CountingOnly {
-    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> Result<(bool, String, String), String> {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> crate::pr_status_facts::GhReply {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok((true, r#"{"workflow_runs":[]}"#.to_string(), String::new()))
     }
