@@ -164,27 +164,26 @@ struct Side {
 
 /// The side columns' widths in `room` points, what the row holds beside the
 /// seats table at its minimum. Each asks for its stored width. A short row
-/// takes from Questions first, whose prose wraps where a cut title loses
-/// words, then from Next and Planning in proportion to how far each sits
-/// above its floor. None goes under its floor; under all three floors the
-/// row overflows.
+/// takes from all three in proportion to how far each sits above its floor,
+/// so a seam drag still moves its column. None goes under its floor; under
+/// all three floors the row overflows.
 fn side_widths(room: f32, want: Side) -> Side {
-    let mut w = Side {
+    let w = Side {
         next: want.next.max(NEXT_MIN),
         plans: want.plans.max(PLANS_MIN),
         feed: want.feed.max(QUESTIONS_MIN),
     };
     let short = w.next + w.plans + w.feed - room;
-    let give = short.clamp(0.0, w.feed - QUESTIONS_MIN);
-    w.feed -= give;
-    let short = short - give;
-    let slack = (w.next - NEXT_MIN) + (w.plans - PLANS_MIN);
-    if short > 0.0 && slack > 0.0 {
-        let keep = (1.0 - short / slack).max(0.0);
-        w.next = NEXT_MIN + (w.next - NEXT_MIN) * keep;
-        w.plans = PLANS_MIN + (w.plans - PLANS_MIN) * keep;
+    let slack = (w.next - NEXT_MIN) + (w.plans - PLANS_MIN) + (w.feed - QUESTIONS_MIN);
+    if short <= 0.0 || slack <= 0.0 {
+        return w;
     }
-    w
+    let keep = (1.0 - short / slack).max(0.0);
+    Side {
+        next: NEXT_MIN + (w.next - NEXT_MIN) * keep,
+        plans: PLANS_MIN + (w.plans - PLANS_MIN) * keep,
+        feed: QUESTIONS_MIN + (w.feed - QUESTIONS_MIN) * keep,
+    }
 }
 
 /// The board's column widths for this frame. Seats take the flex rest, so
@@ -916,7 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_board_row_takes_from_questions_first_and_keeps_the_floors() {
+    fn a_short_board_row_shrinks_every_side_column_and_keeps_the_floors() {
         let want = Side {
             next: NEXT_W,
             plans: PLANS_W,
@@ -927,8 +926,16 @@ mod tests {
         // and the row chrome leave about 690.
         let w = side_widths(690.0, want);
         assert!((w.next + w.plans + w.feed - 690.0).abs() < 0.01, "{w:?}");
-        assert_eq!(w.feed, QUESTIONS_MIN, "questions give first: {w:?}");
         assert!(w.next > NEXT_MIN && w.plans > PLANS_MIN, "{w:?}");
+        // A wider Questions want still widens Questions: its seam drag moves.
+        let wider = side_widths(
+            690.0,
+            Side {
+                feed: 400.0,
+                ..want
+            },
+        );
+        assert!(wider.feed > w.feed, "{wider:?} vs {w:?}");
         let floors = Side {
             next: NEXT_MIN,
             plans: PLANS_MIN,

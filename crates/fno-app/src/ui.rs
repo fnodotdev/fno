@@ -292,7 +292,8 @@ pub fn cut_words(t: &str, chars: usize) -> String {
         return plain;
     }
     let kept: String = t.chars().take(chars.saturating_sub(1)).collect();
-    let ends_whole = t.chars().nth(kept.chars().count()) == Some(' ');
+    // A space on either side of the cut means the kept text ends on a word.
+    let ends_whole = kept.ends_with(' ') || t.chars().nth(kept.chars().count()) == Some(' ');
     match kept.trim_end().rfind(' ') {
         _ if ends_whole => format!("{}…", kept.trim_end()),
         Some(at) => format!("{}…", kept.get(..at).unwrap_or_default().trim_end()),
@@ -419,6 +420,7 @@ mod tests {
         // The word cut ends on a whole word, or mid-word for a lone long one.
         assert_eq!(cut_words("Keep the mail store", 8), "Keep…");
         assert_eq!(cut_words("Keep the mail store", 9), "Keep the…");
+        assert_eq!(cut_words("Keep the mail store", 10), "Keep the…");
         assert_eq!(cut_words("Optimization", 5), "Opti…");
         assert_eq!(cut_words("short", 8), "short");
     }
