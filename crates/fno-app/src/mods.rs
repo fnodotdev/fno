@@ -1179,7 +1179,7 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
     // The row wrapper keeps truncate's own bounds inside the block column,
     // and the styling lives on the inner div so the recipe font and size
     // survive.
-    let row = |line: String| {
+    let table_row = |line: String| {
         div().flex().flex_row().w_full().min_w_0().child(
             ui::role(div(), Role::Body, p)
                 .w_full()
@@ -1216,7 +1216,7 @@ pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
                             .unwrap_or_default()
                     })
                     .collect();
-                out = out.child(row(cells.join("   ")));
+                out = out.child(table_row(cells.join("   ")));
             }
             out
         }
