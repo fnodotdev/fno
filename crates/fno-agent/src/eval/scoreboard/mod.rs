@@ -805,6 +805,7 @@ mod args;
 mod context_trace;
 mod door;
 pub(crate) mod plan_join;
+pub(crate) mod plan_report;
 pub(crate) mod readers;
 mod render;
 mod views;

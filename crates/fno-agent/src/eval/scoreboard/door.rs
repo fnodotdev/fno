@@ -108,6 +108,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         Eff,
         Lanes,
         Pf,
+        Report,
     }
     let finish = |view: &mut Value, which: R| -> i32 {
         if let Some(scope) = &scope {
@@ -123,6 +124,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
                 R::Eff => super::render::render_efficiency(view),
                 R::Lanes => super::render::render_lanes(view),
                 R::Pf => super::render::render_plan_fidelity(view),
+                R::Report => super::render::render_plan_report(view),
             }
         }
         0
@@ -245,61 +247,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // keeper op; the view reads its own trace-journal set here: the run
         // journals, the project log, each shipped row's root_path journal,
         // and every canonical salvage journal.
-        let mut trace_paths = inputs.events_paths.clone();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let root = crate::paths::worktree_repo_root(&cwd);
-        // Python `_paths.project_log("events.jsonl")`: the per-repo SPACE
-        // journal (`<spaces>/<slug-of-canonical-root>/events.jsonl`), not
-        // the checkout's `.fno` file.
-        trace_paths.push(crate::paths::space_dir(&root).join("events.jsonl"));
-        let mut canonical_roots: Vec<std::path::PathBuf> = Vec::new();
-        if let Some(c) = crate::paths::canonical_repo_root(&root) {
-            canonical_roots.push(c);
-        } else {
-            canonical_roots.push(root.clone());
-        }
-        for row in &inputs.rows {
-            if let Some(rp) = row.get("root_path").and_then(Value::as_str) {
-                let p = std::path::PathBuf::from(rp);
-                if p.exists() {
-                    trace_paths.push(crate::outstanding::project_log(&p, "events.jsonl"));
-                }
-            }
-            if let Some(cr) = row.get("canonical_root_path").and_then(Value::as_str) {
-                canonical_roots.push(std::path::PathBuf::from(cr));
-            }
-        }
-        canonical_roots.sort();
-        canonical_roots.dedup();
-        for r in &canonical_roots {
-            let salvage = r.join(".fno").join("salvage");
-            if salvage.is_dir() {
-                let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&salvage)
-                    .map(|rd| {
-                        rd.filter_map(|e| e.ok())
-                            .map(|e| e.path())
-                            .filter(|p| p.is_dir())
-                            .filter_map(|d| {
-                                let f = d.join("events.jsonl");
-                                f.exists().then_some(f)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                entries.sort();
-                trace_paths.extend(entries);
-            }
-        }
-        let (trace_events, coverage) = super::readers::read_events_with_coverage(
-            &trace_paths,
-            &super::context_trace::CONTEXT_TRACE_EVENT_KINDS,
-        );
-        let trace_events: Vec<Value> = trace_events.into_iter().filter(|e| in_scope(e)).collect();
-        let loop_events: Vec<Value> = trace_events
-            .iter()
-            .filter(|e| e.get("type").and_then(Value::as_str) == Some("loop_check"))
-            .cloned()
-            .collect();
+        let (trace_events, loop_events, coverage) = plan_traces(&inputs, &in_scope);
         let mut pf = match super::plan_join::build_plan_fidelity(
             &inputs,
             parsed.since_days,
@@ -317,6 +265,31 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         };
         pf["event_coverage"] = coverage;
         return finish(&mut pf, R::Pf);
+    }
+    if parsed.plan_report {
+        // The report reads the same trace journals the fidelity view reads,
+        // so a probe-passed count never disagrees between the two views. The
+        // stale-plan helps ride a separate, cheaper read: the run journals
+        // only, help_route kind.
+        let (_, loop_events, coverage) = plan_traces(&inputs, &in_scope);
+        let (help_events, _) = read(&["help_route"]);
+        let mut report = match super::plan_report::build_plan_report(
+            &inputs,
+            parsed.since_days,
+            chrono::Local::now(),
+            &loop_events,
+            &help_events,
+        ) {
+            Ok(view) => view,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        if let Some(map) = report.as_object_mut() {
+            map.insert("event_coverage".to_string(), coverage);
+        }
+        return finish(&mut report, R::Report);
     }
 
     // The main scoreboard: human_touch journals + the emission-failure
@@ -345,6 +318,77 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
     sb["event_coverage"] = coverage;
     sb["emission_failures"] = emission_failures_snapshot();
     return finish(&mut sb, R::Main);
+}
+
+/// The scoped trace events both plan views fold, their loop_check subset,
+/// and the journal coverage, read once over `trace_journal_paths`.
+fn plan_traces(
+    inputs: &super::views::RunInputs,
+    in_scope: &dyn Fn(&Value) -> bool,
+) -> (Vec<Value>, Vec<Value>, Value) {
+    let (events, coverage) = super::readers::read_events_with_coverage(
+        &trace_journal_paths(inputs),
+        &super::context_trace::CONTEXT_TRACE_EVENT_KINDS,
+    );
+    let events: Vec<Value> = events.into_iter().filter(|e| in_scope(e)).collect();
+    let loops: Vec<Value> = events
+        .iter()
+        .filter(|e| e.get("type").and_then(Value::as_str) == Some("loop_check"))
+        .cloned()
+        .collect();
+    (events, loops, coverage)
+}
+
+/// The trace-journal set both plan views read: the run journals, the
+/// per-repo SPACE journal, each shipped row's root_path journal, and every
+/// canonical salvage journal.
+fn trace_journal_paths(inputs: &super::views::RunInputs) -> Vec<std::path::PathBuf> {
+    let mut trace_paths = inputs.events_paths.clone();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let root = crate::paths::worktree_repo_root(&cwd);
+    // Python `_paths.project_log("events.jsonl")`: the per-repo SPACE
+    // journal (`<spaces>/<slug-of-canonical-root>/events.jsonl`), not
+    // the checkout's `.fno` file.
+    trace_paths.push(crate::paths::space_dir(&root).join("events.jsonl"));
+    let mut canonical_roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(c) = crate::paths::canonical_repo_root(&root) {
+        canonical_roots.push(c);
+    } else {
+        canonical_roots.push(root.clone());
+    }
+    for row in &inputs.rows {
+        if let Some(rp) = row.get("root_path").and_then(Value::as_str) {
+            let p = std::path::PathBuf::from(rp);
+            if p.exists() {
+                trace_paths.push(crate::outstanding::project_log(&p, "events.jsonl"));
+            }
+        }
+        if let Some(cr) = row.get("canonical_root_path").and_then(Value::as_str) {
+            canonical_roots.push(std::path::PathBuf::from(cr));
+        }
+    }
+    canonical_roots.sort();
+    canonical_roots.dedup();
+    for r in &canonical_roots {
+        let salvage = r.join(".fno").join("salvage");
+        if salvage.is_dir() {
+            let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&salvage)
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .map(|e| e.path())
+                        .filter(|p| p.is_dir())
+                        .filter_map(|d| {
+                            let f = d.join("events.jsonl");
+                            f.exists().then_some(f)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            entries.sort();
+            trace_paths.extend(entries);
+        }
+    }
+    trace_paths
 }
 
 /// The mux server's human_touch emission-failure counter, handed over by the

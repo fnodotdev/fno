@@ -46,12 +46,14 @@ pub(crate) fn parse_ac_ids(doc: &str) -> BTreeSet<String> {
 }
 
 /// `_OWNERSHIP_FILE_RE` matches a backticked path: `` `([^`]+/[^`]+|[^`]+\.\w+)` ``.
-/// `_parse_ownership_files`: file paths in the plan's `File Ownership Map`
-/// table rows naming modify/create/delete.
-pub(crate) fn parse_ownership_files(doc: &str) -> BTreeSet<String> {
-    let Some(idx) = doc.find("File Ownership Map") else {
-        return BTreeSet::new();
-    };
+/// `_parse_ownership_files`: file paths in the plan's `File Ownership Map` or
+/// `Files to Modify` table rows naming modify/create/delete. `None` means the
+/// plan declares no file table at all, which is unmeasurable, not zero files.
+pub(crate) fn parse_ownership_files(doc: &str) -> Option<BTreeSet<String>> {
+    let idx = ["File Ownership Map", "Files to Modify"]
+        .iter()
+        .filter_map(|heading| doc.find(heading))
+        .min()?;
     let section = &doc[idx..];
     let mut files = BTreeSet::new();
     for line in section.split('\n') {
@@ -69,7 +71,7 @@ pub(crate) fn parse_ownership_files(doc: &str) -> BTreeSet<String> {
             }
         }
     }
-    files
+    Some(files)
 }
 
 /// Backticked spans in one line: `` `[^`]+` ``.
@@ -186,24 +188,26 @@ pub(crate) fn score_fidelity(
     };
     out.insert("ac_coverage".to_string(), ac_cov);
     let scope: (Value, Value) = match (plan_doc, diff_files) {
-        (Some(plan), Some(files)) => {
-            let owned = parse_ownership_files(plan);
-            let unplanned: Vec<String> = files
-                .iter()
-                .filter(|f| !owned.iter().any(|o| path_match(f, o)))
-                .cloned()
-                .collect();
-            let untouched: Vec<String> = owned
-                .iter()
-                .filter(|o| !files.iter().any(|f| path_match(f, o)))
-                .cloned()
-                .collect();
-            let dm = unplanned.iter().filter(|f| is_data_model_file(f)).count() as i64;
-            (
-                json!({"unplanned": unplanned, "untouched": untouched}),
-                json!(dm),
-            )
-        }
+        (Some(plan), Some(files)) => match parse_ownership_files(plan) {
+            Some(owned) => {
+                let unplanned: Vec<String> = files
+                    .iter()
+                    .filter(|f| !owned.iter().any(|o| path_match(f, o)))
+                    .cloned()
+                    .collect();
+                let untouched: Vec<String> = owned
+                    .iter()
+                    .filter(|o| !files.iter().any(|f| path_match(f, o)))
+                    .cloned()
+                    .collect();
+                let dm = unplanned.iter().filter(|f| is_data_model_file(f)).count() as i64;
+                (
+                    json!({"unplanned": unplanned, "untouched": untouched}),
+                    json!(dm),
+                )
+            }
+            None => (Value::Null, Value::Null),
+        },
         _ => (Value::Null, Value::Null),
     };
     let (scope_drift, dm_surprise) = scope;
@@ -296,9 +300,10 @@ fn repo_slug_from_url(url: &str) -> Option<String> {
     (!slug.is_empty() && slug.matches('/').count() == 1).then(|| slug.to_string())
 }
 
-/// `_declared_probes`: `done_probes` in the plan doc's frontmatter. Malformed
-/// frontmatter declares nothing readable.
-pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
+/// `_declared_probes`: one frontmatter list (`done_probes` for the fidelity
+/// join, `close_probes` for the plan report). Malformed frontmatter declares
+/// nothing readable.
+pub(crate) fn declared_list(plan_doc: Option<&str>, key: &str) -> Vec<String> {
     let Some(doc) = plan_doc else {
         return Vec::new();
     };
@@ -313,9 +318,9 @@ pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
     let Ok(fm) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(body) else {
         return Vec::new();
     };
-    let Some(probes) = fm.get("done_probes") else {
+    let Some(probes) = fm.get(key) else {
         // The body form keeps the list in the `## Gate records` fence.
-        return crate::plan_doc::records::body_list(doc, "done_probes")
+        return crate::plan_doc::records::body_list(doc, key)
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -331,6 +336,11 @@ pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
                 .unwrap_or_default(),
         })
         .collect()
+}
+
+/// `_declared_probes`: `done_probes` in the plan doc's frontmatter.
+pub(crate) fn declared_probes(plan_doc: Option<&str>) -> Vec<String> {
+    declared_list(plan_doc, "done_probes")
 }
 
 /// `_probe_evidence`: the delivery session's LAST recorded probe results,
