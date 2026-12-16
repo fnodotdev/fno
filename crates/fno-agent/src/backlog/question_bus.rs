@@ -540,6 +540,15 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         return Applied::Refused(format!("it closed first: {}", close_reason(close)));
     }
     let answer = record_to_answer(record);
+    // Notes ride beside an option pick: the record's words field carries
+    // them, so the re-recorded row holds both.
+    let notes = match answer {
+        crate::attention_file::FileAnswer::Option(_) => record["data"]["words"]
+            .as_str()
+            .map(str::trim)
+            .filter(|w| !w.is_empty()),
+        _ => None,
+    };
     let answerer_host = record["data"]["host"].as_str().unwrap_or(answerer);
     // This machine RECEIVED the answer: the machine that gave it minted the
     // ruling under the id its board showed, and the decisions share delivers
@@ -550,7 +559,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         origin_id,
         &format!("peer:{answerer_host}"),
         &answer,
-        None,
+        notes,
         "sink",
         "question_bus",
         answerer,

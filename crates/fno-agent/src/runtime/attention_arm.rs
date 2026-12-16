@@ -2091,7 +2091,7 @@ pub(crate) fn append_answer_row_stamped(
                 | crate::attention_file::FileAnswer::Words(_)
         )
     {
-        if let Err(e) = mint_answer_law_row(home, item_id, answer, attested_by, email) {
+        if let Err(e) = mint_answer_law_row(home, item_id, answer, notes, attested_by, email) {
             eprintln!("fno-agent attention: decision row for {item_id}: {e}");
         }
     }
@@ -2104,11 +2104,13 @@ pub(crate) fn append_answer_row_stamped(
 /// `fno backlog decisions --lane user` to recover. Best effort: the answer
 /// row above is the durable half; the door's live_decision read never mints
 /// a second row for the same question, so the file lane's later clear is a
-/// no-op resume.
+/// no-op resume. `notes` rides beside an option pick and renders after the
+/// option text in the ruling.
 fn mint_answer_law_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     attested_by: &str,
     email: Option<&str>,
 ) -> Result<(), String> {
@@ -2121,13 +2123,19 @@ fn mint_answer_law_row(
         .remove(item_id)
         .ok_or("no operator_question row names this id")?;
     let text = match answer {
-        crate::attention_file::FileAnswer::Option(n) => question["data"]["options"]
-            .as_array()
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("option {n}")),
+        crate::attention_file::FileAnswer::Option(n) => {
+            let text = question["data"]["options"]
+                .as_array()
+                .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
+                .and_then(|o| o.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("option {n}"));
+            match notes.filter(|w| !w.is_empty()) {
+                Some(w) => format!("{text} - notes: {w}"),
+                None => text,
+            }
+        }
         crate::attention_file::FileAnswer::Words(w) => w.clone(),
         _ => return Ok(()),
     };
