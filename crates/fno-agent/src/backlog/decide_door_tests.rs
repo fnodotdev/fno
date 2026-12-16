@@ -898,7 +898,7 @@ fn decide_canonicalizes_a_display_number_subject_to_its_node_id() {
     let (rows, _) = all_decision_rows().expect("reads");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
-        decision_row_str(&rows[0], "subject"),
+        decision_row_str(rows.first().expect("one row"), "subject"),
         "x-c6f3",
         "the stored subject is the canonical id, not the typed number"
     );
@@ -922,7 +922,7 @@ fn decide_stores_an_unresolvable_display_shaped_subject_verbatim() {
     let (rows, _) = all_decision_rows().expect("reads");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
-        decision_row_str(&rows[0], "subject"),
+        decision_row_str(rows.first().expect("one row"), "subject"),
         "x-9999999",
         "an unresolvable subject stores exactly as typed"
     );
