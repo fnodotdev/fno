@@ -47,9 +47,15 @@ pub(crate) const SILENCE: &str = "silence";
 /// A past-ceiling row whose evidence says finished work; it never enters the
 /// needs-human ask it could never age out of.
 pub(crate) const SPENT: &str = "spent";
+/// A claude row whose tail ends in a quota refusal that names no reset, with no
+/// provider quorum to open a cap lane. Nothing else owns it, so it is moved.
+pub(crate) const STRANDED: &str = "stranded";
+
+/// Silence after a reset-less terminal 429 before the row reads stranded.
+const STRANDED_AFTER_S: f64 = 1800.0;
 
 /// Every verdict word, sorted. `--only` validates against this list.
-pub(crate) const VERDICTS: [&str; 12] = [
+pub(crate) const VERDICTS: [&str; 13] = [
     CONTENDED,
     GHOST,
     KEEPER,
@@ -60,6 +66,7 @@ pub(crate) const VERDICTS: [&str; 12] = [
     SILENCE,
     SPENT,
     STALE,
+    STRANDED,
     UNCLAIMED,
     WAKE,
 ];
@@ -200,6 +207,15 @@ pub(crate) fn rate_limit_window(
         };
     }
     ("none", None, String::new())
+}
+
+/// The newest transcript record is itself a swap-class refusal, so the session
+/// died on it. An older 429 followed by working turns is not terminal.
+fn tail_ends_in_quota_refusal(facts: &TailFacts) -> bool {
+    facts.records.last().is_some_and(|(_, text)| {
+        crate::recovery_sweep::classify_session_error(text)
+            .is_some_and(|err| err.error_class.triggers_swap())
+    })
 }
 
 fn tail_word(facts: &TailFacts, age_s: Option<f64>) -> String {
@@ -577,6 +593,22 @@ fn verdict_one(
             );
         };
         if window == "unknown" {
+            if !in_quorum_breaker
+                && stamp.is_empty()
+                && row.agent.as_harness() == Harness::Claude
+                && tail_ends_in_quota_refusal(f)
+                && facts_age_s.is_some_and(|age| age >= STRANDED_AFTER_S)
+            {
+                return verdict_of(
+                    row,
+                    STRANDED,
+                    format!(
+                        "terminal 429 naming no reset, {}m silent, no provider quorum",
+                        mins(now_s, Some(epoch)).unwrap_or(0)
+                    ),
+                    "reroute",
+                );
+            }
             let named = if stamp.is_empty() {
                 "no stamp"
             } else {

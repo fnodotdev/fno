@@ -132,3 +132,47 @@ fn a_code_fenced_help_tag_never_fires_the_sandbox_verdict() {
         "a code-fenced tag is blanked and must not fire"
     );
 }
+
+fn stranded_verdict(agent: &str, age: f64, text: &str, in_quorum: bool) -> String {
+    let now = 1_800_000_000.0;
+    let mut row = fixture_row("s-x", &json!({"state": "working", "agent": agent}), "n-x");
+    row.node = Some("x-1".to_string());
+    let facts = fixture_facts(&json!({"age": age, "text": text}), now);
+    let transcript_for = |_: &str| facts.clone();
+    let claim_for = |_: &str| -> Result<ClaimView, String> {
+        Ok(ClaimView {
+            state: "live".to_string(),
+            holder: Some("h".to_string()),
+        })
+    };
+    let node_state_for = |_: &str| -> Result<Option<Value>, String> { Ok(None) };
+    let worktree_check = |_: &str| false;
+    let pr_state_for = |_: &str, _: i64| -> Option<String> { None };
+    let commit_count = |_: &str| None;
+    let seams = Seams {
+        transcript_for: &transcript_for,
+        claim_for: &claim_for,
+        node_state_for: &node_state_for,
+        worktree_check: &worktree_check,
+        pr_state_for: &pr_state_for,
+        commit_count: &commit_count,
+    };
+    let outages = in_quorum.then(|| json!({"breakers": [{"row_ids": ["s-x"]}]}));
+    verdicts(&[row], &seams, now, outages.as_ref(), None)[0]
+        .verdict
+        .clone()
+}
+
+/// A reset-less terminal 429 strands a claude row only when it has gone quiet
+/// and no quorum lane owns it.
+#[test]
+fn a_resetless_terminal_429_strands_only_a_quiet_unowned_claude_row() {
+    let err = "API Error: Request rejected (429) [1302] Rate limit reached";
+    assert_eq!(
+        stranded_verdict("claude", 4.0 * 3600.0, err, false),
+        STRANDED
+    );
+    assert_eq!(stranded_verdict("claude", 600.0, err, false), LEAVE);
+    assert_eq!(stranded_verdict("claude", 4.0 * 3600.0, err, true), LEAVE);
+    assert_eq!(stranded_verdict("codex", 4.0 * 3600.0, err, false), LEAVE);
+}
