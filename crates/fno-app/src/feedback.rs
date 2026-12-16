@@ -217,9 +217,12 @@ mod tests {
         // plus the header, joined by single newlines.
         let lines: Vec<&str> = msg.lines().collect();
         assert_eq!(lines.len(), 3, "one header plus one row per comment");
-        assert_eq!(lines[0], "Diff comments (2):");
-        assert_eq!(lines[1], "src/app.rs:40  rename this");
-        assert_eq!(lines[2], "src/app.rs:38 (deleted line)  delete that");
+        let [header, rename_row, delete_row] = lines.as_slice() else {
+            panic!("want 3 lines, got {}", lines.len())
+        };
+        assert_eq!(*header, "Diff comments (2):");
+        assert_eq!(*rename_row, "src/app.rs:40  rename this");
+        assert_eq!(*delete_row, "src/app.rs:38 (deleted line)  delete that");
         q.clear();
         assert_eq!(q.len(), 0);
         assert_eq!(q.batch(), None);

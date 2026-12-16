@@ -370,8 +370,13 @@ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
             if line.starts_with('\\') {
                 continue;
             }
-            let body = &line[1..];
-            match line.as_bytes()[0] {
+            let Some(tag) = line.as_bytes().first() else {
+                continue;
+            };
+            let Some(body) = line.get(1..) else {
+                continue;
+            };
+            match *tag {
                 b'+' => {
                     h.lines.push(DiffLine::Add {
                         no: new_no,
@@ -1115,11 +1120,15 @@ index 3333333..4444444 100644
 +new in lib
 ";
         let files = parse_diff(text);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "src/app.rs");
-        assert_eq!(files[1].path, "src/lib.rs");
+        let [app, lib] = files.as_slice() else {
+            panic!("want 2 files, got {}", files.len())
+        };
+        assert_eq!(app.path, "src/app.rs");
+        assert_eq!(lib.path, "src/lib.rs");
 
-        let h1 = &files[0].hunks[0];
+        let [h1, h2] = app.hunks.as_slice() else {
+            panic!("want 2 hunks, got {}", app.hunks.len())
+        };
         assert_eq!((h1.old_start, h1.new_start), (10, 10));
         assert_eq!(
             h1.lines,
@@ -1138,7 +1147,6 @@ index 3333333..4444444 100644
                 },
             ]
         );
-        let h2 = &files[0].hunks[1];
         assert_eq!((h2.old_start, h2.new_start), (40, 42));
         assert_eq!(
             h2.lines,
@@ -1157,7 +1165,9 @@ index 3333333..4444444 100644
                 },
             ]
         );
-        let h3 = &files[1].hunks[0];
+        let [h3] = lib.hunks.as_slice() else {
+            panic!("want 1 hunk, got {}", lib.hunks.len())
+        };
         assert_eq!(
             h3.lines,
             vec![
@@ -1189,13 +1199,18 @@ index 3333333..4444444 100644
 +    two();
 ";
         let files = parse_diff(text);
-        assert_eq!(files.len(), 2);
-        assert_eq!(files[0].path, "assets/logo.png");
-        assert!(files[0].binary);
-        assert!(files[0].hunks.is_empty());
-        assert_eq!(files[1].path, "src/main.rs");
+        let [bin_file, code_file] = files.as_slice() else {
+            panic!("want 2 files, got {}", files.len())
+        };
+        assert_eq!(bin_file.path, "assets/logo.png");
+        assert!(bin_file.binary);
+        assert!(bin_file.hunks.is_empty());
+        assert_eq!(code_file.path, "src/main.rs");
+        let [hunk] = code_file.hunks.as_slice() else {
+            panic!("want 1 hunk, got {}", code_file.hunks.len())
+        };
         assert_eq!(
-            files[1].hunks[0].lines,
+            hunk.lines,
             vec![
                 DiffLine::Ctx {
                     no: 1,
