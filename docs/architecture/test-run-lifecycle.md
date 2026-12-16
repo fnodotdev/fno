@@ -112,7 +112,7 @@ What the cap does not cover: a cargo started outside a footnote checkout reaches
 
 Every admission door orders its waiters in lanes, best first. `priority` leads. The cargo doors add `repair` and `prepush` next. Then comes `queue` (arrival order), and last, at the suite door only, `full`. An agent cargo picks `repair` (a red PR or a main repair) or `prepush` (the compile a push waits on) with `FNO_CARGO_CLASS`. A lane is one claim-queue dir beside the claim's lockfile. A waiter tries the acquire only while every better lane is empty and it sits at the front of its own lane. An empty lane reserves nothing. No lane ever signals a running holder. A holder runs to completion (or to its own budget) regardless of who waits. The user lane is above all of them and is not a lane: a user-origin cargo never queues at all (Build admission). The by-hand `test:priority` acquire below is therefore a lead's lever for an agent worktree, never the user's escape.
 
-The priority lane names one checkout. The user sets it, or a lead sets it on the user's word:
+The priority lane names one checkout. The user sets it, or a lead sets it on the user's word. Any other agent session is refused at `fno agent claim acquire`: the refusal names its lead to ask, and nothing is written. `build:repro` follows the same rule.
 
 ```
 fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R "<why>"
