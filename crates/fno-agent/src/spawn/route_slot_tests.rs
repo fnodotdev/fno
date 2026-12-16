@@ -105,6 +105,40 @@ fn exhausted_capacity() -> Value {
     })
 }
 
+/// A lane held by its provider cap and a lane held on account identity are not
+/// exhausted, and a usage refresh frees neither: the refusal names each lane
+/// with its own reason instead.
+#[test]
+fn a_refusal_with_no_spent_quota_names_each_lane_and_its_reason() {
+    let out = resolve_slot_payload(&payload(json!({
+        "declared_rows": {
+            "flash-x": {"name": "flash-x", "harness": "claude", "model": "glm",
+                        "band": "low", "route": "zai/glm"},
+            "sonnet-x": {"name": "sonnet-x", "harness": "claude", "model": "sonnet",
+                         "account": "work"},
+        },
+        "profile": {"on_exhausted": "refuse", "on_unknown": "skip"},
+        "vendor_counts": {"zai": 2}, "vendor_caps": {"zai": 2},
+    })));
+    let refusal = out.get("refusal_terminal").expect("a refusal terminal");
+    assert_eq!(
+        refusal.get("class").and_then(Value::as_str),
+        Some("exhausted-refuse")
+    );
+    let text = refusal.get("text").and_then(Value::as_str).unwrap_or("");
+    assert!(text.starts_with("no configured lane can launch"), "{text}");
+    assert!(
+        text.contains("\n  flash-x: provider zai at 2 of 2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  sonnet-x: account_identity_unknown (on_unknown=skip)"),
+        "{text}"
+    );
+    assert!(!text.contains("exhausted"), "{text}");
+    assert!(!text.contains("--refresh"), "{text}");
+}
+
 #[test]
 fn a_refused_spawn_leaves_one_routing_refusal_row() {
     let _lock = crate::claims::test_env_lock()
