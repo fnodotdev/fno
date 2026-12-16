@@ -375,10 +375,13 @@ fn spawn_claude_receipt_names_the_pin_tier() {
     );
 
     // A typed model rides the same fence with basis None: the receipt keeps
-    // the caller's own word.
+    // the caller's own word. A fresh home for this case: the fake issues one
+    // jobId and one session id, and the registry refuses a second row that
+    // claims the same session identity.
     let typed = vec!["--model".to_string(), "sonnet".to_string()];
+    let typed_home = AgentsHome::at(tmpdir("spawn-tier-home-typed"));
     let out = dispatch_claude_spawn(
-        &home,
+        &typed_home,
         &ch,
         "typedpin",
         "hello",
