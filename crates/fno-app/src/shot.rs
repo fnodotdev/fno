@@ -717,8 +717,9 @@ fn stale_frame(count: usize) -> bool {
 /// birth-alpha tile, so the attempt logs the window's server-side
 /// state, re-presents a fresh full-alpha frame, and recaptures after a
 /// short wait. MAX_CAPTURE_ATTEMPTS exhausted below the minimum fails
-/// with StaleFrame naming the count and removes the artifact at `out`,
-/// so a quantized tile never stands in for the shot.
+/// with StaleFrame naming the count, and every failing path removes the
+/// artifact at `out`, so a quantized or unreadable tile never stands in
+/// for the shot.
 fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i32 {
     for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
         match capture_to_png(out) {
@@ -745,7 +746,10 @@ fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i3
                 // the fresh full-alpha frame a beat to land.
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            Err(code) => return code,
+            Err(code) => {
+                let _ = std::fs::remove_file(out);
+                return code;
+            }
         }
     }
     1
@@ -1018,6 +1022,7 @@ mod tests {
 
     #[test]
     fn stale_frame_at_or_above_minimum_reads_full() {
+        assert!(!stale_frame(256));
         assert!(!stale_frame(1000));
     }
 }
