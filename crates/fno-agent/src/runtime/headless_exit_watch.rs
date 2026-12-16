@@ -9,7 +9,7 @@
 use super::headless_exit_notice::{self as exit_notice, HeadlessExit};
 use crate::paths::AgentsHome;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const SENDER: &str = "fno/headless-exit";
 /// A record whose notice never landed stops retrying after a day.
@@ -87,7 +87,17 @@ pub(crate) fn arm(home: &AgentsHome, name: &str, spawner: &str, child_pid: u32) 
 
 /// The lane saw its child end: its own notice covers the run.
 pub(crate) fn disarm(home: &AgentsHome, name: &str, child_pid: u32) {
-    let _ = std::fs::remove_file(path(home, name, child_pid));
+    remove(&path(home, name, child_pid));
+}
+
+/// An unbound worker never had a record, so a missing file is the normal
+/// case. Any other failure leaves a record the next pass reads again.
+fn remove(file: &Path) {
+    if let Err(error) = std::fs::remove_file(file) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("{SENDER}: could not remove {}: {error}", file.display());
+        }
+    }
 }
 
 pub(crate) fn verdict(
@@ -161,11 +171,9 @@ pub(crate) fn run_pass(
             Verdict::Wait => {}
             Verdict::Expire => {
                 eprintln!("{SENDER}: {} expired with no notice delivered", record.name);
-                let _ = std::fs::remove_file(&file);
+                remove(&file);
             }
-            Verdict::Owe(text) if deliver(&record, &text) => {
-                let _ = std::fs::remove_file(&file);
-            }
+            Verdict::Owe(text) if deliver(&record, &text) => remove(&file),
             Verdict::Owe(_) => undelivered.push(record.name),
         }
     }
