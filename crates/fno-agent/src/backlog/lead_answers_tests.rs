@@ -131,7 +131,7 @@ fn the_quiet_line_names_the_real_state_and_never_a_quoted_help() {
         json!({"name": "t-refused", "node": "x-9", "status": "quiet", "status_age_s": 2900.0, "progress": "refused"}),
     ];
     let first = quiet_scope_workers(&mixed, None, 1800.0);
-    assert_eq!(first[0].0, "t-refused");
+    assert_eq!(first.first().map(|row| row.0.as_str()), Some("t-refused"));
 }
 
 fn open_page(question_id: &str, team: &str) -> (String, String) {

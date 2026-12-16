@@ -45,7 +45,9 @@ fn update(change: impl FnOnce(&mut Journal)) {
     let mut journal = load();
     change(&mut journal);
     if let Ok(text) = serde_json::to_string_pretty(&journal) {
-        let _ = write_atomic(&path, &text);
+        if let Err(error) = write_atomic(&path, &text) {
+            eprintln!("watchdog: stranded journal write failed: {error}");
+        }
     }
 }
 

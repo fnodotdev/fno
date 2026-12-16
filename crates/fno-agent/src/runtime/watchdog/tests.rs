@@ -163,9 +163,10 @@ fn stranded_verdict(agent: &str, age: f64, text: &str, flagged: bool, in_quorum:
         commit_count: &commit_count,
     };
     let outages = in_quorum.then(|| json!({"breakers": [{"row_ids": ["s-x"]}]}));
-    verdicts(&[row], &seams, now, outages.as_ref(), None)[0]
-        .verdict
-        .clone()
+    verdicts(&[row], &seams, now, outages.as_ref(), None)
+        .first()
+        .map(|verdict| verdict.verdict.clone())
+        .unwrap_or_default()
 }
 
 /// A reset-less terminal 429 strands a claude row only when it has gone quiet
