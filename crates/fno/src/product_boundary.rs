@@ -109,6 +109,7 @@ impl Observation {
 /// A path the runtime could actually execute: a regular file with an
 /// executable bit. Existence alone lies - a directory or a non-runnable file
 /// would read "available" and then fail at spawn time with no remedy shown.
+#[cfg(feature = "app")]
 pub(crate) fn runnable_file(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(p) {
@@ -117,8 +118,9 @@ pub(crate) fn runnable_file(p: &Path) -> bool {
     }
 }
 
-/// The ONE PATH walk for a paired binary. store_client's worker resolver and
-/// the runtime observation both land here.
+/// The ONE PATH walk for a paired binary. The app-gated runtime observation
+/// lands here.
+#[cfg(feature = "app")]
 pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
