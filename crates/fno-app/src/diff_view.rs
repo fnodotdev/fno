@@ -298,11 +298,6 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
     true
 }
 
-/// The shot's diff view: the demo diff parsed through the real parser,
-/// two comments queued in queue order, the field open on the window.rs
-/// line with a draft typed. The demo world has no git tree, so the read
-/// is bypassed and the diff is fixed. Paint only; the live app never
-/// calls this.
 /// Seat the diff view and read the session's working diff off the UI
 /// thread. An open on the view's own session keeps its queue and field:
 /// only a different session or directory seats fresh and drops them.
@@ -349,6 +344,12 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
         root.show(MainView::Diff, cx);
     }
 }
+
+/// The shot's diff view: the demo diff parsed through the real parser,
+/// two comments queued in queue order, the field open on the window.rs
+/// line with a draft typed. The demo world has no git tree, so the read
+/// is bypassed and the diff is fixed. Paint only; the live app never
+/// calls this.
 pub(super) fn demo(root: &mut Root, session: &str) {
     let mut queue = Queue::default();
     queue.push(Comment {
