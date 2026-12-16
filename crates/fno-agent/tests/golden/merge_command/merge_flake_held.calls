@@ -1,1 +1,1 @@
-{"agents":["pr-worktree","claim-acquire","authorized-merge*","claim-release"],"worker":[],"gh":[],"front":[],"asked_keys":[],"events":[]}
+{"agents":["claim-acquire","authorized-merge*","claim-release"],"worker":[],"gh":["api"],"front":[],"asked_keys":[],"events":[]}

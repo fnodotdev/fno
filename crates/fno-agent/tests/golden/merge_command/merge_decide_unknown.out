@@ -1,1 +1,1 @@
-{"pr":7,"outcome":"held","reason":"zap: mystery outcome","strategy":"squash","merge_door_build":{"git_rev":"5b90c85dd153028e035e1bc25308b637e51f85d3","crates_rev":"5b90c85dd153028e035e1bc25308b637e51f85d3","dirty":true}}
+{"pr":7,"outcome":"held","reason":"zap: mystery outcome","strategy":"squash","merge_door_build":{"git_rev":"45265dc7ac1d59700d10cd4cee74c106816b2565","crates_rev":"45265dc7ac1d59700d10cd4cee74c106816b2565","dirty":false}}
