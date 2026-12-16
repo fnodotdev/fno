@@ -4229,7 +4229,7 @@ crates/fno-agent/src/gate/merge_command/mod.rs	clippy::indexing_slicing	let mut 
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::indexing_slicing	pr_raw = Some(args[i].as_str());
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = child.kill();
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = child.wait();
-crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = native_claim("release", Some(&self.key), &flags);
+crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = crate::claims::release(
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = pipe.read_to_string(&mut text);
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = stderr_reader.join();
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = stdin.write_all(wire.as_bytes());
