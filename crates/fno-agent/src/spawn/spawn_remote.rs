@@ -147,6 +147,15 @@ fn parent_edge_args(session: Option<&str>) -> Vec<String> {
 /// client's placement relay, so a thread's placement refuses before the hop:
 /// the far host would open the portal in its own mux.
 pub fn run_direct(args: &[String]) -> i32 {
+    // The incident stop refuses and journals before the placement guard:
+    // a held stop must leave its row for every relay-shaped entry, even
+    // one the placement check would answer exit 2. The admit arm is a
+    // pure read, so run()'s own gate call below is a no-op on the way
+    // through.
+    let (name, substrate) = relay_identity(args);
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(&name, &substrate, None) {
+        return code;
+    }
     let local_host = crate::name_ledger::local_bus_host();
     if let Ok(plan) = spawn_plan(args, &local_host) {
         if !plan.same_host {
