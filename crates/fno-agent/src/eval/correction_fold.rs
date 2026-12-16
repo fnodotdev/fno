@@ -218,7 +218,15 @@ fn load_detect_facts(home: &AgentsHome) -> DetectFacts {
             );
         }
     }
-    if let Ok(rows) = crate::graph_store::read_rows(&crate::backlog::settings::graph_path()) {
+    // Only the fields read below: this runs every minute, and a full row read
+    // loads every side table and each node's children.
+    let query = crate::backlog::RowQuery {
+        fields: Some(["id", "pr_number", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    if let Ok(rows) =
+        crate::graph_store::read_rows_where(&crate::backlog::settings::graph_path(), &query)
+    {
         for row in rows {
             facts.roster.note_node(&row);
             let id = row.get("id").and_then(Value::as_str);
