@@ -83,14 +83,6 @@ impl Lane {
             Lane::Worker => LEGACY_WORKER_NAMES,
         }
     }
-
-    /// The bare legacy binary name, the last-resort `PATH` fallback.
-    fn legacy_name(self) -> &'static str {
-        match self {
-            Lane::Daemon => "fno-agent-daemon",
-            Lane::Worker => "fno-agent-worker",
-        }
-    }
 }
 
 /// One launch answer: the image to exec and the argv that names the lane
@@ -150,8 +142,8 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
     }
     if let Some(front) = std::env::var_os("FNO_AGENT_FRONT") {
         let candidate = Path::new(&front).parent().map(|dir| dir.join(IMAGE_NAME));
-        if let Some(true) = candidate.as_ref().map(|p| p.is_file()) {
-            return Some(LaneLaunch::nested(candidate.unwrap(), lane));
+        if let Some(image) = candidate.filter(|p| p.is_file()) {
+            return Some(LaneLaunch::nested(image, lane));
         }
     }
     if let Some(on_path) = which(IMAGE_NAME) {
@@ -299,7 +291,7 @@ mod tests {
         assert_eq!(Lane::Worker.env_override(), "FNO_AGENT_WORKER_BIN");
         assert_eq!(Lane::Worker.env_override_alt(), Some("FNO_AGENT_WORKER"));
         assert_eq!(Lane::Daemon.env_override_alt(), None);
-        assert_eq!(Lane::Worker.legacy_name(), "fno-agent-worker");
+        assert!(Lane::Worker.legacy_names().contains(&"fno-agent-worker"));
     }
 
     #[test]
