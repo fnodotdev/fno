@@ -81,15 +81,6 @@ impl FlowCeiling {
         }
     }
 
-    /// Backdated for tests: a ceiling that started `ago` ago.
-    #[cfg(test)]
-    fn backdated(ago: Duration, secs: u64) -> Self {
-        FlowCeiling {
-            start: std::time::Instant::now() - ago,
-            secs,
-        }
-    }
-
     fn elapsed_s(&self) -> u64 {
         self.start.elapsed().as_secs()
     }
@@ -192,7 +183,9 @@ pub(crate) fn run_operand(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("merge") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let mut flow = run_flow(&args[1..], &cwd, &authority, 300, None);
+            // The arm matched a first element, so `get(1..)` is always Some.
+            let argv = args.get(1..).unwrap_or(&[]);
+            let mut flow = run_flow(argv, &cwd, &authority, 300, None);
             for (err, line) in std::mem::take(&mut flow.lines) {
                 if err {
                     eprint!("{}", line);
@@ -468,6 +461,10 @@ fn receipt_row(
     Value::Object(row)
 }
 
+// The flow is one linear stage sequence ending in a single receipt; splitting
+// it to fit the line cap would scatter the ceiling and sink state across
+// helpers. Same treatment as do_merge's argument-count allow.
+#[allow(clippy::too_many_lines)]
 pub fn run_flow(
     argv: &[String],
     cwd: &Path,
