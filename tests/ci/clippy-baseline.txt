@@ -2250,11 +2250,9 @@ crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	receipt["harness_ses
 crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	receipt["session_id"] = json!(session_id);
 crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	with_loaded["codex_loaded"] = fno_agent::codex_inject::loaded_threads_block(
 crates/fno-agent/src/bin/client.rs	clippy::let_underscore_must_use	let _ = std::io::stdout().flush();
-crates/fno-agent/src/bin/daemon.rs	clippy::let_underscore_must_use	let _ = home.ensure_root();
-crates/fno-agent/src/bin/daemon.rs	clippy::too_many_lines	fn main() {
-crates/fno-agent/src/bin/daemon.rs	clippy::undocumented_unsafe_blocks	unsafe {
-crates/fno-agent/src/bin/worker.rs	clippy::indexing_slicing	let rest: Vec<String> = args[idx + 1..].to_vec();
-crates/fno-agent/src/bin/worker.rs	clippy::too_many_lines	fn main() {
+crates/fno-agent/src/entry.rs	clippy::indexing_slicing	let rest: Vec<String> = args[idx + 1..].to_vec();
+crates/fno-agent/src/entry.rs	clippy::let_underscore_must_use	let _ = home.ensure_root();
+crates/fno-agent/src/entry.rs	clippy::too_many_lines	pub fn daemon_main(args: Vec<String>) {
 crates/fno-agent/src/birth_guard_tests.rs	clippy::indexing_slicing	let covered = lines[start..end].iter().any(|l| l.contains(BUILDER));
 crates/fno-agent/src/birth_guard_tests.rs	clippy::indexing_slicing	let near_emit = lines[i.saturating_sub(6)..=i]
 crates/fno-agent/src/bounded_cmd.rs	clippy::indexing_slicing	kept.extend_from_slice(&chunk[..n.min(room)]);

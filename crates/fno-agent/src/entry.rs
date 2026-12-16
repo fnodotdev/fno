@@ -107,6 +107,8 @@ pub fn daemon_main(args: Vec<String>) {
     // its SIGTERM listener below, so do not inherit a mask that makes graceful
     // shutdown permanently pending.
     #[cfg(unix)]
+    // SAFETY: set is a stack-local zeroed sigset_t that only sigemptyset,
+    // sigaddset and pthread_sigmask touch; no pointer escapes the block.
     unsafe {
         let mut set = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -118,6 +120,8 @@ pub fn daemon_main(args: Vec<String>) {
     // with no trace. Name the signal on stderr, then die the way the default
     // action would. SIGKILL cannot be caught; SIGTERM logs from the loop.
     #[cfg(unix)]
+    // SAFETY: libc::signal installs log_fatal_signal, an extern "C" fn with
+    // no captures; the double cast matches the sighandler_t ABI.
     unsafe {
         for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
             libc::signal(sig, log_fatal_signal as *const () as libc::sighandler_t);
@@ -502,6 +506,8 @@ extern "C" fn log_fatal_signal(sig: libc::c_int) {
         libc::SIGINT => b"fno-agent-daemon: exiting reason=sigint\n",
         _ => b"fno-agent-daemon: exiting reason=sigquit\n",
     };
+    // SAFETY: async-signal-safe calls only: write(2) of a 'static literal to
+    // fd 2, then restore the default action and re-raise the same signal.
     unsafe {
         libc::write(2, line.as_ptr().cast(), line.len());
         libc::signal(sig, libc::SIG_DFL);

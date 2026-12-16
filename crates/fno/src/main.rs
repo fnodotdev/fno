@@ -2058,18 +2058,19 @@ fn main() {
 /// `fno-agent-worker`, which wave 4 of the one-binary fold retires with the
 /// bins themselves.
 fn run_runtime_lane(args: &[OsString]) {
-    let nested = if args.len() >= 4
-        && args[0].to_str() == Some("agent")
-        && args[1].to_str() == Some("internal")
-        && args[2].to_str() == Some("runtime")
-    {
-        match args[3].to_str() {
-            Some("daemon") => Some(("daemon", &args[4..])),
-            Some("worker") => Some(("worker", &args[4..])),
-            _ => None,
+    let nested = match (
+        args.first().and_then(|a| a.to_str()),
+        args.get(1).and_then(|a| a.to_str()),
+        args.get(2).and_then(|a| a.to_str()),
+        args.get(3).and_then(|a| a.to_str()),
+    ) {
+        (Some("agent"), Some("internal"), Some("runtime"), Some("daemon")) => {
+            Some(("daemon", args.get(4..).unwrap_or_default()))
         }
-    } else {
-        None
+        (Some("agent"), Some("internal"), Some("runtime"), Some("worker")) => {
+            Some(("worker", args.get(4..).unwrap_or_default()))
+        }
+        _ => None,
     };
     let alias = std::env::args_os()
         .next()
