@@ -370,7 +370,7 @@ fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
     }
     assert!(why_text_refusal("why=", "s")
         .unwrap()
-        .starts_with("Error: why=`"));
+        .starts_with("Error: why= `s`"));
     assert_eq!(why_text_refusal("--why", "the goal"), None);
     assert_eq!(why_text_refusal("--why", "  fix the CI  "), None);
 }
