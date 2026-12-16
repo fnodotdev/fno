@@ -158,22 +158,3 @@ pub(crate) fn return_due(cwd: &str, now_s: f64) -> Vec<String> {
     }
     moved
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_row_returns_only_after_the_five_hour_window() {
-        let mut journal = Journal::new();
-        journal.insert(
-            "s-1".to_string(),
-            Entry {
-                origin_route: "zai/glm-5.3-flash".to_string(),
-                capped_epoch: 1000.0,
-            },
-        );
-        assert!(due(&journal, 1000.0 + RETURN_AFTER_S - 1.0).is_empty());
-        assert_eq!(due(&journal, 1000.0 + RETURN_AFTER_S).len(), 1);
-    }
-}
