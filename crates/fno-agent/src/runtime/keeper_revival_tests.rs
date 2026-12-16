@@ -116,7 +116,7 @@ fn revival_launches_the_keeper_on_the_rows_own_form_and_flips_the_row() {
     // Pin the resolver's first rung at a named image: the ladder's lower
     // rungs answer whatever binary the machine has, and this test pins
     // the image under test.
-    let worker_bin = dir.path().join("fno");
+    let worker_bin = dir.path().join(crate::lane::IMAGE_NAME);
     std::fs::write(&worker_bin, b"").unwrap();
     let saved = std::env::var_os("FNO_AGENT_WORKER_BIN");
     std::env::set_var("FNO_AGENT_WORKER_BIN", &worker_bin);

@@ -229,7 +229,7 @@ pub(crate) fn worker_executable() -> Option<PathBuf> {
         }
     }
     let exe = std::env::current_exe().ok()?;
-    let sibling = exe.parent()?.join("fno");
+    let sibling = exe.parent()?.join(crate::lane::IMAGE_NAME);
     if sibling.is_file() {
         return Some(sibling);
     }
@@ -240,7 +240,7 @@ pub(crate) fn worker_executable() -> Option<PathBuf> {
 fn find_on_path() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|dir| dir.join("fno"))
+        .map(|dir| dir.join(crate::lane::IMAGE_NAME))
         .find(|p| p.is_file())
 }
 

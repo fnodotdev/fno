@@ -22,7 +22,7 @@ fn place_read_release_round_trip() {
 async fn a_hold_stops_the_on_demand_start() {
     let (dir, home) = home();
     place_hold(&home, "r2d2 datadump").unwrap();
-    let bin = dir.path().join("fno");
+    let bin = dir.path().join(crate::lane::IMAGE_NAME);
     std::fs::write(&bin, "").unwrap();
     let launch = crate::lane::LaneLaunch::for_image(bin, crate::lane::Lane::Daemon);
     let err = crate::client::ensure_daemon(&home, &launch)
