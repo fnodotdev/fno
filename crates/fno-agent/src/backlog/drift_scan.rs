@@ -190,15 +190,26 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
     Ok(rows)
 }
 
+/// Deep-pagination budget for the drift-scan merged listing: 30 pages of 100
+/// rows reaches 3000 closed PRs, past the first page that stranded older
+/// merges. Exhaustion stays loud via the ceiling warning in rest_pr_rows.
+pub(crate) const MERGED_LISTING_MAX_PAGES: usize = 30;
+
 /// Merged PRs (number/url/headRefName/mergedAt) for reverse-mapping, run in
 /// `cwd` so gh resolves the repo from that dir's origin remote. Empty when
 /// gh is absent; a real gh failure is a typed refusal so the caller degrades
-/// with one advisory per repo.
-pub(crate) fn list_merged_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value>, PrReadError> {
+/// with one advisory per repo. `max_pages` bounds the REST pagination (the
+/// ceiling warning fires when a full last page hits it) and `limit` caps the
+/// returned rows; `usize::MAX` takes every row the pages yielded.
+pub(crate) fn list_merged_pr_branches(
+    cwd: &str,
+    limit: usize,
+    max_pages: usize,
+) -> Result<Vec<Value>, PrReadError> {
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", 1)?
+    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", max_pages)?
         .into_iter()
         .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
         .take(limit)
@@ -265,7 +276,7 @@ impl ListingCache {
     pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Vec<Value>, PrReadError> {
         self.rows_for_with(kind, cwd, |cwd| match kind {
             "open" => list_open_pr_branches(cwd, 100),
-            _ => list_merged_pr_branches(cwd, 100),
+            _ => list_merged_pr_branches(cwd, usize::MAX, MERGED_LISTING_MAX_PAGES),
         })
     }
 
@@ -523,7 +534,7 @@ pub(crate) fn reverse_map_unstamped(
             .unwrap_or_default();
         let merged_rows = match listings {
             Some(cache) => cache.rows_for("merged", gh_cwd),
-            None => list_merged_pr_branches(gh_cwd, 100),
+            None => list_merged_pr_branches(gh_cwd, usize::MAX, MERGED_LISTING_MAX_PAGES),
         };
         let merged_rows = match merged_rows {
             Ok(rows) => rows,
