@@ -621,24 +621,25 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
     ids.into_iter().next()
 }
 
-/// The marker env pair the register child carries: the launcher's own
-/// family, never a hardcoded one. The child inherits the shot's session
-/// markers, so a foreign-family marker is contradicted by the inherited
-/// one or by the ancestry walk and lands Ambiguous, exit 4. The seat
-/// marker overrides the shot's own first marker (the resolver's
-/// precedence order), so the child names exactly one family whose
-/// session is the seat's. With no ambient marker, the ancestry walk
-/// names the family; with neither (a bare shell), the claude marker is
-/// uncontended and resolves the same way.
+/// The marker env pair the register child carries: the ambient family's
+/// marker, never a hardcoded one. world_cmd strips every session-marker
+/// name in both tables from the child env before world_step adds the one
+/// pair, so the child carries exactly one vendor marker and inherits
+/// none. The one live contradiction source is the ambient harness stamp
+/// and ancestry walk the child still sees, so the seat marker must name
+/// that same family; any other family lands Ambiguous, exit 4. With no
+/// ambient family, the walk names nothing and the shot's own first
+/// marker is uncontended; with neither (a bare shell), the claude
+/// marker resolves the same way.
 fn seat_register_marker() -> (String, String) {
     let get = |name: &str| std::env::var(name).ok();
-    if let Some((marker, _harness, _value)) = crate::self_identity::present_markers(&get)
-        .into_iter()
-        .next()
-    {
-        return (marker, DEMO_SEAT_SESSION.to_string());
-    }
     if let Some(family) = crate::self_identity::resolve_session_harness_ambient() {
+        if let Some((marker, _, _)) = crate::self_identity::present_markers(&get)
+            .into_iter()
+            .find(|(_, harness, _)| *harness == family)
+        {
+            return (marker, DEMO_SEAT_SESSION.to_string());
+        }
         let found = crate::identity_markers::HARNESS_SESSION_MARKERS
             .iter()
             .chain(crate::identity_markers::LEGACY_HARNESS_SESSION_MARKERS.iter())
@@ -647,6 +648,12 @@ fn seat_register_marker() -> (String, String) {
         if let Some(marker) = found {
             return (marker.to_string(), DEMO_SEAT_SESSION.to_string());
         }
+    }
+    if let Some((marker, _harness, _value)) = crate::self_identity::present_markers(&get)
+        .into_iter()
+        .next()
+    {
+        return (marker, DEMO_SEAT_SESSION.to_string());
     }
     (
         "CLAUDE_CODE_SESSION_ID".to_string(),
@@ -686,13 +693,13 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
     // not a hand copy of its rule, so the worker claim key names the row
     // the register door mints.
     let seat_name = fno_agent::runtime::mail_sent_core::canonical_handle(DEMO_SEAT_SESSION);
-    // The door resolves identity from harness session markers only, and the
-    // child inherits the shot's own marker, so the seat marker must speak
-    // the launcher's family: overriding that marker's name (the resolver's
-    // own precedence order) leaves the child exactly one uncontended family
-    // whose session is the seat's. A hardcoded family contradicts the
-    // inherited marker of every other launcher and lands Ambiguous, exit 4.
-    // The census's claim oracle is harness-independent.
+    // The door resolves identity from harness session markers only, and
+    // world_cmd strips every inherited marker name before world_step adds
+    // the one seat pair, so the child carries exactly one vendor marker.
+    // It must speak the ambient family, the one contradiction source the
+    // strip cannot remove (the harness stamp and ancestry walk); any
+    // other family lands Ambiguous, exit 4. The census's claim oracle is
+    // harness-independent.
     let (marker, value) = seat_register_marker();
     let registered = world_step(
         root,
