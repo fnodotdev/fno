@@ -172,7 +172,7 @@ fn a_resetless_terminal_429_strands_only_a_quiet_unowned_claude_row() {
         stranded_verdict("claude", 4.0 * 3600.0, err, false),
         STRANDED
     );
-    assert_eq!(stranded_verdict("claude", 600.0, err, false), LEAVE);
+    assert_eq!(stranded_verdict("claude", 300.0, err, false), LEAVE);
     assert_eq!(stranded_verdict("claude", 4.0 * 3600.0, err, true), LEAVE);
     assert_eq!(stranded_verdict("codex", 4.0 * 3600.0, err, false), LEAVE);
     let prose = format!(

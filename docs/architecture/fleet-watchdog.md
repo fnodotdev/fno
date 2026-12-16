@@ -32,7 +32,7 @@ Order is precedence. The top row wins.
 | `contended` | the row is itself a live occupant of a linked worktree holding another live occupant | `worktree <path> holds <n> live sessions, peers <ids>` |
 | `stale` | a wake-state row past the wake ceiling | `<state> <n>h old, past the 12h wake ceiling, needs a human` |
 | `spent` | a wake-state row past the wake ceiling whose evidence says finished work: its node reads done/superseded/deferred, or its own tail reads done | `node <id> <status>; quiet <n>h past the 12h wake ceiling; finished row, nothing to triage` |
-| `stranded` | a claude row in a wake state whose newest transcript record is itself a swap-class 429 naming no reset, silent at least 30 minutes, in no provider-quorum breaker | `terminal 429 naming no reset, <n>m silent, no provider quorum` |
+| `stranded` | a claude row in a wake state whose newest transcript record is itself a swap-class 429 naming no reset, silent at least 10 minutes, in no provider-quorum breaker | `terminal 429 naming no reset, <n>m silent, no provider quorum` |
 | `leave (cap)` | state `blocked`, the transcript tail carries a 429 whose reset window has not opened; the row reads `cap: owned by provider-cap` | `429 resets <utc>, <n>m out; cap: owned by provider-cap` |
 | `leave (cap, passed)` | a wake-state row whose newest 429 window passed: the return is the provider-cap actor's canary, never a clock-only wake | `429 window passed; return owned by provider-cap` |
 | `wake` | any of `working`, `blocked`, `stopped` or `idle`, a parseable last event under the ceiling, a tail that positively owes its next move, and NO 429 in the tail at all | `<state> <n>m silent, no 429 in tail` |

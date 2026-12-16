@@ -52,7 +52,7 @@ pub(crate) const SPENT: &str = "spent";
 pub(crate) const STRANDED: &str = "stranded";
 
 /// Silence after a reset-less terminal 429 before the row reads stranded.
-const STRANDED_AFTER_S: f64 = 1800.0;
+const STRANDED_AFTER_S: f64 = 600.0;
 
 /// Every verdict word, sorted. `--only` validates against this list.
 pub(crate) const VERDICTS: [&str; 13] = [
