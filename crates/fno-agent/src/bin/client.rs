@@ -622,7 +622,7 @@ async fn run_daemon_command(
     let daemon_lane = match daemon_lane() {
         Some(lane) => lane,
         None => {
-            eprintln!("fno-agent: no fno image or legacy daemon binary found");
+            eprintln!("fno-agent: no fno image found");
             return 1;
         }
     };

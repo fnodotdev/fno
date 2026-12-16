@@ -606,8 +606,8 @@ pub enum RestartError {
     #[error("daemon answered agent.status with an error: {message}")]
     DaemonStatusError { message: String },
     #[error(
-        "no daemon lane resolves to launch: no fno image or legacy daemon binary found; \
-         set FNO_AGENT_DAEMON_BIN to a same-build daemon"
+        "no daemon lane resolves to launch: no fno image found; \
+         set FNO_AGENT_DAEMON_BIN to the fno image"
     )]
     LaneMissing,
     #[error(transparent)]

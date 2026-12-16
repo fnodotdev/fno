@@ -35,9 +35,7 @@ pub async fn follow(
     let daemon_lane = match daemon_lane() {
         Some(lane) => lane,
         None => {
-            eprintln!(
-                "fno agent logs: daemon not running: no fno image or legacy daemon binary found"
-            );
+            eprintln!("fno agent logs: daemon not running: no fno image found");
             return 1;
         }
     };
