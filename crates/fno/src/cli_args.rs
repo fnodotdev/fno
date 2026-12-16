@@ -497,6 +497,10 @@ pub struct AppShotArgs {
     /// read-only PR sheet
     #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
     pub ui: Option<String>,
+    /// Settings sheet the frame opens before the capture: its panel,
+    /// filter, page, machines list, the add flow, or the refused add row
+    #[arg(long, value_parser = ["panel", "filter", "page", "machines", "add", "add-refused"])]
+    pub settings: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]

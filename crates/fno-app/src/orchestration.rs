@@ -10,7 +10,6 @@ use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, MouseButton, Pixel
 
 use super::chat::composer::Draft;
 use super::keys::Key;
-use super::left_pane;
 use super::pane_seam;
 use super::ui::{self, Role};
 use super::window::{Action, AnswerState, MailState, Root};
