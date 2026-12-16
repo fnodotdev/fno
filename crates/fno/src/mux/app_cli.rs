@@ -639,11 +639,13 @@ fn seat_register_marker() -> (String, String) {
         return (marker, DEMO_SEAT_SESSION.to_string());
     }
     if let Some(family) = crate::self_identity::resolve_session_harness_ambient() {
-        let table = crate::identity_markers::HARNESS_SESSION_MARKERS
+        let found = crate::identity_markers::HARNESS_SESSION_MARKERS
             .iter()
-            .chain(crate::identity_markers::LEGACY_HARNESS_SESSION_MARKERS.iter());
-        if let Some((marker, _)) = table.find(|(_, h)| *h == family) {
-            return ((*marker).to_string(), DEMO_SEAT_SESSION.to_string());
+            .chain(crate::identity_markers::LEGACY_HARNESS_SESSION_MARKERS.iter())
+            .find(|(_, h)| *h == family)
+            .map(|(marker, _)| *marker);
+        if let Some(marker) = found {
+            return (marker.to_string(), DEMO_SEAT_SESSION.to_string());
         }
     }
     (
