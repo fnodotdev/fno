@@ -366,15 +366,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn path_admission_reads_the_exec_bit() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("fno-lane-which-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        // A plain write never sets an exec bit, so a fresh file is refused.
         let plain = dir.join("fno");
         std::fs::write(&plain, b"").unwrap();
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!runnable(&plain));
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(runnable(&plain));
+        // The executable arm goes through the sanctioned stub writer: a
+        // direct chmod in a lib test trips the exec-stub audit (ETXTBSY).
+        let exec = crate::write_exec_stub(&dir, "fno", "");
+        assert!(runnable(&exec));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
