@@ -190,8 +190,7 @@ Most commands operate on the registry or daemon. When the capability contract de
 There are no CLI commands here any more.
 `register-channel`, `unregister-channel`, and `push-channel` were removed: nothing shelled them, and `fno agent <command>` now refuses each by name with a pointer (see `cli/src/fno/tombstones.py`).
 
-The `channel.*` daemon RPCs they fronted are live and untouched.
-The path in use is the native sidecar (`fno agent internal runtime worker --mcp-exec sidecar`), which speaks its own socket protocol (`register_channel` / `unregister_channel` ops) rather than going through the CLI.
+The `channel.*` daemon RPCs they fronted are live and untouched. The path in use is the native sidecar (`fno agent internal runtime worker --mcp-exec sidecar`), which speaks its own socket protocol (`register_channel` / `unregister_channel` ops) rather than going through the CLI.
 The channel reaches only sessions launched with the channel wired; it is a claude-only transport this release.
 
 ## Commands: loop and harness plumbing
@@ -280,7 +279,7 @@ A node link has two forms: `fno://node/<id>` and the board link `<board base>/ba
 ## Why the asymmetries exist
 
 - **claude** is the only harness with a supervisor-managed detached thread (`claude --bg`). It enables the thread substrate, `attach`, `watch`, and dead-session revival (`fno agent resume` off the persisted state). A supervisor death kills the short jobId. Only the full session UUID survives on disk. That is why revival and attach key on different IDs. A `claude --bg` session is fully interactive. It has a pane (`fno mux pane read`, `fno mux pane send`). It takes replies into its message queue. Attach with `fno agent session attach`. A mail `NOT LANDED` receipt for a claude target names those doors. Only the `headless` substrate is one-shot.
-- **codex / gemini** run as mux-hosted PTY panes or through their own one-shot/resume CLIs. Codex also has a daemon-hosted thread lane: fno's daemon lane drives Codex's shared app-server over newline-delimited JSON. Its provider controller owns `thread/goal/get`, `thread/goal/set`, and `thread/compact/start`; raw mail does not emulate those actions. Gemini has no equivalent provider-action receipt, so its looping lane remains refused.
+- **codex / gemini** run as mux-hosted PTY panes or through their own one-shot/resume CLIs. Codex also has a daemon-hosted thread lane: fno's daemon lane drives Codex's shared app-server over newline-delimited JSON. Its provider controller owns `thread/goal/get`, `thread/goal/set`, and `thread/compact/start`. Raw mail does not emulate those actions. Gemini has no equivalent provider-action receipt, so its looping lane remains refused.
 - A **codex** pane's full thread ID is the row's `harness_session_id`. It drives discovery handles, requested-name resolution, and session-keyed node claims. The row also carries its own minted `fno_id`, and both ids resolve.
 - Codex recovery uses that full thread ID as its only join.
 - `fno agent fleet watchdog --only recoverable --since 24h --cwd PATH` subtracts registered Codex rows from recent exact-cwd rollouts, reports both discovered and usable counts, and refuses a short ID or a rollout without readable transcript work.

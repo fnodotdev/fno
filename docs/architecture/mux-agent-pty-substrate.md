@@ -24,7 +24,7 @@ Each harness's native lane names where an off-thread agent runs (the substrate f
 - **`bg`** — a detached `claude --bg` thread. Crash-isolated from the mux (survives a mux server crash). claude-only.
 - **`headless`** — a one-shot (`claude -p` / `codex --exec` / `agy -p`).
 
-The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`), which resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches the image's stream lane (`fno agent internal runtime worker --stream`), which does not open a PTY.
+The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`). It resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches the image's stream lane (`fno agent internal runtime worker --stream`), which does not open a PTY.
 
 ## Accepted cost and the undo
 
