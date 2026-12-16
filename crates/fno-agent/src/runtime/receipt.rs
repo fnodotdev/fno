@@ -57,7 +57,7 @@ impl Writer {
                     .collect();
                 let lane = crate::lane::DAEMON_LANE_ARGV;
                 let nested =
-                    argv.len() > lane.len() && argv[1..].iter().zip(lane).all(|(a, b)| a == b);
+                    argv.len() > lane.len() && argv.iter().skip(1).zip(lane).all(|(a, b)| a == b);
                 if nested {
                     "unattended"
                 } else {

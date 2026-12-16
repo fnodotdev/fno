@@ -128,12 +128,9 @@ fn probe_mode_unanswerable_binary_is_unknown_with_named_instrument() {
     ])
     .unwrap();
     let r2 = verdict_from_probe(&p2);
-    assert_eq!(r2.components[0].status, Status::Unknown);
-    assert!(r2.components[0]
-        .detail
-        .as_deref()
-        .unwrap()
-        .contains("exited 3"));
+    let row2 = r2.components.first().expect("component row present");
+    assert_eq!(row2.status, Status::Unknown);
+    assert!(row2.detail.as_deref().unwrap().contains("exited 3"));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir2);
 }
