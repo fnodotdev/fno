@@ -364,15 +364,11 @@ pub(crate) fn list_merged_pr_branches_until(
 /// Open PRs (number/url/headRefName) for the open-binding heal. Same
 /// contract as the merged listing; the listing itself is capped at two
 /// pages and the row count at `limit`.
-pub(crate) fn list_open_pr_branches(
-    cwd: &str,
-    limit: usize,
-    deadline: Option<Instant>,
-) -> Result<Vec<Value>, PrReadError> {
+pub(crate) fn list_open_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value>, PrReadError> {
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows = rest_pr_rows(Path::new(cwd), "open", 2, deadline, &mut |_| false)?;
+    let rows = rest_pr_rows(Path::new(cwd), "open", 2, None, &mut |_| false)?;
     if rows.len() > limit {
         return Err(PrReadError::new(
             format!("open PR listing hit its {limit}-row limit; refusing a unique binding"),
@@ -500,7 +496,7 @@ impl ListingCache {
         };
         let deadline = self.deadline.get();
         self.rows_for_with(kind, cwd, |cwd| match kind {
-            "open" => list_open_pr_branches(cwd, 100, deadline),
+            "open" => list_open_pr_branches(cwd, 100),
             _ => list_merged_pr_branches_until(
                 cwd,
                 usize::MAX,
@@ -1327,9 +1323,6 @@ pub(crate) fn collect_open_binding_heals(
 
     let mut heals: Vec<OpenBindingHeal> = Vec::new();
     let deadline = Instant::now() + REVERSE_MAP_BUDGET;
-    if let Some(cache) = listings {
-        cache.set_deadline(Some(deadline));
-    }
     for (_key, nodes) in &groups {
         if Instant::now() >= deadline {
             let deferred: Vec<String> = groups
@@ -1358,7 +1351,7 @@ pub(crate) fn collect_open_binding_heals(
             .unwrap_or_default();
         let rows = match listings {
             Some(cache) => cache.rows_for("open", gh_cwd),
-            None => list_open_pr_branches(gh_cwd, 100, Some(deadline)),
+            None => list_open_pr_branches(gh_cwd, 100),
         };
         let rows = match rows {
             Ok(rows) => rows,
@@ -1425,9 +1418,6 @@ pub(crate) fn collect_open_binding_heals(
                 _ => {}
             }
         }
-    }
-    if let Some(cache) = listings {
-        cache.set_deadline(None);
     }
     (heals, advisories)
 }
