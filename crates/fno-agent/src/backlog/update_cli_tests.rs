@@ -195,3 +195,38 @@ fn removing_a_blocker_a_held_hold_names_refuses() {
         "an INVALID hold never refuses"
     );
 }
+
+#[test]
+fn update_refuses_a_placeholder_why_and_still_clears_with_null() {
+    let apply = |why: &str| {
+        let argv: Vec<String> = ["x-aaaa1111", &format!("why={why}")]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let args = match UpdateArgs::parse(&argv) {
+            ParsedUpdate::Args(a) => a,
+            ParsedUpdate::Refusal { message, .. } => panic!("why= must parse: {message}"),
+        };
+        let mut rows = vec![serde_json::json!({
+            "id": "x-aaaa1111", "slug": "aaaa1111", "title": "t",
+            "project": "fno", "audience": "internal", "why": "the old goal"
+        })];
+        let pr = DerivedPr {
+            pr_number: None,
+            pr_url: None,
+            add_pr_url: None,
+            clearing_number: false,
+        };
+        let out = apply_mutators(&mut rows, 0, &args, None, false, None, None, &pr);
+        (out.err().map(|e| e.message), rows)
+    };
+    let (err, rows) = apply("s");
+    assert!(err.expect("`s` must refuse").contains("too short"));
+    assert_eq!(rows[0]["why"], "the old goal", "a refusal writes nothing");
+    let (err, rows) = apply("the new goal");
+    assert_eq!(err, None);
+    assert_eq!(rows[0]["why"], "the new goal");
+    let (err, rows) = apply("null");
+    assert_eq!(err, None);
+    assert!(rows[0]["why"].is_null());
+}

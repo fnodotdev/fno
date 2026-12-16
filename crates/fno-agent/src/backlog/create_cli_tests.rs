@@ -342,7 +342,9 @@ fn concurrent_tombstone_records_keep_every_id() {
 #[test]
 fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     let parse = |extra: &[&str]| {
-        let mut tail: Vec<String> = ["a title", "--why", "w"].map(String::from).to_vec();
+        let mut tail: Vec<String> = ["a title", "--why", "the goal behind it"]
+            .map(String::from)
+            .to_vec();
         tail.extend(extra.iter().map(|s| s.to_string()));
         match parse_idea(&tail) {
             ParsedIdea::Args(a) => a.add,
@@ -357,4 +359,15 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
     assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
     assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+}
+
+#[test]
+fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
+    for stub in ["s", "w", "  s  ", "tbd", "todo", "n/a", "", "       "] {
+        let m = why_text_refusal(stub).unwrap_or_else(|| panic!("`{stub}` must refuse"));
+        assert!(m.contains("too short"), "{m}");
+        assert!(m.contains("minimum 8"), "{m}");
+    }
+    assert_eq!(why_text_refusal("the goal"), None);
+    assert_eq!(why_text_refusal("  fix the CI  "), None);
 }

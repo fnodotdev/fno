@@ -1714,6 +1714,11 @@ fn apply_mutators(
     // -- Who, why and done-means. scope= validates through the audience
     // parser (no default, persona file must exist); `null` clears why or
     // done_means but never scope (a node always names who it serves).
+    if let Some(w) = args.why.as_deref().filter(|w| w.to_lowercase() != "null") {
+        if let Some(m) = crate::backlog::create_cli::why_text_refusal(w) {
+            return Err(refused(m, 1));
+        }
+    }
     if let Some(v) = &args.audience {
         if v.to_lowercase() == "null" {
             return Err(refused(
