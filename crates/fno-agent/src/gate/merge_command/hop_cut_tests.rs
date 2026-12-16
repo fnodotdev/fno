@@ -24,6 +24,28 @@ impl Drop for MissingBin {
     }
 }
 
+/// Points `FNO_CLAIMS_ROOT` at a scratch store for one test: the merge lock
+/// writes its claim row under the tempdir instead of the machine store. The
+/// prior value is restored on every exit path, mirroring [`MissingBin`].
+struct SandboxClaimRoot(Option<std::ffi::OsString>);
+
+impl SandboxClaimRoot {
+    fn at(root: &std::path::Path) -> Self {
+        let prior = std::env::var_os("FNO_CLAIMS_ROOT");
+        std::env::set_var("FNO_CLAIMS_ROOT", root);
+        SandboxClaimRoot(prior)
+    }
+}
+
+impl Drop for SandboxClaimRoot {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(v) => std::env::set_var("FNO_CLAIMS_ROOT", v),
+            None => std::env::remove_var("FNO_CLAIMS_ROOT"),
+        }
+    }
+}
+
 /// The cut legs ride in-process readers, so they answer even when no child
 /// binary can spawn. Each leg once launched an `authorized-merge` child per
 /// read; under load each launch cost 10-20s wall, and a failed launch read
@@ -59,5 +81,19 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
             Err(message) if (message.contains("gh") || message.contains("read"))
                 && !message.contains("fno-agent")),
         "the pr-worktree resolve must answer in process without a child hop"
+    );
+    // Cut 5: the merge lock rides the claims store in process. The sandboxed
+    // store keeps the acquire off the machine store; with the child lane
+    // poisoned, the acquire wins and the drop releases, both in process.
+    let _root = SandboxClaimRoot::at(dir.path());
+    let outcome = acquire_merge_lock(dir.path(), 1320);
+    assert!(
+        matches!(outcome, LockOutcome::Acquired(_)),
+        "the merge lock acquire must answer in process without a child hop"
+    );
+    drop(outcome);
+    assert!(
+        merge_lock_is_free(dir.path()),
+        "the guard drop must release the merge lock in process"
     );
 }
