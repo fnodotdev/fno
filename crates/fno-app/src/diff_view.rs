@@ -30,8 +30,8 @@ pub struct DiffView {
     pub reading: bool,
     /// The comments queued so far, in queue order.
     pub queue: Queue,
-    /// The line the comment field is open on: (path, line no).
-    pub open_line: Option<(String, u64)>,
+    /// The line the comment field is open on: (path, line no, deleted).
+    pub open_line: Option<(String, u64, bool)>,
     /// The comment field's draft.
     pub draft: Draft,
 }
@@ -160,6 +160,9 @@ fn line_row(
         DiffLine::Del { no, text } => (*no, "-", text, p.fg(Color::Indexed(9))),
         DiffLine::Ctx { no, text } => (*no, " ", text, p.muted),
     };
+    // A deleted line's number names the old file: a comment carries the
+    // side, so it cannot land on the new-file line sharing the number.
+    let deleted = matches!(line, DiffLine::Del { .. });
     let fill = *p;
     let mut row = div()
         .id(ElementId::Name(format!("diff-line-{n}").into()))
@@ -185,7 +188,7 @@ fn line_row(
         .queue
         .rows()
         .iter()
-        .filter(|c| c.path == path && c.line == no)
+        .filter(|c| c.path == path && c.line == no && c.deleted == deleted)
     {
         row =
             row.child(
@@ -196,23 +199,24 @@ fn line_row(
     }
     if v.open_line
         .as_ref()
-        .is_some_and(|(op, on)| op == path && *on == no)
+        .is_some_and(|(op, on, od)| op == path && *on == no && *od == deleted)
     {
-        row = row.child(field_row(v, path, no, p));
+        row = row.child(field_row(v, path, no, deleted, p));
     }
-    let open = (path.to_string(), no);
+    let open = (path.to_string(), no, deleted);
     row.on_click(cx.listener(move |root, _, _, cx| {
-        root.act(Action::CommentLine(open.0.clone(), open.1), cx);
+        root.act(Action::CommentLine(open.0.clone(), open.1, open.2), cx);
     }))
 }
 
 /// The one-line comment field open under its line: the place it names,
 /// the draft after the caret. Keys route through `key`; enter queues,
 /// escape closes the field, then the view.
-fn field_row(v: &DiffView, path: &str, no: u64, p: &Palette) -> Div {
+fn field_row(v: &DiffView, path: &str, no: u64, deleted: bool, p: &Palette) -> Div {
     let typed = v.draft.text();
+    let mark = if deleted { " (deleted line)" } else { "" };
     let line = if typed.is_empty() {
-        format!("comment for {path}:{no} · enter queues, esc closes ▏")
+        format!("comment for {path}:{no}{mark} · enter queues, esc closes ▏")
     } else {
         format!("{typed}▏")
     };
@@ -226,7 +230,7 @@ fn field_row(v: &DiffView, path: &str, no: u64, p: &Palette) -> Div {
         .gap(px(6.0))
         .border_1()
         .border_color(rgb(p.accent))
-        .child(ui::text(format!("{path}:{no}"), Role::Fact, p))
+        .child(ui::text(format!("{path}:{no}{mark}"), Role::Fact, p))
         .child(ui::text(line, Role::Body, p))
 }
 
@@ -253,12 +257,13 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
             }
         }
         "enter" if !key.shift => {
-            if let Some((path, no)) = v.open_line.clone() {
+            if let Some((path, no, deleted)) = v.open_line.clone() {
                 let text = v.draft.text().trim().to_string();
                 if !text.is_empty() {
                     v.queue.push(Comment {
                         path,
                         line: no,
+                        deleted,
                         text,
                     });
                 }
@@ -347,11 +352,13 @@ pub(super) fn demo(root: &mut Root, session: &str) {
     queue.push(Comment {
         path: "crates/fno-app/src/right_pane.rs".into(),
         line: 15,
+        deleted: false,
         text: "the queue drops on close: fine, the send lands with it".into(),
     });
     queue.push(Comment {
         path: "crates/fno-app/src/window.rs".into(),
         line: 1702,
+        deleted: false,
         text: "deliver the batch through deliver_feedback".into(),
     });
     let mut draft = Draft::default();
@@ -368,7 +375,7 @@ pub(super) fn demo(root: &mut Root, session: &str) {
         reading: false,
         queue,
         draft,
-        open_line: Some(("crates/fno-app/src/window.rs".into(), 1702)),
+        open_line: Some(("crates/fno-app/src/window.rs".into(), 1702, false)),
     });
 }
 

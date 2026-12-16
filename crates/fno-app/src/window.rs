@@ -149,8 +149,9 @@ pub enum Action {
     DismissUpdate,
     /// Open the focused session's working diff in the main column.
     OpenDiff,
-    /// Open the one-line comment field on a diff line click.
-    CommentLine(String, u64),
+    /// Open the one-line comment field on a diff line click: the path,
+    /// the line no, whether the line is a deleted one.
+    CommentLine(String, u64, bool),
     /// The diff view's footer button: deliver the queued batch.
     SendFeedback,
 }
@@ -199,7 +200,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::DismissUpdate => "dismiss_update",
         Action::OpenDiff => "open_diff",
         Action::SendFeedback => "send_feedback",
-        Action::CommentLine(_, _) => "diff_comment_line",
+        Action::CommentLine(_, _, _) => "diff_comment_line",
     }
 }
 
@@ -1368,9 +1369,9 @@ impl Root {
                 Some((key, cwd)) => crate::diff_view::open(self, key, cwd, cx),
                 None => self.say("no pane hosts this session: nothing to read".into(), cx),
             },
-            Action::CommentLine(path, no) => {
+            Action::CommentLine(path, no, deleted) => {
                 if let Some(v) = self.diff.as_mut() {
-                    v.open_line = Some((path, no));
+                    v.open_line = Some((path, no, deleted));
                     v.draft = Draft::default();
                 }
             }

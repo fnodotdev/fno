@@ -8,11 +8,14 @@ use super::window::Root;
 use fno::proto::{self, ClientMsg};
 use gpui::{ClipboardItem, Context, Image};
 
-/// One queued comment: the file, the line it names, the words.
+/// One queued comment: the file, the line it names, whether that line is
+/// a deleted one (whose number names the old file, not the new one the
+/// agent reads), the words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
     pub path: String,
     pub line: u64,
+    pub deleted: bool,
     pub text: String,
 }
 
@@ -42,8 +45,10 @@ impl Queue {
     }
 
     /// The batch as one message: a header line, then one `path:line  text`
-    /// line per comment, in queue order. None when the queue is empty, so
-    /// an empty send sends nothing.
+    /// line per comment, in queue order; a deleted line reads
+    /// `path:line (deleted line)`, so the agent never reads its number
+    /// against the new file. None when the queue is empty, so an empty
+    /// send sends nothing.
     pub fn batch(&self) -> Option<String> {
         if self.rows.is_empty() {
             return None;
@@ -51,7 +56,8 @@ impl Queue {
         let mut out = format!("Diff comments ({}):", self.rows.len());
         for r in &self.rows {
             out.push('\n');
-            out.push_str(&format!("{}:{}  {}", r.path, r.line, r.text));
+            let mark = if r.deleted { " (deleted line)" } else { "" };
+            out.push_str(&format!("{}:{}{}  {}", r.path, r.line, mark, r.text));
         }
         Some(out)
     }
@@ -193,6 +199,7 @@ mod tests {
         Comment {
             path: path.into(),
             line,
+            deleted: false,
             text: text.into(),
         }
     }
@@ -201,7 +208,14 @@ mod tests {
     fn two_comments_batch_into_one_message_in_queue_order_then_clear() {
         let mut q = Queue::default();
         q.push(comment("src/app.rs", 40, "rename this"));
-        q.push(comment("src/app.rs", 57, "delete that"));
+        // A comment on a deleted line says so, so the agent never reads
+        // its old-file number against the new file.
+        q.push(Comment {
+            path: "src/app.rs".into(),
+            line: 38,
+            deleted: true,
+            text: "delete that".into(),
+        });
         let msg = q.batch().expect("a nonempty queue batches");
         // One header, then one row per comment, in queue order: two lines
         // plus the header, joined by single newlines.
@@ -209,7 +223,7 @@ mod tests {
         assert_eq!(lines.len(), 3, "one header plus one row per comment");
         assert_eq!(lines[0], "Diff comments (2):");
         assert_eq!(lines[1], "src/app.rs:40  rename this");
-        assert_eq!(lines[2], "src/app.rs:57  delete that");
+        assert_eq!(lines[2], "src/app.rs:38 (deleted line)  delete that");
         q.clear();
         assert!(q.is_empty());
         assert_eq!(q.batch(), None);
