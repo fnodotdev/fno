@@ -26,7 +26,7 @@ const SETTLE_BUDGET: Duration = Duration::from_secs(45);
 /// The demo repo's branch name. Long on purpose: the session panel's
 /// environment card reads the pane repo's real branch, so an overlong name
 /// is what makes the baseline shot show a card line clipped without an
-/// ellipsis (node x-37ad). demo_seat pins the same name into the header.
+/// ellipsis. demo_seat pins the same name into the header.
 pub(super) const DEMO_BRANCH: &str = "feat/session-panel-overlong-branch-name-clip-demo";
 
 /// The poll cadence while the feeds settle.
