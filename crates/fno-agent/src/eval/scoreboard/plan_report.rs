@@ -63,7 +63,7 @@ pub(crate) struct SessionRow {
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
-struct ExtrasRow {
+pub(crate) struct ExtrasRow {
     lane: Option<Value>,
     plan_sha256: Option<Value>,
 }
