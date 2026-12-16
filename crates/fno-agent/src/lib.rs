@@ -77,6 +77,7 @@ pub mod remote;
 pub mod sandbox;
 pub mod single_flight;
 pub mod spawn;
+pub(crate) mod stamp_cache;
 pub mod text_or_file;
 pub mod trusted_config;
 pub mod version;
