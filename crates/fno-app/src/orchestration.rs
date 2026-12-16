@@ -421,11 +421,12 @@ fn next_column(root: &Root) -> Div {
     }
     let fixed = 2 + NODE_W + 4;
     // The column paints inside its own fixed width, so the title cut comes
-    // from that width: the row's padding, the three cells and their gaps.
-    // The board-wide remainder here answered a different column and went
-    // negative on the stock window, cutting every Next title to four cells.
-    let title_w = ((px(root.board_next_w - 24.0) / adv).floor() as usize)
-        .saturating_sub(fixed + 3)
+    // from that width: the row's padding and its three gaps come off in
+    // pixels (24 + 24), the three fixed cells off in cells. The board-wide
+    // remainder here answered a different column and went negative on the
+    // stock window, cutting every Next title to four cells.
+    let title_w = ((px(root.board_next_w - 48.0) / adv).floor() as usize)
+        .saturating_sub(fixed)
         .max(4);
     for row in rows.iter() {
         let id = row["id"].as_str().unwrap_or_default();
