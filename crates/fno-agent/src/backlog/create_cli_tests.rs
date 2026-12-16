@@ -364,10 +364,13 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
 #[test]
 fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
     for stub in ["s", "w", "  s  ", "tbd", "todo", "n/a", "", "       "] {
-        let m = why_text_refusal(stub).unwrap_or_else(|| panic!("`{stub}` must refuse"));
+        let m = why_text_refusal("--why", stub).unwrap_or_else(|| panic!("`{stub}` must refuse"));
         assert!(m.contains("too short"), "{m}");
         assert!(m.contains("minimum 8"), "{m}");
     }
-    assert_eq!(why_text_refusal("the goal"), None);
-    assert_eq!(why_text_refusal("  fix the CI  "), None);
+    assert!(why_text_refusal("why=", "s")
+        .unwrap()
+        .starts_with("Error: why=`"));
+    assert_eq!(why_text_refusal("--why", "the goal"), None);
+    assert_eq!(why_text_refusal("--why", "  fix the CI  "), None);
 }

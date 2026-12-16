@@ -279,11 +279,11 @@ const MIN_WHY_CHARS: usize = 8;
 /// The refusal message for a `why` that names no goal, or `None` when it
 /// passes. Shared by the create and update doors, which each wrap it in their
 /// own refusal type.
-pub(crate) fn why_text_refusal(why: &str) -> Option<String> {
+pub(crate) fn why_text_refusal(label: &str, why: &str) -> Option<String> {
     let n = why.trim().chars().count();
     (n < MIN_WHY_CHARS).then(|| {
         format!(
-            "Error: --why `{}` is too short ({n} chars, minimum {MIN_WHY_CHARS}): write the goal behind the ask in a phrase, not a placeholder.",
+            "Error: {label} `{}` is too short ({n} chars, minimum {MIN_WHY_CHARS}): write the goal behind the ask in a phrase, not a placeholder.",
             why.trim()
         )
     })
@@ -1456,7 +1456,7 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
             1,
         ));
     }
-    if let Some(m) = why_text_refusal(args.why.as_deref().unwrap_or_default()) {
+    if let Some(m) = why_text_refusal("--why", args.why.as_deref().unwrap_or_default()) {
         return Err(refused(m, 1));
     }
     Ok(difficulty_pair)

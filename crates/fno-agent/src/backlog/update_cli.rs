@@ -1715,7 +1715,7 @@ fn apply_mutators(
     // parser (no default, persona file must exist); `null` clears why or
     // done_means but never scope (a node always names who it serves).
     if let Some(w) = args.why.as_deref().filter(|w| w.to_lowercase() != "null") {
-        if let Some(m) = crate::backlog::create_cli::why_text_refusal(w) {
+        if let Some(m) = crate::backlog::create_cli::why_text_refusal("why=", w) {
             return Err(refused(m, 1));
         }
     }
