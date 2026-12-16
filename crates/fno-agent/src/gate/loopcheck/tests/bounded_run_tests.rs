@@ -114,14 +114,27 @@ fn a_bare_coverage_helper_name_reads_in_process() {
     let calls = dir.path().join("calls.log");
     let calls = calls.to_str().unwrap().to_string();
     let body = r#"{"state":"open","number":42,"head":{"ref":"pick-relay","sha":"feedc0de"},"base":{"ref":"main"},"mergeable":true,"mergeable_state":"clean","user":{"login":"cover-bot"}}"#;
-    let gh = write_exec(
+    write_exec(
         dir.path(),
         "gh",
         &format!(
             "#!/bin/sh\nprintf '%s|api %s\\n' \"$PPID\" \"$*\" >> {calls}\nprintf '%s' '{body}'\n"
         ),
     );
-    std::env::set_var("FNO_REAL_GH", &gh);
+    // The inner REST probe and the adapter's own resolver both find gh over
+    // PATH; FNO_REAL_GH never reaches bounded_read's spawn, so the fake
+    // rides PATH. An empty state root keeps the resolver's proxy-dir read
+    // hermetic.
+    let saved_path = std::env::var_os("PATH");
+    let saved_state = std::env::var_os("FNO_STATE_DIR");
+    let state = tempfile::tempdir().unwrap();
+    std::env::set_var("FNO_STATE_DIR", state.path());
+    let rest = saved_path
+        .as_ref()
+        .and_then(|p| p.to_str())
+        .unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{rest}", dir.path().display()));
+    std::env::remove_var("FNO_REAL_GH");
     let read = bounded_read_env(
         std::ffi::OsStr::new("fno-gh-coverage"),
         &[
@@ -138,7 +151,14 @@ fn a_bare_coverage_helper_name_reads_in_process() {
         std::time::Duration::from_secs(30),
         &[],
     );
-    std::env::remove_var("FNO_REAL_GH");
+    match saved_path {
+        Some(p) => std::env::set_var("PATH", p),
+        None => std::env::remove_var("PATH"),
+    }
+    match saved_state {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
+    }
     let out = match read {
         Ok(out) => out,
         Err(e) => panic!(
@@ -174,8 +194,19 @@ fn an_in_process_read_times_out_at_its_bound() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let gh = write_exec(dir.path(), "gh", "#!/bin/sh\nsleep 5\n");
-    std::env::set_var("FNO_REAL_GH", &gh);
+    write_exec(dir.path(), "gh", "#!/bin/sh\nsleep 5\n");
+    // Same PATH injection as the route proof: the inner REST probe's spawn
+    // is the leg this arm abandons at its bound.
+    let saved_path = std::env::var_os("PATH");
+    let saved_state = std::env::var_os("FNO_STATE_DIR");
+    let state = tempfile::tempdir().unwrap();
+    std::env::set_var("FNO_STATE_DIR", state.path());
+    let rest = saved_path
+        .as_ref()
+        .and_then(|p| p.to_str())
+        .unwrap_or_default();
+    std::env::set_var("PATH", format!("{}:{rest}", dir.path().display()));
+    std::env::remove_var("FNO_REAL_GH");
     let read = bounded_read_env(
         std::ffi::OsStr::new("fno-gh-coverage"),
         &[
@@ -192,7 +223,14 @@ fn an_in_process_read_times_out_at_its_bound() {
         std::time::Duration::from_millis(200),
         &[],
     );
-    std::env::remove_var("FNO_REAL_GH");
+    match saved_path {
+        Some(p) => std::env::set_var("PATH", p),
+        None => std::env::remove_var("PATH"),
+    }
+    match saved_state {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
+    }
     let Err(err) = read else {
         panic!("a bound that passes before the answer must read as a timeout");
     };

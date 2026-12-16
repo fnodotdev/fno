@@ -38,7 +38,7 @@ Trades accepted: the timeout arm cannot kill a thread, so a timed-out read finis
 
 ### Task 2: tests
 
-- Route proof: gh_bin `"fno-gh-coverage"` bare against a fake gh injected by `FNO_REAL_GH`, serving `api repos/<slug>/pulls/<n>`. The read answers with the REST payload mapped onto the gh metadata keys. The fake's PPID row proves the exec's parent is the test process, not a spawned `fno-agent` child.
+- Route proof: gh_bin `"fno-gh-coverage"` bare against a fake gh staged on PATH. The inner REST probe spawns the bare `gh` over PATH, and `FNO_REAL_GH` never reaches that spawn. It serves `api repos/<slug>/pulls/<n>`. The read answers with the REST payload mapped onto the gh metadata keys. The fake's PPID row proves the exec's parent is the test process, not a spawned `fno-agent` child.
 - Timeout arm: a fake gh sleeping past the bound yields `GhReadError` timed_out with an empty tail.
 - Staged-fake-wins: covered by existing path-form fallback tests staging a path-form `fno-gh-loopcheck` the exact-string match leaves on the spawn path.
 - Existing tests that pin child-spawn behavior for adapter-named bins get a sweep before editing. Prove test counts with `rg -c '#\[test\]'` before and after.
