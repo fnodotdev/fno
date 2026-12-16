@@ -57,6 +57,7 @@ pub mod client_transport;
 pub mod debug_log;
 pub mod door_argv;
 pub mod duration;
+pub mod entry;
 pub mod family_doors;
 pub mod git_paths;
 #[cfg(test)]
