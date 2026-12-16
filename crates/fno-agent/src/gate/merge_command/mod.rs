@@ -89,7 +89,6 @@ struct MergeLockGuard {
 enum LockOutcome {
     Acquired(MergeLockGuard),
     Held(String),
-    Unavailable(String),
 }
 
 struct Ask<'a> {
@@ -552,12 +551,6 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     // a peer merge cannot land between that read and this merge.
     let lock = acquire_merge_lock(&repo, pr);
     match &lock {
-        LockOutcome::Unavailable(exc) => {
-            flow.lines.push((
-                true,
-                format!("pr-merge: merge lock unavailable ({exc}); proceeding\n"),
-            ));
-        }
         LockOutcome::Held(reason) => {
             emit(&mut flow, pr, "held", reason, "none", false, None);
             flow.exit_code = 2;
