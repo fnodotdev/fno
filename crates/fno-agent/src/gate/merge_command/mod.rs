@@ -1007,6 +1007,21 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     (state, reason)
 }
 
+/// The rerun-recovery probe's receipt for one PR. Extracted from the flow's
+/// preliminary probe so the hop-cut test can pin the leg: the GREEN half
+/// reads the status door in process and drops the child launch.
+#[allow(dead_code)] // RED half: the GREEN commit wires the call site and drops this
+fn flake_probe(repo: &Path, pr: i64) -> Result<Value, String> {
+    match command_call(
+        "authorized-merge",
+        &json!({"op": "status-rerun", "cwd": repo.to_string_lossy(), "pr": pr, "sha": ""}),
+        FLAKE_PROBE_TIMEOUT,
+    ) {
+        Ok(v) => Ok(v),
+        Err(e) => Err(e.message),
+    }
+}
+
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
     let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr});
     match command_call("pr-worktree", &payload, command_timeout(repo)) {

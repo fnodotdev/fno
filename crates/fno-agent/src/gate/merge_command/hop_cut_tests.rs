@@ -24,16 +24,23 @@ impl Drop for MissingBin {
     }
 }
 
-/// The durable-grant resolve rides an in-process reader, so it answers the
-/// store's absent verdict even when no child binary can spawn. The leg once
-/// launched an `authorized-merge` child per read; under load each launch
-/// cost 10-20s wall and a failed launch read as `unknown`, which the merge
-/// receipt then reported as an unread grant.
+/// The cut legs ride in-process readers, so they answer even when no child
+/// binary can spawn. Each leg once launched an `authorized-merge` child per
+/// read; under load each launch cost 10-20s wall, and a failed launch read
+/// as `unknown` or dropped the leg's evidence, which the merge receipt then
+/// reported as an unread grant or a missing probe.
 #[test]
-fn grant_verdict_answers_in_process_without_a_child_hop() {
+fn cut_legs_answer_in_process_without_a_child_hop() {
     let _poison = MissingBin::poison();
     let dir = tempfile::tempdir().expect("tempdir");
     let (state, reason) = resolve_durable_grant(1320, dir.path());
     assert_eq!(state, "absent");
-    assert_eq!(reason, "no do row on the node records a merge grant");
+    assert_eq!(reason, "no graph-linked node carries this PR");
+    // Cut 2: the rerun-recovery probe rides the status door in process. The
+    // tempdir carries no git origin, so the door fail-opens to no recovery.
+    assert_eq!(
+        flake_probe(dir.path(), 1320),
+        Ok(json!({"recovered": false, "failed": []})),
+        "the flake probe must answer the door receipt without a child hop"
+    );
 }
