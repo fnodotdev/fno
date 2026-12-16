@@ -119,6 +119,33 @@ pub fn lane_child_command(which: &str, argv: &[&str]) -> std::process::Command {
     cmd
 }
 
+/// A lane child whose process row reads as the lane it runs: argv0 is the
+/// image name and the nested lane prefix rides the harness command line, so
+/// a ps walk (`lane::is_lane_process`) recognizes the child. The lane's own
+/// flags ride after the libtest `--`, which demotes them to filters; the
+/// gate env stays the dispatch's source of truth.
+pub fn lane_child_command_in_lane_shape(
+    which: &str,
+    lane: fno_agent::lane::Lane,
+    argv: &[&str],
+) -> std::process::Command {
+    let mut cmd =
+        std::process::Command::new(std::env::current_exe().expect("test binary resolves"));
+    let mut args: Vec<&str> = lane.lane_argv().to_vec();
+    args.extend(LANE_CHILD_ARGS);
+    args.push("--");
+    args.extend_from_slice(argv);
+    cmd.args(&args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(fno_agent::lane::IMAGE_NAME);
+    }
+    cmd.env(LANE_CHILD_ENTRY_ENV, which)
+        .env(LANE_CHILD_ARGV_ENV, argv.join("\u{1f}"));
+    cmd
+}
+
 /// The shim script a test pins (`FNO_AGENT_DAEMON_BIN` /
 /// `FNO_AGENT_WORKER_BIN`) so a library-resolved lane spawn lands in this
 /// test binary's dispatch: the script forwards "$@" through the env (octal

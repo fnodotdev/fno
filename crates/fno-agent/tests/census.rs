@@ -71,8 +71,11 @@ async fn census_finds_a_store_keeper_by_self_report() {
     let graph = home.join("graph.json");
     fno_agent::graph_store::seed_rows(&graph, &[]).unwrap();
     let sock = home.join("graph.json.store.sock");
-    let mut keeper = common::lane_child_command(
+    // The ps walk recognizes a keeper only by argv0's image name and the
+    // nested lane prefix; the plain re-exec helper carries neither.
+    let mut keeper = common::lane_child_command_in_lane_shape(
         "worker",
+        fno_agent::lane::Lane::Worker,
         &[
             "--store-keeper",
             "--sock",
