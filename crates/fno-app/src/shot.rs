@@ -193,16 +193,35 @@ pub fn run(opts: ShotOptions) -> i32 {
                 // acceptance and a stale tile re-presents and recaptures
                 // (capture_until_full). This instant is the shot's only
                 // visible window, about the capture tool's runtime.
-                // SAFETY: setter on the window this process owns.
-                let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
-                let mut re_present = || {
-                    // A failed update means the shot window is gone;
-                    // nothing can re-present, so name it and move on.
-                    if handle.update(cx, |_, window, _| window.refresh()).is_err() {
+                let mut raise_and_present = || {
+                    // The raise and the present both run inside the
+                    // update, on the main thread: the birth setters ran
+                    // there and stuck, while a raise from the async
+                    // context never reached the window server (the probe
+                    // log held the birth alpha across four attempts,
+                    // 2026-12-15). The property read-back names a raise
+                    // that did not take; the server-side list cannot say
+                    // it, because kCGWindowAlpha lags until the
+                    // recomposite.
+                    let raised = handle.update(cx, |_, window, _| {
+                        // SAFETY: setter and plain reads on the window
+                        // this process owns.
+                        let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
+                        let occl: usize = unsafe { msg_send![w, occlusionState] };
+                        let now: f64 = unsafe { msg_send![w, alphaValue] };
+                        if now < 1.0 || occl & 2 == 0 {
+                            eprintln!(
+                                "fno-app --shot: the raise read back alpha={now} occlusion={occl}"
+                            );
+                        }
+                        window.refresh();
+                    });
+                    if raised.is_err() {
                         eprintln!("fno-app --shot: the shot window is gone; no frame to re-present");
                     }
                 };
-                let code = capture_until_full(&out, &mut re_present);
+                raise_and_present();
+                let code = capture_until_full(&out, &mut raise_and_present);
                 // SAFETY: symmetric restore of the raise above.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
                 code
