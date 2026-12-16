@@ -140,3 +140,21 @@ fn compile_slots_follow_the_fleet_share_against_the_spawn_ceiling() {
         std::env::set_var("FNO_TEST_BUILD_SLOTS", v);
     }
 }
+
+/// A lapsed grant still admits the cargo that started inside its window, and
+/// only that one; a cargo with no readable start time cannot claim it.
+#[test]
+fn a_lapsed_grant_admits_only_a_cargo_started_inside_its_window() {
+    for (now, started, expires_at, want) in [
+        (100, Some(90), 200, true),
+        (300, Some(150), 200, true),
+        (300, Some(250), 200, false),
+        (300, None, 200, false),
+    ] {
+        assert_eq!(
+            grant_window_admits(now, started, expires_at),
+            want,
+            "now={now} started={started:?} expires_at={expires_at}"
+        );
+    }
+}

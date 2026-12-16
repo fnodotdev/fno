@@ -116,6 +116,8 @@ The priority lane names one checkout. The user sets it, or a lead sets it on the
 
 A `build:repro` grant admits `cargo build` only, and it holds for the whole cargo it admitted. The compile door asks once per crate, and a release build under load can run past a 30m grant. So a cargo that started inside the grant window builds every crate, even after the TTL lapses. A cargo started after the lapse refuses, and a released grant refuses every crate.
 
+A `test:priority` grant holds the same way: the compile door and the run door ask once per test binary, so a cargo that started inside the grant window runs every binary of its suite after the TTL lapses. A cargo started after the lapse refuses.
+
 ```
 fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R "<why>"
 fno agent claim status test:priority
