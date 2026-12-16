@@ -1447,7 +1447,12 @@ pub(crate) fn sweep_roots_bounded(
         }
     }
 
-    rep.after_bytes = if apply {
+    // A budgeted sweep (the daemon's hourly lane) never re-walks: the full
+    // walk of every build dir ran unbounded here after the budgeted one above
+    // and was the daemon's largest idle cost. It reports what it removed.
+    rep.after_bytes = if apply && budget.is_some() {
+        before_bytes.saturating_sub(rep.reclaimed_bytes)
+    } else if apply {
         let mut after = 0u64;
         for base in &bases {
             let (paths, _) = inventory(base);
