@@ -210,12 +210,12 @@ pub(crate) fn rate_limit_window(
     ("none", None, String::new())
 }
 
-/// The newest transcript record is itself a swap-class refusal, so the session
-/// died on it. An older 429 followed by working turns is not terminal.
+/// The session's newest assistant record is a provider refusal the harness
+/// flagged, with no assistant turn after it. Structural, so a turn that merely
+/// discusses rate limits never reads as one; the text must still classify as a
+/// quota refusal on its leading clause.
 fn tail_ends_in_quota_refusal(facts: &TailFacts) -> bool {
-    // Leading clause only: an assistant turn that merely discusses rate limits
-    // must not read as the provider refusing the session.
-    facts.records.last().is_some_and(|(_, text)| {
+    facts.api_error_text.as_deref().is_some_and(|text| {
         crate::recovery_sweep::classify_worker_refusal(None, Some(text), None).is_some()
     })
 }

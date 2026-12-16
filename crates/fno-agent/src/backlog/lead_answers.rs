@@ -191,11 +191,13 @@ fn quiet_scope_workers<'a>(
         let node = match (row_scope_node(w), scope_ids) {
             (Some(node), Some(ids)) if !ids.contains(&node) => continue,
             (Some(node), _) => node,
-            (None, Some(_)) => continue,
-            (None, None) => String::new(),
+            (None, _) => continue,
         };
         rows.push((name.to_string(), node, w));
     }
+    // A worker refused by its provider leads the list, so the row cap never
+    // drops the one that needs a move.
+    rows.sort_by_key(|(_, _, w)| crate::lead_checkin::s_str(w, "progress") != Some("refused"));
     rows
 }
 

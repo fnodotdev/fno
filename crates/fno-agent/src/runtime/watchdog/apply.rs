@@ -104,16 +104,35 @@ pub(crate) fn apply_verdict(
     apply_wake(v, cwd, agent, None)
 }
 
-/// Move a stranded row to the native lane and journal the route it left, so
-/// the tick can send it home once the provider window has passed.
+/// Move a stranded row off the capped provider. A row found after the window
+/// already reset goes straight back to its own route instead: moving it to the
+/// native lane and returning it on the next tick would stop the session that
+/// just started. Otherwise the route it left is journalled for the tick to
+/// restore, and the spawning lead is told.
 fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
-    let origin = super::stranded::current_route(&v.row_id, cwd).filter(|r| r != STRANDED_ROUTE);
+    let (current, lead) = super::stranded::current_view(&v.row_id, cwd);
+    let origin = current.filter(|r| r != STRANDED_ROUTE);
     let capped_epoch =
         tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]).and_then(|f| f.last_event_epoch);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    if let (Some(origin), Some(epoch)) = (&origin, capped_epoch) {
+        if super::stranded::window_passed(epoch, now) {
+            return apply_wake(v, cwd, agent, Some(origin.as_str()));
+        }
+    }
     let result = apply_wake(v, cwd, agent, Some(STRANDED_ROUTE));
     if result.0 == "applied" {
         if let (Some(origin), Some(epoch)) = (origin, capped_epoch) {
-            super::stranded::record(&v.row_id, origin, epoch);
+            super::stranded::record(&v.row_id, origin.clone(), epoch);
+            if let Some(lead) = lead {
+                let body = format!(
+                    "{} hit a provider 429 and sat silent. Moved it to {STRANDED_ROUTE}; it returns to {origin} after the window.",
+                    v.name
+                );
+                super::stranded::mail_lead(&lead, cwd, &body);
+            }
         }
     }
     result

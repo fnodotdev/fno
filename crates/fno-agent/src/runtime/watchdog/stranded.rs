@@ -2,6 +2,7 @@
 //! it back once the provider's five-hour window has passed.
 
 use super::apply::{run_fno_bounded, WAKE_MESSAGE};
+use crate::accounts::state::{lock, write_atomic, LOCK_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,13 +35,17 @@ pub(crate) fn load() -> Journal {
         .unwrap_or_default()
 }
 
-fn save(journal: &Journal) {
+/// Re-read under the update lock, apply `change`, replace the file atomically.
+/// A writer that cannot get the lock skips this tick and tries the next.
+fn update(change: impl FnOnce(&mut Journal)) {
     let path = journal_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(journal) {
-        let _ = std::fs::write(path, text);
+    let Ok(Some(_guard)) = lock(&path, LOCK_TIMEOUT) else {
+        return;
+    };
+    let mut journal = load();
+    change(&mut journal);
+    if let Ok(text) = serde_json::to_string_pretty(&journal) {
+        let _ = write_atomic(&path, &text);
     }
 }
 
@@ -52,6 +57,8 @@ struct RosterRow {
     provider: Option<String>,
     observed_model: Option<ObservedModel>,
     liveness: Option<String>,
+    status: Option<String>,
+    spawned_by_session: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -65,8 +72,29 @@ struct Roster {
     agents: Vec<RosterRow>,
 }
 
-/// `(provider/model, alive)` per session id, read once.
-fn roster(cwd: &str) -> BTreeMap<String, (Option<String>, bool)> {
+/// What the roster says about one row.
+struct View {
+    route: Option<String>,
+    alive: bool,
+    /// The transcript has stopped moving: a turn boundary, not mid-turn.
+    idle: bool,
+    lead: Option<String>,
+}
+
+/// The vendor a model family runs under. The roster's own provider field is not
+/// trusted alone: a glm row has read `anthropic` there.
+fn route_of(provider: Option<&str>, model: &str) -> String {
+    let vendor = if model.starts_with("glm") {
+        "zai"
+    } else if model.starts_with("claude") {
+        "anthropic"
+    } else {
+        provider.unwrap_or("anthropic")
+    };
+    format!("{vendor}/{model}")
+}
+
+fn roster(cwd: &str) -> BTreeMap<String, View> {
     let mut out = BTreeMap::new();
     let Some(output) = run_fno_bounded(&["agents", "list", "--json"], cwd, LIST_TIMEOUT_S) else {
         return out;
@@ -75,36 +103,70 @@ fn roster(cwd: &str) -> BTreeMap<String, (Option<String>, bool)> {
         return out;
     };
     for row in roster.agents {
-        let route = match (row.provider, row.observed_model.and_then(|m| m.model)) {
-            (Some(provider), Some(model)) => Some(format!("{provider}/{model}")),
-            _ => None,
-        };
+        let route = row
+            .observed_model
+            .and_then(|m| m.model)
+            .map(|model| route_of(row.provider.as_deref(), &model));
         let alive = row.liveness.as_deref() == Some("alive");
+        let idle = row.status.as_deref() == Some("quiet");
         for id in [row.session_id, row.harness_session_id]
             .into_iter()
             .flatten()
         {
-            out.insert(id, (route.clone(), alive));
+            out.insert(
+                id,
+                View {
+                    route: route.clone(),
+                    alive,
+                    idle,
+                    lead: row.spawned_by_session.clone(),
+                },
+            );
         }
     }
     out
 }
 
-/// The route a row runs now, read before the reroute restamps it.
-pub(crate) fn current_route(row_id: &str, cwd: &str) -> Option<String> {
-    roster(cwd).remove(row_id).and_then(|(route, _)| route)
+/// The route a row runs now and the lead that spawned it, read before the
+/// reroute restamps the row.
+pub(crate) fn current_view(row_id: &str, cwd: &str) -> (Option<String>, Option<String>) {
+    roster(cwd)
+        .remove(row_id)
+        .map_or((None, None), |v| (v.route, v.lead))
+}
+
+/// Whether the provider window that capped this row has already reset.
+pub(crate) fn window_passed(capped_epoch: f64, now_s: f64) -> bool {
+    now_s >= capped_epoch + RETURN_AFTER_S
+}
+
+/// Tell the lead a worker moved, so the move is never silent.
+pub(crate) fn mail_lead(lead: &str, cwd: &str, body: &str) {
+    let _ = run_fno_bounded(
+        &[
+            "mail",
+            "send",
+            "--from-name",
+            "fno/watchdog",
+            "--",
+            lead,
+            body,
+        ],
+        cwd,
+        LIST_TIMEOUT_S,
+    );
 }
 
 pub(crate) fn record(row_id: &str, origin_route: String, capped_epoch: f64) {
-    let mut journal = load();
-    journal.insert(
-        row_id.to_string(),
-        Entry {
-            origin_route,
-            capped_epoch,
-        },
-    );
-    save(&journal);
+    update(|journal| {
+        journal.insert(
+            row_id.to_string(),
+            Entry {
+                origin_route,
+                capped_epoch,
+            },
+        );
+    });
 }
 
 /// Entries whose window has passed, and entries past keeping (dropped).
@@ -117,44 +179,61 @@ pub(crate) fn due(journal: &Journal, now_s: f64) -> Vec<(String, Entry)> {
 }
 
 /// Send every row whose window passed back to the route it left. A row that is
-/// no longer alive is forgotten, never relaunched. A refused resume stays for
-/// the next tick until the entry ages out. Returns the rows moved.
+/// no longer alive is forgotten, never relaunched. A row mid-turn, or a refused
+/// resume, stays for the next tick until the entry ages out. Returns the rows
+/// moved.
 pub(crate) fn return_due(cwd: &str, now_s: f64) -> Vec<String> {
-    let mut journal = load();
-    let before = journal.len();
-    journal.retain(|_, e| now_s < e.capped_epoch + KEEP_FOR_S);
+    let journal = load();
     let due = due(&journal, now_s);
+    let expired: Vec<String> = journal
+        .iter()
+        .filter(|(_, e)| now_s >= e.capped_epoch + KEEP_FOR_S)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if due.is_empty() && expired.is_empty() {
+        return Vec::new();
+    }
+    let live = roster(cwd);
     let mut moved = Vec::new();
-    if !due.is_empty() {
-        let live = roster(cwd);
-        for (row_id, entry) in due {
-            if !live.get(&row_id).is_some_and(|(_, alive)| *alive) {
-                journal.remove(&row_id);
-                continue;
-            }
-            let output = run_fno_bounded(
-                &[
-                    "agents",
-                    "resume",
-                    &row_id,
-                    "--route",
-                    &entry.origin_route,
-                    "--message",
-                    WAKE_MESSAGE,
-                    "--from-name",
-                    "fno/watchdog",
-                ],
-                cwd,
-                RESUME_TIMEOUT_S,
-            );
-            if output.is_some_and(|o| o.status.success()) {
-                journal.remove(&row_id);
-                moved.push(row_id);
-            }
+    let mut forget = expired;
+    for (row_id, entry) in due {
+        let Some(view) = live.get(&row_id) else {
+            forget.push(row_id);
+            continue;
+        };
+        if !view.alive {
+            forget.push(row_id);
+            continue;
+        }
+        if !view.idle {
+            continue;
+        }
+        let output = run_fno_bounded(
+            &[
+                "agents",
+                "resume",
+                &row_id,
+                "--route",
+                &entry.origin_route,
+                "--message",
+                WAKE_MESSAGE,
+                "--from-name",
+                "fno/watchdog",
+            ],
+            cwd,
+            RESUME_TIMEOUT_S,
+        );
+        if output.is_some_and(|o| o.status.success()) {
+            forget.push(row_id.clone());
+            moved.push(row_id);
         }
     }
-    if journal.len() != before || !moved.is_empty() {
-        save(&journal);
+    if !forget.is_empty() {
+        update(|journal| {
+            for id in &forget {
+                journal.remove(id);
+            }
+        });
     }
     moved
 }

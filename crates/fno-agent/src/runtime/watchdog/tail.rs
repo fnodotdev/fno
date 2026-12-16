@@ -37,6 +37,11 @@ pub(crate) struct TailFacts {
     pub(crate) last_role: Option<String>,
     pub(crate) last_text: String,
     pub(crate) pr_polls: Vec<PrPoll>,
+    /// Text of the newest assistant record when it is a provider error the
+    /// harness flagged (`isApiErrorMessage` or `error: rate_limit`) and no
+    /// assistant turn follows it. Records with no role (queue operations,
+    /// cost state) and user notifications queued after it are ignored.
+    pub(crate) api_error_text: Option<String>,
 }
 
 /// The transcript listing one sweep shares, so no row walks the store itself.
@@ -89,7 +94,7 @@ pub(crate) fn facts_from_entries(
     max_records: usize,
 ) -> Option<TailFacts> {
     let entries = entries?;
-    let mut windowed: Vec<(Option<f64>, String, Option<String>, Vec<PrPoll>)> =
+    let mut windowed: Vec<(Option<f64>, String, Option<String>, Vec<PrPoll>, bool)> =
         Vec::with_capacity(entries.len());
     for record in entries {
         let record = normalize_record(record.clone());
@@ -104,22 +109,30 @@ pub(crate) fn facts_from_entries(
             record_text(&record),
             role,
             pr_poll_record(&record),
+            record.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+                || record.get("error").and_then(Value::as_str) == Some("rate_limit"),
         ));
     }
     let skip = windowed.len().saturating_sub(max_records);
     let window = &windowed[skip..];
     let records: Vec<(Option<f64>, String)> =
-        window.iter().map(|(e, t, _, _)| (*e, t.clone())).collect();
+        window.iter().map(|(e, t, ..)| (*e, t.clone())).collect();
     let last_event_epoch = records.iter().rev().find_map(|(e, _)| *e);
     let mut last_role = None;
     let mut last_text = String::new();
-    for (_, text, role, _) in window.iter().rev() {
+    for (_, text, role, ..) in window.iter().rev() {
         if role.is_some() {
             last_role = role.clone();
             last_text = text.clone();
             break;
         }
     }
+    let api_error_text = window
+        .iter()
+        .rev()
+        .find(|w| w.2.as_deref() == Some("assistant"))
+        .filter(|w| w.4)
+        .map(|w| w.1.clone());
     let pr_polls: Vec<PrPoll> = window.iter().flat_map(|w| w.3.iter().cloned()).collect();
     let tail_text = records
         .iter()
@@ -133,6 +146,7 @@ pub(crate) fn facts_from_entries(
         last_role,
         last_text,
         pr_polls,
+        api_error_text,
     })
 }
 

@@ -30,6 +30,11 @@ fn fixture_facts(spec: &Value, now: f64) -> Option<TailFacts> {
         last_role: Some("assistant".to_string()),
         last_text: body,
         pr_polls: Vec::new(),
+        api_error_text: spec
+            .get("api_error")
+            .and_then(Value::as_bool)
+            .filter(|flagged| *flagged)
+            .map(|_| text(spec, "text").unwrap_or("").to_string()),
     })
 }
 
@@ -133,11 +138,14 @@ fn a_code_fenced_help_tag_never_fires_the_sandbox_verdict() {
     );
 }
 
-fn stranded_verdict(agent: &str, age: f64, text: &str, in_quorum: bool) -> String {
+fn stranded_verdict(agent: &str, age: f64, text: &str, flagged: bool, in_quorum: bool) -> String {
     let now = 1_800_000_000.0;
     let mut row = fixture_row("s-x", &json!({"state": "working", "agent": agent}), "n-x");
     row.node = Some("x-1".to_string());
-    let facts = fixture_facts(&json!({"age": age, "text": text}), now);
+    let facts = fixture_facts(
+        &json!({"age": age, "text": text, "api_error": flagged}),
+        now,
+    );
     let transcript_for = |_: &str| facts.clone();
     let claim_for = |_: &str| {
         Ok(ClaimView {
@@ -164,23 +172,31 @@ fn stranded_verdict(agent: &str, age: f64, text: &str, in_quorum: bool) -> Strin
 }
 
 /// A reset-less terminal 429 strands a claude row only when it has gone quiet
-/// and no quorum lane owns it.
+/// and no quorum lane owns it. The flag is structural: the specimen's 429 is
+/// followed by role-less records, and prose about rate limits is never one.
 #[test]
 fn a_resetless_terminal_429_strands_only_a_quiet_unowned_claude_row() {
     let err = "API Error: Request rejected (429) [1302] Rate limit reached";
-    assert_eq!(
-        stranded_verdict("claude", 4.0 * 3600.0, err, false),
-        STRANDED
-    );
-    assert_eq!(stranded_verdict("claude", 300.0, err, false), LEAVE);
-    assert_eq!(stranded_verdict("claude", 4.0 * 3600.0, err, true), LEAVE);
-    assert_eq!(stranded_verdict("codex", 4.0 * 3600.0, err, false), LEAVE);
-    let prose = format!(
-        "{} I was reading about how a rate limit reached error is handled",
-        "x".repeat(400)
-    );
-    assert_eq!(
-        stranded_verdict("claude", 4.0 * 3600.0, &prose, false),
-        LEAVE
-    );
+    let day = 4.0 * 3600.0;
+    assert_eq!(stranded_verdict("claude", day, err, true, false), STRANDED);
+    assert_eq!(stranded_verdict("claude", 300.0, err, true, false), LEAVE);
+    assert_eq!(stranded_verdict("claude", day, err, true, true), LEAVE);
+    assert_eq!(stranded_verdict("codex", day, err, true, false), LEAVE);
+    assert_eq!(stranded_verdict("claude", day, err, false, false), LEAVE);
+    let entries = [
+        json!({"type": "assistant", "timestamp": "2026-12-16T16:42:07.916Z", "error": "rate_limit", "isApiErrorMessage": true,
+               "message": {"role": "assistant", "content": [{"type": "text", "text": err}]}}),
+        json!({"type": "queue-operation", "timestamp": "2026-12-16T16:42:08Z"}),
+        json!({"type": "user", "timestamp": "2026-12-16T16:42:09Z", "message": {"role": "user", "content": "<task-notification>"}}),
+        json!({"type": "cost-state"}),
+        json!({"type": "api-request-route", "provider": "zai"}),
+    ];
+    let facts = tail::facts_from_entries(Some(&entries[..]), 60).expect("facts");
+    assert_eq!(facts.api_error_text.as_deref(), Some(err));
+    let answered = vec![
+        entries[0].clone(),
+        json!({"type": "assistant", "message": {"role": "assistant", "content": "ok"}}),
+    ];
+    let facts = tail::facts_from_entries(Some(&answered[..]), 60).expect("facts");
+    assert_eq!(facts.api_error_text, None);
 }
