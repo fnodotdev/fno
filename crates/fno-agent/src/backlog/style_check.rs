@@ -1682,14 +1682,14 @@ commit them first, or pass --files to read them as they are.",
     Ok((Vec::new(), 0, 0, Vec::new()))
 }
 
+/// A pre-rename path keyed by its new path (old -> new).
+type RenameMap = std::collections::BTreeMap<String, String>;
+
 /// Pre-rename paths keyed by new path, from an UNSCOPED name-status pass:
 /// rename detection needs both sides visible, which a per-file pathspec
 /// denies. A skipped detection refuses (exit 2): moved files would bill
 /// as authored prose.
-fn rename_map(
-    diff_base: &str,
-    repo: &std::path::Path,
-) -> Result<std::collections::BTreeMap<String, String>, i32> {
+fn rename_map(diff_base: &str, repo: &std::path::Path) -> Result<RenameMap, i32> {
     let (name_status_stdout, name_status_stderr) = run_git(
         &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
         repo,
