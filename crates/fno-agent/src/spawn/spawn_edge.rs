@@ -147,6 +147,24 @@ pub(crate) fn stamp_lineage_kinds(r: &mut crate::state::Registry) {
     }
 }
 
+/// Stamp the row's dispatch command code (the name grammar's own parse)
+/// beside [`stamp_lineage_kinds`], for the same readers: the sideline
+/// renders the mark from this served fact instead of re-parsing the name,
+/// which is what lets a worker name drop its command prefix without
+/// blindfolding a renderer. A name the grammar cannot parse (a bare pane,
+/// a shell) stamps no code, and a rename re-derives it on the next sweep.
+/// Same writer rule as the lineage kind: the sweep writes it, nothing
+/// else does.
+pub(crate) fn stamp_command_codes(r: &mut crate::state::Registry) {
+    for row in r.entries.iter_mut() {
+        let command_code =
+            crate::naming::parse_dispatch_agent_name(Some(row.name.as_str())).map(|p| p.command);
+        if row.command_code != command_code {
+            row.command_code = command_code;
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "spawn_edge_tests.rs"]
 mod tests;

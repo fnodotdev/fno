@@ -63,6 +63,32 @@ fn stamp_writes_child_peer_and_leaves_edgeless_rows_silent() {
     );
 }
 
+#[test]
+fn stamp_command_codes_reads_the_grammar_and_skips_unparseable_names() {
+    // The code is the grammar's own parse, stamped beside the lineage
+    // kind. A bare pane or a shell parses to no code and stays
+    // unstamped, and a rename re-derives on the next sweep.
+    let mut r = crate::state::Registry::default();
+    r.entries = vec![
+        row("t-x-1-worker", "s-1", None),
+        row("bp-x-2-plan", "s-2", None),
+        row("kg-t-x-3-glm", "s-3", None),
+        row("th-th-x-4", "s-4", None),
+        row("shell", "s-5", None),
+        row("j-x-cccc-2", "s-6", None),
+    ];
+    stamp_command_codes(&mut r);
+    let codes: Vec<Option<&str>> = r
+        .entries
+        .iter()
+        .map(|e| e.command_code.as_deref())
+        .collect();
+    assert_eq!(
+        codes,
+        vec![Some("t"), Some("bp"), Some("t"), Some("th"), None, None]
+    );
+}
+
 fn chrono_now_rfc3339() -> String {
     chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
