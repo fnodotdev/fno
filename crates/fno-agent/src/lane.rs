@@ -7,13 +7,14 @@
 //! fingerprint, which must stat the same path the spawn runs.
 //!
 //! The ladder, first hit wins:
-//! 1. the lane's env override (`FNO_AGENT_DAEMON_BIN`, `FNO_AGENT_WORKER_BIN`
-//!    or `FNO_AGENT_WORKER`) naming an existing file. A legacy standalone
-//!    name (`fno-agent-daemon`, `fno-agent-worker`) launches bare, because
-//!    that binary IS the lane; anything else is treated as the `fno` image
-//!    and launches nested. This is the one-release grace that keeps a
-//!    pointer at an older checkout's build dir working while the standalone
-//!    bins still exist (they retire in wave 4).
+//! 1. the lane's env pin (`FNO_AGENT_DAEMON_BIN`, `FNO_AGENT_WORKER_BIN` or
+//!    `FNO_AGENT_WORKER`), authoritative when set. A legacy standalone name
+//!    (`fno-agent-daemon`, `fno-agent-worker`) launches bare, because that
+//!    binary IS the lane; anything else is treated as the `fno` image and
+//!    launches nested. A pin naming a missing file still wins - the exec
+//!    names the stale path itself, exactly as the pre-fold resolution did
+//!    (`paired_bin` returned a set pin unchecked; so did
+//!    `resolve_daemon_bin`).
 //! 2. the running executable, when it IS the `fno` image: the common
 //!    production case, where `fno` spawns its own lanes.
 //! 3. a sibling of the running executable named `fno`: the deployed layout
@@ -22,10 +23,13 @@
 //!    the tests' sanitized-PATH refusal paths stay honest.
 //! 4. a sibling of `FNO_AGENT_FRONT` named `fno`: the dev export points at
 //!    the client binary, whose build dir holds the image too.
-//! 5. `fno` on `PATH`.
-//! 6. the legacy grace reversed: a sibling or `PATH` copy of the lane's
-//!    standalone binary, launched bare, so a new `fno-agent` still works on
-//!    a machine upgraded one piece at a time.
+//! 5. the lane's standalone binary beside the running executable, launched
+//!    bare: the workspace and dev layouts build the triad into one dir with
+//!    no `fno` image beside it, and the sibling is the same build as the
+//!    running client, so it outranks the machine-global probes below.
+//! 6. `fno` on `PATH`.
+//! 7. a `PATH` copy of the lane's standalone binary, launched bare, so a new
+//!    `fno-agent` still works on a machine upgraded one piece at a time.
 //!
 //! `None` means nothing resolved; each launcher renders its own refusal.
 
@@ -104,22 +108,13 @@ impl LaneLaunch {
 /// The image name every nested launch resolves to.
 pub const IMAGE_NAME: &str = "fno";
 
-/// One env-pin rung: a pin naming an existing file wins; a set-but-missing
-/// pin is an operator's stale intent, so say the ladder is ignoring it
-/// instead of resolving silently.
-fn pinned_image(lane: Lane, var: &'static str, found: Option<OsString>) -> Option<LaneLaunch> {
-    let Some(found) = found else {
-        return None;
-    };
-    let path = PathBuf::from(&found);
-    if path.is_file() {
-        return Some(LaneLaunch::for_image(path, lane));
-    }
-    eprintln!(
-        "note: {var} names a missing file ({}); ignoring the pin",
-        found.to_string_lossy()
-    );
-    None
+/// One env-pin rung: a pin, when set, IS the answer - the exec names a
+/// stale path itself, exactly as the pre-fold `paired_bin` miss did, and a
+/// keeper pointed at a missing binary degrades to the unkept-inline-fallback
+/// instead of silently launching a different build. `None` only when the
+/// spelling is unset, which falls to the next rung.
+fn pinned_image(lane: Lane, found: Option<OsString>) -> Option<LaneLaunch> {
+    found.map(|path| LaneLaunch::for_image(PathBuf::from(path), lane))
 }
 
 /// Resolve the lane: see the module doc for the ladder. The filesystem
@@ -128,21 +123,15 @@ fn pinned_image(lane: Lane, var: &'static str, found: Option<OsString>) -> Optio
 pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
     match lane {
         Lane::Daemon => {
-            if let Some(launch) =
-                pinned_image(lane, DAEMON_BIN_ENV, std::env::var_os(DAEMON_BIN_ENV))
-            {
+            if let Some(launch) = pinned_image(lane, std::env::var_os(DAEMON_BIN_ENV)) {
                 return Some(launch);
             }
         }
         Lane::Worker => {
-            if let Some(launch) =
-                pinned_image(lane, WORKER_BIN_ENV, std::env::var_os(WORKER_BIN_ENV))
-            {
+            if let Some(launch) = pinned_image(lane, std::env::var_os(WORKER_BIN_ENV)) {
                 return Some(launch);
             }
-            if let Some(launch) =
-                pinned_image(lane, WORKER_ENV_ALT, std::env::var_os(WORKER_ENV_ALT))
-            {
+            if let Some(launch) = pinned_image(lane, std::env::var_os(WORKER_ENV_ALT)) {
                 return Some(launch);
             }
         }
@@ -163,20 +152,30 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
             return Some(LaneLaunch::nested(image, lane));
         }
     }
+    // Same-dir legacy grace, ABOVE the machine-global probes: the sibling is
+    // the same build as the running client (the workspace and dev layouts
+    // build the triad into one dir with no `fno` image beside it), while a
+    // PATH `fno` is an unrelated installation that may predate the lane
+    // dispatch. Bare shape: that binary IS the lane.
+    let legacy_sibling = |name: &str| -> Option<PathBuf> {
+        exe.as_ref()
+            .and_then(|p| p.parent())
+            .map(|dir| dir.join(name))
+            .filter(|p| p.is_file())
+    };
+    if let Some(found) = lane
+        .legacy_names()
+        .iter()
+        .find_map(|name| legacy_sibling(name))
+    {
+        return Some(LaneLaunch::bare(found));
+    }
     if let Some(on_path) = which(IMAGE_NAME) {
         return Some(LaneLaunch::nested(on_path, lane));
     }
-    // Legacy grace: the standalone lane binary beside this process, then on
-    // PATH. Bare shape: that binary IS the lane.
-    let legacy = |name: &str| -> Option<PathBuf> {
-        let sibling = exe
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|dir| dir.join(name))
-            .filter(|p| p.is_file());
-        sibling.or_else(|| which(name))
-    };
-    if let Some(found) = lane.legacy_names().iter().find_map(|name| legacy(name)) {
+    // Machine-global legacy grace: a PATH copy of the standalone lane binary,
+    // for a machine upgraded one piece at a time.
+    if let Some(found) = lane.legacy_names().iter().find_map(|name| which(name)) {
         return Some(LaneLaunch::bare(found));
     }
     None
