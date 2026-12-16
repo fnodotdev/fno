@@ -31,6 +31,9 @@ const SETTLE_POLL: Duration = Duration::from_millis(150);
 /// it gives up.
 const PREWARM: Duration = Duration::from_secs(5);
 
+// One OS-window choreography sequence: raise, present, capture, restore.
+// Splitting the gpui closure out of its context obscures that order.
+#[allow(clippy::too_many_lines)]
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     // The PR-row demo stamp: the shot frames paint one agent row's PR
@@ -193,7 +196,11 @@ pub fn run(opts: ShotOptions) -> i32 {
                 // SAFETY: setter on the window this process owns.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
                 let mut re_present = || {
-                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                    // A failed update means the shot window is gone;
+                    // nothing can re-present, so name it and move on.
+                    if handle.update(cx, |_, window, _| window.refresh()).is_err() {
+                        eprintln!("fno-app --shot: the shot window is gone; no frame to re-present");
+                    }
                 };
                 let code = capture_until_full(&out, &mut re_present);
                 // SAFETY: symmetric restore of the raise above.
@@ -712,6 +719,15 @@ fn stale_frame(count: usize) -> bool {
     count < MIN_FRAME_COLORS
 }
 
+/// The artifact contract's removal arm: a failed capture or a stale
+/// frame leaves no png at `out`, and a removal that fails is named on
+/// stderr, since a surviving artifact would stand in for the shot.
+fn remove_artifact(out: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(out) {
+        eprintln!("fno-app --shot: could not remove {}: {err}", out.display());
+    }
+}
+
 /// Capture the shot window and verify the frame before accepting it.
 /// Each attempt runs capture_to_png and reads the flattened frame's
 /// distinct RGB triple count; a count under MIN_FRAME_COLORS means the
@@ -735,7 +751,7 @@ fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i3
                 );
                 if attempt == MAX_CAPTURE_ATTEMPTS {
                     eprintln!("fno-app --shot: {}", FrameError::StaleFrame { colors });
-                    let _ = std::fs::remove_file(out);
+                    remove_artifact(out);
                     return 1;
                 }
                 // SAFETY: NSApp enumeration over this process's own
@@ -749,7 +765,7 @@ fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i3
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             Err(code) => {
-                let _ = std::fs::remove_file(out);
+                remove_artifact(out);
                 return code;
             }
         }
