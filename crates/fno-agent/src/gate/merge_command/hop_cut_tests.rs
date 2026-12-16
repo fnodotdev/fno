@@ -51,4 +51,13 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
         Ok(true),
         "the pr-head receipt must answer in process without a child hop"
     );
+    // Cut 4: the pr-worktree resolve rides the worktree read in process. The
+    // tempdir carries no origin, so the gh read refuses; the refusal names
+    // the read it ran, never the child seam.
+    assert!(
+        matches!(&resolve_pr_worktree(1320, dir.path()),
+            Err(message) if (message.contains("gh") || message.contains("read"))
+                && !message.contains("fno-agent")),
+        "the pr-worktree resolve must answer in process without a child hop"
+    );
 }
