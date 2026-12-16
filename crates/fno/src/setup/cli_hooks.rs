@@ -204,7 +204,11 @@ fn backup(path: &Path) -> std::io::Result<Option<PathBuf>> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".fno-bak");
     let bak = path.with_file_name(name);
-    std::fs::copy(path, &bak)?;
+    // The first copy is the user's original; a rerun must not replace it
+    // with a file this installer already edited.
+    if !bak.exists() {
+        std::fs::copy(path, &bak)?;
+    }
     Ok(Some(bak))
 }
 
@@ -223,8 +227,16 @@ pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Back up, then write `data` as indented JSON.
+/// Back up, then write `data` as indented JSON. A file that already parses to
+/// `data` is left alone: no backup, no rewrite, no reformat.
 pub(crate) fn write_json(path: &Path, data: &Value) -> std::io::Result<Option<PathBuf>> {
+    let unchanged = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|existing| &existing == data);
+    if unchanged {
+        return Ok(None);
+    }
     let bak = backup(path)?;
     let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
     atomic_write(path, &(text + "\n"))?;

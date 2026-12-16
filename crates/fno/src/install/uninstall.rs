@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use clap::Args;
+use jsonc_parser::cst::CstRootNode;
+use jsonc_parser::ParseOptions;
 use serde_json::Value;
 
 use crate::process_admission::{std_command, std_spawn};
@@ -406,6 +408,98 @@ pub(crate) fn strip_json(doc: &mut Value) -> usize {
     removed
 }
 
+/// `strip_json` as a text edit: the same entries come out, and every other
+/// byte of the file (indentation, key order, untouched entries) stays. The
+/// result must re-parse to exactly what `strip_json` leaves, or the edit is
+/// refused. `Ok(None)` when nothing matched.
+pub(crate) fn strip_json_text(text: &str) -> Result<Option<String>, String> {
+    let mut expected: Value =
+        serde_json::from_str(text).map_err(|e| format!("is not valid JSON ({e})"))?;
+    if strip_json(&mut expected) == 0 {
+        return Ok(None);
+    }
+    let strict = ParseOptions {
+        allow_comments: false,
+        allow_loose_object_property_names: false,
+        allow_trailing_commas: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+    };
+    let root = CstRootNode::parse(text, &strict).map_err(|e| format!("is not valid JSON ({e})"))?;
+    let object = root
+        .value()
+        .and_then(|v| v.as_object())
+        .ok_or("root is not a JSON object")?;
+    if let Some(hooks) = object.get("hooks").and_then(|p| p.object_value()) {
+        for event in hooks.properties() {
+            let Some(groups) = event.array_value() else {
+                continue;
+            };
+            let mut touched = false;
+            for group in groups.elements() {
+                let Some(entries) = group
+                    .as_object()
+                    .and_then(|g| g.get("hooks"))
+                    .and_then(|p| p.array_value())
+                else {
+                    continue;
+                };
+                let before = entries.elements().len();
+                for hook in entries.elements() {
+                    if hook.to_serde_value().is_some_and(|v| is_footnote_hook(&v)) {
+                        hook.remove();
+                    }
+                }
+                let after = entries.elements().len();
+                if after < before {
+                    touched = true;
+                    if after == 0 {
+                        group.remove();
+                    }
+                }
+            }
+            if touched && groups.elements().is_empty() {
+                event.remove();
+            }
+        }
+    }
+    if let Some(env) = object.get("env").and_then(|p| p.object_value()) {
+        for key in [BUILD_DIR_KEY, SCCACHE_DIR_KEY] {
+            let Some(prop) = env.get(key) else {
+                continue;
+            };
+            let ours = prop
+                .value()
+                .and_then(|v| v.to_serde_value())
+                .is_some_and(|v| v.as_str().is_some_and(|s| s.contains(".fno")));
+            if ours {
+                prop.remove();
+            }
+        }
+    }
+    let updated = root.to_string();
+    match serde_json::from_str::<Value>(&updated) {
+        Ok(actual) if actual == expected => Ok(Some(updated)),
+        _ => Err("could not be edited safely".into()),
+    }
+}
+
+/// One `<name>.fno-bak` copy, made before the first edit and never replaced:
+/// a later run must not overwrite the user's original with an edited file.
+fn backup_once(path: &Path) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".fno-bak");
+    let bak = path.with_file_name(name);
+    if bak.exists() {
+        return Ok(());
+    }
+    std::fs::copy(path, &bak)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", bak.display()))
+}
+
 fn join_lines(lines: &[&str]) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
@@ -798,12 +892,15 @@ fn execute(action: &Action) -> Result<String, String> {
                 .map_err(|e| format!("{}: {e}", plist.display()))
         }
         Action::StripJson(path) => {
-            let mut doc: Value = serde_json::from_str(&read(path)).map_err(|e| {
-                format!("{} is not valid JSON ({e}); left unchanged", path.display())
-            })?;
-            strip_json(&mut doc);
-            let text = serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n";
-            rewrite(path, text)
+            let edited = strip_json_text(&read(path))
+                .map_err(|e| format!("{} {e}; left unchanged", path.display()))?;
+            match edited {
+                Some(text) => {
+                    backup_once(path)?;
+                    rewrite(path, text)
+                }
+                None => Ok("already clean".into()),
+            }
         }
         Action::StripCodexToml(path) => match strip_codex_toml(&read(path)) {
             Some(text) => rewrite(path, text),
@@ -1083,6 +1180,19 @@ pub fn run_uninstall(opts: Opts) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn strip_json_text_keeps_every_untouched_byte() {
+        let text = "{\n    \"zeta\": [1,2],\n    \"env\": {\"KEEP\": \"1\", \"SCCACHE_DIR\": \"/u/.fno/s\"},\n    \"hooks\": {\"WorktreeRemove\": [{\"hooks\": [{\"command\": \"bash /p/hooks/worktree-remove.sh\"}]}]},\n    \"alpha\": true\n}\n";
+        let out = strip_json_text(text).unwrap().unwrap();
+        assert!(out.starts_with("{\n    \"zeta\": [1,2],\n"), "{out}");
+        assert!(out.ends_with("    \"alpha\": true\n}\n"), "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["env"], json!({"KEEP": "1"}));
+        assert!(doc.get("hooks").is_none());
+        assert_eq!(strip_json_text(&out).unwrap(), None);
+        assert!(strip_json_text("{\"a\": 1,}").is_err());
+    }
 
     #[test]
     fn strippers_remove_only_footnote_entries() {
