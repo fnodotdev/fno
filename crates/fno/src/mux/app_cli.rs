@@ -649,13 +649,10 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
         &["agent", "adopt", DEMO_CHAT_SESSION],
         &[],
     );
-    // The seat name is the session id's first 8 chars lowercased, the
-    // register door's own canonical_handle derivation, so the worker
-    // claim key names the row the register door mints.
-    let seat_name = DEMO_SEAT_SESSION
-        .get(..8)
-        .unwrap_or(DEMO_SEAT_SESSION)
-        .to_lowercase();
+    // The seat name comes from the register door's own canonical_handle,
+    // not a hand copy of its rule, so the worker claim key names the row
+    // the register door mints.
+    let seat_name = fno_agent::runtime::mail_sent_core::canonical_handle(DEMO_SEAT_SESSION);
     // The door resolves identity from harness session markers only, and the
     // child also inherits the shot's claude ancestry, which the ambient walk
     // names as the true harness; a foreign-family marker is contradicted and
