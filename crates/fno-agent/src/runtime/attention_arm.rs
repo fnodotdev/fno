@@ -1955,6 +1955,7 @@ pub(crate) fn append_answer_row(
         item_id,
         sink,
         answer,
+        None,
         authority,
         mapped_by,
         attested_by,
@@ -1966,11 +1967,14 @@ pub(crate) fn append_answer_row(
 /// [`append_answer_row`] with the answering login. A row from the command
 /// page carries `email`, and `person` is that login, since an invite has no
 /// other name. Without a login the row keeps the machine's own person.
+/// `notes` is free text that rides beside a `FileAnswer::Option` pick and
+/// lands in the row's `words`; the other arms ignore it.
 pub(crate) fn append_answer_row_stamped(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     sink: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     authority: &str,
     mapped_by: &str,
     attested_by: &str,
@@ -1978,7 +1982,13 @@ pub(crate) fn append_answer_row_stamped(
     mint_law_row: bool,
 ) -> Result<(String, bool), String> {
     let (option, words, done) = match answer {
-        crate::attention_file::FileAnswer::Option(n) => (Some(*n as i64), String::new(), false),
+        // Notes ride only with FileAnswer::Option; every other arm ignores
+        // the parameter.
+        crate::attention_file::FileAnswer::Option(n) => (
+            Some(*n as i64),
+            notes.unwrap_or_default().to_string(),
+            false,
+        ),
         crate::attention_file::FileAnswer::Words(w) => (None, w.clone(), false),
         crate::attention_file::FileAnswer::Done => (None, String::new(), true),
         crate::attention_file::FileAnswer::Delegate => (

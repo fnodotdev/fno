@@ -134,6 +134,7 @@ fn an_applied_peer_answer_records_no_law_row() {
         "q-peer",
         "peer:hostb",
         &crate::attention_file::FileAnswer::Option(1),
+        None,
         "sink",
         "question_bus",
         "m-B",

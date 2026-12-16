@@ -516,9 +516,15 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
     args.sink = None;
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.sink = Some("mux".to_string());
-    // Two picks at once.
+    // --done and --delegate never pair with a pick; notes cannot save a
+    // --done pick. (--option beside --words is one pick now, not a refusal.)
+    args.done = true;
     args.words = Some("nope".to_string());
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.done = false;
+    args.delegate = true;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.delegate = false;
     args.words = None;
     // Option out of range.
     args.option = Some(3);
@@ -542,6 +548,10 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
         crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
         assert_eq!(run_answer(&home, &cwd, &args, id), 2, "{id}");
     }
+    // No pick named at all is also a refusal.
+    args.delegate = false;
+    args.option = None;
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     // Nothing landed: the door writes nothing on a refusal.
     let home2 = crate::paths::AgentsHome::from_env();
     let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
@@ -549,6 +559,36 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
         !raw.contains("attention_answer"),
         "refusals write nothing: {raw}"
     );
+}
+
+#[test]
+fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
+    // One send records the option and its notes in one row. The notes are
+    // trimmed, and whitespace-only notes ride as none. The first answer
+    // wins, so the second send through the same fixture lands as a
+    // superseded marker that still carries its own pick.
+    let (dir, _root, mut args) = door_setup("needs_door_hp_notes_");
+    let cwd = dir.path().join("repo");
+    let home = crate::paths::AgentsHome::from_env();
+    args.words = Some("  check legal first  ".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    args.option = Some(1);
+    args.words = Some("   ".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    let home2 = crate::paths::AgentsHome::from_env();
+    let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
+    let rows: Vec<Value> = raw
+        .lines()
+        .filter(|l| l.contains("attention_answer"))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2, "one pick and one marker: {raw}");
+    assert_eq!(rows[0]["data"]["option"], 2);
+    assert_eq!(rows[0]["data"]["words"], "check legal first");
+    assert_eq!(rows[0]["data"]["superseded"], false);
+    assert_eq!(rows[1]["data"]["option"], 1);
+    assert_eq!(rows[1]["data"]["words"], "");
+    assert_eq!(rows[1]["data"]["superseded"], true);
 }
 
 #[test]
