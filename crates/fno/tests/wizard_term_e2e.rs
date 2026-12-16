@@ -52,8 +52,10 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     let fakebin = fakebin(scratch.0.as_path());
     let path = format!("{}:/usr/bin:/bin", fakebin.display());
     let envs = [("PATH", path.as_str())];
-    let mut h =
-        ClientHarness::spawn_sized_ci_free(&scratch, 24, 80, &envs, &["config", "setup", "run"]);
+    // The wizard screens live at `do wizard` (main.rs dispatches it to
+    // wizard_term::run). `config setup run` is the step-table runner, whose
+    // Act consents ask before any wizard screen shows.
+    let mut h = ClientHarness::spawn_sized_ci_free(&scratch, 24, 80, &envs, &["do", "wizard"]);
 
     // The recommended screen: three arrow keys repaint the list in
     // place; every key once left a fresh stale copy of the prompt.
