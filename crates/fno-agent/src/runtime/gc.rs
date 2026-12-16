@@ -1940,7 +1940,7 @@ mod tests {
             data["families"]
                 .as_object()
                 .map(|object| object.keys().map(String::as_str).collect::<Vec<_>>()),
-            Some(roster),
+            Some(roster.clone()),
             "state_reap event families must equal the shared roster: {data}"
         );
         for family in roster {
