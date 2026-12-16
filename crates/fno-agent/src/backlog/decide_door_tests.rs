@@ -878,7 +878,9 @@ fn decide_canonicalizes_a_display_number_subject_to_its_node_id() {
         "x-c6f3",
         "quiet-park-subject",
     );
-    crate::numbers::sweep(&graph, None, vec!["x-c6f3".to_string()], "h").expect("mint");
+    // The `n:` marker mints a node display number in "x-15" form; a bare
+    // key classifies by hash shape and would mint a decision number.
+    crate::numbers::sweep(&graph, None, vec!["n:x-c6f3".to_string()], "h").expect("mint");
     let number = crate::numbers::label("x-c6f3").expect("numbered");
     assert_ne!(
         number, "x-c6f3",
