@@ -1026,6 +1026,20 @@ fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
     })
 }
 
+/// The pr-head receipt for the status POST: the head_probe read answers in
+/// process, so no authorized-merge child hop sits between the merge flow and
+/// the head. RED stub: the body still forwards the staged command hop the
+/// goldens record, and the poison row fails it at the spawn seam until this
+/// cut lands.
+#[allow(dead_code)]
+fn pr_head_receipt(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
+    command_call(
+        "authorized-merge",
+        &json!({"op": "pr-head", "pr": pr, "cwd": repo.to_string_lossy()}),
+        command_timeout(repo),
+    )
+}
+
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
     let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr});
     match command_call("pr-worktree", &payload, command_timeout(repo)) {

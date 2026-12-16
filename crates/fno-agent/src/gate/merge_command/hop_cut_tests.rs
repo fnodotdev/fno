@@ -43,4 +43,12 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
         Ok(json!({"recovered": false, "failed": []})),
         "the flake probe must answer the door receipt without a child hop"
     );
+    // Cut 3: the pr-head receipt rides the head_probe read in process. The
+    // fixture carries no origin, so the read answers a receipt that carries
+    // a head field, never a child-spawn error.
+    assert_eq!(
+        pr_head_receipt(dir.path(), 1320).map(|receipt| receipt.get("head").is_some()),
+        Ok(true),
+        "the pr-head receipt must answer in process without a child hop"
+    );
 }
