@@ -2,7 +2,7 @@
 //! repo, branch and host over a list of cards (Pull request, Changes,
 //! Context, Outputs, Questions, and any installed view mod the user adds).
 //! Each card is keyed by its id, so a later card joins the list without a
-//! layout change. Chat and Terminal mount it; ⌥⌘B folds it.
+//! layout change. Chat, Terminal and the diff view mount it; ⌥⌘B folds it.
 
 use fno::process_admission::std_output;
 use std::collections::{HashMap, HashSet};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use gpui::{div, prelude::*, px, relative, rgb, Context, Div, ElementId, Stateful, Task};
 use serde::{Deserialize, Serialize};
 
+use super::chat::SessionKey;
 use super::link::Layout;
 use super::palette::Palette;
 use super::ui::{self, Role};
@@ -131,7 +132,11 @@ impl PanelAct {
 
 /// Whether the panel takes a column in this view.
 pub fn mounted(root: &Root) -> bool {
-    root.right.saved.open && matches!(root.main, MainView::Chat | MainView::Terminal)
+    root.right.saved.open
+        && matches!(
+            root.main,
+            MainView::Chat | MainView::Terminal | MainView::Diff
+        )
 }
 
 /// The focused row's pane: its live directory and the machine its pty runs
@@ -158,6 +163,21 @@ fn pane_facts<'a>(layout: &'a Layout, a: &AgentRow) -> (Option<&'a str>, Option<
 fn subject(root: &Root) -> Option<&AgentRow> {
     let chat = root.chat.key.as_ref().map(|k| k.session_id.as_str());
     super::chat::focused_agent(&root.layout, root.main, chat)
+}
+
+/// Where a diff opens: the focused session's key and its pane's working
+/// directory, the pair a read runs against and a send targets. None when
+/// the focused pane has no session or no directory.
+pub(crate) fn diff_target(root: &Root) -> Option<(SessionKey, String)> {
+    let a = subject(root)?;
+    let (cwd, _) = pane_facts(&root.layout, a);
+    let cwd = cwd?.to_string();
+    let key = SessionKey {
+        harness: a.harness.clone().unwrap_or_default(),
+        session_id: a.harness_session_id.clone()?,
+        subagent: None,
+    };
+    Some((key, cwd))
 }
 
 /// The shot world's one row is its bare shell pane, which the server mints
@@ -620,7 +640,7 @@ fn body(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
         let folded = root.right.saved.folded.contains(id);
         let (title, count, body) = match &card {
             Card::PullRequest => pr_card(a, &p, cx),
-            Card::Changes => changes_card(root, a, cwd, &p),
+            Card::Changes => changes_card(root, a, cwd, &p, cx),
             Card::Context => context_card(a, &p),
             Card::Outputs => outputs_card(root, a, cwd, &p, cx),
             Card::Questions => questions_card(root, &p, cx),
@@ -759,6 +779,7 @@ fn changes_card(
     a: &AgentRow,
     cwd: Option<&str>,
     p: &Palette,
+    cx: &mut Context<Root>,
 ) -> (String, Option<usize>, Div) {
     let title = "Changes".to_string();
     if let Some(r) = &a.remote {
@@ -800,15 +821,22 @@ fn changes_card(
                 Role::Body,
                 p,
             ));
-            for (path, add, del) in d.files.iter().take(TOP) {
+            let fg = p.fg;
+            for (i, (path, add, del)) in d.files.iter().enumerate().take(TOP) {
                 out = out.child(
                     div()
+                        .id(ElementId::Name(format!("changes-open-{i}").into()))
                         .flex()
                         .flex_row()
                         .w_full()
                         .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(fg)))
                         .child(ui::clamp(path.clone(), Role::Meta, p))
-                        .child(ui::text(format!("+{add} -{del}"), Role::Fact, p)),
+                        .child(ui::text(format!("+{add} -{del}"), Role::Fact, p))
+                        .on_click(cx.listener(move |root, _, _, cx| {
+                            root.act(Action::OpenDiff, cx);
+                        })),
                 );
             }
             if n > TOP {

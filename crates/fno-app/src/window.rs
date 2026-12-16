@@ -63,6 +63,8 @@ pub enum MainView {
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
+    /// One session's working diff with its line comments.
+    Diff,
 }
 
 /// What a click or a key in the left pane, the strip, the board or the
@@ -145,6 +147,10 @@ pub enum Action {
     RestartForUpdate,
     /// The update card's Later or Dismiss: drop the card.
     DismissUpdate,
+    /// Open the focused session's working diff in the main column.
+    OpenDiff,
+    /// Open the one-line comment field on a diff line: (path, line no).
+    CommentLine(String, u64),
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -189,6 +195,8 @@ fn click_id(action: &Action) -> &'static str {
         Action::OpenLaunch(_) => "open_launch",
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
+        Action::OpenDiff => "open_diff",
+        Action::CommentLine(_, _) => "diff_comment_line",
     }
 }
 
@@ -383,6 +391,9 @@ pub struct Root {
     /// The session panel at the right edge (⌥⌘B).
     pub(super) right: right_pane::Panel,
     _right: Option<Task<()>>,
+    /// The diff view in the main column; None while closed.
+    pub(super) diff: Option<crate::diff_view::DiffView>,
+    _diff: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
     pub(super) hosts: Option<hosts::HostsState>,
@@ -613,6 +624,8 @@ impl Root {
             launch: launch::Panel::default(),
             right: right_pane::Panel::default(),
             _right: None,
+            diff: None,
+            _diff: None,
             settings: None,
             host_states: HashMap::new(),
             font_want: prelude.font_want,
@@ -1347,6 +1360,16 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
+            Action::OpenDiff => match right_pane::diff_target(self) {
+                Some((key, cwd)) => self.open_diff(key, cwd, cx),
+                None => self.say("no pane hosts this session: nothing to read".into(), cx),
+            },
+            Action::CommentLine(path, no) => {
+                if let Some(v) = self.diff.as_mut() {
+                    v.open_line = Some((path, no));
+                    v.draft = Draft::default();
+                }
+            }
         }
         cx.notify();
     }
@@ -1618,6 +1641,52 @@ impl Root {
         // every switch between non-chat views; record here so the global
         // the close button reads never carries a stale view.
         record_ui_state(self, cx);
+    }
+
+    /// Seat the diff view and read the session's working diff off the UI
+    /// thread. An open on the view's own session keeps its queue and field:
+    /// only a different session or directory seats fresh and drops them.
+    fn open_diff(&mut self, key: SessionKey, cwd: String, cx: &mut Context<Self>) {
+        let back = match self.diff.as_ref() {
+            Some(v) if self.main == MainView::Diff => v.back,
+            _ => self.main,
+        };
+        let seated = self
+            .diff
+            .as_ref()
+            .is_some_and(|v| v.key == key && v.cwd == cwd);
+        if !seated {
+            self.diff = Some(crate::diff_view::DiffView {
+                key,
+                cwd: cwd.clone(),
+                back,
+                diff: None,
+                reading: true,
+                queue: crate::feedback::Queue::default(),
+                open_line: None,
+                draft: Draft::default(),
+            });
+            let read_cwd = cwd;
+            self._diff = Some(cx.spawn(async move |this, cx| {
+                let out = cx
+                    .background_executor()
+                    .spawn(async move { right_pane::read_diff(&read_cwd) })
+                    .await;
+                let _ = this.update(cx, |root, _| {
+                    // A seat for another directory replaced this one: the
+                    // stale read drops instead of clobbering it.
+                    if let Some(v) = root.diff.as_mut() {
+                        if v.reading && v.cwd == read_cwd {
+                            v.diff = Some(out);
+                            v.reading = false;
+                        }
+                    }
+                });
+            }));
+        }
+        if self.main != MainView::Diff {
+            self.show(MainView::Diff, cx);
+        }
     }
 
     /// The project path a session runs in, for its project skills: the
@@ -1915,6 +1984,14 @@ impl Root {
                 }
                 self.chat.draft.replace_selection(&text);
                 self.chat_moved(cx);
+            }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
             }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
@@ -3472,6 +3549,10 @@ impl Root {
             orchestration::key(self, key, cx);
             return true;
         }
+        if self.main == MainView::Diff {
+            crate::diff_view::key(self, key, cx);
+            return true;
+        }
         if self.main == MainView::Mods && mods::key(self, key, cx) {
             cx.stop_propagation();
             return true;
@@ -3754,6 +3835,14 @@ impl Root {
             MainView::Orchestration => {
                 self.board_draft.replace_selection(&text);
                 cx.notify();
+            }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
             }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
@@ -4506,6 +4595,7 @@ impl Render for Root {
             MainView::Orchestration => mono_view(orchestration::render(self, cx)),
             MainView::Mods => mono_view(mods::render(self, cx)),
             MainView::Inbox => mono_view(crate::inbox::render(self, cx)),
+            MainView::Diff => mono_view(crate::diff_view::render(self, cx)),
         };
         // The bar floats over the target view's top right; find_gc keeps the
         // target and the view in step, so a live bar always sits over its
@@ -4855,6 +4945,7 @@ pub(super) fn root_for_shot(
     draft: Option<String>,
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
+    diff: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4925,6 +5016,9 @@ pub(super) fn root_for_shot(
             } else {
                 root.chat.draft.replace_selection(&text);
             }
+        }
+        if diff {
+            crate::diff_view::demo(root, &session);
         }
     });
     if let Some(find) = find {

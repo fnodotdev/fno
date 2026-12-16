@@ -22,6 +22,10 @@ impl Queue {
         self.rows.push(row);
     }
 
+    pub fn rows(&self) -> &[Comment] {
+        &self.rows
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
