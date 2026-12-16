@@ -111,6 +111,7 @@ fn exec_request_with_home(
 
 #[test]
 fn store_exec_serves_read_begin_commit_across_processes() {
+    let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     fno_agent::graph_store::seed_rows(&graph, &[
         json!({"id": "x-exe", "slug": "exec-node", "title": "e", "type": "feature", "status": "ready", "priority": "p2", "tags":["important"], "sessions":[{"phase":"think", "harness":"codex", "session_id":"test-session"}]}),
@@ -252,7 +253,6 @@ fn store_exec_serves_read_begin_commit_across_processes() {
 #[test]
 fn store_exec_refuses_without_a_graph() {
     let out = common::lane_child_command("worker", &["--store-exec"])
-        .stdin(Stdio::piped())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

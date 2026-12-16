@@ -54,7 +54,7 @@ pub struct InvocationRef {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NonSessionSource {
     /// The fno image running one of its daemon arms (`agent internal
-    /// daemon` + `active-backlog`, `merge-close`, ...). `cause` is the
+    /// runtime daemon` + `active-backlog`, `merge-close`, ...). `cause` is the
     /// declared naming code (`ab`, `ac`, ...).
     Daemon {
         exe: String,
