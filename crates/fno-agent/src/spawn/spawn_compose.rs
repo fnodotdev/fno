@@ -60,8 +60,6 @@ pub struct Inputs {
     pub verbose: bool,
 }
 
-/// Production read side: config subtrees, the node and its row, the ambient
-/// harness. The parity tests never call this.
 /// The admission payload's lead-seed block, parsed once (R1: no
 /// string-literal `.get` reads): the predecessor tier and the hand-off
 /// scope the calling row supplies. Absent keys and nulls read as `None`.
@@ -73,6 +71,8 @@ struct LeadSeed<'a> {
     role_scope: Option<&'a str>,
 }
 
+/// Production read side: config subtrees, the node and its row, the ambient
+/// harness. The parity tests never call this.
 pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
     let cfg = |keys: &[&str]| {
         crate::agents_config::config_value_deep(cwd, keys)
