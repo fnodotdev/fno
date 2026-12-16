@@ -646,8 +646,11 @@ fn harness_gate_names_the_reason_and_pick_another_reasks() {
     // for an installed harness keeps it with a note.
     let mut state = State::new(Some(Preset::Aggressive), fresh_detect(), false);
     let mut pr = Script::queued(vec![
-        Que::P(Pick::Ok(1)),        // fail menu: Pick another
-        Que::T(Ticks::Ok(vec![1])), // re-ask: keep codex only
+        Que::P(Pick::Ok(1)), // fail menu: Pick another
+        // The checklist lists HARNESS_LIST in order (claude, gemini,
+        // codex, ...), not the fixture's detect order, so codex is
+        // index 2.
+        Que::T(Ticks::Ok(vec![2])), // re-ask: keep codex only
     ]);
     let mut pb = FixedProbes {
         que: vec![Probe::Fail("unknown: kaboom")].into(),
