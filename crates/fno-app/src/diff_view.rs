@@ -351,7 +351,7 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
                 .background_executor()
                 .spawn(async move { read_diff(&read_cwd) })
                 .await;
-            let _ = this.update(cx, |root, _| {
+            this.update(cx, |root, _| {
                 // A seat for another directory replaced this one: the
                 // stale read drops instead of clobbering it.
                 if let Some(v) = root.diff.as_mut() {
@@ -360,7 +360,8 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
                         v.reading = false;
                     }
                 }
-            });
+            })
+            .ok();
         }));
     }
     if root.main != MainView::Diff {

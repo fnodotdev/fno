@@ -327,6 +327,9 @@ pub fn read_diff(cwd: &str) -> Result<Vec<FileDiff>, DiffFailed> {
 /// so the tests carry it. A hunk takes only the marker lines its header
 /// counts, so deleted content that begins `---` or `diff --git` cannot end
 /// the hunk early or shift the numbers after it.
+// Linear hunk-state parser; splitting it scatters one state machine
+// across helpers.
+#[allow(clippy::too_many_lines)]
 pub fn parse_diff(text: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut cur: Option<FileDiff> = None;

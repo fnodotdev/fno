@@ -1269,6 +1269,8 @@ impl Root {
             })
     }
 
+    // Dispatch over every pane action; each arm is three lines of glue.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         fno::ui_usage::click("app", click_id(&action));
         // Any other click ends an in-tab rename without sending it.
