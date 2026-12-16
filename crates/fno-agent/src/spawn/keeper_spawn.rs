@@ -16,6 +16,7 @@ use crate::claude_ask::AskOutcome;
 use crate::daemon::KeeperProbe;
 use crate::harness::{AsHarness, Harness};
 use crate::keeper_revival::{launch_and_identify, IdentifyOutcome, LaunchSpec};
+use crate::lane::LaneLaunch;
 use crate::state::RegistryEntry;
 
 use super::name_collision::{self as spawn_collision, Resolution};
@@ -100,12 +101,17 @@ pub fn dispatch(
 ) -> AskOutcome {
     let worker_launch = match crate::lane::runtime_lane(crate::lane::Lane::Worker) {
         Some(lane) => lane,
+        // The same refusal dispatch_with raises when the pinned image is
+        // gone, built inline: `refused` is dispatch_with's local closure.
         None => {
-            return refused(SpawnRefusal::err(
-                "lane-B thread spawn needs the fno-agent runtime; install it \
-                 (cargo build --release -p fno-agent) or spawn on the pane lane (--split)",
-                13,
-            ));
+            return AskOutcome {
+                stdout: String::new(),
+                stderr:
+                    "lane-B thread spawn needs the fno-agent runtime; install it \
+                         (cargo build --release -p fno-agent) or spawn on the pane lane (--split)\n"
+                        .into(),
+                exit_code: 13,
+            };
         }
     };
     let seams = Seams {

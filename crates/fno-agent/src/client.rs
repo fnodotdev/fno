@@ -1016,7 +1016,7 @@ pub async fn restart_daemon(
                         Ok(None) => {}
                         Err(e) => return Err(e),
                     }
-                    let new_pid = start_fresh(home, daemon_bin).await?;
+                    let new_pid = start_fresh(home, lane).await?;
                     return Ok(RestartOutcome {
                         old_pid: Some(pid),
                         new_pid,
@@ -1029,7 +1029,7 @@ pub async fn restart_daemon(
                 // gone, so a plain restart is both safe and sufficient;
                 // the note records the refusal so the transcript does not
                 // read as a force that fired.
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1044,7 +1044,7 @@ pub async fn restart_daemon(
                 // Content names a pid but no start token: not a basis for
                 // SIGKILL (the writer produces this shape when the
                 // start-time lookup failed, and on platforms without one).
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1081,7 +1081,7 @@ pub async fn restart_daemon(
     };
 
     let Some(result) = result else {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: None,
             new_pid,
@@ -1107,7 +1107,7 @@ pub async fn restart_daemon(
     // (exclusive flock, then remove + bind), and unlinking from the client could
     // delete a socket a concurrent client just rebound.
     if !crate::daemon::pid_is_ours(old_pid.as_u32(), recorded_start) {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1159,7 +1159,7 @@ pub async fn restart_daemon(
         Err(e) => return Err(e),
     }
     if escalated {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1178,7 +1178,7 @@ pub async fn restart_daemon(
     // race-free by the next daemon's bind_supervisor_socket. ensure_daemon below
     // connects first, so if a fresh daemon is already serving we adopt it rather
     // than starting a duplicate.
-    let new_pid = start_fresh(home, daemon_bin).await?;
+    let new_pid = start_fresh(home, lane).await?;
     Ok(RestartOutcome {
         old_pid: Some(old_pid.as_u32()),
         new_pid,
