@@ -17,6 +17,8 @@ pub enum HeadlessExit {
     Signal(i32),
     /// The lane's own `--timeout` bound killed the child.
     TimedOut,
+    /// No live lane saw the child end: it died first, or its wait failed.
+    Unobserved,
 }
 
 impl HeadlessExit {
@@ -36,6 +38,7 @@ impl HeadlessExit {
             Self::Signal(15) => "killed by signal 15 (SIGTERM)".to_string(),
             Self::Signal(signal) => format!("killed by signal {signal}"),
             Self::TimedOut => "killed at the spawn --timeout bound".to_string(),
+            Self::Unobserved => "no live spawner saw the exit".to_string(),
         }
     }
 }
@@ -69,12 +72,20 @@ pub fn notice(
         return None;
     }
     let bound = node.map(|n| format!(" on {n}")).unwrap_or_default();
+    // Unwatched, a RESULT can have been written to a pipe nobody read.
+    let ended = if exit == HeadlessExit::Unobserved {
+        "ended unwatched"
+    } else {
+        "ended with no RESULT"
+    };
     let mut text = format!(
-        "headless worker {name}{bound} ended with no RESULT: {}.",
+        "headless worker {name}{bound} {ended}: {}.",
         exit.describe()
     );
     if exit == HeadlessExit::TimedOut {
         text.push_str(" Its output was abandoned at the kill.");
+    } else if exit == HeadlessExit::Unobserved {
+        text.push_str(" Any RESULT it printed was lost with the spawner.");
     } else {
         match stderr_tail(stderr) {
             Some(tail) => {
@@ -113,7 +124,7 @@ fn stderr_tail(stderr: &str) -> Option<String> {
 
 /// The node a `spawn-handover:<name>` claim holds for this worker, live or
 /// stale: the window claim expires while a slow cold start still runs.
-fn bound_node(name: &str) -> Option<String> {
+pub(crate) fn bound_node(name: &str) -> Option<String> {
     let holder = format!("{}{name}", crate::spawn_guard::HANDOVER_HOLDER_PREFIX);
     crate::claims::list(Some("node:"), None, true)
         .unwrap_or_default()
