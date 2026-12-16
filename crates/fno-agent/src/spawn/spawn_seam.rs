@@ -158,25 +158,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     let typed = flag_value(&args[1..], &["--name"]).is_some();
     // `--print` launches nothing, so it reserves nothing.
     let print = has_flag(&args[1..], "", &["--print"]);
-    let admitted = loop {
-        let admitted = crate::spawn_admission::admit(&args, &here, &names, &home);
-        let Some(name) = reservable_name(&admitted, print) else {
-            break admitted;
-        };
-        match reserve_name(&name, None) {
-            Ok(()) => break admitted,
-            // A minted name another spawn holds: mint the next suffix. The
-            // mint gives up past `-5`, and that refusal ends the loop.
-            Err(_) if !typed && names.insert(name.clone()) => continue,
-            Err(holder) => {
-                eprintln!(
-                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
-                     inside its launch window; pass another --name or wait for that spawn"
-                );
-                return Err(2);
-            }
-        }
-    };
+    let admitted = admit_and_reserve(&args, &here, &mut names, &home, print, typed)?;
     for line in &admitted.stderr {
         eprintln!("{line}");
     }
@@ -186,15 +168,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     if let Some(code) = admitted.exit {
         return Err(code);
     }
-    for event in &admitted.events {
-        let fields: Vec<(&str, serde_json::Value)> = event
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
-    }
+    emit_model_events(&home, &admitted.events);
     let argv = admitted.argv;
     let model_basis = admitted.model_basis;
     if let Some(refusal) = gate_seed(&argv)
@@ -217,6 +191,50 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     }
     crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
     Ok(SpawnAdmitted { argv, model_basis })
+}
+
+/// Admit, then reserve the spawn's name. A minted name another spawn holds
+/// mints the next suffix; the mint gives up past `-5`, and that refusal ends
+/// the spawn with code 2.
+fn admit_and_reserve(
+    args: &[String],
+    here: &Path,
+    names: &mut HashSet<String>,
+    home: &crate::paths::AgentsHome,
+    print: bool,
+    typed: bool,
+) -> Result<crate::spawn_admission::Admission, i32> {
+    loop {
+        let admitted = crate::spawn_admission::admit(args, here, names, home);
+        let Some(name) = reservable_name(&admitted, print) else {
+            return Ok(admitted);
+        };
+        match reserve_name(&name, None) {
+            Ok(()) => return Ok(admitted),
+            Err(_) if !typed && names.insert(name.clone()) => continue,
+            Err(holder) => {
+                eprintln!(
+                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
+                     inside its launch window; pass another --name or wait for that spawn"
+                );
+                return Err(2);
+            }
+        }
+    }
+}
+
+/// The compose's model_vendor_mismatch events replay verbatim to the
+/// session's events file.
+fn emit_model_events(home: &crate::paths::AgentsHome, events: &[serde_json::Value]) {
+    for event in events {
+        let fields: Vec<(&str, serde_json::Value)> = event
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
+    }
 }
 
 /// The name an admitted spawn must reserve. A refusal carries an empty argv,

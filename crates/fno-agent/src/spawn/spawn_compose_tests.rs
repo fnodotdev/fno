@@ -305,8 +305,7 @@ fn lead_spawns_pin_model_and_harness_from_the_lead_rungs() {
                 verbose: false,
             }
         };
-    let has_pair =
-        |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w[0] == a && w[1] == b);
+    let has_pair = |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w == [a, b]);
     // AC1-HP: the team key answers, model behind the fence, and the team's
     // harness (claude) equals the ambient, so nothing injects.
     let a = compose(&make_inputs(
@@ -434,8 +433,7 @@ fn hand_off_scope_rides_the_payload_and_promote_argv_wins() {
             verbose: false,
         }
     };
-    let has_pair =
-        |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w[0] == a && w[1] == b);
+    let has_pair = |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w == [a, b]);
     let leads = "alpha = { model = \"opus\", harness = \"claude\" }\ntown = { model = \"sonnet\", harness = \"claude\" }\ndefault = { model = \"fable\" }";
     // The payload's role_scope answers the team rung for a hand-off: sonnet
     // from `agents.leads.town`, harness equal to the ambient so nothing

@@ -1158,9 +1158,23 @@ pub fn admit(
     let out_tail = &out[1..];
     stderr.extend(super::agent_skills_warn::warning(out_tail, cwd));
 
-    // 4. The compose: gather + compose in-process, apply the answer exactly
-    //    where the deleted transport applied it.
-    let scan = scan_projection(out_tail);
+    compose_admission(out, stderr, node_command, cwd, home)
+}
+
+/// Step 4 and 5 of admission: run the compose on the normalized argv and
+/// apply the answer where the deleted transport applied it. A compose exit
+/// refuses with that code; the take-over reason re-injects as a flag so the
+/// parse reads the legal shape (the deleted `_with_seam_marker` did this at
+/// the exec); the footnote once-rewrite and the headroom account pick run on
+/// the composed argv, exactly where the seam ran them.
+fn compose_admission(
+    out: &[String],
+    stderr: Vec<String>,
+    node_command: Option<String>,
+    cwd: &Path,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
+    let scan = scan_projection(&out[1..]);
     let facts = json!({
         "role_resolves": Value::Null,
         "role_protected": scan
@@ -1170,36 +1184,7 @@ pub fn admit(
             .filter(|r| PROTECTED_ROLES.contains(&r.as_str())),
     });
     let env_node = std::env::var("FNO_NODE").ok().filter(|v| !v.is_empty());
-    // The lead pin's predecessor tier: the calling session's own registry
-    // row, read the way the promote door reads it. Only a lead spawn pays
-    // the read.
-    let calling = if crate::spawn_compose::argv_has_team(out)
-        || crate::spawn_compose::argv_has_hand_off(out)
-    {
-        match crate::spawn_promote::calling_row(home) {
-            crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let predecessor_model = calling.as_ref().and_then(|row| {
-        row.model
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .or_else(|| row.requested_model.as_deref().filter(|m| !m.is_empty()))
-            .map(str::to_string)
-    });
-    let predecessor_harness = calling
-        .as_ref()
-        .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
-        .map(str::to_string);
-    // The hand-off spawn's team scope: the calling row's role_scope, so a
-    // `--hand-off` can hit a team key before the default rung.
-    let role_scope = calling
-        .as_ref()
-        .and_then(|row| row.role_scope.as_deref().filter(|s| !s.is_empty()))
-        .map(str::to_string);
+    let (predecessor_model, predecessor_harness, role_scope) = predecessor_tiers(out, home);
     let payload = json!({
         "argv": out,
         "node_command": node_command,
@@ -1238,8 +1223,7 @@ pub fn admit(
         argv.insert(1, format!("--take-over={}", answer.take_over));
     }
 
-    // 5. The footnote once-rewrite, then the headroom account pick: the pick
-    //    runs on the composed argv, exactly where the seam ran it.
+    // The footnote once-rewrite, then the headroom account pick.
     let argv = footnote_headless_as_once(&argv);
     let argv = pick_account_arg(&argv, cwd);
 
@@ -1252,6 +1236,42 @@ pub fn admit(
         model_basis: answer.model_basis.clone(),
         events: answer.events.clone(),
     }
+}
+
+/// The lead pin's predecessor tier inputs: the calling session's own registry
+/// row, read the way the promote door reads it. Only a lead spawn pays the
+/// read; the hand-off spawn's team scope is the calling row's role_scope, so
+/// a `--hand-off` can hit a team key before the default rung.
+fn predecessor_tiers(
+    argv: &[String],
+    home: &crate::paths::AgentsHome,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let calling = if crate::spawn_compose::argv_has_team(argv)
+        || crate::spawn_compose::argv_has_hand_off(argv)
+    {
+        match crate::spawn_promote::calling_row(home) {
+            crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let model = calling.as_ref().and_then(|row| {
+        row.model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or_else(|| row.requested_model.as_deref().filter(|m| !m.is_empty()))
+            .map(str::to_string)
+    });
+    let harness = calling
+        .as_ref()
+        .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
+        .map(str::to_string);
+    let scope = calling
+        .as_ref()
+        .and_then(|row| row.role_scope.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    (model, harness, scope)
 }
 
 /// The protected roles whose spawns the compose facts name
