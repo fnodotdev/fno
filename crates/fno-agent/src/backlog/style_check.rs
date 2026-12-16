@@ -1644,19 +1644,16 @@ so nothing was checked."
     2
 }
 
-/// The added-lines scan: (violations, inspected, changed-files, unexplained).
-/// Per changed markdown file anywhere in the repo, only the ADDED lines since
-/// diff_base are checked. A style-exception marker does not skip a file here:
-/// a marker at the top of a file cannot scope a line written later.
-/// The committed set resolved to nothing on an unscoped --diff-base run:
-/// ask the worktree whether uncommitted markdown was the real input before
-/// the zero receipt passes. A silent 0/0 on a dirty docs tree reads as a
-/// green gate with zero coverage. A dirty tree refuses with exit 2 naming
-/// the files; a clean tree is the legal true negative.
+/// The dirty-tree guard behind style_added_lines' zero receipt: refuse
+/// (exit 2) when markdown with uncommitted changes went unread.
 fn refuse_unread_dirty_markdown(
     diff_base: &str,
     repo: &std::path::Path,
 ) -> Result<(Vec<Violation>, usize, usize, Vec<String>), i32> {
+    // --untracked-files=all: the default collapses a fully untracked
+    // directory to `?? dir/`, whose name carries no markdown suffix, so a
+    // draft in a new directory would slip past this guard as a false
+    // clean. The flag lists every untracked file on its own line.
     let (status_out, _) = run_git(
         &[
             "git".to_string(),
@@ -1664,6 +1661,7 @@ fn refuse_unread_dirty_markdown(
             "core.quotePath=false".to_string(),
             "status".to_string(),
             "--porcelain".to_string(),
+            "--untracked-files=all".to_string(),
         ],
         repo,
         "listing uncommitted changes",
@@ -1713,6 +1711,15 @@ refusing to bill moved files as authored prose",
     Ok(renames)
 }
 
+/// The added-lines scan: (violations, inspected, changed-files, unexplained).
+/// Per changed markdown file anywhere in the repo, only the ADDED lines since
+/// diff_base are checked. A style-exception marker does not skip a file here:
+/// a marker at the top of a file cannot scope a line written later.
+/// The committed set resolved to nothing on an unscoped --diff-base run:
+/// ask the worktree whether uncommitted markdown was the real input before
+/// the zero receipt passes. A silent 0/0 on a dirty docs tree reads as a
+/// green gate with zero coverage. A dirty tree refuses with exit 2 naming
+/// the files; a clean tree is the legal true negative.
 fn style_added_lines(
     diff_base: &str,
     files: &[String],

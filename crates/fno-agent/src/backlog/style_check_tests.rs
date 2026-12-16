@@ -269,4 +269,15 @@ fn dirty_markdown_parser_keeps_modified_untracked_and_renamed_paths() {
         dirty_markdown_from_porcelain(quoted),
         vec!["quoted \"name\".md", "odd\u{7f}name.md"]
     );
+    // The guard pins --untracked-files=all because the default collapses a
+    // fully untracked directory to `?? dir/`: a path with no markdown
+    // suffix, which the parser drops, hiding a draft behind a false clean.
+    // With the flag the same draft lists per file and is refused.
+    let collapsed = "?? newdir/\n";
+    assert!(dirty_markdown_from_porcelain(collapsed).is_empty());
+    let per_file = "?? newdir/draft.mdx\n";
+    assert_eq!(
+        dirty_markdown_from_porcelain(per_file),
+        vec!["newdir/draft.mdx"]
+    );
 }
