@@ -193,16 +193,22 @@ pub fn run(opts: ShotOptions) -> i32 {
                 // acceptance and a stale tile re-presents and recaptures
                 // (capture_until_full). This instant is the shot's only
                 // visible window, about the capture tool's runtime.
-                let mut raise_and_present = || {
-                    // The raise and the present both run inside the
-                    // update, on the main thread: the birth setters ran
-                    // there and stuck, while a raise from the async
-                    // context never reached the window server (the probe
-                    // log held the birth alpha across four attempts,
-                    // 2026-12-15). The property read-back names a raise
-                    // that did not take; the server-side list cannot say
-                    // it, because kCGWindowAlpha lags until the
-                    // recomposite.
+                let mut raise_and_present = |cx: &mut gpui::AsyncApp| {
+                    // The raise runs inside the update, on the main
+                    // thread, but it takes effect only when the run loop
+                    // next turns: AppKit commits the alpha to the window
+                    // server at the turn boundary, and the display link
+                    // registered on that same run loop (gpui's
+                    // CAMetalDisplayLink source) delivers the frame the
+                    // refresh schedules. The first probe run blocked
+                    // that turn with a thread::sleep inside the capture
+                    // loop, so the commit and the update never landed
+                    // and every attempt read the birth-alpha tile
+                    // (measured 2026-12-15); every wait in the capture
+                    // phase yields to the run loop instead. The property
+                    // read-back names a raise that did not take; the
+                    // server-side list cannot say it, because
+                    // kCGWindowAlpha lags until the recomposite.
                     let raised = handle.update(cx, |_, window, _| {
                         // SAFETY: setter and plain reads on the window
                         // this process owns.
@@ -220,8 +226,14 @@ pub fn run(opts: ShotOptions) -> i32 {
                         eprintln!("fno-app --shot: the shot window is gone; no frame to re-present");
                     }
                 };
-                raise_and_present();
-                let code = capture_until_full(&out, &mut raise_and_present);
+                raise_and_present(&mut *cx);
+                // The alpha commit and the fresh frame both land on a
+                // run loop turn; yield once so the first capture does
+                // not burn an attempt on the birth-alpha tile.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let code = capture_until_full(&out, &mut raise_and_present, &mut *cx).await;
                 // SAFETY: symmetric restore of the raise above.
                 let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
                 code
@@ -753,11 +765,15 @@ fn remove_artifact(out: &std::path::Path) {
 /// window server's recomposite has not landed and the capture read the
 /// birth-alpha tile, so the attempt logs the window's server-side
 /// state, re-presents a fresh full-alpha frame, and recaptures after a
-/// short wait. MAX_CAPTURE_ATTEMPTS exhausted below the minimum fails
-/// with StaleFrame naming the count, and every failing path removes the
-/// artifact at `out`, so a quantized or unreadable tile never stands in
-/// for the shot.
-fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i32 {
+/// short yield to the main run loop. MAX_CAPTURE_ATTEMPTS exhausted
+/// below the minimum fails with StaleFrame naming the count, and every
+/// failing path removes the artifact at `out`, so a quantized or
+/// unreadable tile never stands in for the shot.
+async fn capture_until_full(
+    out: &std::path::Path,
+    re_present: &mut dyn FnMut(&mut gpui::AsyncApp),
+    cx: &mut gpui::AsyncApp,
+) -> i32 {
     for attempt in 1..=MAX_CAPTURE_ATTEMPTS {
         match capture_to_png(out) {
             Ok(colors) if !stale_frame(colors) => {
@@ -778,10 +794,15 @@ fn capture_until_full(out: &std::path::Path, re_present: &mut dyn FnMut()) -> i3
                 if let Some((window_id, ..)) = unsafe { shot_window_id() } {
                     log_window_live(window_id, "attempt");
                 }
-                let _ = re_present();
-                // The window server recomposites asynchronously; give
-                // the fresh full-alpha frame a beat to land.
-                std::thread::sleep(std::time::Duration::from_millis(250));
+                let _ = re_present(&mut *cx);
+                // The recomposite needs a run loop turn: the alpha
+                // commit lands there, and the display link delivers on
+                // that same loop. A thread::sleep would block the turn
+                // the recomposite waits on (measured 2026-12-15: four
+                // attempts, all stale).
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
             }
             Err(code) => {
                 remove_artifact(out);
