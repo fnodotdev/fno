@@ -182,7 +182,7 @@ pub(super) fn demo_seat(agents: &mut [AgentRow], session: &str) {
     if row.pr.is_none() {
         row.pr = Some(418);
     }
-    row.subline = Some(format!("feat/session-panel · {base}"));
+    row.subline = Some(format!("{} · {base}", super::shot::DEMO_BRANCH));
     row.cwd_base = Some(base);
 }
 
