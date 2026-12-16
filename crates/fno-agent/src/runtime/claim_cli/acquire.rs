@@ -223,7 +223,7 @@ fn run_parsed(mut a: LeafArgs) -> i32 {
     };
     // test:priority and build:repro lift D3323 for one checkout: a lead's
     // grant, never a worker's own.
-    if let Some(refusal) = super::grant_role::caller_refusal(&key) {
+    if let Some(refusal) = super::grant_role::caller_refusal(&key, &a.holder) {
         eprintln!("{refusal}");
         return 2;
     }
