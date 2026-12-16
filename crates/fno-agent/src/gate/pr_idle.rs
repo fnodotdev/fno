@@ -408,6 +408,19 @@ fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
 /// bounds how late the alarm sees it, well inside its 2 hour threshold.
 const MEMO_MAX: Duration = Duration::from_secs(3_600);
 
+/// The listing facts a memoized read is keyed on.
+#[derive(Deserialize)]
+struct Listed {
+    number: u64,
+    head: ListedHead,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct ListedHead {
+    sha: String,
+}
+
 /// The last settled read of one PR, and the listing facts it was taken at.
 struct Memo {
     head: String,
@@ -798,12 +811,8 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
         };
         let listed: HashMap<u64, (String, String)> = pulls
             .iter()
-            .filter_map(|row| {
-                let pr = row.get("number")?.as_u64()?;
-                let head = row.pointer("/head/sha")?.as_str()?.to_string();
-                let updated_at = row.get("updated_at")?.as_str()?.to_string();
-                Some((pr, (head, updated_at)))
-            })
+            .filter_map(|row| Listed::deserialize(row).ok())
+            .map(|l| (l.number, (l.head.sha, l.updated_at)))
             .collect();
         // A draft is not open for merging, and neither is a PR whose body
         // names a merge hold: leaving either out of the set drops its clock,
