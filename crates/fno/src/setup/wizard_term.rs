@@ -615,8 +615,9 @@ impl TermPrompter {
         let mut query = String::new();
         let mut drawn = 0usize;
         let mut sel = 0usize;
-        let mut hint =
-            String::from("space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup");
+        let mut hint = String::from(
+            "up/down = move, space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup",
+        );
         if self.back_live {
             hint.push_str(", b or left = back");
         }
@@ -650,6 +651,12 @@ impl TermPrompter {
                     return Ticks::Cancel;
                 }
                 None | Some(Key::Esc) | Some(Key::CtrlC) => return Ticks::Cancel,
+                Some(Key::Up) => sel = sel.saturating_sub(1),
+                Some(Key::Down) => {
+                    if sel + 1 < view.len() {
+                        sel += 1;
+                    }
+                }
                 Some(Key::Space) => {
                     if let Some(oi) = view.get(sel) {
                         ticks[*oi] = !ticks[*oi];
