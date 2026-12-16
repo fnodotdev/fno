@@ -1169,7 +1169,7 @@ pub fn admit(
 /// the composed argv, exactly where the seam ran them.
 fn compose_admission(
     out: &[String],
-    stderr: Vec<String>,
+    mut stderr: Vec<String>,
     node_command: Option<String>,
     cwd: &Path,
     home: &crate::paths::AgentsHome,
