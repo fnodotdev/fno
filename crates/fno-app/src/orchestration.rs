@@ -349,6 +349,7 @@ fn options(q: &fno::needs_overlay::QuestionItem, root: &Root, cx: &mut Context<R
                 .id(id)
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .px_2()
@@ -368,9 +369,11 @@ fn options(q: &fno::needs_overlay::QuestionItem, root: &Root, cx: &mut Context<R
                         .child(if pick { "●" } else { "○" }),
                 )
                 .child(
+                    // A narrow Questions column wraps the tag onto its own
+                    // line before the option text gives up its words.
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(root.adv * 12.0)
                         .font_family(ui::PROSE)
                         .text_size(px(13.0))
                         .child(o.text.clone()),
