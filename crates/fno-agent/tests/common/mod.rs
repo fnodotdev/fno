@@ -181,10 +181,18 @@ pub fn write_lane_shim(dir: &Path, which: &str) -> PathBuf {
 /// lane body exits the process before any summary). A parser that reads a
 /// lane child's stdout strips it first.
 pub fn lane_child_stdout(raw: &[u8]) -> Vec<u8> {
-    match raw.strip_prefix(b"\nrunning 1 test\n") {
-        Some(rest) => rest.to_vec(),
-        None => raw.to_vec(),
-    }
+    let rest = raw.strip_prefix(b"\nrunning 1 test\n").unwrap_or(raw);
+    // The lane body's writes all precede the harness's own result lines
+    // (the body runs, then libtest prints), so the per-test line cuts the
+    // tail exactly.
+    let body = std::str::from_utf8(rest)
+        .ok()
+        .and_then(|s| {
+            s.find("\ntest lane_child_entry ... ")
+                .map(|cut| &rest[..cut])
+        })
+        .unwrap_or(rest);
+    body.to_vec()
 }
 
 /// Short home root (Unix-socket `sun_path` is ~104 bytes), pid+counter keyed

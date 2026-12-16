@@ -697,11 +697,18 @@ exit 2
     assert!(String::from_utf8_lossy(&pre_claude.stdout).contains("e6f78b98"));
     assert!(String::from_utf8_lossy(&pre_mux.stdout).contains("pane_id"));
 
+    // The rm client resolves the daemon lane before it can send the RPC.
+    // Wave 4 deleted the legacy bin the sibling probe used to find beside
+    // the test binary, so hand the client the same shim the daemon runs
+    // under: a working daemon launcher, and the drift leg stays quiet
+    // because the running daemon reports this same build.
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
     let out = Command::new(CLIENT_BIN)
         .args(["rm", "three-surface-worker"])
         .envs(fno_agent::test_run::self_owner_env())
         .env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
+        .env("FNO_AGENT_DAEMON_BIN", &daemon_shim)
         .output()
         .expect("rm client runs");
     assert!(
