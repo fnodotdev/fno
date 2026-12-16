@@ -1032,7 +1032,8 @@ pub fn stage_claim_row(key: &str, root: &Path, holder: &str, pid: u32, acquired_
         events_dir: Some(root.parent().unwrap_or(root).join("journals")),
         ..Default::default()
     };
-    let seeded = acquire(key, holder, &opts, None);
+    let seeded =
+        acquire(key, holder, &opts, None).expect("staging acquires in the case claim store");
     assert!(
         matches!(seeded, AcquireOutcome::Acquired(_)),
         "staging {key} must acquire fresh, got {seeded:?}"
