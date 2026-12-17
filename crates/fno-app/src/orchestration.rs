@@ -231,19 +231,31 @@ fn layout(root: &Root, machines: &[Machine]) -> (Widths, Side) {
 fn table(root: &Root, w: Widths) -> Div {
     let p = root.palette;
     let adv = root.adv;
-    let mut out = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .child(ui::section("Seats", &p).px_3());
-    if let Some(e) = root.board.fleet_error() {
-        out = out.children(error_line(e, root));
-    }
     let machines = root
         .board
         .fleet()
         .map(|f| f.machines.as_slice())
         .unwrap_or_default();
+    // The heading counts the agents at work, the same words the status
+    // glyph paints as working.
+    let working = machines
+        .iter()
+        .flat_map(|m| m.leads.iter().flat_map(|l| &l.seats))
+        .filter(|s| matches!(s.status, "writing" | "working"))
+        .count();
+    let mut out =
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(ui::section("Agents", &p).px_3().child(ui::text(
+                format!("{working} working"),
+                Role::Meta,
+                &p,
+            )));
+    if let Some(e) = root.board.fleet_error() {
+        out = out.children(error_line(e, root));
+    }
     let Widths {
         hosts,
         host_w,
@@ -265,7 +277,7 @@ fn table(root: &Root, w: Widths) -> Div {
     if hosts {
         heads = heads.child(head("Machine", host_w));
     }
-    heads = heads.child(head("Seat", seat_w)).child(head("Status", 9));
+    heads = heads.child(head("Agent", seat_w)).child(head("Status", 9));
     if show_work {
         heads = heads.child(head("Node", node_w)).child(head("Title", 0));
     }
@@ -320,7 +332,7 @@ fn table(root: &Root, w: Widths) -> Div {
         .iter()
         .any(|m| m.leads.iter().any(|l| !l.seats.is_empty()));
     if !any_seat && root.board.fleet_error().is_none() {
-        out = out.child(ui::quiet("no seats", &p).px_3());
+        out = out.child(ui::quiet("no agents", &p).px_3());
     }
     out
 }
