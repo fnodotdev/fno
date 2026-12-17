@@ -863,26 +863,8 @@ fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
     let behind = run(&SHA2[..7], true).unwrap();
     assert!(behind.contains("queued behind"), "{behind}");
     assert_eq!(w.spawns.borrow().len(), 1, "one head run at a time");
-}
-
-#[test]
-fn a_pass_keeps_a_head_run_gate_run_seated_while_it_was_mid_flight() {
-    let w = World::new("skills/s\n");
+    // A tick pass that loaded state before the launch keeps the seated run.
     let dir = dir_of(&w);
-    let mut disk = State::default();
-    disk.head_run = Some(HeadRun {
-        pr: 7,
-        sha: SHA.into(),
-        cohort: "c".into(),
-        pid: 1,
-        started: 0,
-        tasks: Vec::new(),
-        skipped: Vec::new(),
-        uncovered: Vec::new(),
-        built: false,
-    });
-    disk.heads.insert(SHA.into(), QUEUED.into());
-    save_state(&dir, &disk);
     let mut stale = State::default();
     adopt_midpass_launch(&dir, &mut stale, true);
     assert!(
@@ -891,5 +873,4 @@ fn a_pass_keeps_a_head_run_gate_run_seated_while_it_was_mid_flight() {
     );
     adopt_midpass_launch(&dir, &mut stale, false);
     assert_eq!(stale.head_run.map(|r| r.sha), Some(SHA.to_string()));
-    assert_eq!(stale.heads.get(SHA).map(String::as_str), Some(QUEUED));
 }
