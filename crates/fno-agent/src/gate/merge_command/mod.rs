@@ -390,8 +390,7 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     let mut flow = FlowResult::new();
     let Some(number) = u64::try_from(pr).ok().filter(|number| *number > 0) else {
-        flow.lines
-            .push((true, "hold-check: PR number must be positive\n".into()));
+        flow.push((true, "hold-check: PR number must be positive\n".into()));
         flow.exit_code = 1;
         return flow;
     };
@@ -425,8 +424,7 @@ fn hold_clear(flow: &mut FlowResult, pr: i64) {
         "none",
         None,
     ));
-    flow.lines
-        .push((false, format!("PR {pr}: no plan dispatch hold\n")));
+    flow.push((false, format!("PR {pr}: no plan dispatch hold\n")));
     flow.exit_code = 0;
 }
 
@@ -452,8 +450,7 @@ fn hold_refusal(flow: &mut FlowResult, pr: i64, base: &Path, repo: &str, why: &s
         true,
         format!("hold: auto-merge disarm for PR {pr}: {note}\n"),
     ));
-    flow.lines
-        .push((true, format!("{why}; refusing to assume unheld\n")));
+    flow.push((true, format!("{why}; refusing to assume unheld\n")));
     flow.exit_code = 3;
 }
 
@@ -557,8 +554,7 @@ pub fn run_flow(
             match value.filter(|v| is_repo_slug(v)) {
                 Some(slug) => named_repo = Some(slug),
                 None => {
-                    flow.lines
-                        .push((true, "Error: --repo takes owner/repo\n".into()));
+                    flow.push((true, "Error: --repo takes owner/repo\n".into()));
                     flow.exit_code = 1;
                     return flow;
                 }
@@ -573,8 +569,7 @@ pub fn run_flow(
         match arg.chars().next() {
             Some(c) if c.is_numeric() => pr_raw = Some(arg.clone()),
             _ => {
-                flow.lines
-                    .push((true, format!("Error: unknown arg '{arg}'\n")));
+                flow.push((true, format!("Error: unknown arg '{arg}'\n")));
                 flow.exit_code = 1;
                 return flow;
             }
