@@ -699,8 +699,11 @@ row_setup_scratch_home() {
   mkdir -p "$CARGO_HOME"
   # The row proves the wizard's behavior, not build speed. A cold macOS
   # release build of the full runtime outgrew even the 1800s bound, so this
-  # installs the debug profile and leaves the 45m job ceiling to the proofs.
-  run_capture_bounded 1800 cargo install --debug --path "$tree/crates/fno"
+  # installs the debug profile; on 2026-12-17 the debug install itself
+  # outgrew 1800s on slow runners (two runs on this repo, one on another
+  # PR, all killed mid-compile at exactly the bound), so the bound is 2700s
+  # and the 75m job ceiling holds the proofs.
+  run_capture_bounded 2700 cargo install --debug --path "$tree/crates/fno"
   if [ "$RC" -ne 0 ] || [ ! -x "$CARGO_HOME/bin/fno" ]; then
     miss "cargo-install" "rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
     return 0
@@ -843,14 +846,14 @@ run_row() {
 
 # The row runs under a watchdog: an install that blocks forever must score as
 # a hang (exit 43, which the workflow refuses to read as an expected fail),
-# never as an honest channel failure. 40m: above the cargo install's 1800s
-# bound with room for the post-install proofs, and under the job's 45m
+# never as an honest channel failure. 60m: above the cargo install's 2700s
+# bound with room for the post-install proofs, and under the job's 75m
 # ceiling so the script still scores the hang itself.
 run_row &
 row_pid=$!
 watched=0
 while kill -0 "$row_pid" 2>/dev/null; do
-  if [ "$watched" -ge 2400 ]; then
+  if [ "$watched" -ge 3600 ]; then
     kill "$row_pid" 2>/dev/null
     printf 'FAIL[row] row exceeded the 2400s bound; scoring as a hang, not an honest fail\n'
     exit 43
