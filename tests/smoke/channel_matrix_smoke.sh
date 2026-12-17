@@ -697,9 +697,10 @@ row_setup_scratch_home() {
   # scratch instead of the image's own store.
   export CARGO_HOME="$BASE/cargo-home"
   mkdir -p "$CARGO_HOME"
-  # A cold macOS release build of the full runtime sits past 20m; the job's
-  # 45m ceiling holds the whole row with room for the post-install proofs.
-  run_capture_bounded 1800 cargo install --path "$tree/crates/fno"
+  # The row proves the wizard's behavior, not build speed. A cold macOS
+  # release build of the full runtime outgrew even the 1800s bound, so this
+  # installs the debug profile and leaves the 45m job ceiling to the proofs.
+  run_capture_bounded 1800 cargo install --debug --path "$tree/crates/fno"
   if [ "$RC" -ne 0 ] || [ ! -x "$CARGO_HOME/bin/fno" ]; then
     miss "cargo-install" "rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
     return 0
