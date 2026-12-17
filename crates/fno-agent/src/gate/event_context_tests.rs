@@ -82,3 +82,25 @@ fn observed_model_distinguishes_valid_torn_and_unobserved_transcripts() {
         json!({"kind":"not-file-backed"})
     );
 }
+
+#[test]
+fn observed_agent_prefers_env_markers_then_the_resolved_harness() {
+    let some = |v: &str| Some(v.to_string());
+    assert_eq!(
+        super::observed_agent(some("codex"), some("x"), Some("claude")),
+        some("codex")
+    );
+    assert_eq!(
+        super::observed_agent(None, some("codex"), Some("claude")),
+        some("codex")
+    );
+    assert_eq!(
+        super::observed_agent(None, None, Some("claude")),
+        some("claude")
+    );
+    assert_eq!(
+        super::observed_agent(some(""), some(""), Some("claude")),
+        some("claude")
+    );
+    assert_eq!(super::observed_agent(None, None, None), None);
+}
