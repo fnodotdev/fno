@@ -1,6 +1,10 @@
 //! `fno-agent needs --items` (AC1-ERR): a question store that exists but
 //! cannot be read names itself in `sources` and the exit is non-zero. The
 //! output never shows an empty `items` as a clean read.
+//!
+//! The `--answer` door is covered too: `--option` is bounded to positive
+//! numbers at parse, so 0 refuses with the range named and 1 passes parse
+//! and fails later at item lookup.
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
@@ -45,4 +49,55 @@ fn unreadable_question_store_is_a_named_source_and_a_nonzero_exit() {
         .find(|s| s.get("store").and_then(Value::as_str) == Some("questions.jsonl"))
         .expect("questions store named");
     assert_eq!(questions.get("readable"), Some(&Value::Bool(false)));
+}
+
+#[test]
+fn answer_option_zero_refuses_at_parse_and_one_admits() {
+    let dir = workdir("option-zero");
+    let refuse = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+        .args([
+            "needs",
+            "--answer",
+            "zz-fake-id",
+            "--option",
+            "0",
+            "--sink",
+            "mux",
+        ])
+        .current_dir(&dir)
+        .env("FNO_AGENT_HOME", dir.join("fno-agent"))
+        .envs(fno_agent::test_run::self_owner_env())
+        .output()
+        .expect("binary spawns");
+    assert_eq!(refuse.status.code(), Some(2), "exit 2 on --option 0");
+    let stderr = String::from_utf8_lossy(&refuse.stderr);
+    assert!(
+        stderr.contains("positive option number"),
+        "refusal names the legal range, got: {stderr}"
+    );
+    let admit = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+        .args([
+            "needs",
+            "--answer",
+            "zz-fake-id",
+            "--option",
+            "1",
+            "--sink",
+            "mux",
+        ])
+        .current_dir(&dir)
+        .env("FNO_AGENT_HOME", dir.join("fno-agent"))
+        .envs(fno_agent::test_run::self_owner_env())
+        .output()
+        .expect("binary spawns");
+    assert_eq!(
+        admit.status.code(),
+        Some(2),
+        "exit 2 comes from item lookup, not parse"
+    );
+    let admit_err = String::from_utf8_lossy(&admit.stderr);
+    assert!(
+        admit_err.contains("not found: zz-fake-id"),
+        "option 1 passes parse and reaches the lookup, got: {admit_err}"
+    );
 }
