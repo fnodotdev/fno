@@ -353,12 +353,17 @@ fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted(
         "nobody typed to a subagent"
     );
     let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(past)
-        .unwrap();
+    let age = |path: &Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    };
+    // A quiet directory is skipped, yet a file still growing keeps its cursor.
+    age(&subdir);
+    run(2);
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    age(&file);
     run(2);
     assert_eq!(cache(&fx).cursors.len(), 0);
 }

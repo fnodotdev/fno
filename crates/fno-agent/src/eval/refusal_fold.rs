@@ -65,6 +65,7 @@ fn group_pairs<'a>(
         };
         let text = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or_default();
         if text("corrected_by") != "machine"
+            || data.pointer("/seat/value").and_then(Value::as_str) == Some("subagent")
             || text("kind") != "refused"
             || text("refusal_bucket") == "timeout"
             || text("command").trim().is_empty()
