@@ -108,6 +108,8 @@ if [[ "$arg" == "--check" ]]; then
   # A path dependent's lock carries fno too; left stale it fails --locked.
   for cf in "${LOCK_ONLY_MANIFESTS[@]}"; do
     lock="$(dirname "$cf")/Cargo.lock"
+    # A crate that dropped its path dependency on fno has no entry to stamp.
+    grep -qx 'name = "fno"' "$lock" 2>/dev/null || continue
     got="$(awk '$0 == "name = \"fno\"" { seen = 1; next } seen && /^version = / { sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' "$lock" 2>/dev/null)"
     [[ "$got" == "$want_semver" ]] || { echo "drift: $lock (fno) = ${got:-missing} (want $want_semver)"; bad=1; }
   done
