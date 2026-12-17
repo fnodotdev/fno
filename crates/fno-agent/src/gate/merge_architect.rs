@@ -508,9 +508,9 @@ fn judge(cwd: &Path, bundle: &Bundle, timeout: u64) -> Result<Judgment, String> 
             ));
             continue;
         }
-        if !matches!(
-            lane.get("band").and_then(Value::as_str),
-            Some("high" | "max")
+        if !crate::frontier_review::band_is_frontier(
+            cwd,
+            lane.get("band").and_then(Value::as_str).unwrap_or(""),
         ) {
             errors.push(format!(
                 "{name}: architect reader requires a frontier route"

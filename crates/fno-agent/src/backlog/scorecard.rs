@@ -135,7 +135,7 @@ pub(crate) fn node_cost_usd(node: &Value, id: &str, ledger: &LedgerIndex) -> Opt
 
 /// The session's observed model id: an `{"kind": "observed", "model": ...}`
 /// object or a bare string; anything else is unrecorded.
-fn observed_model(session: &Value) -> Option<&str> {
+pub(crate) fn observed_model(session: &Value) -> Option<&str> {
     let v = session.get("observed_model")?;
     match v {
         Value::String(s) if !s.is_empty() => Some(s.as_str()),

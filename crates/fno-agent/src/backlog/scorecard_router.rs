@@ -17,10 +17,6 @@ const EXPLORE_FLOOR: u64 = 5;
 /// families below, never glm.
 const BLUEPRINT_LAW: &str = "d-7b9e5ce4";
 
-/// The d-7b9e5ce4 model families allowed to blueprint, matched by
-/// normalized-model prefix. glm never matches: the law names it barred.
-const BLUEPRINT_MODEL_PREFIXES: &[&str] = &["opus", "fable", "gpt-5.6-sol", "gpt-6-astra"];
-
 /// The stage whose kinds route through the blueprint seat law.
 const BLUEPRINT_STAGE: &str = "blueprint";
 
@@ -34,10 +30,12 @@ pub(crate) struct RowKey {
     /// lane really drives (brackets and all).
     pub model_raw: String,
     pub vendor: String,
+    /// The row's declared band reaches `review.frontier.min_band`.
+    pub frontier: bool,
 }
 
 impl RowKey {
-    fn from_raw(raw: &Value) -> RowKey {
+    fn from_raw(raw: &Value, cwd: &std::path::Path) -> RowKey {
         let get = |k: &str| {
             raw.get(k)
                 .and_then(Value::as_str)
@@ -61,6 +59,7 @@ impl RowKey {
             model_norm: norm,
             model_raw,
             vendor,
+            frontier: crate::frontier_review::band_is_frontier(cwd, &get("band")),
         }
     }
 }
@@ -81,7 +80,7 @@ pub(crate) fn declared_inventory() -> Option<(Vec<RowKey>, Value)> {
         let Ok(j) = serde_json::to_value(raw) else {
             continue;
         };
-        let key = RowKey::from_raw(&j);
+        let key = RowKey::from_raw(&j, &cwd);
         if key.name.is_empty() || key.harness.is_empty() || key.model_norm.is_empty() {
             continue;
         }
@@ -198,9 +197,7 @@ fn cell_rows<'a>(rows: &'a [RowKey], cell: &Value) -> Vec<&'a RowKey> {
 }
 
 fn in_blueprint_law(row: &RowKey) -> bool {
-    BLUEPRINT_MODEL_PREFIXES
-        .iter()
-        .any(|p| row.model_norm.starts_with(p))
+    row.frontier
 }
 
 /// The seat laws a proposal seating `row` would contradict, with their
