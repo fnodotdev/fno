@@ -2315,25 +2315,39 @@ fn usage_cell(row: &serde_json::Value, at_key: &str, now: u64) -> UsageCell {
     cell
 }
 
+/// The `usage --logins --json` document: the label names the row it fills.
+#[derive(serde::Deserialize)]
+struct LoginsDoc {
+    #[serde(default)]
+    logins: Vec<LoginRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoginRow {
+    label: Option<String>,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
 /// Fill each windowless cell from the machine's login of the same id in
 /// `fno config accounts usage --logins --json`. A measured cell is never
 /// replaced, and a login that has no windows either changes nothing. The
 /// filled cell keeps the login's own read time, so the AGE cell stays honest.
 fn fill_from_logins(cells: &mut [(String, UsageCell)], logins_json: &[u8], now: u64) {
-    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(logins_json) else {
+    let Ok(doc) = serde_json::from_slice::<LoginsDoc>(logins_json) else {
         return;
     };
-    for login in doc["logins"].as_array().into_iter().flatten() {
-        let Some(label) = login["label"].as_str() else {
+    for login in doc.logins {
+        let Some(label) = login.label else {
             continue;
         };
         let Some((_, cell)) = cells
             .iter_mut()
-            .find(|(id, cell)| id == label && cell.windows.is_empty())
+            .find(|(id, cell)| *id == label && cell.windows.is_empty())
         else {
             continue;
         };
-        let from_login = usage_cell(login, "read_at", now);
+        let from_login = usage_cell(&login.rest, "read_at", now);
         if !from_login.windows.is_empty() {
             *cell = from_login;
         }
