@@ -2327,6 +2327,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         return "gate off: evals.gate.daily_usd is 0".into();
     }
     let mut state = load_state(&p.state_dir);
+    let seated_at_load = state.head_run.is_some();
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
@@ -2350,9 +2351,26 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     } else if cleared {
         close_drought(p.repo);
     }
+    adopt_midpass_launch(&p.state_dir, &mut state, seated_at_load);
     state.last_note = note.clone();
     save_state(&p.state_dir, &state);
     note
+}
+
+/// `gate-run` can seat the head slot while a pass is mid-flight on state it
+/// loaded earlier. The pass keeps that run instead of saving it away, so the
+/// run still settles. A pass that seated a run itself keeps its own.
+fn adopt_midpass_launch(dir: &Path, state: &mut State, seated_at_load: bool) {
+    if seated_at_load || state.head_run.is_some() {
+        return;
+    }
+    let disk = load_state(dir);
+    if let Some(run) = disk.head_run {
+        if let Some(disposition) = disk.heads.get(&run.sha) {
+            state.heads.insert(run.sha.clone(), disposition.clone());
+        }
+        state.head_run = Some(run);
+    }
 }
 
 /// The log is replaced at each launch, so one file per leg bounds its size.
