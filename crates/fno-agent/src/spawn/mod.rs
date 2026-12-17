@@ -86,6 +86,7 @@ pub mod provider_cap_commands;
 pub mod provider_key;
 pub mod provider_route;
 pub mod reader_route;
+pub mod receipt_model;
 pub(crate) mod resolve_tier;
 pub mod retask;
 pub mod role_cwd;

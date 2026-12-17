@@ -685,7 +685,18 @@ pub fn client_spawn_arm(
         eprint!("{}", outcome.stderr);
     }
     if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
+        let argv: Vec<String> = params
+            .get("harness_args")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let model = crate::receipt_model::resolve("claude", &argv, None, cwd, None);
+        print!("{}", model.stamp_line(&outcome.stdout));
     }
     Some(outcome.exit_code)
 }

@@ -540,6 +540,32 @@ fn spawn_agent_name(params: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The model a daemon-hosted spawn receipt names, from the request's own
+/// harness, argv and route.
+fn daemon_spawn_model(
+    params: &Value,
+    timing: Option<&fno_agent::spawn_seam::SpawnTiming>,
+) -> fno_agent::receipt_model::ReceiptModel {
+    let text = |key: &str| params.get(key).and_then(Value::as_str);
+    let argv: Vec<String> = params
+        .get("harness_args")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    fno_agent::receipt_model::resolve(
+        text("provider").unwrap_or_default(),
+        &argv,
+        text("route"),
+        std::path::Path::new(text("cwd").unwrap_or(".")),
+        timing.and_then(|t| t.model_basis()),
+    )
+}
+
 /// The daemon-bound path: build the request, run the client-side ask and
 /// spawn lanes, then forward what is left to the daemon and render it.
 async fn run_daemon_command(
@@ -603,6 +629,8 @@ async fn run_daemon_command(
     if let Err(code) = stamp_request_cwd(&method, &mut params) {
         return code;
     }
+    let spawn_model =
+        (method == "agent.spawn").then(|| daemon_spawn_model(&params, spawn_timing.as_ref()));
     let DaemonRequest {
         req,
         spawn_gate: daemon_spawn_gate,
@@ -657,6 +685,7 @@ async fn run_daemon_command(
                     home: &home,
                     flags: &flags,
                     thread_portal_params: thread_portal_params.as_ref(),
+                    spawn_model,
                 };
                 reply.render(result).await
             }
@@ -1321,6 +1350,9 @@ struct DaemonReply<'run> {
     home: &'run AgentsHome,
     flags: &'run RenderFlags,
     thread_portal_params: Option<&'run Value>,
+    /// The model a daemon-hosted spawn runs on, resolved from the request
+    /// before the daemon answers; the daemon's own answer wins when it names one.
+    spawn_model: Option<fno_agent::receipt_model::ReceiptModel>,
 }
 
 impl DaemonReply<'_> {
@@ -1352,6 +1384,9 @@ impl DaemonReply<'_> {
         // the rename still exits 0.
         if command == "rename" {
             fno_agent::rename::stamp_title_push(self.home, &mut result);
+        }
+        if let (Some(model), Some(obj)) = (&self.spawn_model, result.as_object_mut()) {
+            model.stamp(obj);
         }
         self.print(&result);
         // Keep drift warnings on read/removal commands stderr-only; `call`
@@ -2078,6 +2113,28 @@ macro_rules! emit {
     }};
 }
 
+/// A lane's JSON receipt with the model the worker runs on stamped in.
+macro_rules! emit_receipt {
+    ($call:expr, $provider:expr, $outcome:expr) => {{
+        let mut outcome = $outcome;
+        outcome.stdout = receipt_model_of($call, $provider).stamp_line(&outcome.stdout);
+        emit!(outcome)
+    }};
+}
+
+fn receipt_model_of(
+    call: &SpawnCall<'_>,
+    provider: &str,
+) -> fno_agent::receipt_model::ReceiptModel {
+    fno_agent::receipt_model::resolve(
+        provider,
+        call.harness_args,
+        call.params.get("route").and_then(Value::as_str),
+        call.cwd,
+        call.claude_flags.model_basis,
+    )
+}
+
 /// Launch an admitted spawn on its substrate's lane. `None` hands the spawn
 /// to the daemon RPC.
 fn launch_spawn_lane(
@@ -2131,9 +2188,13 @@ fn launch_thread_lane(
         "claude" => launch_claude_thread(call, gate_guard),
         "opencode" => launch_opencode_thread(call, gate_guard),
         // footnote (ACP) and muse (MSP): an fno-owned host holds the session.
-        h @ ("footnote" | "muse") => emit!(fno_agent::thread_host::dispatch(
-            home, h, "bg", name, message, from_name, cwd, timeout, params
-        )),
+        h @ ("footnote" | "muse") => emit_receipt!(
+            call,
+            h,
+            fno_agent::thread_host::dispatch(
+                home, h, "bg", name, message, from_name, cwd, timeout, params
+            )
+        ),
         // Codex thread is supervisor-hosted by the daemon. Returning `None`
         // preserves the request's `substrate=thread` so the daemon can own the
         // held app-server process and register its full thread identity.
@@ -2158,7 +2219,10 @@ fn launch_thread_lane(
                 eprint!("{}", outcome.stderr);
             }
             if !outcome.stdout.is_empty() {
-                print!("{}", outcome.stdout);
+                print!(
+                    "{}",
+                    receipt_model_of(call, other).stamp_line(&outcome.stdout)
+                );
             }
             // The row exists once dispatch returned: release the gate now,
             // like the claude arm, so a waiter never queues behind this
@@ -2338,21 +2402,32 @@ fn launch_opencode_thread(
         }
         return Some(2);
     }
-    emit!(fno_agent::opencode_serve::dispatch_opencode_serve(
-        home,
-        name,
-        message,
-        from_name,
-        cwd,
-        model,
-        route.and_then(|r| r.effort.as_deref()),
-        params.get("node").and_then(|v| v.as_str()),
-    ))
+    emit_receipt!(
+        call,
+        "opencode",
+        fno_agent::opencode_serve::dispatch_opencode_serve(
+            home,
+            name,
+            message,
+            from_name,
+            cwd,
+            model,
+            route.and_then(|r| r.effort.as_deref()),
+            params.get("node").and_then(|v| v.as_str()),
+        )
+    )
 }
 
 /// The one-shot lanes of the vendor CLIs: each runs one turn to completion
 /// and exits. Model selection rides each lane's own config.
 fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
+    // stdout is the worker's reply on every one-shot, so the model rides stderr.
+    let model = receipt_model_of(call, provider);
+    eprintln!(
+        "spawn: harness={provider} model={} model_basis={}",
+        model.model.as_deref().unwrap_or("unnamed"),
+        model.basis
+    );
     use fno_agent::claude_ask::{dispatch_claude_headless, ClaudeHome};
     use fno_agent::gemini_ask::dispatch_gemini_once;
     use fno_agent::opencode_ask::dispatch_opencode_once;
@@ -4451,7 +4526,22 @@ fn spawn_receipt_line(name: &str, result: &Value) -> String {
             receipt["harness_session_id"] = json!(session_id);
         }
     }
+    for key in ["model", "model_basis"] {
+        if let Some(value) = result.get(key).filter(|v| v.is_string()) {
+            receipt[key] = value.clone();
+        }
+    }
     serde_json::to_string(&receipt).unwrap_or_default()
+}
+
+/// `, model M (basis)` for a plain receipt line; empty when no basis was stamped.
+fn receipt_model_phrase(model: Option<&Value>, basis: Option<&Value>) -> String {
+    let basis = basis.and_then(Value::as_str).unwrap_or_default();
+    match (model.and_then(Value::as_str), basis) {
+        (_, "") => String::new(),
+        (Some(m), b) => format!(", model {m} ({b})"),
+        (None, b) => format!(", model unnamed ({b})"),
+    }
 }
 
 /// The stderr twin of the spawn receipt: the same facts in plain words on
@@ -4478,7 +4568,8 @@ fn spawn_receipt_twin(name: &str, result: &Value) -> String {
     } else {
         format!("fno agent attach {name} to steer")
     };
-    format!("spawn receipt: {name} {status} ({harness}{session}) - {reach}")
+    let model = receipt_model_phrase(result.get("model"), result.get("model_basis"));
+    format!("spawn receipt: {name} {status} ({harness}{session}{model}) - {reach}")
 }
 
 /// Render agents list as Python-matching JSON (Task 3.1; discovered lane
