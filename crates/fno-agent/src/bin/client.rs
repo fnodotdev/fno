@@ -540,28 +540,29 @@ fn spawn_agent_name(params: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The request fields a receipt's model is resolved from.
+#[derive(serde::Deserialize, Default)]
+struct ReceiptParams {
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    harness_args: Vec<String>,
+    route: Option<String>,
+    cwd: Option<String>,
+}
+
 /// The model a daemon-hosted spawn receipt names, from the request's own
 /// harness, argv and route.
 fn daemon_spawn_model(
     params: &Value,
     timing: Option<&fno_agent::spawn_seam::SpawnTiming>,
 ) -> fno_agent::receipt_model::ReceiptModel {
-    let text = |key: &str| params.get(key).and_then(Value::as_str);
-    let argv: Vec<String> = params
-        .get("harness_args")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let req: ReceiptParams = serde_json::from_value(params.clone()).unwrap_or_default();
     fno_agent::receipt_model::resolve(
-        text("provider").unwrap_or_default(),
-        &argv,
-        text("route"),
-        std::path::Path::new(text("cwd").unwrap_or(".")),
+        &req.provider,
+        &req.harness_args,
+        req.route.as_deref(),
+        std::path::Path::new(req.cwd.as_deref().unwrap_or(".")),
         timing.and_then(|t| t.model_basis()),
     )
 }
@@ -647,12 +648,9 @@ async fn run_daemon_command(
         Err(code) => return code,
     };
 
-    let daemon_lane = match daemon_lane() {
-        Some(lane) => lane,
-        None => {
-            eprintln!("fno-agent: no fno image found");
-            return 1;
-        }
+    let Some(daemon_lane) = daemon_lane() else {
+        eprintln!("fno-agent: no fno image found");
+        return 1;
     };
     let call_result = if command == "rm" {
         let Ok(result) = fno_agent::restart_run::rm_after_drift_repair(
@@ -2129,7 +2127,10 @@ fn receipt_model_of(
     fno_agent::receipt_model::resolve(
         provider,
         call.harness_args,
-        call.params.get("route").and_then(Value::as_str),
+        serde_json::from_value::<ReceiptParams>(call.params.clone())
+            .unwrap_or_default()
+            .route
+            .as_deref(),
         call.cwd,
         call.claude_flags.model_basis,
     )
@@ -4529,18 +4530,28 @@ fn spawn_receipt_line(name: &str, result: &Value) -> String {
             receipt["harness_session_id"] = json!(session_id);
         }
     }
-    for key in ["model", "model_basis"] {
-        if let Some(value) = result.get(key).filter(|v| v.is_string()) {
-            receipt[key] = value.clone();
+    let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
+    if let Some(obj) = receipt.as_object_mut() {
+        for (key, value) in [("model", facts.model), ("model_basis", facts.model_basis)] {
+            if let Some(value) = value {
+                obj.insert(key.to_string(), Value::String(value));
+            }
         }
     }
     serde_json::to_string(&receipt).unwrap_or_default()
 }
 
+/// The model fields a daemon spawn result may already carry.
+#[derive(serde::Deserialize, Default)]
+struct ReceiptFacts {
+    model: Option<String>,
+    model_basis: Option<String>,
+}
+
 /// `, model M (basis)` for a plain receipt line; empty when no basis was stamped.
-fn receipt_model_phrase(model: Option<&Value>, basis: Option<&Value>) -> String {
-    let basis = basis.and_then(Value::as_str).unwrap_or_default();
-    match (model.and_then(Value::as_str), basis) {
+fn receipt_model_phrase(facts: &ReceiptFacts) -> String {
+    let basis = facts.model_basis.as_deref().unwrap_or_default();
+    match (facts.model.as_deref(), basis) {
         (_, "") => String::new(),
         (Some(m), b) => format!(", model {m} ({b})"),
         (None, b) => format!(", model unnamed ({b})"),
@@ -4571,7 +4582,8 @@ fn spawn_receipt_twin(name: &str, result: &Value) -> String {
     } else {
         format!("fno agent attach {name} to steer")
     };
-    let model = receipt_model_phrase(result.get("model"), result.get("model_basis"));
+    let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
+    let model = receipt_model_phrase(&facts);
     format!("spawn receipt: {name} {status} ({harness}{session}{model}) - {reach}")
 }
 

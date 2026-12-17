@@ -44,8 +44,10 @@ fn stamp_keeps_a_value_the_lane_already_wrote() {
         basis: "requested".into(),
     }
     .stamp(&mut obj);
-    assert_eq!(obj["model"], "lane");
-    assert_eq!(obj["model_basis"], "requested");
+    assert_eq!(
+        Value::Object(obj).to_string(),
+        r#"{"model":"lane","model_basis":"requested"}"#
+    );
 }
 
 #[test]

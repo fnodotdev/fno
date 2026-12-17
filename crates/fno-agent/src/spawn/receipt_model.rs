@@ -161,21 +161,25 @@ fn harness_default(harness: &str) -> Option<String> {
 /// The top-level `model` key of a codex `config.toml`. A profile's own
 /// `model` lives in a table and never answers here.
 pub(crate) fn codex_config_model(text: &str) -> Option<String> {
-    let table: toml::Table = text.parse().ok()?;
-    table
-        .get("model")
-        .and_then(toml::Value::as_str)
+    #[derive(serde::Deserialize)]
+    struct CodexConfig {
+        model: Option<String>,
+    }
+    toml::from_str::<CodexConfig>(text)
+        .ok()?
+        .model
         .filter(|m| !m.is_empty())
-        .map(str::to_string)
 }
 
 fn json_model(text: &str) -> Option<String> {
-    serde_json::from_str::<Value>(text)
+    #[derive(serde::Deserialize)]
+    struct ModelOnly {
+        model: Option<String>,
+    }
+    serde_json::from_str::<ModelOnly>(text)
         .ok()?
-        .get("model")
-        .and_then(Value::as_str)
+        .model
         .filter(|m| !m.is_empty())
-        .map(str::to_string)
 }
 
 #[cfg(test)]
