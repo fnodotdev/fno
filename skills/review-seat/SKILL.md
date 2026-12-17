@@ -48,7 +48,7 @@ Mail only reaches a PR the daemon's org payload covers. Pace yourself with Sched
 
 ## Where the gate lives
 
-The predicate, the modes and the lapse bound are in [docs/architecture/review-lanes.md](../../docs/architecture/review-lanes.md) under Frontier review.
+The predicate, the modes and the lapse bound are in [docs/architecture/review-lanes.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/review-lanes.md) under Frontier review.
 
 ## Known Limitations and Deferred Work
 
