@@ -112,17 +112,6 @@ fn node_ids(text: &str) -> BTreeSet<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pr_and_node_tokens() {
-        assert_eq!(pr_number("feat(x): thing (#1374)"), Some(1374));
-        assert_eq!(pr_number("no number here"), None);
-        let ids = node_ids("closes x-3bba and fno-a3f9, not re-export or x-3bbaa");
-        assert_eq!(
-            ids.into_iter().collect::<Vec<_>>(),
-            vec!["fno-a3f9".to_string(), "x-3bba".to_string()]
-        );
-    }
-
     fn row(cohort: &str, tree: &str) -> Row {
         Row {
             task_id: "t".into(),
@@ -166,7 +155,7 @@ mod tests {
             "-m",
             "feat: x (#2)",
             "-m",
-            "node x-3bba",
+            "node x-3bba, not re-export or x-3bbaa",
         ]);
         let b = g(&["rev-parse", "HEAD"]);
         let rows = [row("c-a", &a), row("c-b", &b), row("c-off", "deadbeef")];
