@@ -2482,21 +2482,24 @@ pub async fn load_all(tx: tokio::sync::mpsc::UnboundedSender<(u64, ReadOutcome)>
         } else {
             &["config", "accounts", "usage", "--refresh", "-J"]
         };
-        let (read, logins) = tokio::join!(
-            read_json(args, USAGE_REFRESH_TIMEOUT),
-            read_json(
-                &["config", "accounts", "usage", "--logins", "--json"],
-                USAGE_REFRESH_TIMEOUT,
-            ),
-        );
+        let read = read_json(args, USAGE_REFRESH_TIMEOUT).await;
         if !fresh && read.is_ok() {
             *last = Some(std::time::Instant::now());
         }
         let outcome = match read {
             Ok(bytes) => match parse_usage(&bytes) {
                 Some(mut cells) => {
-                    if let Ok(logins) = &logins {
-                        fill_from_logins(&mut cells, logins, epoch_now());
+                    // The logins read probes every provider live, so it runs
+                    // only when a row has nothing to show.
+                    if cells.iter().any(|(_, cell)| cell.windows.is_empty()) {
+                        let logins = read_json(
+                            &["config", "accounts", "usage", "--logins", "--json"],
+                            USAGE_REFRESH_TIMEOUT,
+                        )
+                        .await;
+                        if let Ok(logins) = &logins {
+                            fill_from_logins(&mut cells, logins, epoch_now());
+                        }
                     }
                     ReadOutcome::Usage(cells)
                 }
