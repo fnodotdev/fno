@@ -189,6 +189,20 @@ fn an_answer_row_flips_the_item_state_to_answered() {
     );
     let items2 = project(&journals2, &[], "", 0);
     assert_eq!(items2[0].state, "open", "a superseded row never answers");
+    // The answered panel keeps notes beside the option text.
+    let journals3 = format!(
+        "{}\n{}\n",
+        row(
+            "q-ans3",
+            "Which lane?",
+            json!({"ask": "pick one", "options": ["a", "b"]})
+        ),
+        r#"{"ts":"2026-09-26T05:00:00Z","type":"attention_answer","source":"daemon","data":{"item_id":"q-ans3","sink":"mux","option":1,"words":"check legal","answered_at":"2026-09-26T05:00:00Z","authority":"sink","attested_by":"mux","superseded":false}}"#
+    );
+    let now = at("2026-09-26T05:00:00Z") as u64 + 60;
+    let panel = answered(&journals3, now);
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel[0].answer, "a - notes: check legal");
 }
 
 // The user_answered fold: a plain or attested answer counts as the
