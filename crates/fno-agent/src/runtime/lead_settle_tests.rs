@@ -136,3 +136,58 @@ fn a_red_row_mails_nothing() {
     assert!(log.borrow().is_empty());
     assert!(crate::operator_notice::stored_token(&store, &settle_key("s1", "x-1")).is_none());
 }
+
+fn node_row(model: &str) -> Value {
+    json!({"sessions": [
+        {"phase": "execute", "observed_model": {"kind": "observed", "model": model}},
+    ]})
+}
+
+/// A cheaper-lane PR that settles green mails the lead and the review seat
+/// once per head; a frontier-built PR mails only the lead.
+#[test]
+fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
+    let run = |model: &'static str, name: &str| {
+        let store = temp_store(name);
+        let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+        let graph = move |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![node_row(model)]) };
+        let rows = vec![listed_row(
+            7,
+            "abcdef1234567890",
+            "MERGEABLE",
+            "CLEAN",
+            green_rollup(),
+        )];
+        let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
+        let lead = Log::new(RefCell::new(Vec::new()));
+        let mut mail = mail_log(Rc::clone(&lead));
+        let seat_log = Log::new(RefCell::new(Vec::new()));
+        let mut seat_mail = mail_log(Rc::clone(&seat_log));
+        let is_frontier = |m: &str| m.starts_with("claude-opus");
+        for now in [NOW, NOW + 300] {
+            let seat = Seat {
+                is_frontier: &is_frontier,
+                name: "review-seat",
+                mail: &mut seat_mail,
+            };
+            evaluate_with_seat(
+                &payload,
+                &store,
+                &graph,
+                &mut list,
+                &mut mail,
+                Some(seat),
+                now,
+            );
+        }
+        (lead.borrow().len(), seat_log.borrow().clone())
+    };
+    let (lead, seat) = run("claude-sonnet-5-5", "seat-sonnet");
+    assert_eq!(lead, 1);
+    assert_eq!(seat.len(), 1);
+    assert!(seat[0].starts_with("review-seat: frontier review owed: PR #7 on x-1"));
+    assert!(seat[0].contains("claude-sonnet-5-5"));
+    let (lead, seat) = run("claude-opus-5-5", "seat-opus");
+    assert_eq!(lead, 1);
+    assert!(seat.is_empty());
+}

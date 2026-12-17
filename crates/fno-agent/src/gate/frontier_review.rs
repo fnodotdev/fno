@@ -94,6 +94,16 @@ pub(crate) fn author_lane(rows: &[Value], frontier: &dyn Fn(&str) -> bool) -> Au
     }
 }
 
+impl AuthorLane {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            AuthorLane::Frontier => "frontier".to_string(),
+            AuthorLane::Cheap(models) => models.join(", "),
+            AuthorLane::Unknown => "unrecorded lane".to_string(),
+        }
+    }
+}
+
 /// Does the in-scope attestation chain carry a review stamped with a
 /// frontier model whose head still counts (fresh, or carried inside the
 /// interdiff budget)? Every verdict counts, pass or fail; a row with no
@@ -201,7 +211,7 @@ pub(crate) fn decide(
     }
 }
 
-fn seat_name(cwd: &Path) -> String {
+pub(crate) fn seat_name(cwd: &Path) -> String {
     setting(cwd, "seat")
         .as_ref()
         .and_then(toml::Value::as_str)
