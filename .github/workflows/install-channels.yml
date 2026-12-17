@@ -205,7 +205,9 @@ jobs:
     needs: rows
     name: channel (${{ matrix.row.id }})
     runs-on: ${{ matrix.row.runs-on }}
-    timeout-minutes: 30
+    # The macOS source-install row cold-builds the full runtime (the smoke
+    # row's own bound is 2700s); 45m left it no room on slow runners.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:

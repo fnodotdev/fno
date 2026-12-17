@@ -76,9 +76,7 @@ impl ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let client = crate::merge_command::hop_client_bin(&exe)
-            .ok_or("candidate reader binary is unavailable")?;
+        let client = std::env::current_exe().map_err(|error| error.to_string())?;
         let payload =
             serde_json::json!({"op":"status-pr-info", "cwd":cwd, "repo":repo, "pr":pr}).to_string();
         let out = self.program(

@@ -5,7 +5,8 @@
 //! `--mcp-exec` lanes), so the command keeps its spelling through the front
 //! door: `fno agent mcp send` (and the menu spelling `fno agent mail
 //! admin mcp send`, which the menu already rewrites here) claims and execs
-//! `fno-agent-worker --mcp-exec send` with the tail byte-verbatim. The
+//! the worker lane (`fno agent internal runtime worker --mcp-exec send`)
+//! with the tail byte-verbatim. The
 //! deprecated root spelling `fno mcp send` claims here too, printing its
 //! move notice and running the same door; nothing routes through the
 //! deleted Python fold. One command per PR (d-450caaeb).

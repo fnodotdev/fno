@@ -6,10 +6,8 @@
 use super::*;
 
 /// Resolve the worker lane the keeper lane execs: the fno image with the
-/// nested argv (a legacy `fno-agent-worker` keeps the bare spelling). None
-/// when nothing resolves. Shared shape with `fno_agent_bin` through the one
-/// lane resolver: env override, fno beside the running binary, PATH, then
-/// the legacy-binary grace.
+/// nested argv, through the one lane resolver (`fno_agent::lane`). None
+/// when nothing resolves.
 pub(super) fn keeper_worker_launch() -> Option<fno_agent::lane::LaneLaunch> {
     fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
 }

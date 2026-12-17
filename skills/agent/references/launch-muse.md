@@ -37,7 +37,7 @@ The default Muse sandbox refuses writes outside the workspace, `~/.fno` included
 - `sessionInUse`: another host, such as a Muse TUI, holds the session.
 - An unmeasured substrate, such as `--as pane`. Spawn names it and stops.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).
 
 ## Flags from --help
 

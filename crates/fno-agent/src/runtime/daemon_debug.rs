@@ -16,7 +16,7 @@ fn debug_path(state_root: &Path) -> PathBuf {
 pub fn startup(state_root: &Path) {
     crate::debug_log::note_startup(
         &debug_path(state_root),
-        "fno-agent-daemon",
+        "daemon",
         &format!("start pid {}", std::process::id()),
     );
 }
@@ -29,7 +29,7 @@ pub fn request_note(state_root: &Path, req: &Request, started: Instant, response
     };
     crate::debug_log::note(
         &debug_path(state_root),
-        "fno-agent-daemon",
+        "daemon",
         &format!(
             "request {} {} {}ms",
             req.method,

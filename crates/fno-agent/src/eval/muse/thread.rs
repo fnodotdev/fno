@@ -111,7 +111,7 @@ fn launch_host(
     let worker_launch = crate::lane::runtime_lane(crate::lane::Lane::Worker).ok_or_else(|| {
         (
             13,
-            "no fno image or legacy worker binary found; install the runtime first".to_string(),
+            "no fno image found; install the runtime first".to_string(),
         )
     })?;
     let mut cmd = Command::new(&worker_launch.image);

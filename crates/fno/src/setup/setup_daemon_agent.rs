@@ -70,7 +70,7 @@ pub(crate) fn install_into(
     if daemon_bin.is_empty() {
         return DaemonAgentReceipt {
             status: "failed".to_string(),
-            detail: "no fno image or legacy fno-agent-daemon binary found next to fno-agent; reinstall (`curl -fsSL fno.sh | sh`)".to_string(),
+            detail: "no fno image found; reinstall (`curl -fsSL fno.sh | sh`)".to_string(),
             plist: None,
             label: None,
         };
@@ -125,8 +125,7 @@ pub(crate) fn install_into(
 /// The daemon image the plist pins. The plist must outlive this process:
 /// a dev-worktree binary dies with its worktree (the corpse class the
 /// web-bridge resolver names), so the deployed copy on PATH is the first
-/// pick and the sibling of the resolved fno-agent is the fallback - the fno
-/// image first, the legacy `fno-agent-daemon` beside it for one release.
+/// pick and the sibling of the resolved fno-agent is the fallback.
 /// Empty when neither resolves.
 fn resolve_daemon_image() -> String {
     let sibling = |name: &str| {
@@ -136,10 +135,8 @@ fn resolve_daemon_image() -> String {
             .map(|bin| bin.display().to_string())
     };
     which(fno_agent::lane::IMAGE_NAME)
-        .or_else(|| which("fno-agent-daemon"))
         .map(String::from)
         .or_else(|| sibling(fno_agent::lane::IMAGE_NAME))
-        .or_else(|| sibling("fno-agent-daemon"))
         .unwrap_or_default()
 }
 
@@ -251,7 +248,7 @@ fn forwarded_env_xml(lookup: impl Fn(&str) -> Option<String>) -> String {
 
 /// Render the daemon LaunchAgent plist. No filesystem writes. The nested
 /// daemon spelling (`fno agent internal runtime daemon --home ...`) is what
-/// launchd runs; a legacy `fno-agent-daemon` image keeps the bare form.
+/// launchd runs; the fno image resolves to it through the lane table.
 fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     let home = home();
     let logs = crate::state_layout::home_of(&home.join(".fno"), "logs");
@@ -461,11 +458,7 @@ mod tests {
         let _guard = SEAM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("FNO_TEST_DAEMON_AGENT_LOADED", loaded.to_string());
         std::env::set_var("FNO_TEST_DAEMON_AGENT_LAUNCHCTL", script);
-        let receipt = install_into(
-            dir,
-            "/usr/local/bin/fno-agent-daemon",
-            "/Users/u/.fno/agents",
-        );
+        let receipt = install_into(dir, "/usr/local/bin/fno", "/Users/u/.fno/agents");
         std::env::remove_var("FNO_TEST_DAEMON_AGENT_LOADED");
         std::env::remove_var("FNO_TEST_DAEMON_AGENT_LAUNCHCTL");
         receipt.status
@@ -474,7 +467,7 @@ mod tests {
     #[test]
     fn the_plist_starts_at_login_and_restarts_crashes_only() {
         let rendered = render_plist(
-            "/usr/local/bin/fno-agent-daemon",
+            "/usr/local/bin/fno",
             "/Users/u/.fno/agents",
             &daemon_label(),
         );
@@ -513,7 +506,7 @@ mod tests {
         // The unchanged verdict needs the plist bytes already on disk, or
         // the write lands as changed and the flow reaches bounce instead.
         let rendered = render_plist(
-            "/usr/local/bin/fno-agent-daemon",
+            "/usr/local/bin/fno",
             "/Users/u/.fno/agents",
             &daemon_label(),
         );

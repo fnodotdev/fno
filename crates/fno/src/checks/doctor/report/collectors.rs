@@ -259,7 +259,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
 }
 
 fn unknown_components() -> Vec<Value> {
-    ["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"]
+    ["fno", "fno-agent"]
         .iter()
         .map(|c| {
             json!({

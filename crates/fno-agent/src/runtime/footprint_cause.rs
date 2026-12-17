@@ -43,8 +43,7 @@ pub(crate) const EXIT_SPAWN_RATE_ALARM: i32 = 7;
 /// argv[0] basenames that are a test runner on their own.
 const TEST_RUNNER_NAMES: &[&str] = &["pytest", "py.test"];
 /// fno binaries whose own process is fleet-attributable.
-pub(crate) const FNO_BINARIES: &[&str] =
-    &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+pub(crate) const FNO_BINARIES: &[&str] = &["fno", "fno-agent"];
 /// argv[1] tokens the Claude Code background daemon gives its pre-warm pool.
 const CLAUDE_SPARE_POOL_ARGS: &[&str] = &["bg-spare", "bg-pty-host", "--bg-spare", "--bg-pty-host"];
 
@@ -1952,8 +1951,6 @@ fn is_fleet_binary(command: &str) -> bool {
         name,
         "fno"
             | "fno-agent"
-            | "fno-agent-daemon"
-            | "fno-agent-worker"
             | "codex"
             | "claude"
             | "opencode"

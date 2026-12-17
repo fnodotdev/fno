@@ -113,7 +113,7 @@ step_meta() {
 }
 step_dry() {
     case $1 in
-        0) echo 'pgrep -f -U <uid> fno-agent-daemon; launchctl list | grep -i fno; ls -la <home>; env -i ... command -v curl shasum git gh claude codex opencode; shasum -a 256 over the system gh positions into <run>/baseline/system-gh.txt' ;;
+        0) echo 'pgrep -f -U <uid> "agent internal runtime daemon"; launchctl list | grep -i fno; ls -la <home>; env -i ... command -v curl shasum git gh claude codex opencode; shasum -a 256 over the system gh positions into <run>/baseline/system-gh.txt' ;;
         1) echo 'curl -fsSL https://fno.sh -o <run>/fno.sh; shasum -a 256; gh api repos/fnodotdev/fno/contents/scripts/install/fno.sh?ref=v<ver> | base64 -d | shasum -a 256; curl the release tarball + .sha256 and compare' ;;
         2) echo 'sh -c '"'"'curl -fsSL fno.sh | sh'"'"'   (the exact README line)' ;;
         3) echo 'zsh -ic '\''command -v fno fno-agent'\''; grep "added by fno.sh" <home>/.zshrc' ;;
@@ -161,7 +161,7 @@ guard_launchd() {
 # --- steps ------------------------------------------------------------------
 step_0() {
     local pids tools t
-    pids=$(pgrep -f -U "$(id -u)" fno-agent-daemon 2>/dev/null | sort || true)
+    pids=$(pgrep -f -U "$(id -u)" "agent internal runtime daemon" 2>/dev/null | sort || true)
     printf '%s\n' "$pids" > "$BASE/daemon-pids.txt"
     BASE_LABELS=$(launchctl list 2>/dev/null | grep -i fno | awk '{print $3}' | sort || true)
     printf '%s\n' "$BASE_LABELS" > "$BASE/launchctl-labels.txt"
@@ -482,7 +482,7 @@ step_18() {
         kill -0 "$bp" 2>/dev/null || gone_before="$gone_before $bp"
     done < "$BASE/daemon-pids.txt"
     fresh fno uninstall --yes >"$RUN_DIR/step18.out" 2>"$RUN_DIR/step18.err"; rc=$?
-    pids=$(pgrep -f -U "$(id -u)" fno-agent-daemon 2>/dev/null | sort || true)
+    pids=$(pgrep -f -U "$(id -u)" "agent internal runtime daemon" 2>/dev/null | sort || true)
     lost=""
     while IFS= read -r bp; do
         [ -n "$bp" ] || continue

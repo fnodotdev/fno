@@ -61,7 +61,7 @@ pub(crate) struct Seams<'a> {
     pub launch: &'a dyn Fn(&LaunchSpec) -> Result<u32, String>,
     pub kill: &'a dyn Fn(u32),
     /// The worker lane the arm seats the keeper on: the fno image plus the
-    /// lane argv (a legacy `fno-agent-worker` keeps the bare spelling); a
+    /// lane argv; a
     /// test names any existing image.
     pub worker_launch: LaneLaunch,
 }

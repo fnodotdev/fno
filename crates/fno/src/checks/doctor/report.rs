@@ -249,7 +249,7 @@ pub(crate) fn resolve_binary() -> Option<String> {
             }
         }
     }
-    // sibling of the running binary (the co-installed cargo triad).
+    // sibling of the running binary (the co-installed cargo pair).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("fno-agent");

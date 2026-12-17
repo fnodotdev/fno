@@ -1012,7 +1012,7 @@ fn current_owner_session_reads_the_reown_owner_and_falls_back_to_the_birth_edge(
         spawn_provenance: Some(crate::spawn_contract::SpawnProvenance {
             origin: crate::spawn_contract::SpawnOrigin::NonSession {
                 source: crate::spawn_contract::NonSessionSource::Daemon {
-                    exe: "fno-agent-daemon".into(),
+                    exe: "fno".into(),
                     arm: "active-backlog".into(),
                     cause: "ab".into(),
                 },

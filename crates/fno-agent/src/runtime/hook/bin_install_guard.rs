@@ -1,7 +1,6 @@
 //! `fno-agent hook bin-install-guard` - refuse a Bash call that copies a
-//! locally built fno image, fno-agent, fno-agent-daemon or
-//! fno-agent-worker onto the deployed copy in the cargo bin dir (`cp`,
-//! `mv`, `install`, `ditto`, `rsync`).
+//! locally built fno image or fno-agent onto the deployed copy in the
+//! cargo bin dir (`cp`, `mv`, `install`, `ditto`, `rsync`).
 //!
 //! One reading, one refusal: the destination (last positional, or `-t` /
 //! `--target-directory`) lands on the deployed binary's name inside the
@@ -24,7 +23,7 @@ use std::path::PathBuf;
 use super::lead_guard::lex;
 use super::test_run_guard::{basename, head_of, stages};
 
-const REASON: &str = "[fno bin-install guard] `{cmd}` writes a locally built binary onto the deployed fno, fno-agent, fno-agent-daemon or fno-agent-worker in the cargo bin dir. On 2026-09-26 19:45:34Z a worker replayed the CI command-matrix step (`cp target/debug/fno-agent \"$HOME/.cargo/bin/\"`) locally; the debug build replaced the live binary in place and macOS then SIGKILLed every launch fleet-wide (exit 137) until the file was swapped to a fresh inode. The daemons now run inside the fno image, so a stray `fno` on PATH ahead of the deployed one becomes every lane's launch target. For a local run, build in your checkout and pin it: `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"` - readers resolve through it and the deployed copy is untouched. A real deploy goes through `fno doctor update`.";
+const REASON: &str = "[fno bin-install guard] `{cmd}` writes a locally built binary onto the deployed fno or fno-agent in the cargo bin dir. On 2026-09-26 19:45:34Z a worker replayed the CI command-matrix step (`cp target/debug/fno-agent \"$HOME/.cargo/bin/\"`) locally; the debug build replaced the live binary in place and macOS then SIGKILLed every launch fleet-wide (exit 137) until the file was swapped to a fresh inode. The daemons now run inside the fno image, so a stray `fno` on PATH ahead of the deployed one becomes every lane's launch target. For a local run, build in your checkout and pin it: `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"` - readers resolve through it and the deployed copy is untouched. A real deploy goes through `fno doctor update`.";
 
 /// The copy family whose last positional (or `-t`) is a destination.
 const COPY_HEADS: &[&str] = &["cp", "mv", "install", "ditto", "rsync"];
@@ -32,7 +31,7 @@ const COPY_HEADS: &[&str] = &["cp", "mv", "install", "ditto", "rsync"];
 /// The deployed binaries the guard protects, by basename. `fno` joins the
 /// list with the one-binary fold: the image now carries the daemons, so an
 /// in-place overwrite of it hits the fleet the same way fno-agent did.
-const BIN_NAMES: &[&str] = &["fno", "fno-agent", "fno-agent-worker"];
+const BIN_NAMES: &[&str] = &["fno", "fno-agent"];
 
 /// Flags whose next token is a value, so its `755`/`root`/`ssh` never reads
 /// as a positional. `-t`/`--target-directory` are handled separately: they
@@ -183,7 +182,6 @@ fn cargo_install_refusal(argv: &[String]) -> Option<()> {
             if BIN_NAMES.contains(&v.to_string().as_str())
                 || v.ends_with("/fno")
                 || v.ends_with("/fno-agent")
-                || v.ends_with("/fno-agent-worker")
             {
                 return Some(());
             }

@@ -729,7 +729,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
             "fno-store-test-owner",
             move || {
                 eprintln!(
-                "fno-agent-worker: test_keeper_reaped graph_keeper owner_pid={owner_pid} owner_birth={owner_birth}"
+                "store keeper: test_keeper_reaped graph_keeper owner_pid={owner_pid} owner_birth={owner_birth}"
             );
                 shutdown.store(1, Ordering::SeqCst);
             },

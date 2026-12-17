@@ -1143,10 +1143,12 @@ pub(crate) fn settle_stale_do_rows_with(
     home: &AgentsHome,
     read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
 ) -> (Vec<StaleDoRow>, Vec<(String, String)>) {
-    let mut refusals = crate::additional_prs::stamp_pass(home, read);
+    let (mut refusals, mut unchanged) = crate::additional_prs::stamp_pass(home, read);
     let path = graph_path(home);
     for attempt in 0..TX_ATTEMPTS {
-        match settle_attempt(&path) {
+        // The first attempt reuses the stamp pass's rows when it wrote
+        // nothing; a retry follows a lost race, so it reads fresh.
+        match settle_attempt(&path, unchanged.take()) {
             Ok(settled) => return (settled, refusals),
             Err(SettleRefusal::Retry(err)) if attempt + 1 < TX_ATTEMPTS => {
                 let _ = err;
@@ -1187,6 +1189,51 @@ fn tx_backoff_ms(attempt: usize) -> u64 {
     u64::from_le_bytes(buf) % (bound + 1)
 }
 
+/// Only the fields `stale_open_do_rows` reads: the whole-row read and model
+/// round trip ran every sweep pass and was most of its cost.
+pub(crate) fn settle_rows(path: &std::path::Path) -> Result<Vec<Value>, SettleRefusal> {
+    crate::graph_store::read_rows_where(
+        path,
+        &crate::backlog::RowQuery {
+            fields: Some(
+                [
+                    "id",
+                    "status",
+                    "merge_status",
+                    "pr_number",
+                    "pr_url",
+                    "additional_prs",
+                    "sessions",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            ),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {err}")))
+}
+
+/// One fresh read of the planned row: still done, and the planned do row
+/// still open. An unreadable row reads not stale, so nothing is written.
+fn still_stale(path: &std::path::Path, row: &StaleDoRow) -> bool {
+    let query = crate::backlog::RowQuery {
+        filter: crate::backlog::api::NodeFilter {
+            id_in: Some(vec![row.node.clone()]),
+            ..Default::default()
+        },
+        fields: Some(["id", "status", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    let Ok(rows) = crate::graph_store::read_rows_where(path, &query) else {
+        return false;
+    };
+    // With no merge or PR fields loaded, the stale rule reduces to: done,
+    // with this do row still open.
+    stale_open_do_rows(&rows).contains(row)
+}
+
 /// One read-apply-publish pass. The fill runs through `api::session_end`,
 /// one call per stale row, so the daemon never writes the store outside the
 /// store's own mutation path: every write holds the same lock and the same
@@ -1195,16 +1242,27 @@ fn tx_backoff_ms(attempt: usize) -> u64 {
 /// is a lost race a fresh pass may win; `Err(Fatal(_))` is not. `Ok(_)`
 /// from `session_end` with `success: false` is a row that closed under
 /// another writer first - nothing this pass can fill, and not a refusal.
-fn settle_attempt(path: &std::path::Path) -> Result<Vec<StaleDoRow>, SettleRefusal> {
+pub(crate) fn settle_attempt(
+    path: &std::path::Path,
+    preread: Option<Vec<Value>>,
+) -> Result<Vec<StaleDoRow>, SettleRefusal> {
     let store = crate::backlog::api::Store::new(path);
-    let entries = crate::backlog::api::rows(&store)
-        .map_err(|err| SettleRefusal::Fatal(format!("graph unreadable: {}", err.0)))?;
+    let entries = match preread {
+        Some(entries) => entries,
+        None => settle_rows(path)?,
+    };
     let stale = stale_open_do_rows(&entries);
     if stale.is_empty() {
         return Ok(Vec::new()); // nothing stale: never touch the store
     }
     let mut settled = Vec::new();
     for row in &stale {
+        // The plan may come from rows read before this pass's writes landed
+        // elsewhere: act only on a node that still reads done with the
+        // same do row open.
+        if !still_stale(path, row) {
+            continue;
+        }
         // The instant comes from the transcript tail, not from now(): a sweep
         // running hours late must not record a finish at the wrong time.
         // None falls through to now() inside session_end, and ended_by still
@@ -1228,7 +1286,7 @@ fn settle_attempt(path: &std::path::Path) -> Result<Vec<StaleDoRow>, SettleRefus
 
 /// Why one settle attempt did not land. A retry is a lost race; a fatal is
 /// a named refusal.
-enum SettleRefusal {
+pub(crate) enum SettleRefusal {
     Retry(String),
     Fatal(String),
 }

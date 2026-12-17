@@ -15,7 +15,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const KEEPER_BIN: &str = "fno-agent-worker";
 const TERMINAL_JOB_STATES: [&str; 3] = ["done", "stopped", "failed"];
 const SHELLS: [&str; 3] = ["zsh", "bash", "sh"];
 const DESCENT_CAP: usize = 32;
@@ -109,7 +108,9 @@ fn snapshot_orphan(proc: &Proc, home: &str) -> bool {
 
 fn direct(pid: u32, proc: &Proc, inputs: &Inputs) -> Option<Hit> {
     let cmd = proc.cmd();
-    if proc.base(0) == KEEPER_BIN {
+    // The keeper rides the fno image at the worker lane argv; a bare
+    // basename match died with the retired bins.
+    if crate::lane::is_lane_process(crate::lane::Lane::Worker, &proc.argv) {
         return Some(match inputs.keepers.and_then(|k| k.get(&pid)) {
             None => Hit::new(
                 pid,

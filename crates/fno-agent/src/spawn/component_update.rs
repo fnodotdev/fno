@@ -16,8 +16,6 @@ use std::time::Duration;
 
 pub const MUX_FRONT_DOOR: &str = "fno";
 pub const AGENTS_CLIENT: &str = "fno-agent";
-pub const AGENTS_DAEMON: &str = "fno-agent-daemon";
-pub const AGENTS_WORKER: &str = "fno-agent-worker";
 /// The desktop app. `fno doctor update` never installs it, so only doctor
 /// asks for its row (`--include-app`), and only when the binary is present.
 pub const DESKTOP_APP: &str = "fno-app";
@@ -164,7 +162,7 @@ fn repair_command(component: &str, req: &VerdictRequest) -> Option<String> {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
             None => "fno doctor update --rust".to_string(),
         }),
-        AGENTS_CLIENT | AGENTS_DAEMON | AGENTS_WORKER => Some(match &req.crates_agents_dir {
+        AGENTS_CLIENT => Some(match &req.crates_agents_dir {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
             None => "fno doctor update --rust".to_string(),
         }),
@@ -404,11 +402,7 @@ fn verdict_from_probe(p: &ProbeArgs) -> VerdictReport {
     let probe_timeout = Duration::from_secs(20);
     let exe = if cfg!(windows) { ".exe" } else { "" };
     let mut components: Vec<ComponentProbe> = Vec::new();
-    for (name, stem) in [
-        (format!("fno-agent{exe}"), AGENTS_CLIENT),
-        (format!("fno-agent-daemon{exe}"), AGENTS_DAEMON),
-        (format!("fno-agent-worker{exe}"), AGENTS_WORKER),
-    ] {
+    for (name, stem) in [(format!("fno-agent{exe}"), AGENTS_CLIENT)] {
         let path = p.bindir.join(&name);
         let present = path.is_file();
         let (rev, err, evidence) = if present {
@@ -514,7 +508,7 @@ fn app_probe(path: &Path, timeout: Duration) -> ComponentProbe {
 }
 
 /// Stamp `observed_is_descendant` on every cargo row whose reported rev
-/// differs from the expected rev. The triad bins share one build, so the
+/// differs from the expected rev. The pair bins share one build, so the
 /// ancestry answer is computed once per DISTINCT observed rev and reused;
 /// a missing `--agents-dir` (no repo to anchor the git call) leaves the
 /// field unset and the mismatch stale, exactly as before.

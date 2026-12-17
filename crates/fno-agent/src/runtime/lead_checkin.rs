@@ -1567,10 +1567,13 @@ fn collect_readings(
         let workers_payload = workers_payload.clone();
         let scope_ids = scope_ids.clone();
         let cwd = cwd.clone();
+        let portfolio = ctx.level == Some(0);
         move || {
             let top = workers_payload.as_ref().ok();
             match (top, scope_ids.as_ref()) {
-                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids, &cwd),
+                (Some(top), Ok(ids)) => {
+                    crate::lead_answers::quiet_reading(Some(top), (!portfolio).then_some(ids), &cwd)
+                }
                 (None, _) => Err("the workers reading failed; quiet workers are unreadable".into()),
                 (_, Err(e)) => Err(e.clone()),
             }

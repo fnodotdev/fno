@@ -4228,7 +4228,7 @@ crates/fno-agent/src/gate/merge_command/mod.rs	clippy::indexing_slicing	let mut 
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::indexing_slicing	pr_raw = Some(args[i].as_str());
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = child.kill();
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = child.wait();
-crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = native_claim("release", Some(&self.key), &flags);
+crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = crate::claims::release(
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = pipe.read_to_string(&mut text);
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = stderr_reader.join();
 crates/fno-agent/src/gate/merge_command/mod.rs	clippy::let_underscore_must_use	let _ = stdin.write_all(wire.as_bytes());
@@ -7125,7 +7125,7 @@ crates/fno-agent/src/runtime/keep_mark_tests.rs	clippy::indexing_slicing	assert_
 crates/fno-agent/src/runtime/keep_mark.rs	clippy::indexing_slicing	let flag = rest[pos].as_str();
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::indexing_slicing	.map_err(|e| format!("spawn {}: {e}", spec.argv[0]))
 crates/fno-agent/src/runtime/keeper_revival_tests.rs	clippy::indexing_slicing	argv[1..].join(" "),
-crates/fno-agent/src/runtime/keeper_revival_tests.rs	clippy::indexing_slicing	assert!(argv[0].ends_with("fno-agent-worker"), "{:?}", argv[0]);
+crates/fno-agent/src/runtime/keeper_revival_tests.rs	clippy::indexing_slicing	assert!(argv[0].ends_with("fno"), "{:?}", argv[0]);
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::indexing_slicing	command.args(&spec.argv[1..]);
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::indexing_slicing	let mut command = std::process::Command::new(&spec.argv[0]);
 crates/fno-agent/src/runtime/keeper_revival.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(sock);

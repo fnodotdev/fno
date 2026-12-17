@@ -2,7 +2,8 @@
 //!
 //! Copies a store read only (sqlite `VACUUM INTO` of `<source>/graph.db`
 //! plus a copy of `<source>/graph.json`) into `--store`, launches
-//! `fno-agent-worker --store-keeper` on the copy, opens N client threads
+//! `fno agent internal runtime worker --store-keeper` on the copy, opens N
+//! client threads
 //! that each send M frames of one method, samples the keeper's RSS every
 //! 5 s with `ps`, and prints one END line.
 //!
@@ -13,7 +14,7 @@
 //! ```text
 //! cargo build --release -p fno-agent --example keeper-read-load
 //! cargo run --release -p fno-agent --example keeper-read-load -- \
-//!     --worker crates/fno-agent/target/release/fno-agent-worker \
+//!     --worker crates/fno/target/release/fno \
 //!     --store /tmp/krl-copy --backend sqlite --method read --clients 12 --per 4
 //! ```
 

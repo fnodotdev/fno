@@ -27,13 +27,13 @@ const FETCH_SECS: &str = "45";
 const LOCAL_PROBE_SECS: u64 = 30;
 const UNPACK_SECS: u64 = 120;
 
-/// The four binaries every tarball must carry: the fno-agent triad and the
-/// `fno` front door. The standalone `footnote` harness left the tarball when
+/// The pair every tarball must carry: the `fno-agent` client and the
+/// `fno` image. The standalone `footnote` harness left the tarball when
 /// crates/footnote was retired; requiring it here refused every update. This
 /// is the required core, not the inventory: swap_into lands every binary the
 /// tarball carries, so a bin added to crates/fno-agent reaches machines
 /// without this list learning about it.
-pub(crate) const BINARIES: [&str; 4] = ["fno-agent", "fno-agent-daemon", "fno-agent-worker", "fno"];
+pub(crate) const BINARIES: [&str; 2] = ["fno-agent", "fno"];
 
 /// The compat stub's own markers: a sh shebang on the first line plus the
 /// retirement line anywhere in the file. Only a file carrying both is the
@@ -578,7 +578,7 @@ mod tests {
     fn swap_moves_every_tarball_binary_or_none() {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
-        for name in &BINARIES[..3] {
+        for name in &BINARIES[..1] {
             std::fs::write(src.path().join(name), b"new").unwrap();
         }
         std::fs::write(dest.path().join("fno-agent"), b"old").unwrap();
@@ -589,9 +589,9 @@ mod tests {
             b"old"
         );
 
-        // The core four swap; so does anything else the tarball carries (a
-        // bin added to crates/fno-agent after this machine's first install).
-        std::fs::write(src.path().join(BINARIES[3]), b"new").unwrap();
+        // The pair swaps; so does anything else the tarball carries (a bin
+        // added to crates/fno-agent after this machine's first install).
+        std::fs::write(src.path().join(BINARIES[1]), b"new").unwrap();
         std::fs::write(src.path().join("fno-gh-proxy"), b"proxy").unwrap();
         swap_into(src.path(), dest.path()).unwrap();
         for name in BINARIES {

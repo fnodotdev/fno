@@ -41,10 +41,7 @@ fn stop_reaches_handler_while_ordinary_reports_wait_on_graph_lock() {
             entry.exited_at = Some("2026-11-06T00:00:00Z".into());
         })
         .unwrap();
-        let ctx = Arc::new(tests::test_ctx(
-            home.clone(),
-            PathBuf::from("fno-agent-worker"),
-        ));
+        let ctx = Arc::new(tests::test_ctx(home.clone(), PathBuf::from("fno")));
         let admission = Arc::new(connection::RequestAdmission::default());
 
         let graph = crate::state_layout::graph_anchor(home.root());

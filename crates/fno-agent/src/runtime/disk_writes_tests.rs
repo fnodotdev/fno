@@ -148,7 +148,7 @@ fn disk_writes_aggregation_banks_dead_only_family_and_counts_unreadable_once() {
 fn disk_writes_family_buckets_the_five_write_fleets() {
     let cases: &[(&str, &str)] = &[
         ("/usr/local/bin/fno doctor footprint", "fno"),
-        ("fno-agent-daemon --serve", "fno"),
+        ("fno agent internal runtime daemon --serve", "fno"),
         ("claude --bg", "claude"),
         ("cargo build --release", "cargo"),
         (

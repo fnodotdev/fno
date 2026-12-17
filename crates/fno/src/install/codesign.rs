@@ -29,8 +29,8 @@ use std::process::Command;
 /// class counts.
 const IDENTITY_CLASS: &str = "Developer ID Application";
 
-/// Every fno Mach-O in `bin_dir`: the front door, the fno-agent triad, and
-/// the helpers other builds drop beside them (`fno-books`, `fno-gh-proxy`,
+/// Every fno Mach-O in `bin_dir`: the `fno` image, the `fno-agent` client,
+/// and the helpers other builds drop beside them (`fno-books`, `fno-gh-proxy`,
 /// `fnob`). Found by scanning, not by a fixed list, so a bin is signed the
 /// day it appears, not the day someone notices it ad hoc. Symlinks and
 /// scripts are skipped: a script is not a Mach-O and cannot carry a
@@ -101,10 +101,10 @@ fn discover_identity() -> Option<String> {
     parse_first_developer_id(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The one binary that keeps a Developer ID signature: launched once by
-/// launchd and the responsible parent of what it spawns, so its grants are
-/// the ones worth keeping across updates.
-const DEVELOPER_ID_STEM: &str = "fno-agent-daemon";
+/// The one binary that keeps a Developer ID signature: launchd launches
+/// the fno image for the daemon lane, and it is the responsible parent of
+/// what it spawns, so its grants are the ones worth keeping across updates.
+const DEVELOPER_ID_STEM: &str = "fno";
 
 /// What an update does to one placed binary.
 #[derive(Debug, PartialEq, Eq)]
@@ -228,15 +228,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_daemon_takes_developer_id_and_notarized_bins_are_kept() {
+    fn only_the_image_takes_developer_id_and_notarized_bins_are_kept() {
         let id = Some("Developer ID Application: Example Dev (TEAM1234)");
-        assert_eq!(sign_for("fno-agent-daemon", true, id), Sign::Keep);
+        assert_eq!(sign_for("fno", true, id), Sign::Keep);
         assert_eq!(sign_for("fno", true, None), Sign::Keep);
         assert_eq!(
-            sign_for("fno-agent-daemon", false, id),
+            sign_for("fno", false, id),
             Sign::DeveloperId("Developer ID Application: Example Dev (TEAM1234)"),
         );
-        assert_eq!(sign_for("fno-agent-daemon", false, None), Sign::AdHoc);
+        assert_eq!(sign_for("fno", false, None), Sign::AdHoc);
         assert_eq!(sign_for("fno-agent", false, id), Sign::AdHoc);
         assert_eq!(
             sign_args(&Sign::AdHoc, "fno-agent"),

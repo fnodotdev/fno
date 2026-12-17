@@ -67,7 +67,9 @@ pub(crate) enum LaneError {
     #[error("no permission ask is pending for session {0}")]
     NothingPending(String),
     /// The turn driver binary is not installed.
-    #[error("fno-agent-worker not found beside this binary or on PATH")]
+    #[error(
+        "the worker lane is unavailable: no fno image found (set FNO_AGENT_WORKER, or install fno)"
+    )]
     NoDriver,
 }
 

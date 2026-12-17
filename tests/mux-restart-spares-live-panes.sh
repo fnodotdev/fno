@@ -34,7 +34,7 @@ export FNO_MUX_DIR="$MUX_DIR"
 export FNO_BIN="$MUX_BIN"
 export CARGO_HOME="$CARGO_HOME_TEST"
 export FNO_AGENT_HOME="$AGENTS_HOME"
-export FNO_AGENT_DAEMON_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-daemon"
+export FNO_AGENT_DAEMON_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
 export PATH="$CARGO_HOME_TEST/bin:$PATH"
 SESSION="f2ae-$$"
 export SESSION

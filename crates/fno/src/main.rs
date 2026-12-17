@@ -2052,11 +2052,10 @@ fn main() {
 
 /// Runs the fno-agent daemon or worker entry in process when this argv names
 /// one, and never returns in that case: the entry owns the process, and a
-/// normal return means the lane finished, so the exit is 0. Two spellings
-/// name a lane: the nested `agent internal runtime daemon|worker` menu path,
-/// and the one-release argv[0] aliases `fno-agent-daemon` /
-/// `fno-agent-worker`, which wave 4 of the one-binary fold retires with the
-/// bins themselves.
+/// normal return means the lane finished, so the exit is 0. The nested
+/// `agent internal runtime daemon|worker` menu path is the one spelling:
+/// wave 4 of the one-binary fold deleted the standalone bins, and the
+/// one-release argv[0] aliases died with them.
 fn run_runtime_lane(args: &[OsString]) {
     let nested = match (
         args.first().and_then(|a| a.to_str()),
@@ -2072,18 +2071,7 @@ fn run_runtime_lane(args: &[OsString]) {
         }
         _ => None,
     };
-    let alias = std::env::args_os()
-        .next()
-        .as_deref()
-        .map(std::path::Path::new)
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .and_then(|n| match n {
-            "fno-agent-daemon" => Some(("daemon", args)),
-            "fno-agent-worker" => Some(("worker", args)),
-            _ => None,
-        });
-    let Some((lane, rest)) = nested.or(alias) else {
+    let Some((lane, rest)) = nested else {
         return;
     };
     let rest: Vec<String> = rest

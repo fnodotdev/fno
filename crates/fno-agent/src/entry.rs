@@ -1,19 +1,17 @@
 //! The daemon and worker process entries, callable in process (wave 2 of the
 //! one-binary fold). Each body moved verbatim out of its `[[bin]]`
 //! target, so the argv contract, the SIGTERM unmask and the worker's SIGHUP
-//! ignore are byte-for-byte what the bins ran. Two callers dispatch here:
-//! fno's `main` for the nested `agent internal runtime` spellings and the
-//! one-release `fno-agent-daemon` / `fno-agent-worker` argv[0] aliases, and
-//! the bins themselves, which are thin mains until wave 4 retires them.
-//! A lane owns its process: every refusal path exits the process directly,
-//! exactly as the bin did.
+//! ignore are byte-for-byte what the bins ran. Wave 4 deleted those bins;
+//! fno's `main` is the one caller, through the nested `agent internal
+//! runtime` spellings. A lane owns its process: every refusal path exits
+//! the process directly, exactly as the bin did.
 //!
 //! Daemon usage:
 //! ```text
-//! fno-agent-daemon                    # start (foreground); lazy-exits when idle
-//! fno-agent-daemon --home <dir>       # name the home in argv; must agree with
-//!                                      # FNO_AGENT_HOME or the daemon refuses
-//! fno-agent-daemon --help             # usage on stdout, exit 0 (help walk)
+//! fno agent internal runtime daemon                    # start (foreground); lazy-exits when idle
+//! fno agent internal runtime daemon --home <dir>       # name the home in argv; must agree with
+//!                                                       # FNO_AGENT_HOME or the daemon refuses
+//! fno agent internal runtime daemon --help             # usage on stdout, exit 0 (help walk)
 //! ```
 //! Any other daemon argv refuses (exit 2) before the runtime builds: the
 //! daemon takes no subcommands, so a hook probe hop that fell back to
@@ -71,7 +69,7 @@ pub fn daemon_main(args: Vec<String>) {
     nano_zone_off();
     crate::chokepoint_events::install();
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
-    // verify this bin is the SAME build as its triad siblings, not just present.
+    // verify this bin is the SAME build as its pair sibling, not just present.
     // Execs cheaply and returns without touching a running daemon or the runtime.
     if matches!(
         args.first().map(String::as_str),
@@ -86,30 +84,27 @@ pub fn daemon_main(args: Vec<String>) {
     // holds every listed leaf to answer --help with exit 0; every other argv
     // still refuses below, before the runtime builds.
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
-        println!("usage: fno-agent-daemon [--home <dir>] | version [--json]");
-        println!(
-            "       fno agent internal runtime daemon  (the same entry, in process from the fno image)"
-        );
+        println!("usage: fno agent internal runtime daemon [--home <dir>] | version [--json]");
         std::process::exit(0);
     }
 
-    // Any argv the daemon does not own is a caller that resolved this binary
-    // by mistake (a hook probe hop execed `fno-agent-daemon pr-worktree`;
+    // Any argv the daemon does not own is a caller that resolved the lane by
+    // mistake (a hook probe hop execed `fno ... runtime daemon pr-worktree`;
     // the old silent ignore booted a full resident daemon with that argv).
     // Refuse before the runtime builds, with the usage beside the cause.
     let (home_arg, unknown) = parse_daemon_args(&args);
     if let Some(bad) = unknown {
-        eprintln!("usage: fno-agent-daemon [--home <dir>] | version [--json]");
+        eprintln!("usage: fno agent internal runtime daemon [--home <dir>] | version [--json]");
         eprintln!(
             "runtime daemon: unknown argument {bad:?}; the daemon takes no subcommands \
-             (client doors live in fno-agent) - refusing to start"
+             (client doors live in fno) - refusing to start"
         );
         std::process::exit(2);
     }
 
     // A hold is a clean exit: launchd's KeepAlive relaunches only a failed one.
     if let Some(hold) = crate::hold_marker::read_hold(&crate::paths::AgentsHome::from_env()) {
-        eprintln!("fno-agent-daemon: not starting; {}", hold.refusal());
+        eprintln!("runtime daemon: not starting; {}", hold.refusal());
         return;
     }
 
@@ -161,7 +156,7 @@ pub fn daemon_main(args: Vec<String>) {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("fno-agent-daemon: cannot build tokio runtime: {e}");
+            eprintln!("runtime daemon: cannot build tokio runtime: {e}");
             std::process::exit(1);
         }
     };
@@ -175,7 +170,7 @@ pub fn daemon_main(args: Vec<String>) {
         let env_home = AgentsHome::from_env();
         if !crate::paths::same_path(std::path::Path::new(&home_arg), env_home.root()) {
             eprintln!(
-                "fno-agent-daemon: --home {} disagrees with FNO_AGENT_HOME {}; refusing to start",
+                "runtime daemon: --home {} disagrees with FNO_AGENT_HOME {}; refusing to start",
                 home_arg,
                 env_home.root().display()
             );
@@ -187,7 +182,7 @@ pub fn daemon_main(args: Vec<String>) {
     {
         if !crate::test_run::owner_alive(owner_pid, owner_birth) {
             eprintln!(
-                "fno-agent-daemon: declared owner pid={owner_pid} birth={owner_birth} is not alive; refusing to start"
+                "runtime daemon: declared owner pid={owner_pid} birth={owner_birth} is not alive; refusing to start"
             );
             std::process::exit(3);
         }
@@ -198,11 +193,11 @@ pub fn daemon_main(args: Vec<String>) {
             move || {
                 if let Some(owner_session) = owner_session {
                     eprintln!(
-                        "fno-agent-daemon: owner_reaped owner_pid={owner_pid} owner_birth={owner_birth} owner_session={owner_session}"
+                        "runtime daemon: owner_reaped owner_pid={owner_pid} owner_birth={owner_birth} owner_session={owner_session}"
                     );
                 } else {
                     eprintln!(
-                        "fno-agent-daemon: test_owner_reaped owner_pid={owner_pid} owner_birth={owner_birth}"
+                        "runtime daemon: test_owner_reaped owner_pid={owner_pid} owner_birth={owner_birth}"
                     );
                 }
                 // SIGTERM to self enters the existing graceful shutdown arm.
@@ -210,14 +205,14 @@ pub fn daemon_main(args: Vec<String>) {
             },
         );
         if !armed {
-            eprintln!("fno-agent-daemon: refusing to start without an owner watchdog");
+            eprintln!("runtime daemon: refusing to start without an owner watchdog");
             std::process::exit(3);
         }
     } else if crate::process_owner::OWNER_LEASE_KEYS
         .iter()
         .any(|key| std::env::var_os(key).is_some())
     {
-        eprintln!("fno-agent-daemon: refusing incomplete FNO_OWNER_* lease");
+        eprintln!("runtime daemon: refusing incomplete FNO_OWNER_* lease");
         std::process::exit(3);
     }
 
@@ -255,7 +250,7 @@ pub fn daemon_main(args: Vec<String>) {
     match std::env::set_current_dir(&anchor) {
         Ok(()) => opts.agents_config_cwd = anchor,
         Err(e) => {
-            eprintln!("fno-agent-daemon: cannot enter {}: {e}", anchor.display());
+            eprintln!("runtime daemon: cannot enter {}: {e}", anchor.display());
         }
     }
     // Badge -> OS notification knobs: config.mux.notify_on_blocked
@@ -291,7 +286,7 @@ pub fn daemon_main(args: Vec<String>) {
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
 
     if let Err(e) = outcome {
-        eprintln!("fno-agent-daemon: {e}");
+        eprintln!("runtime daemon: {e}");
         std::process::exit(1);
     }
 }
@@ -306,7 +301,7 @@ pub fn worker_main(args: Vec<String>) {
     }
 
     // `version [--json]`: report the baked-in build rev so `fno doctor update` can
-    // verify this bin is the SAME build as its triad siblings. Checked BEFORE
+    // verify this bin is the SAME build as its pair sibling. Checked BEFORE
     // the --stream gate so `version` is not rejected as "not --stream".
     if matches!(
         args.first().map(String::as_str),
@@ -322,7 +317,7 @@ pub fn worker_main(args: Vec<String>) {
     // with no lane still refuses on stderr below.
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
         println!(
-            "fno-agent-worker: pass a lane: --keeper (alias --pane), --stream \
+            "runtime worker: pass a lane: --keeper (alias --pane), --stream \
              (claude stream-json adoption), --store-keeper (graph store), \
              --store-exec (one store request), --law-exec (one decision request on \
              stdin), or --law-exec-arg <request> (one decision request by argv, \
@@ -342,14 +337,14 @@ pub fn worker_main(args: Vec<String>) {
     // Everything else refuses, truthfully.
     if args.iter().any(|a| a == "--store-keeper") {
         if let Err(msg) = store_keeper_lane(&args) {
-            eprintln!("fno-agent-worker: {msg}");
+            eprintln!("runtime worker: {msg}");
             std::process::exit(2);
         }
         return;
     }
     if args.iter().any(|a| a == "--store-exec") {
         if let Err(msg) = store_exec_lane(&args) {
-            eprintln!("fno-agent-worker: {msg}");
+            eprintln!("runtime worker: {msg}");
             std::process::exit(1);
         }
         return;
@@ -369,7 +364,7 @@ pub fn worker_main(args: Vec<String>) {
         let request = args
             .get(idx + 1)
             .map(|s| s.clone())
-            .unwrap_or_else(|| "fno-agent-worker: --law-exec-arg needs a request".to_string());
+            .unwrap_or_else(|| "runtime worker: --law-exec-arg needs a request".to_string());
         if args.get(idx + 1).is_none() {
             eprintln!("{request}");
             std::process::exit(2);
@@ -381,7 +376,7 @@ pub fn worker_main(args: Vec<String>) {
     }
     if args.iter().any(|a| a == "--keeper" || a == "--pane") {
         if let Err(msg) = pane_keeper_lane(&args) {
-            eprintln!("fno-agent-worker: {msg}");
+            eprintln!("runtime worker: {msg}");
             std::process::exit(2);
         }
         return;
@@ -423,7 +418,7 @@ pub fn worker_main(args: Vec<String>) {
     }
     if !args.iter().any(|a| a == "--stream") {
         eprintln!(
-            "fno-agent-worker: pass a lane: --keeper (alias --pane), --stream \
+            "runtime worker: pass a lane: --keeper (alias --pane), --stream \
              (claude stream-json adoption), --store-keeper (graph store), \
              --store-exec (one store request), --law-exec (one decision request on \
              stdin), or --law-exec-arg <request> (one decision request by argv, \
@@ -475,7 +470,7 @@ fn nano_zone_off() {
         .env(REEXEC, "1")
         .exec();
     eprintln!(
-        "fno-agent-daemon: re-exec with the nano zone off failed ({error}); running with it on"
+        "runtime daemon: re-exec with the nano zone off failed ({error}); running with it on"
     );
 }
 
@@ -533,9 +528,9 @@ fn absolutize_home(launch: Option<&std::path::Path>, home: &std::path::Path) -> 
 #[cfg(unix)]
 extern "C" fn log_fatal_signal(sig: libc::c_int) {
     let line: &[u8] = match sig {
-        libc::SIGHUP => b"fno-agent-daemon: exiting reason=sighup\n",
-        libc::SIGINT => b"fno-agent-daemon: exiting reason=sigint\n",
-        _ => b"fno-agent-daemon: exiting reason=sigquit\n",
+        libc::SIGHUP => b"runtime daemon: exiting reason=sighup\n",
+        libc::SIGINT => b"runtime daemon: exiting reason=sigint\n",
+        _ => b"runtime daemon: exiting reason=sigquit\n",
     };
     // SAFETY: async-signal-safe calls only: write(2) of a 'static literal to
     // fd 2, then restore the default action and re-raise the same signal.
@@ -571,7 +566,7 @@ fn law_exec_lane() {
 
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
-        eprintln!("fno-agent-worker: --law-exec could not read stdin");
+        eprintln!("runtime worker: --law-exec could not read stdin");
         std::process::exit(2);
     }
     std::process::exit(crate::law_match::run_law_match_str(&input));
@@ -596,10 +591,10 @@ fn spec_cwd(spec: &str) -> Option<PathBuf> {
     Some(PathBuf::from(value.get("cwd")?.as_str()?))
 }
 
-/// `fno-agent-worker --stream` entrypoint: the claude stream-json host lane.
+/// The `--stream` lane: the claude stream-json host lane.
 /// Usage (the daemon builds this argv; humans never type it):
 /// ```text
-/// fno-agent-worker --stream --short-id sw1 --home /path/.fno/agents \
+/// fno agent internal runtime worker --stream --short-id sw1 --home /path/.fno/agents \
 ///     --cwd /work [--session-uuid <uuid>] [--holder <claim-holder>] \
 ///     -- claude -p --resume <uuid> --input-format stream-json ...
 /// ```
@@ -607,7 +602,7 @@ fn run_stream_lane(args: Vec<String>) {
     let cfg = match parse_stream_args(args) {
         Ok(cfg) => cfg,
         Err(msg) => {
-            eprintln!("fno-agent-worker: {msg}");
+            eprintln!("runtime worker: {msg}");
             std::process::exit(2);
         }
     };
@@ -621,14 +616,14 @@ fn run_stream_lane(args: Vec<String>) {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("fno-agent-worker: cannot build runtime: {e}");
+            eprintln!("runtime worker: cannot build runtime: {e}");
             std::process::exit(1);
         }
     };
     match rt.block_on(stream_worker::run(cfg)) {
         Ok(()) => {}
         Err(e) => {
-            eprintln!("fno-agent-worker: {e}");
+            eprintln!("runtime worker: {e}");
             std::process::exit(1);
         }
     }

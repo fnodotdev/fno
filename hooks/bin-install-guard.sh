@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fno hook: PreToolUse - bin install guard
-# PreToolUse: refuse a Bash call that copies a locally built fno-agent or
-# fno-agent-worker onto the deployed copy in the cargo bin dir (policy:
+# PreToolUse: refuse a Bash call that copies a locally built fno-agent
+# onto the deployed copy in the cargo bin dir (policy:
 # crates/fno-agent/src/runtime/hook/bin_install_guard.rs). Never
 # exec a candidate: an old build answers "unknown entry" and a nonzero
 # PreToolUse refuses every tool in the session. Run each, deployed binary
