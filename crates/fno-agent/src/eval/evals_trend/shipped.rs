@@ -143,7 +143,14 @@ mod tests {
             let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(dir.path())
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .args(args)
                 .output()
                 .unwrap();
