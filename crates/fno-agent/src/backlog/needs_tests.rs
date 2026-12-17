@@ -564,9 +564,10 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
 #[test]
 fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
     // One send records the option and its notes in one row. The notes are
-    // trimmed, and whitespace-only notes ride as none. The first answer
-    // wins, so the second send through the same fixture lands as a
-    // superseded marker that still carries its own pick.
+    // trimmed, and whitespace-only notes ride as none. Notes that carry
+    // `=` ride whole. The first answer wins, so a later send through the
+    // same fixture lands as a superseded marker that still carries its
+    // own pick.
     let (dir, _root, mut args) = door_setup("needs_door_hp_notes_");
     let cwd = dir.path().join("repo");
     let home = crate::paths::AgentsHome::from_env();
@@ -575,6 +576,8 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
     args.option = Some(1);
     args.words = Some("   ".to_string());
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    args.words = Some("--x=y".to_string());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
     let home2 = crate::paths::AgentsHome::from_env();
     let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
     let rows: Vec<Value> = raw
@@ -582,13 +585,26 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
         .filter(|l| l.contains("attention_answer"))
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(rows.len(), 2, "one pick and one marker: {raw}");
+    assert_eq!(rows.len(), 3, "one pick and two markers: {raw}");
     assert_eq!(rows[0]["data"]["option"], 2);
     assert_eq!(rows[0]["data"]["words"], "check legal first");
     assert_eq!(rows[0]["data"]["superseded"], false);
     assert_eq!(rows[1]["data"]["option"], 1);
     assert_eq!(rows[1]["data"]["words"], "");
     assert_eq!(rows[1]["data"]["superseded"], true);
+    assert_eq!(rows[2]["data"]["words"], "--x=y");
+    assert_eq!(rows[2]["data"]["superseded"], true);
+}
+
+#[test]
+fn expand_eq_splits_an_inline_words_value_once_at_the_flag() {
+    // answer_as sends notes as `--words=<notes>`. The pre-pass splits
+    // that token at the first `=` only, so notes that themselves carry
+    // `=` arrive at the door whole.
+    let got = super::expand_eq(&["--words=--x=y".to_string()]);
+    assert_eq!(got, vec!["--words".to_string(), "--x=y".to_string()]);
+    let first_eq = super::expand_eq(&["--words=a=b".to_string()]);
+    assert_eq!(first_eq, vec!["--words".to_string(), "a=b".to_string()]);
 }
 
 #[test]

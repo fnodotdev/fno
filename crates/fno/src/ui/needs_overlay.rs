@@ -600,13 +600,13 @@ pub(crate) async fn answer_as(
             args.push("--option".into());
             args.push(n.to_string());
             if let Some(notes) = notes {
-                args.push("--words".into());
-                args.push(notes);
+                // Inline form: expand_eq splits the token at the first `=`
+                // only, so notes that themselves carry `=` stay whole.
+                args.push(format!("--words={notes}"));
             }
         }
         AnswerPick::Words(text) => {
-            args.push("--words".into());
-            args.push(text);
+            args.push(format!("--words={text}"));
         }
         AnswerPick::Done => {
             args.push("--done".into());
