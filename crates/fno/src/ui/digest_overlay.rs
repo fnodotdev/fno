@@ -1668,10 +1668,10 @@ fn parse_bool(v: &str) -> Option<bool> {
 }
 
 /// Resolve the `fno-agent` binary: `$FNO_AGENT_BIN`, else a sibling of the
-/// running `fno` binary (the installed layout, mirroring `resolve_daemon_bin`),
-/// else bare `fno-agent` on PATH. Public: the front door's `mail show` exec
-/// and the server's claim-sweep shell-out resolve the same binary the same
-/// way.
+/// running `fno` binary (the installed layout, mirroring the lane resolver's
+/// ladder in `fno_agent::lane`), else bare `fno-agent` on PATH. Public: the
+/// front door's `mail show` exec and the server's claim-sweep shell-out
+/// resolve the same binary the same way.
 /// The cargo profile dir (`…/target/debug`) of a running binary's directory,
 /// when that binary is a dev-build artifact: `exe_dir` itself for a plain
 /// binary, its parent for a TEST binary (cargo links those one level deeper,

@@ -36,14 +36,15 @@ pub fn run(root_alias: bool, args: &[OsString]) -> i32 {
     if root_alias {
         eprintln!("fno mcp is now fno agent mcp");
     }
-    let Some(binary) = crate::store_client::worker_binary() else {
+    let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno agent mcp: refused: the fno-agent-worker binary is unavailable \
-             (set FNO_AGENT_WORKER, or install the worker beside fno)."
+            "fno agent mcp: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
     };
-    match Command::new(&binary)
+    match Command::new(&launch.image)
+        .args(launch.lane_argv)
         .arg("--mcp-exec")
         .arg("send")
         .args(args)

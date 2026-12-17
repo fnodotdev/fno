@@ -587,6 +587,68 @@ fn the_newest_live_ruling_parks_and_lifts_a_node_s_seat() {
 }
 
 #[test]
+fn a_display_number_subject_parks_when_it_resolves_to_the_node() {
+    // D3928's shape: the decide door stored the board number, not the id,
+    // so an exact-string match never saw the park.
+    let ruling = |ts: &str, id: &str, subject: &str, text: &str| {
+        json!({
+            "_event_type": "operator_decision",
+            "decision_id": id,
+            "subject": subject,
+            "ts": ts,
+            "decision": text,
+        })
+    };
+    let parked = vec![ruling(
+        "2026-10-18T23:37:22Z",
+        "d-1",
+        "x-7123",
+        "Park x-c6f3 under the merge hold. Stop the worker.",
+    )];
+    let resolves = |token: &str| (token == "x-7123").then(|| "x-c6f3".to_string());
+    assert!(
+        parked_by_newest_ruling_text_with(&parked, "x-c6f3", &resolves).is_some(),
+        "a park stored under the display number holds the node's seat"
+    );
+    assert!(
+        !parked_by_newest_ruling_text_with(&parked, "x-c6f3", &|_: &str| None::<String>).is_some(),
+        "with resolution inert the number row parks nothing: the fix is the resolver, not a wider match"
+    );
+}
+
+#[test]
+fn a_newer_exact_subject_decision_lifts_a_park_stored_under_a_display_number() {
+    let ruling = |ts: &str, id: &str, subject: &str, text: &str| {
+        json!({
+            "_event_type": "operator_decision",
+            "decision_id": id,
+            "subject": subject,
+            "ts": ts,
+            "decision": text,
+        })
+    };
+    let lifted = vec![
+        ruling(
+            "2026-10-18T23:37:22Z",
+            "d-1",
+            "x-7123",
+            "Park x-c6f3 under the merge hold.",
+        ),
+        ruling(
+            "2026-10-19T01:00:00Z",
+            "d-2",
+            "x-c6f3",
+            "Resume x-c6f3: the hold lifted.",
+        ),
+    ];
+    let resolves = |token: &str| (token == "x-7123").then(|| "x-c6f3".to_string());
+    assert!(
+        !parked_by_newest_ruling_text_with(&lifted, "x-c6f3", &resolves).is_some(),
+        "the newest ruling governs across both subject forms, so the newer resume lifts the park"
+    );
+}
+
+#[test]
 fn a_worker_aged_past_the_quiet_window_is_never_resumed_through_the_gates() {
     // The ladder alone resumes: dead, aged past the quiet window, no
     // fresh transcript work.

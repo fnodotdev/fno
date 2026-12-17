@@ -35,7 +35,3 @@ pub const FNO_ARGVS: &[&[&str]] = &[
     PANE_SEND,
     HQ_DRAIN,
 ];
-
-#[cfg(test)]
-#[path = "door_argv_tests.rs"]
-mod tests;

@@ -147,21 +147,120 @@ static CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<CacheKey, Cached>>> 
 /// Length and mtime of each file the set is built from. SQLite writes land
 /// in the WAL first, so the WAL rides the key beside the db.
 fn store_stamps(graph: &Path, cwd: &Path) -> Vec<Option<(u64, std::time::SystemTime)>> {
+    let mut stamps = graph_stamps(graph);
+    stamps.extend(project_rules_dir(cwd).iter().map(|p| file_stamp(p)));
+    stamps
+}
+
+fn graph_stamps(graph: &Path) -> Vec<Option<(u64, std::time::SystemTime)>> {
     let mut wal = graph.as_os_str().to_os_string();
     wal.push("-wal");
-    let mut files = vec![
+    [
         decision_index::graph_journal(graph),
         PathBuf::from(wal),
         graph.to_path_buf(),
-    ];
-    files.extend(project_rules_dir(cwd));
-    files
-        .iter()
-        .map(|p| {
-            let m = std::fs::metadata(p).ok()?;
-            Some((m.len(), m.modified().ok()?))
-        })
-        .collect()
+    ]
+    .iter()
+    .map(|p| file_stamp(p))
+    .collect()
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// The live laws, their imported triggers, and the sources that answered
+/// nothing.
+type Laws = (decision_index::Index, BTreeMap<String, Value>, Vec<String>);
+
+/// Why the decision store could not be read: the reason an `unread` line names.
+struct LawsUnread(String);
+
+/// The graph half of a set: the live laws and their triggers. Reading them
+/// costs a whole decision-store read, and it is the same for every cwd, so
+/// one build per store change serves them all, not one build per cwd.
+struct CachedLaws {
+    stamps: Vec<Option<(u64, std::time::SystemTime)>>,
+    built: std::time::Instant,
+    rows: Vec<Value>,
+    damaged: usize,
+    triggers: BTreeMap<String, Value>,
+    unread: Vec<String>,
+}
+
+static LAWS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, CachedLaws>>> =
+    std::sync::OnceLock::new();
+
+/// How long a law read serves even after the store moved. Every graph write
+/// moves the WAL stamp, and a busy fleet writes several times a second, so a
+/// stamp-only key rebuilt the laws on nearly every hook fire. A law ruled now
+/// binds within this window. At 2s the daemon still rebuilt about 30 times a
+/// minute under a full fleet, about 12% of its CPU.
+const LAW_FLOOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One law build at a time. Under load a build takes seconds, and every hook
+/// RPC that found the cache stale used to start its own: a herd that kept the
+/// law read on top of the daemon profile with any floor.
+static LAW_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How old an answer may be when another thread is already rebuilding it.
+const LAW_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The cached laws for `graph` when the entry passes `fresh`.
+fn law_hit(graph: &Path, fresh: impl Fn(&CachedLaws) -> bool) -> Option<Laws> {
+    let map = LAWS.get_or_init(Default::default).lock().ok()?;
+    let hit = map.get(graph).filter(|hit| fresh(*hit))?;
+    let laws = decision_index::Index {
+        rows: hit.rows.clone(),
+        damaged: hit.damaged,
+    };
+    Some((laws, hit.triggers.clone(), hit.unread.clone()))
+}
+
+fn cached_laws(graph: &Path) -> Result<Laws, LawsUnread> {
+    let stamps = graph_stamps(graph);
+    let current = |hit: &CachedLaws| {
+        let age = hit.built.elapsed();
+        age < LAW_FLOOR || (hit.stamps == stamps && age < CACHE_MAX_AGE)
+    };
+    if let Some(laws) = law_hit(graph, &current) {
+        return Ok(laws);
+    }
+    // Another thread is building: serve its predecessor instead of joining
+    // the herd. With no answer to serve, wait for the build and take it.
+    let _build = match LAW_BUILD.try_lock() {
+        Ok(guard) => guard,
+        Err(_) => {
+            if let Some(laws) = law_hit(graph, |hit| hit.built.elapsed() < LAW_STALE_MAX) {
+                return Ok(laws);
+            }
+            LAW_BUILD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+    };
+    if let Some(laws) = law_hit(graph, &current) {
+        return Ok(laws);
+    }
+    let (laws, triggers, unread) = read_laws(graph)?;
+    if let Ok(mut map) = LAWS.get_or_init(Default::default).lock() {
+        if map.len() >= CACHE_CWDS {
+            map.clear();
+        }
+        map.insert(
+            graph.to_path_buf(),
+            CachedLaws {
+                stamps,
+                built: std::time::Instant::now(),
+                rows: laws.rows.clone(),
+                damaged: laws.damaged,
+                triggers: triggers.clone(),
+                unread: unread.clone(),
+            },
+        );
+    }
+    Ok((laws, triggers, unread))
 }
 
 fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
@@ -175,7 +274,9 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
             }
         }
     }
-    let built = rule_set_in(graph, cwd);
+    let built = cached_laws(graph)
+        .map_err(|LawsUnread(reason)| reason)
+        .and_then(|(laws, triggers, unread)| assemble(cwd, laws, &triggers, unread));
     let failed = built.is_err();
     let rules = ServedRules::of(built);
     // A failed build is served, never cached: the next fire retries.
@@ -208,8 +309,14 @@ pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
 /// derives from the graph path: the home journal would name another store's
 /// laws, and a bad graph path would answer ok with them missing.
 pub fn rule_set_in(graph: &Path, cwd: &Path) -> Result<RuleSet, String> {
+    let (laws, triggers, unread) = read_laws(graph).map_err(|LawsUnread(reason)| reason)?;
+    assemble(cwd, laws, &triggers, unread)
+}
+
+/// The live laws and their imported triggers, read from one graph's store.
+fn read_laws(graph: &Path) -> Result<Laws, LawsUnread> {
     let jsonl = decision_index::graph_journal(graph);
-    let (rows, damaged) = decision_index::read_store_rows(graph, &jsonl)?;
+    let (rows, damaged) = decision_index::read_store_rows(graph, &jsonl).map_err(LawsUnread)?;
     let mut live = decision_index::derive_rows(rows, damaged);
     decision_index::drop_expired(&mut live, graph);
     let laws = decision_index::laws_of(live);
@@ -220,7 +327,7 @@ pub fn rule_set_in(graph: &Path, cwd: &Path) -> Result<RuleSet, String> {
             vec![format!("the law_trigger journal ({reason})")],
         ),
     };
-    assemble(cwd, laws, &triggers, unread)
+    Ok((laws, triggers, unread))
 }
 
 /// The set from an already-read law index and its triggers: the shipped

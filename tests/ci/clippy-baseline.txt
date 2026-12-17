@@ -2250,11 +2250,10 @@ crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	receipt["harness_ses
 crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	receipt["session_id"] = json!(session_id);
 crates/fno-agent/src/bin/client.rs	clippy::indexing_slicing	with_loaded["codex_loaded"] = fno_agent::codex_inject::loaded_threads_block(
 crates/fno-agent/src/bin/client.rs	clippy::let_underscore_must_use	let _ = std::io::stdout().flush();
-crates/fno-agent/src/bin/daemon.rs	clippy::let_underscore_must_use	let _ = home.ensure_root();
-crates/fno-agent/src/bin/daemon.rs	clippy::too_many_lines	fn main() {
-crates/fno-agent/src/bin/daemon.rs	clippy::undocumented_unsafe_blocks	unsafe {
-crates/fno-agent/src/bin/worker.rs	clippy::indexing_slicing	let rest: Vec<String> = args[idx + 1..].to_vec();
-crates/fno-agent/src/bin/worker.rs	clippy::too_many_lines	fn main() {
+crates/fno-agent/src/entry.rs	clippy::indexing_slicing	let rest: Vec<String> = args[idx + 1..].to_vec();
+crates/fno-agent/src/entry.rs	clippy::let_underscore_must_use	let _ = home.ensure_root();
+crates/fno-agent/src/entry.rs	clippy::too_many_lines	pub fn daemon_main(args: Vec<String>) {
+crates/fno-agent/src/entry.rs	clippy::too_many_lines	pub fn worker_main(args: Vec<String>) {
 crates/fno-agent/src/birth_guard_tests.rs	clippy::indexing_slicing	let covered = lines[start..end].iter().any(|l| l.contains(BUILDER));
 crates/fno-agent/src/birth_guard_tests.rs	clippy::indexing_slicing	let near_emit = lines[i.saturating_sub(6)..=i]
 crates/fno-agent/src/bounded_cmd.rs	clippy::indexing_slicing	kept.extend_from_slice(&chunk[..n.min(room)]);
@@ -13516,8 +13515,6 @@ crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let lead = glyphs[..
 crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let lead_cells: usize = glyphs[..lead].iter().map(|g| g.1).sum();
 crates/fno/src/serve/frame_html.rs	clippy::indexing_slicing	let n = &frame.cells[r * cols + c];
 crates/fno/src/serve/frame_html.rs	clippy::let_underscore_must_use	let _ = std::fs::write(
-crates/fno/src/setup/gh_proxy.rs	clippy::let_underscore_must_use	let _ = ensure_proxy(Some(&parent), &real, &outside);
-crates/fno/src/setup/gh_proxy.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(root.join("fno-gh-proxy"));
 crates/fno/src/glob.rs	clippy::indexing_slicing	(0..=n.len()).any(|i| match_class(&n[i..], rest))
 crates/fno/src/glob.rs	clippy::indexing_slicing	None => !n.is_empty() && n[0] == b'[' && match_class(&n[1..], &p[1..]),
 crates/fno/src/glob.rs	clippy::indexing_slicing	Some((b'?', rest)) => !n.is_empty() && match_class(&n[1..], rest),
@@ -15445,3 +15442,13 @@ crates/fno-agent/src/backlog/away_tests.rs	clippy::indexing_slicing	assert_eq!(e
 crates/fno-agent/src/backlog/note_public.rs	clippy::let_underscore_must_use	let _ = tx.send(cmd.output_bounded(LOCAL_SECS));
 crates/fno-agent/src/gate/pr_watch/install.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno-agent/src/gate/pr_watch/install.rs	clippy::indexing_slicing	let Ok(output) = Command::new(argv[0])
+crates/fno/src/setup/setup_run_tests.rs	clippy::indexing_slicing	&& (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b',')
+crates/fno/src/setup/setup_run_tests.rs	clippy::indexing_slicing	if cursor >= bytes.len() || bytes[cursor] != b'"' {
+crates/fno/src/setup/setup_run_tests.rs	clippy::indexing_slicing	seen.push(parts[1]);
+crates/fno/src/setup/setup_run_tests.rs	clippy::indexing_slicing	while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+crates/fno/src/setup/wizard.rs	clippy::too_many_lines	fn screen_harnesses(
+crates/fno/src/setup/wizard_term.rs	clippy::let_underscore_must_use	let _ = queue!(out, MoveUp(*drawn as u16), Clear(ClearType::FromCursorDown));
+crates/fno/src/setup/wizard_tests.rs	clippy::indexing_slicing	assert_eq!(state.checks[0].1, "fail:unknown: kaboom");
+crates/fno/src/setup/wizard_tests.rs	clippy::indexing_slicing	assert_eq!(state.checks[0].1, "pass-with-note:auth: not logged in");
+crates/fno/src/setup/wizard_tests.rs	clippy::indexing_slicing	assert_eq!(state.checks[1].0, "codex");
+crates/fno/src/setup/wizard_tests.rs	clippy::indexing_slicing	assert_eq!(state.checks[1].1, "pass");

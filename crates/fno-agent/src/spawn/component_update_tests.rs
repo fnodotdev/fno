@@ -7,6 +7,7 @@ fn req(components: Vec<ComponentProbe>) -> VerdictRequest {
         expected_rev: "abc123".to_string(),
         crates_agents_dir: Some("/src/crates/fno-agent".to_string()),
         crates_mux_dir: Some("/src/crates/fno".to_string()),
+        crates_app_dir: None,
         components,
     }
 }
@@ -126,6 +127,62 @@ fn probe_mode_unanswerable_binary_is_unknown_with_named_instrument() {
     assert!(daemon.detail.as_deref().unwrap().contains("exited 3"));
     assert_eq!(r.components[2].status, Status::Fresh);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn app_row_only_on_request_and_a_pre_stamp_app_reads_stale() {
+    let root = std::env::temp_dir().join(format!("fno-cu-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let args = |dir: &std::path::Path, app: bool| {
+        let mut a = vec![
+            "--bindir".to_string(),
+            dir.to_string_lossy().into_owned(),
+            "--expected".to_string(),
+            "aabbcc".to_string(),
+        ];
+        if app {
+            a.push("--include-app".to_string());
+        }
+        parse_probe_args(&a).unwrap()
+    };
+    for (name, app_script) in [
+        // clap's refusal of the unknown `version` subcommand.
+        (
+            "old",
+            "#!/bin/sh\necho 'error: unexpected argument' >&2\nexit 2\n".to_string(),
+        ),
+        ("new", version_script("aabbcc", "")),
+    ] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for bin in ["fno-agent", "fno-agent-daemon", "fno-agent-worker"] {
+            write_script(&dir, bin, &version_script("aabbcc", ""));
+        }
+        write_script(&dir, "fno-app", &app_script);
+    }
+
+    let without = verdict_from_probe(&args(&root.join("old"), false));
+    assert!(without.converged);
+    assert!(without
+        .components
+        .iter()
+        .all(|c| c.component != DESKTOP_APP));
+
+    let old = verdict_from_probe(&args(&root.join("old"), true));
+    let row = old.components.last().unwrap();
+    assert_eq!(row.component, DESKTOP_APP);
+    assert_eq!(row.status, Status::Stale);
+    let line = row.line.as_deref().unwrap();
+    assert!(line.contains("does not self-report a revision"), "{line}");
+    assert!(line.contains("cargo install --path"), "{line}");
+
+    let new = verdict_from_probe(&args(&root.join("new"), true));
+    let row = new.components.last().unwrap();
+    assert_eq!(row.component, DESKTOP_APP);
+    assert_eq!(row.status, Status::Fresh);
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Run git in `dir`, asserting success; stdout trimmed.

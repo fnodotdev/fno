@@ -578,6 +578,10 @@ fn root_store(native: Vec<rustls::pki_types::CertificateDer<'static>>) -> rustls
 pub(crate) fn tls_config(
     roots: rustls::RootCertStore,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
+    // ring stays the chosen provider (default-features = false in the manifest);
+    // rustls 0.23.46 deprecates it for lacking post-quantum suites, and moving to
+    // aws-lc-rs is a provider migration, not a lint fix.
+    #[allow(deprecated)]
     rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map(|builder| Arc::new(builder.with_root_certificates(roots).with_no_client_auth()))

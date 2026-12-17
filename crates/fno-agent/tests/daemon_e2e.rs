@@ -124,6 +124,16 @@ fn start_daemon_env_in(
     DaemonChild(child)
 }
 
+/// The launch for a REAL daemon binary: the bare shape, no lane prefix. The
+/// standalone bin parses only its own flags; the nested spelling is what the
+/// `fno` image dispatches, and these tests launch the daemon binary directly.
+fn bare_daemon_launch(bin: &Path) -> fno_agent::lane::LaneLaunch {
+    fno_agent::lane::LaneLaunch {
+        image: bin.to_path_buf(),
+        lane_argv: &[],
+    }
+}
+
 /// A stand-in daemon binary that records that it ran, then exits 0 without
 /// binding -- the race loser's shape.
 ///
@@ -207,7 +217,7 @@ fn daemon_env_bin(
 async fn cold_start_reconciles_stale_ask_row_to_exited() {
     let home = short_home();
     home.ensure_root().unwrap();
-    let daemon_bin = PathBuf::from(DAEMON_BIN);
+    let daemon_bin = bare_daemon_launch(Path::new(DAEMON_BIN));
 
     // Seed a stale ask row (empty short_id + no pid = one-shot ask) while the
     // daemon is DOWN, status recorded `live` and never reconciled.
@@ -345,7 +355,12 @@ async fn cold_start_reconciles_stale_ask_row_to_exited() {
 async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
     let home = short_home();
     home.ensure_root().unwrap();
-    let fake = fake_daemon_bin(&home);
+    // The stub ignores argv, so the nested shape `for_image` derives from its
+    // non-legacy basename is harmless to it.
+    let fake = fno_agent::lane::LaneLaunch::for_image(
+        fake_daemon_bin(&home),
+        fno_agent::lane::Lane::Daemon,
+    );
     let marker = home.root().join("fake-daemon-ran");
 
     // Positive control: with the lock free, the client does spawn the child.
@@ -737,7 +752,7 @@ async fn restart_force_refuses_to_signal_a_recycled_pid() {
     // SURVIVING the command that had every reason to kill it.
     let home = short_home();
     home.ensure_root().unwrap();
-    let daemon_bin = daemon_env_bin(&home, "restart-recycled", None, &[]);
+    let daemon_bin = bare_daemon_launch(&daemon_env_bin(&home, "restart-recycled", None, &[]));
 
     // A live, unrelated process the corrupt lockfile will name. Start time "1"
     // never matches a real process, so the pid-reuse guard must refuse it.
@@ -901,12 +916,12 @@ async fn restart_leaves_exactly_one_daemon(rows: usize) {
     let home = short_home();
     home.ensure_root().unwrap();
     let marker = home.root().join("daemon-env-probe.log");
-    let daemon_bin = daemon_env_bin(
+    let daemon_bin = bare_daemon_launch(&daemon_env_bin(
         &home,
         "restart-storm",
         Some(&marker),
         &[("FNO_AGENT_STARTUP_RECONCILE_DELAY_MS", "3000")],
-    );
+    ));
 
     for i in 0..rows {
         seed_codex_source(

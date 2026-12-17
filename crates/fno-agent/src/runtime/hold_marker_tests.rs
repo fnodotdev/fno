@@ -24,7 +24,10 @@ async fn a_hold_stops_the_on_demand_start() {
     place_hold(&home, "r2d2 datadump").unwrap();
     let bin = dir.path().join("fno-agent-daemon");
     std::fs::write(&bin, "").unwrap();
-    let err = crate::client::ensure_daemon(&home, &bin).await.unwrap_err();
+    let launch = crate::lane::LaneLaunch::for_image(bin, crate::lane::Lane::Daemon);
+    let err = crate::client::ensure_daemon(&home, &launch)
+        .await
+        .unwrap_err();
     assert!(matches!(err, crate::client::ClientError::DaemonHeld(_)));
     assert!(err.to_string().contains("r2d2 datadump"));
 }

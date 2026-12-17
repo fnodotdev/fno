@@ -39,7 +39,10 @@ use std::time::{Duration, Instant};
 
 pub(crate) const TICK_READ_BUDGET: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_ROWS_PER_TICK: usize = 200;
-pub(crate) const TICK_INTERVAL_S: u64 = 60;
+/// Each tick pays fixed loads (bus and submit indexes, registry, graph) before
+/// it reads a byte of transcript, so a 60s tick spent most of its CPU there.
+/// At 300s the read budget still admits about 768 MB of transcript an hour.
+pub(crate) const TICK_INTERVAL_S: u64 = 300;
 const OUTCOME_INTERVAL_S: u64 = 3_600;
 /// A session's skill, reference and subagent lists stop growing here, so the
 /// one cache file stays small and a row stays under the event size limit.
@@ -218,7 +221,15 @@ fn load_detect_facts(home: &AgentsHome) -> DetectFacts {
             );
         }
     }
-    if let Ok(rows) = crate::graph_store::read_rows(&crate::backlog::settings::graph_path()) {
+    // Only the fields read below: this runs every minute, and a full row read
+    // loads every side table and each node's children.
+    let query = crate::backlog::RowQuery {
+        fields: Some(["id", "pr_number", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    if let Ok(rows) =
+        crate::graph_store::read_rows_where(&crate::backlog::settings::graph_path(), &query)
+    {
         for row in rows {
             facts.roster.note_node(&row);
             let id = row.get("id").and_then(Value::as_str);

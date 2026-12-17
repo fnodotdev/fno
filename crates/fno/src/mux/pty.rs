@@ -718,7 +718,7 @@ impl PtyShell {
     /// feed those bytes into the pane's VT once registered.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_cmd_keeper_with_permit(
-        keeper_bin: &std::path::Path,
+        keeper_launch: &fno_agent::lane::LaneLaunch,
         argv: &[String],
         rows: u16,
         cols: u16,
@@ -746,7 +746,15 @@ impl PtyShell {
             .map_err(|e| PtyError::Spawn(format!("create keeper directory: {e}")))?;
         let sock_path = dir.join(format!("{session}-{pane_id}.sock"));
         let mut keeper_child = launch_keeper(
-            keeper_bin, &sock_path, session, pane_id, rows, cols, cwd, argv, env,
+            keeper_launch,
+            &sock_path,
+            session,
+            pane_id,
+            rows,
+            cols,
+            cwd,
+            argv,
+            env,
         )?;
         // The failure paths below kill and reap the keeper; a success hands
         // it to a waiter thread that reaps it when it exits.
@@ -1152,7 +1160,7 @@ pub fn adopt_keeper_socket(
 /// out of this process group before anything else.
 #[allow(clippy::too_many_arguments)]
 fn keeper_command(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_agent::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1162,7 +1170,8 @@ fn keeper_command(
     argv: &[String],
     env: &[(String, String)],
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new(keeper_bin);
+    let mut cmd = std::process::Command::new(&keeper_launch.image);
+    cmd.args(keeper_launch.lane_argv);
     cmd.args([
         "--pane",
         "--sock",
@@ -1210,7 +1219,7 @@ fn keeper_command(
 /// fork guard (never overlap a fork with another spawn's fork window).
 #[allow(clippy::too_many_arguments)]
 fn launch_keeper(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_agent::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1221,13 +1230,21 @@ fn launch_keeper(
     env: &[(String, String)],
 ) -> Result<std::process::Child, PtyError> {
     let mut cmd = keeper_command(
-        keeper_bin, sock_path, session, pane_id, rows, cols, cwd, argv, env,
+        keeper_launch,
+        sock_path,
+        session,
+        pane_id,
+        rows,
+        cols,
+        cwd,
+        argv,
+        env,
     );
     let _fork = fork_guard();
     cmd.spawn().map_err(|e| {
         PtyError::Spawn(format!(
             "cannot launch keeper {}: {e}",
-            keeper_bin.display()
+            keeper_launch.image.display()
         ))
     })
 }
@@ -2359,7 +2376,10 @@ mod tests {
         // worker watchdog reads, so the keeper reaps when the test process
         // exits. No keeper binary is needed to assert the command shape.
         let cmd = keeper_command(
-            std::path::Path::new("fno-agent-worker"),
+            &fno_agent::lane::LaneLaunch::for_image(
+                std::path::PathBuf::from("fno-agent-worker"),
+                fno_agent::lane::Lane::Worker,
+            ),
             std::path::Path::new("/tmp/keeper-command-test.sock"),
             "test",
             7,

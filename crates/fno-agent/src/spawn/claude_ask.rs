@@ -844,6 +844,12 @@ pub struct HarnessFlags<'a> {
     /// resolves its rules at the seam with the role; this is the plain
     /// unrouted path's carrier.
     pub role: Option<&'a str>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn, a typed-model
+    /// spawn, or a routed one. The receipt and the row print it only when
+    /// the pinned model actually landed.
+    pub model_basis: Option<&'a str>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -3175,10 +3181,19 @@ pub fn dispatch_claude_spawn(
             json_string_ascii(r.provider),
             json_string_ascii(r.model)
         ),
-        (None, Some(m)) => format!(
-            ", \"model\": {}, \"model_basis\": \"requested\"",
-            json_string_ascii(m)
-        ),
+        (None, Some(m)) => match flags.model_basis {
+            // The compose pinned this model; the receipt names the tier
+            // that chose it, never `requested` - the caller typed nothing.
+            Some(basis) => format!(
+                ", \"model\": {}, \"model_basis\": {}",
+                json_string_ascii(m),
+                json_string_ascii(basis)
+            ),
+            None => format!(
+                ", \"model\": {}, \"model_basis\": \"requested\"",
+                json_string_ascii(m)
+            ),
+        },
         (None, None) => ", \"model_basis\": \"lane-default\"".to_string(),
     };
     // append the effective launch dir on the default canonical move
@@ -3458,6 +3473,9 @@ pub fn dispatch_claude_headless(
             child.id(),
         );
     }
+    // If this lane dies before the wait returns, the daemon speaks for it.
+    let child_pid = child.id();
+    crate::runtime::headless_exit_watch::arm(home, name, from_name, child_pid);
 
     // Drain stdout/stderr on their own threads so a filling pipe can never
     // deadlock the bounded wait below (we can't use wait_with_output: it blocks
@@ -3498,28 +3516,33 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<i32>, String> = if let Some(limit) = timeout {
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st.code().unwrap_or(1))),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Ok(None);
+    let wait_result: std::io::Result<Option<std::process::ExitStatus>> =
+        if let Some(limit) = timeout {
+            let deadline = Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(Some(st)),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    Err(e) => break Err(e),
                 }
-                Err(e) => break Err(format!("claude -p wait failed: {}", e)),
             }
-        }
-    } else {
-        child
-            .wait()
-            .map(|st| Some(st.code().unwrap_or(1)))
-            .map_err(|e| format!("claude -p wait failed: {}", e))
+        } else {
+            child.wait().map(Some)
+        };
+    use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
+    let exit = match &wait_result {
+        Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
+        Ok(None) => Some(HeadlessExit::TimedOut),
+        Err(_) => None,
     };
+    let wait_result = wait_result.map(|status| status.map(|st| st.code().unwrap_or(1)));
 
     // Collect output by JOINING the reader/writer threads ONLY on a clean exit.
     // On a timeout-kill we must NOT join: SIGKILL'ing `claude` does not reap a
@@ -3538,7 +3561,7 @@ pub fn dispatch_claude_headless(
         Err(_) => None,        // child state unknown; the sweep settles it
     };
     let outcome = match wait_result {
-        Err(msg) => AskOutcome::err(msg, 1),
+        Err(e) => AskOutcome::err(format!("claude -p wait failed: {e}"), 1),
         Ok(None) => AskOutcome::err(
             format!(
                 "claude -p timed out after {:.1}s",
@@ -3571,6 +3594,10 @@ pub fn dispatch_claude_headless(
     // stamp rides: the sweep settles the row instead.
     if keep_row {
         crate::runtime::headless_row::stamp_exit(home, name, observed);
+    }
+    if let Some(exit) = exit {
+        exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
+        crate::runtime::headless_exit_watch::disarm(home, name, child_pid);
     }
     outcome
 }
@@ -4064,9 +4091,11 @@ fn create(
         // dropped (receipt named it, row read None), the exact
         // presence-discarded half of the predicate.
         model: model.filter(|m| !m.is_empty()).map(str::to_string),
+        // A compose pin names its tier; every other stamped model stays the
+        // caller's own request.
         model_basis: model
             .filter(|m| !m.is_empty())
-            .map(|_| "requested".to_string()),
+            .map(|_| flags.model_basis.unwrap_or("requested").to_string()),
         effort: None,
         // v23: the request beside the effect. Only a route names a vendor,
         // so the provider request is the route's or None; model and effort

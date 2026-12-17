@@ -52,6 +52,11 @@ permission_modes = ["default", "acceptEdits", "auto", "dontAsk", "plan", "bypass
 # roster (2026-09-27). Configured account records merge in on top at read
 # time, so a routed pin keeps its route.
 models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
+# The lead-spawn frontier model: the final tier of the lead pin when no
+# agents.leads key and no predecessor row answers (team key, then default,
+# then predecessor, then this). A row without the key leaves --promote and
+# --hand-off spawns lane-default.
+lead_model = "opus"
 # The composer's `--` flag picker: launch flags captured once off
 # `claude --help` (2.1.283, 2026-09-28), chip- and door-owned flags left
 # out. An entry carries ` <value>` when the flag takes one.
@@ -282,6 +287,11 @@ permission_modes = [
 # visibility=hide rows gpt-reserve and codex-auto-review are excluded). The
 # live cache merges in on top at read time, so a fresher catalog wins.
 models = ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
+# The lead-spawn frontier model: the final tier of the lead pin when no
+# agents.leads key and no predecessor row answers (team key, then default,
+# then predecessor, then this). A row without the key leaves --promote and
+# --hand-off spawns lane-default.
+lead_model = "gpt-6-astra"
 # The composer's `--` flag picker: launch flags captured once off
 # `codex --help` (0.157.1, 2026-09-28); --cd/-C and --worktree stay out
 # (the cwd chip and the worktree box own them), -m (model chip), -s

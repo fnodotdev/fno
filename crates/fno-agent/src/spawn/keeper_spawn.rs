@@ -16,6 +16,7 @@ use crate::claude_ask::AskOutcome;
 use crate::daemon::KeeperProbe;
 use crate::harness::{AsHarness, Harness};
 use crate::keeper_revival::{launch_and_identify, IdentifyOutcome, LaunchSpec};
+use crate::lane::LaneLaunch;
 use crate::state::RegistryEntry;
 
 use super::name_collision::{self as spawn_collision, Resolution};
@@ -59,9 +60,10 @@ pub(crate) struct Seams<'a> {
     pub probe: &'a dyn Fn(&Path) -> KeeperProbe,
     pub launch: &'a dyn Fn(&LaunchSpec) -> Result<u32, String>,
     pub kill: &'a dyn Fn(u32),
-    /// The worker binary the arm seats the keeper on; production resolves it
-    /// beside the running binary, and a test names any existing path.
-    pub worker_bin: &'a Path,
+    /// The worker lane the arm seats the keeper on: the fno image plus the
+    /// lane argv (a legacy `fno-agent-worker` keeps the bare spelling); a
+    /// test names any existing image.
+    pub worker_launch: LaneLaunch,
 }
 
 /// True when the harness's capability contract carries a keeper row: the one
@@ -85,6 +87,12 @@ fn keeper_arm(harness: &str) -> Option<crate::harness_capabilities::KeeperArm> {
 }
 // == Section 2: production entry ==
 
+/// The lane-B refusal, one sentence in one place: `dispatch`'s no-lane arm
+/// and `dispatch_with`'s missing-image gate render the same classifier, so
+/// the prose cannot drift between the two sites.
+const LANE_B_RUNTIME_REFUSAL: &str = "lane-B thread spawn needs the fno-agent runtime; \
+     install it (cargo build --release -p fno-agent) or spawn on the pane lane (--split)";
+
 /// The arm the client routes keeper-row thread spawns to. `harness_args` is
 /// the fenced passthrough tail; `params` carries the parsed spawn request.
 pub fn dispatch(
@@ -97,13 +105,24 @@ pub fn dispatch(
     harness_args: &[String],
     params: &Value,
 ) -> AskOutcome {
-    let worker_bin = crate::daemon::resolve_worker_bin();
+    let worker_launch = match crate::lane::runtime_lane(crate::lane::Lane::Worker) {
+        Some(lane) => lane,
+        // The same refusal dispatch_with raises when the pinned image is
+        // gone, built inline: `refused` is dispatch_with's local closure.
+        None => {
+            return AskOutcome {
+                stdout: String::new(),
+                stderr: format!("{}\n", LANE_B_RUNTIME_REFUSAL),
+                exit_code: 13,
+            };
+        }
+    };
     let seams = Seams {
         mint: &production_mint,
         probe: &|sock| crate::daemon::probe_keeper_socket(sock, Duration::from_secs(2)),
         launch: &launch_spec,
         kill: &crate::keeper_revival::terminate_keeper,
-        worker_bin: &worker_bin,
+        worker_launch,
     };
     dispatch_with(
         home,
@@ -267,12 +286,8 @@ pub(crate) fn dispatch_with(
     if let Err(msg) = crate::claude_ask::validate_spawn_inputs(name, from_name) {
         return refused(SpawnRefusal::err(msg, 2));
     }
-    if !seams.worker_bin.exists() {
-        return refused(SpawnRefusal::err(
-            "lane-B thread spawn needs the fno-agent runtime; install it \
-             (cargo build --release -p fno-agent) or spawn on the pane lane (--split)",
-            13,
-        ));
+    if !seams.worker_launch.image.exists() {
+        return refused(SpawnRefusal::err(LANE_B_RUNTIME_REFUSAL, 13));
     }
     let _lock = match AgentLock::acquire(home, name, LOCK_ACQUIRE_TIMEOUT) {
         Ok(lock) => lock,
@@ -339,7 +354,8 @@ pub(crate) fn dispatch_with(
     let state_root = home.root().parent().unwrap_or(home.root());
     let sock = thread_socket(state_root, name);
     let keeper_log = home.root().join(name).join("keeper.log");
-    let mut keeper_argv = vec![worker_bin_str(seams)];
+    let mut keeper_argv = vec![seams.worker_launch.image.to_string_lossy().into_owned()];
+    keeper_argv.extend(seams.worker_launch.lane_argv.iter().map(|s| s.to_string()));
     keeper_argv.extend([
         "--keeper".to_string(),
         "--sock".to_string(),
@@ -620,10 +636,6 @@ fn py_repr_opt(value: Option<&str>) -> String {
 
 fn thread_socket(state_root: &Path, name: &str) -> PathBuf {
     crate::convert::keeper_rebind::thread_socket_path(state_root, name)
-}
-
-fn worker_bin_str(seams: &Seams) -> String {
-    seams.worker_bin.to_string_lossy().into_owned()
 }
 
 // == Section 6: the seed paste ==

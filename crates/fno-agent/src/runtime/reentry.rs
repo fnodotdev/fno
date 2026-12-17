@@ -793,7 +793,7 @@ fn resolve_reentry_inner(
 /// The `--settings <path>` a saved claude job replays, read from
 /// `jobs/<short>/state.json`'s `respawnFlags`. `None` on any read or parse
 /// miss, or when the saved flags name no settings file.
-fn saved_job_settings(state: &Path) -> Option<String> {
+pub(crate) fn saved_job_settings(state: &Path) -> Option<String> {
     let text = std::fs::read_to_string(state).ok()?;
     let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let flags = v.get("respawnFlags")?.as_array()?;

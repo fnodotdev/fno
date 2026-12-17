@@ -39,6 +39,12 @@ pub(crate) fn close_ship_rows_at(
                     .collect(),
             ),
             with_blockers: true,
+            // Only the ended nodes: the merge reaper calls this every pass,
+            // and a whole-graph `sessions` read was most of that pass.
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(ends.iter().map(|(node, _)| node.clone()).collect()),
+                ..Default::default()
+            },
             ..Default::default()
         },
     )

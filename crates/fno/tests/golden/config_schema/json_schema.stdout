@@ -311,6 +311,13 @@
           "title": "Hold Escalate After S",
           "type": "integer"
         },
+        "leads": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SpawnLeadBlock"
+          },
+          "title": "Leads",
+          "type": "object"
+        },
         "max_fleet_cpu_share": {
           "default": 0.5,
           "title": "Max Fleet Cpu Share",
@@ -4072,6 +4079,23 @@
         }
       },
       "title": "SpawnDefaultsBlock",
+      "type": "object"
+    },
+    "SpawnLeadBlock": {
+      "description": "Per-scope lead-spawn answers: the model and harness a --promote or --hand-off spawn runs when no explicit flag pins them. Keyed by team scope under agents.leads, with the special key default.",
+      "properties": {
+        "harness": {
+          "default": "",
+          "title": "Harness",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "SpawnLeadBlock",
       "type": "object"
     },
     "SpawnProfileBlock": {

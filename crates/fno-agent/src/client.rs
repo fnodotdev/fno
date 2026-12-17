@@ -3,6 +3,7 @@
 //! integration tests without shelling out to the compiled binary.
 
 use crate::drift::{classify, DriftState, ExeFingerprint};
+use crate::lane::{Lane, LaneLaunch};
 use crate::paths::AgentsHome;
 use crate::pid::{Pid, SignalResult};
 use crate::protocol::{read_response, write_request, ProtocolError, Request, Response};
@@ -30,9 +31,9 @@ pub enum ClientError {
     #[error("daemon exited during startup with status {0} - {1}")]
     DaemonExitedEarly(std::process::ExitStatus, String),
     #[error(
-        "daemon binary not found: {0} - the fno-agent triad (client/daemon/worker) \
-         is split here. Run `fno doctor update` to redeploy the pair, or set \
-         FNO_AGENT_DAEMON_BIN to a coherent same-build daemon."
+        "daemon image not found: {0} - the fno image and the running client are \
+         different builds here. Run `fno doctor update` to redeploy, or set \
+         FNO_AGENT_DAEMON_BIN to a same-build daemon."
     )]
     DaemonBinMissing(PathBuf),
     #[error("daemon is not running")]
@@ -122,16 +123,11 @@ async fn write_request_bounded(
     }
 }
 
-/// Resolve the daemon binary: `FNO_AGENT_DAEMON_BIN` or a sibling of the
-/// current executable named `fno-agent-daemon`.
-pub fn resolve_daemon_bin() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_AGENT_DAEMON_BIN") {
-        return PathBuf::from(v);
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fno-agent-daemon")))
-        .unwrap_or_else(|| PathBuf::from("fno-agent-daemon"))
+/// Resolve the daemon lane: the one [`crate::lane::runtime_lane`] answer for
+/// the daemon. `None` when no image or legacy binary resolves; callers
+/// render their own refusal.
+pub fn daemon_lane() -> Option<LaneLaunch> {
+    crate::lane::runtime_lane(Lane::Daemon)
 }
 
 /// True when no process currently holds the supervisor singleton lock, so
@@ -240,10 +236,7 @@ async fn wait_for_incumbent(
 /// holds for its entire process lifetime. Here that means: ask whether any
 /// process owns the singleton before spawning a competitor for it, and when one
 /// does, wait for the incumbent instead.
-pub async fn ensure_daemon(
-    home: &AgentsHome,
-    daemon_bin: &std::path::Path,
-) -> Result<(), ClientError> {
+pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), ClientError> {
     // A pinned lane (FNO_SUPERVISOR_SOCKET) never forks a daemon of its own:
     // it reaches the host daemon through the mounted socket or it fails
     // naming the pin. Forking here would hold state nobody else sees.
@@ -260,8 +253,8 @@ pub async fn ensure_daemon(
     if let Some(hold) = crate::hold_marker::read_hold(home) {
         return Err(ClientError::DaemonHeld(hold.refusal()));
     }
-    if !daemon_bin.exists() {
-        return Err(ClientError::DaemonBinMissing(daemon_bin.to_path_buf()));
+    if !lane.image.exists() {
+        return Err(ClientError::DaemonBinMissing(lane.image.clone()));
     }
 
     let start = Instant::now();
@@ -327,7 +320,8 @@ pub async fn ensure_daemon(
         )
     }
     // Detached, own process group: the daemon must outlive this client.
-    let mut cmd = tokio::process::Command::new(daemon_bin);
+    let mut cmd = tokio::process::Command::new(&lane.image);
+    cmd.args(lane.lane_argv);
     cmd.process_group(0);
     // The daemon outlives this client. Inheriting a caller's captured stdout or
     // stderr keeps `Command::output()` open after the client exits, so a
@@ -348,11 +342,10 @@ pub async fn ensure_daemon(
         .unwrap_or(std::process::Stdio::null());
     cmd.stderr(stderr_sink);
     cmd.env("FNO_AGENT_HOME", home.root());
-    // Name the home in argv too, not just the env: a bare
-    // `fno-agent-daemon` row in ps cannot be attributed to the home it
-    // serves, which is how 78 of them accumulated unnoticed. The binary
-    // refuses a --home that disagrees with the env rather than silently
-    // preferring one.
+    // Name the home in argv too, not just the env: the ps row must be
+    // attributable to the home it serves, which is how 78 unattributable
+    // daemons accumulated unnoticed. The daemon refuses a --home that
+    // disagrees with the env rather than silently preferring one.
     cmd.arg("--home").arg(home.root());
     // Scrub the ambient harness session markers from the daemon's environment.
     // A daemon lazy-started from inside a session otherwise carries that
@@ -479,7 +472,7 @@ pub(crate) fn sock_pinned() -> bool {
 /// response.
 pub async fn call(
     home: &AgentsHome,
-    daemon_bin: &std::path::Path,
+    lane: &LaneLaunch,
     req: &Request,
 ) -> Result<Response, ClientError> {
     // A pinned lane reaches the host daemon through the mounted socket or it
@@ -487,7 +480,7 @@ pub async fn call(
     if sock_pinned() {
         return call_if_running(home, req).await;
     }
-    ensure_daemon(home, daemon_bin).await?;
+    ensure_daemon(home, lane).await?;
     let mut conn = UnixStream::connect(client_sock(home)).await?;
     write_request_bounded(&mut conn, req, WRITE_TIMEOUT).await?;
     read_response_bounded(&mut conn, &req.method, response_deadline()).await
@@ -536,13 +529,16 @@ fn running_fingerprint(status: &Value) -> Option<ExeFingerprint> {
 }
 
 /// Classify drift from an already-fetched `agent.status` result: compare the
-/// daemon's reported running fingerprint to a fresh stat of the binary this
-/// client would launch now ([`resolve_daemon_bin`]). Synchronous and never
+/// daemon's reported running fingerprint to a fresh stat of the image this
+/// client would launch now ([`daemon_lane`]). Synchronous and never
 /// lazy-starts. Used by `status`, which already holds the status payload, to
 /// avoid a second RPC.
 pub fn drift_from_status(status: &Value) -> DriftState {
     let running = running_fingerprint(status);
-    let on_disk = ExeFingerprint::of(&resolve_daemon_bin());
+    let on_disk = daemon_lane()
+        .as_ref()
+        .map(|lane| ExeFingerprint::of(&lane.image));
+    let on_disk = on_disk.flatten();
     classify(running.as_ref(), on_disk.as_ref())
 }
 
@@ -609,6 +605,11 @@ pub enum RestartError {
     StatusMissingPid,
     #[error("daemon answered agent.status with an error: {message}")]
     DaemonStatusError { message: String },
+    #[error(
+        "no daemon lane resolves to launch: no fno image or legacy daemon binary found; \
+         set FNO_AGENT_DAEMON_BIN to a same-build daemon"
+    )]
+    LaneMissing,
     #[error(transparent)]
     Client(#[from] ClientError),
 }
@@ -891,7 +892,7 @@ async fn await_lock_holder(home: &AgentsHome) -> Option<(u32, Option<u64>)> {
 }
 
 /// Lazy-start a fresh daemon and return its pid. Shared by every restart exit.
-async fn start_fresh(home: &AgentsHome, daemon_bin: &Path) -> Result<u32, RestartError> {
+async fn start_fresh(home: &AgentsHome, lane: &LaneLaunch) -> Result<u32, RestartError> {
     let started = Instant::now();
     // 60s: a stress-loaded runner measures process spawns at 30s and more,
     // and the e2e harness backstops at 180s for the same reason. restart.py's
@@ -899,7 +900,7 @@ async fn start_fresh(home: &AgentsHome, daemon_bin: &Path) -> Result<u32, Restar
     // to 30s each + 60s).
     let budget = Duration::from_secs(60);
     loop {
-        ensure_daemon(home, daemon_bin).await?;
+        ensure_daemon(home, lane).await?;
         match read_daemon_pid(home).await {
             Ok(pid) => return Ok(pid),
             Err(error) if restart_transition_error(&error) && started.elapsed() < budget => {
@@ -962,7 +963,7 @@ fn restart_transition_error(error: &RestartError) -> bool {
 /// correct for a recovery command and the caller's help says so.
 pub async fn restart_daemon(
     home: &AgentsHome,
-    daemon_bin: &Path,
+    lane: &LaneLaunch,
     force: bool,
 ) -> Result<RestartOutcome, RestartError> {
     // FORCE BEFORE ANY PROBE: the probe is exactly what a wedge swallows. The
@@ -1015,7 +1016,7 @@ pub async fn restart_daemon(
                         Ok(None) => {}
                         Err(e) => return Err(e),
                     }
-                    let new_pid = start_fresh(home, daemon_bin).await?;
+                    let new_pid = start_fresh(home, lane).await?;
                     return Ok(RestartOutcome {
                         old_pid: Some(pid),
                         new_pid,
@@ -1028,7 +1029,7 @@ pub async fn restart_daemon(
                 // gone, so a plain restart is both safe and sufficient;
                 // the note records the refusal so the transcript does not
                 // read as a force that fired.
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1043,7 +1044,7 @@ pub async fn restart_daemon(
                 // Content names a pid but no start token: not a basis for
                 // SIGKILL (the writer produces this shape when the
                 // start-time lookup failed, and on platforms without one).
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1080,7 +1081,7 @@ pub async fn restart_daemon(
     };
 
     let Some(result) = result else {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: None,
             new_pid,
@@ -1106,7 +1107,7 @@ pub async fn restart_daemon(
     // (exclusive flock, then remove + bind), and unlinking from the client could
     // delete a socket a concurrent client just rebound.
     if !crate::daemon::pid_is_ours(old_pid.as_u32(), recorded_start) {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1158,7 +1159,7 @@ pub async fn restart_daemon(
         Err(e) => return Err(e),
     }
     if escalated {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1177,7 +1178,7 @@ pub async fn restart_daemon(
     // race-free by the next daemon's bind_supervisor_socket. ensure_daemon below
     // connects first, so if a fresh daemon is already serving we adopt it rather
     // than starting a duplicate.
-    let new_pid = start_fresh(home, daemon_bin).await?;
+    let new_pid = start_fresh(home, lane).await?;
     Ok(RestartOutcome {
         old_pid: Some(old_pid.as_u32()),
         new_pid,

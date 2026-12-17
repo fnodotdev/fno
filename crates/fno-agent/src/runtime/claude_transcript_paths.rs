@@ -51,12 +51,24 @@ pub(crate) fn store_listing(projects_root: &Path) -> Vec<Hit> {
     let Ok(dirs) = std::fs::read_dir(projects_root) else {
         return Vec::new();
     };
-    let mut hits: Vec<Hit> = dirs
-        .flatten()
-        .flat_map(|dir| dir_listing(&dir.path()))
-        .collect();
-    hits.sort_by(|a, b| a.path.cmp(&b.path));
-    hits
+    let mut dirs: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).collect();
+    // Every path in one dir sorts together, so dir order then file order is
+    // path order.
+    dirs.sort();
+    dirs.iter()
+        .flat_map(|dir| dir_listing_cached(dir))
+        .collect()
+}
+
+static STORE_DIRS: crate::stamp_cache::StampCache<Vec<Hit>> = crate::stamp_cache::StampCache::new();
+
+/// [`dir_listing`] through [`STORE_DIRS`]. The store holds thousands of
+/// project dirs and tens of thousands of transcripts; re-listing all of
+/// them on every daemon list call was most of its idle CPU.
+fn dir_listing_cached(dir: &Path) -> Vec<Hit> {
+    STORE_DIRS
+        .get_or_read(dir, |d| Some(dir_listing(d)))
+        .unwrap_or_default()
 }
 
 /// The transcripts of one project dir, sorted by path. An unreadable dir

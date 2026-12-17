@@ -7,16 +7,16 @@
 //! repair when it is not". Callers project these observations into their own
 //! surfaces (mux doctor, refusal messages); none of them re-derive
 //! availability from error prose. Resolution itself stays with its existing
-//! owners: the paired-binary resolver in `digest_overlay` and the worker
-//! resolver in `store_client`.
+//! owners: the paired-binary resolver in `digest_overlay` and the agent
+//! runtime's lane resolver (`fno_agent::lane`).
 
 use serde::Serialize;
+#[cfg(feature = "app")]
 use std::path::{Path, PathBuf};
 
 /// The four shipped binaries. The plugin is markdown and ships no binary.
 pub const FNO_BIN: &str = "fno";
 pub const AGENT_RUNTIME_BIN: &str = "fno-agent";
-pub const GRAPH_WORKER_BIN: &str = "fno-agent-worker";
 /// The Python porcelain the native mux forwards delivery commands to.
 pub const PYTHON_CLI: &str = "python3 (fno cli)";
 
@@ -68,7 +68,10 @@ pub fn required_components(surface: Surface) -> &'static [&'static str] {
     match surface {
         Surface::PlainWorkspace => &[],
         Surface::AgentLifecycle => &[AGENT_RUNTIME_BIN],
-        Surface::DeliveryBackedView => &[GRAPH_WORKER_BIN, AGENT_RUNTIME_BIN, PYTHON_CLI],
+        // The graph worker rides inside the fno image as the nested
+        // `agent internal runtime worker` lane, so it is not a separate
+        // component a view can go missing.
+        Surface::DeliveryBackedView => &[AGENT_RUNTIME_BIN, PYTHON_CLI],
     }
 }
 
@@ -98,32 +101,16 @@ impl Observation {
 
     fn unavailable_repair(&self) -> &'static str {
         match self.component {
-            GRAPH_WORKER_BIN => "set FNO_AGENT_WORKER or install the runtime",
             AGENT_RUNTIME_BIN => "set FNO_AGENT_BIN or install the runtime",
             _ => "install the component",
         }
     }
 }
 
-/// The single classified refusal for a requested graph operation when the
-/// worker binary is absent. store_client returns it verbatim, so the receipt
-/// names the component and the repair without a second classifier. The
-/// sentence is a plain literal on purpose: it is a recorded message-twin of
-/// the Python client's refusal (reachable-paths baseline) and must stay
-/// byte-identical to it.
-pub fn graph_worker_missing_error() -> String {
-    "fno-agent-worker not found (set FNO_AGENT_WORKER or install the runtime)".to_string()
-}
-
-/// The classified refusal when the worker binary exists but cannot spawn.
-/// The receipt names the component and the underlying reason either way.
-pub fn graph_worker_spawn_error(bin: &Path, err: std::io::Error) -> String {
-    format!("cannot spawn {GRAPH_WORKER_BIN} ({}): {err}", bin.display())
-}
-
 /// A path the runtime could actually execute: a regular file with an
 /// executable bit. Existence alone lies - a directory or a non-runnable file
 /// would read "available" and then fail at spawn time with no remedy shown.
+#[cfg(feature = "app")]
 pub(crate) fn runnable_file(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(p) {
@@ -132,8 +119,9 @@ pub(crate) fn runnable_file(p: &Path) -> bool {
     }
 }
 
-/// The ONE PATH walk for a paired binary. store_client's worker resolver and
-/// the runtime observation both land here.
+/// The ONE PATH walk for a paired binary. The app-gated runtime observation
+/// lands here.
+#[cfg(feature = "app")]
 pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -181,27 +169,6 @@ pub(crate) fn agent_runtime_observation_at(now: u64) -> Observation {
     Observation {
         component: AGENT_RUNTIME_BIN,
         requirement: "attach-time overlays (digest, feed, org, needs) and agent lifecycle views",
-        availability,
-        reason,
-        observed_at: now,
-    }
-}
-
-/// Observe the graph worker through store_client's own resolver.
-#[cfg(feature = "app")]
-pub fn graph_worker_observation() -> Observation {
-    graph_worker_observation_at(crate::digest_overlay::now_secs())
-}
-
-#[cfg(feature = "app")]
-pub(crate) fn graph_worker_observation_at(now: u64) -> Observation {
-    let (availability, reason) = match crate::store_client::worker_binary() {
-        Some(p) => (Availability::Available, format!("resolved {}", p.display())),
-        None => (Availability::Unavailable, graph_worker_missing_error()),
-    };
-    Observation {
-        component: GRAPH_WORKER_BIN,
-        requirement: "native graph operations (board rank, defer) and every keeper-backed read",
         availability,
         reason,
         observed_at: now,
@@ -322,7 +289,6 @@ mod tests {
             [AGENT_RUNTIME_BIN]
         );
         let delivery = required_components(Surface::DeliveryBackedView);
-        assert!(delivery.contains(&GRAPH_WORKER_BIN));
         assert!(delivery.contains(&AGENT_RUNTIME_BIN));
         assert!(delivery.contains(&PYTHON_CLI));
     }
@@ -347,16 +313,5 @@ mod tests {
         assert_eq!(availability, Availability::Unavailable);
         assert!(reason.contains("not found"), "{reason}");
         std::fs::remove_file(&bin).ok();
-    }
-    #[test]
-    #[cfg(feature = "app")]
-    fn unavailable_worker_observation_carries_the_classified_error() {
-        // When the resolver misses, the observation's reason IS the refusal
-        // store_client returns: one classifier, two projections.
-        if crate::store_client::worker_binary().is_none() {
-            let obs = graph_worker_observation_at(0);
-            assert_eq!(obs.availability, Availability::Unavailable);
-            assert_eq!(obs.reason, graph_worker_missing_error());
-        }
     }
 }

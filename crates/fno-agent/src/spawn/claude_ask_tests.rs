@@ -436,6 +436,7 @@ fn argv_rows() {
         route: None,
         settings: None,
         role: None,
+        model_basis: None,
     };
     assert_eq!(
         build_argv("a", "hi", false, None, None, None, flags),

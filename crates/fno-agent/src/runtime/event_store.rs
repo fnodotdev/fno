@@ -1220,9 +1220,9 @@ fn is_valid_event_scope(event_type: &str, _data: &serde_json::Value, scope: &str
 }
 
 /// The canonical comma-joined form of a raw scope spelling: members split on
-/// commas, trimmed, sorted, deduped. Copied from fno-agent' `territory`
-/// module so this crate stays dependency-free (fno-agent depends on the
-/// store, never the reverse); the shared unit tests hold the two equal.
+/// commas, trimmed, sorted, deduped. Copied from fno-agent's `territory`
+/// module before the twin-pinned edge; the copy retires when its callers
+/// fold onto the edge, and the shared unit tests hold the two equal.
 pub fn canonical_scope(scope: &str) -> String {
     let mut members: Vec<String> = scope
         .split(',')

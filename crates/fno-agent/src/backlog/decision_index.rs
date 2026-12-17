@@ -952,11 +952,18 @@ pub fn drop_expired(index: &mut Index, graph: &Path) {
         }
         let mut closed = std::collections::HashSet::new();
         for batch in ids.chunks(400) {
+            // Only the fields node_closure reads: a full row read loads every
+            // side table and each node's children, the cost every hook paid.
             let query = crate::backlog::RowQuery {
                 filter: crate::backlog::api::NodeFilter {
                     id_in: Some(batch.to_vec()),
                     ..Default::default()
                 },
+                fields: Some(
+                    ["id", "completed_at", "superseded_by", "supersession"]
+                        .map(str::to_string)
+                        .to_vec(),
+                ),
                 ..Default::default()
             };
             let rows = crate::graph_store::read_rows_where(graph, &query).ok()?;

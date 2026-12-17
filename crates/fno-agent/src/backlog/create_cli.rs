@@ -271,6 +271,24 @@ fn refused(message: impl Into<String>, exit: i32) -> Refusal {
     }
 }
 
+/// Shortest `why` a node may carry. Placeholders such as `s`, `tbd` and
+/// `todo` fall under it; the PR gate later quotes the stored text back as the
+/// goal the body must answer, so a stub there is unanswerable.
+const MIN_WHY_CHARS: usize = 8;
+
+/// The refusal message for a `why` that names no goal, or `None` when it
+/// passes. Shared by the create and update doors, which each wrap it in their
+/// own refusal type.
+pub(crate) fn why_text_refusal(label: &str, why: &str) -> Option<String> {
+    let n = why.trim().chars().count();
+    (n < MIN_WHY_CHARS).then(|| {
+        format!(
+            "Error: {label} `{}` is too short ({n} chars, minimum {MIN_WHY_CHARS}): write the goal behind the ask in a phrase, not a placeholder.",
+            why.trim()
+        )
+    })
+}
+
 /// The canonical (main) checkout: `git worktree list --porcelain`'s main
 /// worktree, else the cwd. A backlog node outlives the worktree it was
 /// filed from.
@@ -1438,6 +1456,9 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
             1,
         ));
     }
+    if let Some(m) = why_text_refusal("--why", args.why.as_deref().unwrap_or_default()) {
+        return Err(refused(m, 1));
+    }
     Ok(difficulty_pair)
 }
 
@@ -2173,6 +2194,7 @@ fn append_filing_think_row(graph: &Path, node_id: &str, harness: &str, sid: &str
         None,
         Some(&started),
         Some(&ended),
+        None,
         None,
         None,
     ) {

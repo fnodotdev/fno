@@ -28,7 +28,7 @@ use crossterm::cursor::MoveUp;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::style::{Attribute, Print, SetAttribute};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
 use serde_json::json;
 
 use crate::model_catalog;
@@ -238,9 +238,16 @@ fn read_key_press() -> Option<Key> {
     }
 }
 
-/// One draw of a list screen. `drawn` tracks the previous draw's line count
-/// so a key press repaints in place: move up over the old block, clear down,
-/// print the new one. Raw mode needs `\r\n`, not `\n`.
+/// One draw of a list screen. `drawn` tracks the previous draw's physical
+/// row count so a key press repaints in place: move up over the old block,
+/// clear down, print the new one. Raw mode needs `\r\n`, not `\n`.
+///
+/// The count is physical terminal rows, not logical lines. A long line
+/// wraps, and the cursor rests one row below the block after every draw,
+/// so the move-up must cover every row the block occupies; the old
+/// `saturating_sub(1)` left the prompt line alive above every repaint
+/// (the question reprinted once per key press). Escape
+/// sequences around a line print nothing and add no rows.
 fn draw_list(
     rows: &[(bool, bool, &str)],
     prompt: &str,
@@ -248,14 +255,19 @@ fn draw_list(
     search: Option<&str>,
     drawn: &mut usize,
 ) {
-    let total = 1 + rows.len() + 1 + usize::from(search.is_some());
+    let width = size().map(|(w, _)| w as usize).unwrap_or(80);
+    let mut total = physical_rows(prompt, width);
+    for (_, tick, text) in rows {
+        let ticked = if *tick { "[x] " } else { "[ ] " };
+        total += physical_rows(&format!("  {ticked}{text}"), width);
+    }
+    if let Some(q) = search {
+        total += physical_rows(&format!("search: {q}"), width);
+    }
+    total += physical_rows(hint, width);
     let mut out = io::stdout();
     if *drawn > 0 {
-        let _ = queue!(
-            out,
-            MoveUp((*drawn as u16).saturating_sub(1)),
-            Clear(ClearType::FromCursorDown)
-        );
+        let _ = queue!(out, MoveUp(*drawn as u16), Clear(ClearType::FromCursorDown));
     }
     let _ = queue!(out, Print(format!("{prompt}\r\n")));
     for (cursor, tick, text) in rows {
@@ -280,6 +292,16 @@ fn draw_list(
     *drawn = total;
 }
 
+/// Physical terminal rows one logical line occupies at `width`: its
+/// character count rounded up, never zero (an empty line still takes a
+/// row). Escape sequences are never passed here. Wide (double-column)
+/// characters are counted as one column, which undercounts rows for
+/// lines with wide characters; the wizard prints no wide text.
+fn physical_rows(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    text.chars().count().div_ceil(width).max(1)
+}
+
 /// The real prompter. Raw mode gets single-key answers with an in-place
 /// redrawn cursor; line mode gets the numbered-list transcript any pane can
 /// read. Back is offered only while `back_live`, which the host refreshes
@@ -298,6 +320,14 @@ impl Prompter for TermPrompter {
             self.confirm_raw(prompt, default)
         } else {
             self.confirm_line(prompt, default)
+        }
+    }
+
+    fn confirm_explicit(&mut self, _screen: &'static str, prompt: &str) -> Conf {
+        if self.raw {
+            self.confirm_explicit_raw(prompt)
+        } else {
+            self.confirm_explicit_line(prompt)
         }
     }
 
@@ -410,6 +440,56 @@ impl TermPrompter {
                     };
                     self.say(&format!("  answer {words}."));
                 }
+            }
+        }
+    }
+
+    /// The explicit door: no Enter default exists, so raw Enter says so on
+    /// one line and the prompt waits again. The prompt lines
+    /// print once before the loop, so Enter never repaints them.
+    fn confirm_explicit_raw(&mut self, prompt: &str) -> Conf {
+        let mut hint = String::from("y = yes, n = no, esc = cancel, ctrl-x = skip setup");
+        if self.back_live {
+            hint.push_str(", b or left = back");
+        }
+        term_line(true, &format!("{prompt} (y/n)"));
+        term_line(true, &format!("  [{hint}]"));
+        loop {
+            match read_key_press() {
+                Some(Key::Skip) => {
+                    self.skip = true;
+                    return Conf::Cancel;
+                }
+                None | Some(Key::Esc) | Some(Key::CtrlC) => return Conf::Cancel,
+                Some(Key::Char('y' | 'Y')) => return Conf::Yes,
+                Some(Key::Char('n' | 'N')) => return Conf::No,
+                Some(Key::Enter) => {
+                    term_line(true, "  enter does not answer; press y or n.");
+                }
+                Some(Key::Left) | Some(Key::Char('b')) if self.back_live => return Conf::Back,
+                _ => {}
+            }
+        }
+    }
+
+    fn confirm_explicit_line(&mut self, prompt: &str) -> Conf {
+        loop {
+            self.say(&format!("{prompt} (y/n)"));
+            let answer = match read_line() {
+                Some(a) => a,
+                None => return Conf::Cancel,
+            };
+            match answer.as_str() {
+                "y" | "Y" | "yes" => return Conf::Yes,
+                "n" | "N" | "no" => return Conf::No,
+                "b" | "back" if self.back_live => return Conf::Back,
+                "skip" => {
+                    self.skip = true;
+                    return Conf::Cancel;
+                }
+                "cancel" | "q" | "quit" => return Conf::Cancel,
+                // Line mode has no default either: an empty line asks again.
+                _ => self.say("  answer y or n."),
             }
         }
     }
@@ -535,8 +615,9 @@ impl TermPrompter {
         let mut query = String::new();
         let mut drawn = 0usize;
         let mut sel = 0usize;
-        let mut hint =
-            String::from("space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup");
+        let mut hint = String::from(
+            "up/down = move, space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup",
+        );
         if self.back_live {
             hint.push_str(", b or left = back");
         }
@@ -570,6 +651,12 @@ impl TermPrompter {
                     return Ticks::Cancel;
                 }
                 None | Some(Key::Esc) | Some(Key::CtrlC) => return Ticks::Cancel,
+                Some(Key::Up) => sel = sel.saturating_sub(1),
+                Some(Key::Down) => {
+                    if sel + 1 < view.len() {
+                        sel += 1;
+                    }
+                }
                 Some(Key::Space) => {
                     if let Some(oi) = view.get(sel) {
                         ticks[*oi] = !ticks[*oi];
@@ -919,37 +1006,58 @@ impl Probes for RealProbes {
     }
 }
 
-/// Sorts a probe failure into the four words the report and the flow
-/// understand. Matched on the bounded runner's own error text, so the
-/// mapping lives in one place.
+/// Sorts the bounded runner's probe error into a class word
+/// plus its own error tail. Anything the keywords miss
+/// answers "unknown: <the harness's real complaint>"
+/// instead of a bare "unknown". Box::leak
+/// keeps Probe::Fail(&'static str) unchanged; probe_tail
+/// bounds the leak.
 fn probe_reason(message: &str) -> &'static str {
-    if message.contains("timed out") {
-        return "timeout";
+    let class = if message.contains("timed out") {
+        "timeout"
+    } else {
+        let low = message.to_lowercase();
+        const AUTH: [&str; 6] = [
+            "unauthorized",
+            "login",
+            "auth",
+            "token",
+            "api key",
+            "apikey",
+        ];
+        if AUTH.iter().any(|k| low.contains(k)) {
+            "auth"
+        } else {
+            const MISSING: [&str; 6] = [
+                "not found",
+                "no such",
+                "not on path",
+                "enoent",
+                "not installed",
+                "command not found",
+            ];
+            if MISSING.iter().any(|k| low.contains(k)) {
+                "not_installed"
+            } else {
+                "unknown"
+            }
+        }
+    };
+    let tail = probe_tail(message);
+    Box::leak(format!("{class}: {tail}").into_boxed_str())
+}
+
+/// Collapses whitespace runs and keeps the last 180 chars,
+/// char-safe. The bounded runner's message carries the
+/// harness's own stderr, which has no length bound.
+fn probe_tail(text_in: &str) -> String {
+    let collapsed = text_in.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = collapsed.chars().count();
+    if count > 180 {
+        collapsed.chars().skip(count - 180).collect()
+    } else {
+        collapsed
     }
-    let low = message.to_lowercase();
-    const AUTH: [&str; 6] = [
-        "unauthorized",
-        "login",
-        "auth",
-        "token",
-        "api key",
-        "apikey",
-    ];
-    if AUTH.iter().any(|k| low.contains(k)) {
-        return "auth";
-    }
-    const MISSING: [&str; 6] = [
-        "not found",
-        "no such",
-        "not on path",
-        "enoent",
-        "not installed",
-        "command not found",
-    ];
-    if MISSING.iter().any(|k| low.contains(k)) {
-        return "not_installed";
-    }
-    "unknown"
 }
 
 fn screens_json(state: &State) -> serde_json::Value {
@@ -1543,5 +1651,25 @@ mod done_marker_tests {
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(&marker, "fno 1.2.3 stamp").unwrap();
         assert!(!first_run_needed_in(dir.path()));
+    }
+}
+
+#[cfg(test)]
+mod physical_rows_tests {
+    use super::physical_rows;
+
+    /// A drawn block's height is physical terminal
+    /// rows, not logical lines.
+    #[test]
+    fn counts_terminal_rows_not_logical_lines() {
+        // A short line occupies one row.
+        assert_eq!(physical_rows("fno found: claude code", 80), 1);
+        // A 105-char preset option wraps into two rows at width 80.
+        assert_eq!(physical_rows(&"a".repeat(105), 80), 2);
+        // Exactly full width is one row: the trailing \r\n ends the
+        // line before the cursor wraps.
+        assert_eq!(physical_rows(&"b".repeat(80), 80), 1);
+        // Degenerate width answers 1.
+        assert_eq!(physical_rows("c", 0), 1);
     }
 }

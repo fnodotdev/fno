@@ -134,29 +134,17 @@ fn absolute_lexical(graph: &Path) -> PathBuf {
     abs
 }
 
-pub(crate) fn worker_binary() -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("FNO_AGENT_WORKER") {
-        let p = PathBuf::from(v);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(front) = std::env::var("FNO_AGENT_FRONT") {
-        let p = Path::new(&front).parent()?.join("fno-agent-worker");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.join("fno-agent-worker");
-    if p.is_file() {
-        return Some(p);
-    }
-    which_worker()
-}
+/// The refusal every worker door shares: the lane resolves nowhere, so the
+/// command cannot answer. `FNO_AGENT_WORKER` still names the image directly.
+pub(crate) const WORKER_LANE_REFUSAL: &str =
+    "the worker lane is unavailable: no fno image or legacy fno-agent-worker binary found \
+     (set FNO_AGENT_WORKER, or install fno)";
 
-fn which_worker() -> Option<PathBuf> {
-    crate::product_boundary::find_on_path("fno-agent-worker")
+/// The worker lane the doors exec: the fno image with the nested
+/// `agent internal runtime worker` argv (a legacy `fno-agent-worker` keeps
+/// the bare spelling). None when the shared resolver finds nothing.
+pub(crate) fn worker_lane() -> Option<fno_agent::lane::LaneLaunch> {
+    fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
 }
 
 fn connect(sock: &Path) -> Result<UnixStream, ConnectError> {
@@ -291,10 +279,10 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
     use std::os::unix::process::CommandExt;
     use StoreClientError::{Io, Protocol, Unreachable};
 
-    let binary = worker_binary()
-        .ok_or_else(|| Unreachable(crate::product_boundary::graph_worker_missing_error()))?;
+    let launch = worker_lane().ok_or_else(|| Unreachable(WORKER_LANE_REFUSAL.to_string()))?;
     let request = request_bytes(method, params)?;
-    let mut child = std::process::Command::new(&binary)
+    let mut child = std::process::Command::new(&launch.image)
+        .args(launch.lane_argv)
         .args([
             "--store-exec",
             "--graph",
@@ -309,8 +297,13 @@ fn exec_call_within(graph: &Path, method: &str, params: Value, deadline: Duratio
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| {
-            Unreachable(crate::product_boundary::graph_worker_spawn_error(
-                &binary, e,
+            // The terminal-on-set pin defers a stale path's miss to this
+            // exec (the pre-fold resolver refused earlier, naming the
+            // repair), so the receipt carries the override seam itself.
+            Unreachable(format!(
+                "cannot spawn the worker lane image ({}): {e} (set \
+                 FNO_AGENT_WORKER_BIN or FNO_AGENT_WORKER, or install fno)",
+                launch.image.display()
             ))
         })?;
     child

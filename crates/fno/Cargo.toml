@@ -78,6 +78,7 @@ app = [
     "dep:rusqlite",
     "dep:thiserror",
     "dep:tempfile",
+    "dep:jsonc-parser",
     "dep:tokio",
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
@@ -97,6 +98,10 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
 fno-proto = { path = "../fno-proto", version = "0.0.6" }
+# The agent runtime library. The daemon and worker lanes keep their library
+# entries here; the two binaries retire as their callers move onto this edge.
+# Twin pin like fno-mail: the caret range rides one exact 0.0.x release.
+fno-agent = { path = "../fno-agent", version = "0.0.20" }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.
@@ -186,6 +191,9 @@ rusqlite = { version = "0.41.1", features = ["bundled", "backup", "fallible_uint
 chrono = { version = "0.4", default-features = false, features = ["std", "alloc", "clock"] }
 thiserror = { version = "2", optional = true }
 tempfile = { version = "3", optional = true }
+# Uninstall edits the user's settings.json as a concrete syntax tree, so
+# its indentation, key order and untouched entries survive byte for byte.
+jsonc-parser = { version = "0.33.1", default-features = false, features = ["cst", "serde_json"], optional = true }
 tokio = { optional = true, version = "1", features = [
     "rt-multi-thread",
     "net",
@@ -197,3 +205,9 @@ tokio = { optional = true, version = "1", features = [
     # bounded, fail-open shell-out to `fno-agent digest` on attach.
     "process",
 ] }
+
+[dev-dependencies]
+# Twin tests in tests/ that moved over from fno-agent.
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio-tungstenite = "0.29"

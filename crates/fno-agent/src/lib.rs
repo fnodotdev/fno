@@ -57,6 +57,7 @@ pub mod client_transport;
 pub mod debug_log;
 pub mod door_argv;
 pub mod duration;
+pub mod entry;
 pub mod family_doors;
 pub mod git_paths;
 #[cfg(test)]
@@ -64,6 +65,7 @@ mod git_test_helpers;
 pub mod glob;
 pub mod help_router;
 pub mod json_output;
+pub mod lane;
 mod lenient_de;
 #[cfg(test)]
 #[path = "mint_guard_tests.rs"]
@@ -76,6 +78,7 @@ pub mod remote;
 pub mod sandbox;
 pub mod single_flight;
 pub mod spawn;
+pub(crate) mod stamp_cache;
 pub mod text_or_file;
 pub mod trusted_config;
 pub mod version;
