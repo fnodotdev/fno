@@ -108,7 +108,8 @@ pub fn open(
 
 /// The agent row the window is about. Chat names the row whose session
 /// `chat` streams, which a pin can set apart from the focused pane; Chat
-/// with no stream and Terminal name the focused pane's row; other views
+/// with no stream and Terminal name the focused pane's row; the diff view
+/// keeps that row so the panel and its send target stay put; other views
 /// name none.
 pub fn focused_agent<'a>(
     layout: &'a Layout,
@@ -120,7 +121,7 @@ pub fn focused_agent<'a>(
             .agents
             .iter()
             .find(|a| a.harness_session_id.as_deref() == Some(sid)),
-        (MainView::Chat | MainView::Terminal, _) => layout
+        (MainView::Chat | MainView::Terminal | MainView::Diff, _) => layout
             .agents
             .iter()
             .find(|a| a.pane_id == Some(layout.focus)),

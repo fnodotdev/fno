@@ -101,6 +101,10 @@ struct Args {
     /// on a first launch, `no-server` is the offer to start the mux.
     #[arg(long = "shot-first-run", value_enum, hide = true)]
     shot_first_run: Option<ShotFirstRun>,
+    /// Seat the diff view's demo state (with `--shot-mode diff`).
+    /// Shot-only.
+    #[arg(long = "shot-diff", hide = true)]
+    shot_diff: bool,
     /// Let --shot drive the session: its attach births a workspace with a
     /// shell, and its keystrokes reach it. Only for a world the caller built
     /// and tears down; any other shot is an observer.
@@ -159,6 +163,8 @@ enum ShotView {
     Mods,
     /// The inbox
     Inbox,
+    /// One session's diff with its line comments
+    Diff,
 }
 
 impl ShotView {
@@ -169,6 +175,7 @@ impl ShotView {
             ShotView::Orchestration => fno_app::MainView::Orchestration,
             ShotView::Mods => fno_app::MainView::Mods,
             ShotView::Inbox => fno_app::MainView::Inbox,
+            ShotView::Diff => fno_app::MainView::Diff,
         }
     }
 }
@@ -312,6 +319,7 @@ fn main() {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,
             }),
+            diff: args.shot_diff,
         })
     } else {
         None

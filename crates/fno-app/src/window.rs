@@ -63,6 +63,8 @@ pub enum MainView {
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
+    /// One session's working diff with its line comments.
+    Diff,
 }
 
 /// What a click or a key in the left pane, the strip, the board or the
@@ -145,6 +147,13 @@ pub enum Action {
     RestartForUpdate,
     /// The update card's Later or Dismiss: drop the card.
     DismissUpdate,
+    /// Open the focused session's working diff in the main column.
+    OpenDiff,
+    /// Open the one-line comment field on a diff line click: the path,
+    /// the line no, whether the line is a deleted one.
+    CommentLine(String, u64, bool),
+    /// The diff view's footer button: deliver the queued batch.
+    SendFeedback,
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -189,6 +198,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::OpenLaunch(_) => "open_launch",
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
+        Action::OpenDiff => "open_diff",
+        Action::SendFeedback => "send_feedback",
+        Action::CommentLine(_, _, _) => "diff_comment_line",
     }
 }
 
@@ -260,11 +272,11 @@ pub(super) struct SquadField {
 
 pub struct Root {
     pub(super) main: MainView,
-    link: Option<Link>,
+    pub(super) link: Option<Link>,
     pub(super) layout: Layout,
     frames: HashMap<u64, Arc<Frame>>,
     panes: HashMap<u64, Entity<PaneView>>,
-    modes: Modes,
+    pub(super) modes: Modes,
     /// The mux's own key scanner: claims the prefix (Ctrl+B by default)
     /// before any pane input, the same layer the terminal client claims it.
     scanner: fno::ui::keys::Scanner,
@@ -348,6 +360,10 @@ pub struct Root {
     /// so only the newest toast's expiry clears it.
     question_toast: Option<(String, u64)>,
     question_toast_gen: u64,
+    /// Whether a shot holds the arrival toast for the capture. A diff
+    /// shot's frame is the diff itself, so it does not hold one: the held
+    /// toast would cover the demo content the shot exists to show.
+    shot_holds_question_toast: bool,
     /// The update card: a staged build waiting for Restart, or the notes of
     /// the build this launch just installed (shown once).
     update_card: Option<UpdateCard>,
@@ -383,6 +399,9 @@ pub struct Root {
     /// The session panel at the right edge (⌥⌘B).
     pub(super) right: right_pane::Panel,
     _right: Option<Task<()>>,
+    /// The diff view in the main column; None while closed.
+    pub(super) diff: Option<crate::diff_view::DiffView>,
+    pub(super) _diff: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
     pub(super) hosts: Option<hosts::HostsState>,
@@ -598,6 +617,7 @@ impl Root {
             answer: None,
             question_toast: None,
             question_toast_gen: 0,
+            shot_holds_question_toast: true,
             update_card: None,
             held_update: None,
             seen_questions: HashSet::new(),
@@ -613,6 +633,8 @@ impl Root {
             launch: launch::Panel::default(),
             right: right_pane::Panel::default(),
             _right: None,
+            diff: None,
+            _diff: None,
             settings: None,
             host_states: HashMap::new(),
             font_want: prelude.font_want,
@@ -1158,6 +1180,11 @@ impl Root {
     /// even before the timer does. The shot holds it: the capture wants
     /// the surface in frame, not a timed one.
     fn say_question(&mut self, id: String, cx: &mut Context<Self>) {
+        // A diff shot raises no toast at all: its frame is the diff, and
+        // even a held one would sit over the lines the shot shows.
+        if self.shot && !self.shot_holds_question_toast {
+            return;
+        }
         self.question_toast_gen += 1;
         let gen = self.question_toast_gen;
         self.question_toast = Some((id, gen));
@@ -1242,6 +1269,8 @@ impl Root {
             })
     }
 
+    // Dispatch over every pane action; each arm is three lines of glue.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         fno::ui_usage::click("app", click_id(&action));
         // Any other click ends an in-tab rename without sending it.
@@ -1347,6 +1376,17 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
+            Action::SendFeedback => self.send_feedback(cx),
+            Action::OpenDiff => match right_pane::diff_target(self) {
+                Some((key, cwd)) => crate::diff_view::open(self, key, cwd, cx),
+                None => self.say("no pane hosts this session: nothing to read".into(), cx),
+            },
+            Action::CommentLine(path, no, deleted) => {
+                if let Some(v) = self.diff.as_mut() {
+                    v.open_line = Some((path, no, deleted));
+                    v.draft = Draft::default();
+                }
+            }
         }
         cx.notify();
     }
@@ -1607,7 +1647,7 @@ impl Root {
         cx.notify();
     }
 
-    fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
         self.main = view;
         if view == MainView::Mods {
             self.ext.read();
@@ -1697,7 +1737,8 @@ impl Root {
 
     /// Send the draft as the TUI reply path does: a paste addressed to the
     /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing.
+    /// taken it. Focus moving in between changes nothing. The draft leaves
+    /// the composer only after the pane resolved, so a refused send keeps it.
     fn submit_chat(&mut self, cx: &mut Context<Self>) {
         if self.chat.closed.is_some() {
             return;
@@ -1706,85 +1747,29 @@ impl Root {
         if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
             return;
         }
-        let target = self
-            .chat
-            .key
-            .as_ref()
-            .and_then(|key| chat::target_pane(self, key));
-        let (Some((pane, identity)), Some(link)) = (target, self.link.clone()) else {
-            self.say(
-                "no pane on screen hosts this session: open its pane to send".into(),
-                cx,
-            );
+        let Some(key) = self.chat.key.clone() else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
             return;
         };
         let attachment = self.chat.draft.take_attachment();
-        let mut text = self.chat.draft.take();
-        // Unbracketed, each newline would type Enter and submit early.
-        if !self.modes.bracketed_paste {
-            text = text.replace('\n', " ");
-        }
-        let harness = self
-            .chat
-            .key
-            .as_ref()
-            .map(|k| k.harness.clone())
-            .unwrap_or_default();
-        let id = self.chat.next_request;
-        let mut next = id + 1;
-        self.chat.next_request += if attachment.is_some() { 3 } else { 2 };
-        let input = |request_id, bytes| {
-            ClientMsg::PaneInput(proto::pane_input::PaneInputRequest {
-                request_id,
-                pane,
-                expected_identity: identity.clone(),
-                bytes,
-            })
-        };
-        if !text.is_empty() {
-            self.send(input(id, keys::paste(&text, self.modes)));
-        }
-        // The image rides as a keystroke, never as pane bytes: the clipboard
-        // is restored on the main thread first, so the user's next copy never
-        // clobbers it mid-send. The stroke precedes Enter with its own settle,
-        // so the harness reads the clipboard before the submit lands.
-        let stroke = match (attachment.as_ref(), Self::image_paste_key(&harness)) {
-            (Some(att), Some(bytes)) => {
-                let image = gpui::Image::from_bytes(att.format, (*att.bytes).clone());
-                cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                let msg = input(next, bytes.to_vec());
-                next += 1;
-                Some(msg)
-            }
-            (Some(_), None) => {
-                self.say(
-                    format!("no verified image paste for {harness}; the text went alone"),
-                    cx,
-                );
-                None
-            }
-            (None, _) => None,
-        };
-        // Enter only when a turn exists to submit: text typed, or an image
-        // pasted onto the harness. An image-only draft on a harness with no
-        // verified stroke sends nothing, so a bare Enter never submits the
-        // pane's stale input.
-        let enter = (!text.is_empty() || stroke.is_some()).then(|| input(next, b"\r".to_vec()));
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            if let Some(msg) = stroke {
-                if link.send(&msg).is_err() {
-                    return; // the link died: an Enter would type into a dead pane
-                }
-                cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            }
-            if let Some(enter) = enter {
-                link.send(&enter).ok();
-            }
-        })
-        .detach();
-        if !text.is_empty() {
-            self.chat.pending.push(text);
+        let text = self.chat.draft.take();
+        let sent = text.clone();
+        self.deliver_feedback(
+            pane,
+            identity,
+            link,
+            text,
+            attachment,
+            key.harness.clone(),
+            cx,
+        );
+        if !sent.is_empty() {
+            self.chat.pending.push(sent);
         }
     }
 
@@ -1916,21 +1901,18 @@ impl Root {
                 self.chat.draft.replace_selection(&text);
                 self.chat_moved(cx);
             }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
+            }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
                 self.send(ClientMsg::Input(bytes));
             }
-        }
-    }
-
-    /// The keystroke each harness TUI reads the clipboard image with, where
-    /// verified. All three read Ctrl+V: claude's `chat:imagePaste`, and
-    /// codex (0.166.0) plus opencode measured live on 2026-11-18 in a tmux
-    /// probe: the byte inserts the clipboard image into their composers.
-    fn image_paste_key(harness: &str) -> Option<&'static [u8]> {
-        match harness {
-            "claude" | "codex" | "opencode" => Some(b"\x16"),
-            _ => None,
         }
     }
 
@@ -3472,6 +3454,10 @@ impl Root {
             orchestration::key(self, key, cx);
             return true;
         }
+        if self.main == MainView::Diff {
+            crate::diff_view::key(self, key, cx);
+            return true;
+        }
         if self.main == MainView::Mods && mods::key(self, key, cx) {
             cx.stop_propagation();
             return true;
@@ -3754,6 +3740,14 @@ impl Root {
             MainView::Orchestration => {
                 self.board_draft.replace_selection(&text);
                 cx.notify();
+            }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
             }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
@@ -4506,6 +4500,7 @@ impl Render for Root {
             MainView::Orchestration => mono_view(orchestration::render(self, cx)),
             MainView::Mods => mono_view(mods::render(self, cx)),
             MainView::Inbox => mono_view(crate::inbox::render(self, cx)),
+            MainView::Diff => mono_view(crate::diff_view::render(self, cx)),
         };
         // The bar floats over the target view's top right; find_gc keeps the
         // target and the view in step, so a live bar always sits over its
@@ -4855,6 +4850,7 @@ pub(super) fn root_for_shot(
     draft: Option<String>,
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
+    diff: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4925,6 +4921,10 @@ pub(super) fn root_for_shot(
             } else {
                 root.chat.draft.replace_selection(&text);
             }
+        }
+        root.shot_holds_question_toast = !diff;
+        if diff {
+            crate::diff_view::demo(root, &session);
         }
     });
     if let Some(find) = find {
