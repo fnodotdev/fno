@@ -20,7 +20,7 @@ Spawn the seat once, on the thread lane. Use the routing row name, never `anthro
 fno agent spawn --as thread --name review-seat --route claude-opus-5-5 "/fno:review-seat"
 ```
 
-A headless spawn is one-shot and cannot wake on mail, so the seat is a thread. Opus runs natively here. An opus subagent inside a zai worker is served glm, which would stamp a cheaper model on the review.
+A headless spawn is one-shot and cannot wake on mail, so the seat is a thread. Opus runs natively here. An opus subagent inside a zai worker is served glm, so the review stamps a cheaper model.
 
 ## Liveness
 
@@ -35,8 +35,8 @@ Exit 0 means present with activity inside 30 minutes. Exit 1 means absent, stale
 
 The mail reads `frontier review owed: PR <n> on <node> settled green at <head12> (<lane>)`. For each one:
 
-1. Run `fno do pr status <n>`. Skip the PR when a frontier attestation already sits at its head or inside the carry interdiff.
-2. Dispatch ONE fresh subagent whose whole prompt runs `Skill fno:review` with args `<n> --comment`. A clean context per PR keeps one review from steering the next, and the findings post to the PR where the worker reads them.
+1. Run `fno do pr status <n>`. If a frontier attestation already sits at its head or inside the carry interdiff, skip the PR.
+2. Dispatch ONE fresh subagent whose whole prompt runs `Skill fno:review` with args `<n> --comment`. A clean context per PR keeps reviews apart. The findings post to the PR where the worker reads them.
 3. The subagent's emit stamps the seat's transcript model, so the attestation reads as frontier.
 4. Past the round cap the review still posts with `--comment` and emits nothing.
 
