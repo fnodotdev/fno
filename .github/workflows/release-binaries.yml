@@ -96,16 +96,20 @@ jobs:
       # Each crate is its own workspace with its own target dir, and the front
       # door compiles fno-agent again as a library, so a cold build pays the
       # dependency graph twice per platform. Restoring the release target dirs
-      # leaves cargo only the crates whose sources changed. The key carries the
-      # matrix target so the two macOS legs never share one, and github.sha so
-      # each commit saves its own entry: an exact primary-key hit skips the
-      # save, so the rarely-changing lockfile hash would freeze one snapshot
-      # forever. restore-keys matches the newest entry under the bare prefix,
-      # so the first run after this change still restores the lockfile-keyed
-      # snapshot saved before it. Stamped release builds (version set) compile
-      # cold: what ships to users never links artifacts restored from a cache.
+      # leaves cargo only the crates whose sources changed. Only the two macOS
+      # legs cache: the Linux zigbuild legs finish cold well under the job cap
+      # and measured saves landed nothing, and the repo's 10 GB cache cap is
+      # shared with far larger cli-ci entries that PR CI depends on. The key
+      # carries the matrix target so the two macOS legs never share one, and
+      # github.sha so each commit saves its own entry: an exact primary-key hit
+      # skips the save, so the rarely-changing lockfile hash would freeze one
+      # snapshot forever. restore-keys matches the newest entry under the bare
+      # prefix, so the first run after this change still restores the
+      # lockfile-keyed snapshot saved before it. The trim-cache job bounds the
+      # growth to one entry per leg. Stamped release builds (version set)
+      # compile cold: what ships to users never links artifacts from a cache.
       - name: Cache Cargo registry + release artifacts
-        if: inputs.version == ''
+        if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
         uses: actions/cache@v5
         with:
           path: |
@@ -246,3 +250,43 @@ jobs:
         with:
           name: binary-${{ matrix.target.name }}
           path: fno-agent-${{ matrix.target.name }}.tar.gz
+
+  # Per-sha cache keys give each merge its own save (see the cache step in
+  # build), but unbounded per-sha entries would churn the repo's shared 10 GB
+  # cache cap and evict the far larger cli-ci entries PR CI depends on. This
+  # job runs after build's post-job save and keeps exactly one entry per macOS
+  # leg: the key of THIS run's sha, the one the next main merge restores. The
+  # Linux legs cache nothing, so there is nothing to trim for them. Skipped on
+  # the release path (version set), where no cache step ran. A failed build
+  # leg keeps the old entries, so the next merge still restores warm.
+  trim-cache:
+    name: trim release cargo cache entries
+    needs: build
+    if: always() && inputs.version == '' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete release cargo entries except this sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for target in macos-arm64 macos-x64; do
+            export CACHE_PREFIX="release-cargo-$target-"
+            export CACHE_KEEP="release-cargo-$target-$KEEP"
+            ids="$(gh api --paginate --slurp \
+              "/repos/$REPO/actions/caches?per_page=100" \
+              --jq '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX) and .key != $ENV.CACHE_KEEP) | .id] | join(" ")')"
+            if [ -n "$ids" ]; then
+              for id in $ids; do
+                echo "deleting cache $id"
+                gh api -X DELETE "/repos/$REPO/actions/caches/$id"
+              done
+            else
+              echo "no older entries under $CACHE_PREFIX"
+            fi
+          done
