@@ -164,6 +164,15 @@ impl World {
     }
 
     fn tick_as(&self, alive: bool, now: DateTime<Utc>, can_launch: bool) -> String {
+        self.drive(alive, now, |paths, deps| tick_with(paths, deps, can_launch))
+    }
+
+    fn drive<T>(
+        &self,
+        alive: bool,
+        now: DateTime<Utc>,
+        call: impl FnOnce(&Paths, &Deps) -> T,
+    ) -> T {
         let run = |args: &[&str], _: &Path| -> Option<Run> {
             match args {
                 ["git", "remote", ..] => ok("git@github.com:o/r.git\n"),
@@ -314,7 +323,7 @@ impl World {
             room: &room_fn,
             now,
         };
-        tick_with(&paths, &deps, can_launch)
+        call(&paths, &deps)
     }
 
     /// A finished main run, so the head leg has its baseline.
@@ -833,4 +842,35 @@ fn a_capped_zai_lane_falls_back_to_the_fixed_sonnet_lane() {
                 assert!(!argv.contains(banned), "{argv}");
             }
         }
+}
+
+#[test]
+fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
+    let mut w = World::new("skills/s\n");
+    w.files_b = "skills/t\n".into();
+    w.with_baseline();
+    let now = Utc::now();
+    let run = |prefix: &str, can_launch: bool| {
+        w.drive(true, now, |p, d| run_head_with(p, d, prefix, can_launch))
+    };
+    assert_eq!(
+        run("zzzzzzz", true).unwrap_err(),
+        GateRunError::NoPr("zzzzzzz".into())
+    );
+    assert!(run(&SHA[..7], true).unwrap().ends_with("launched"));
+    assert_eq!(w.spawns.borrow().len(), 1);
+    assert!(run(&SHA[..7], true).unwrap().ends_with("already running"));
+    let behind = run(&SHA2[..7], true).unwrap();
+    assert!(behind.contains("queued behind"), "{behind}");
+    assert_eq!(w.spawns.borrow().len(), 1, "one head run at a time");
+    // A tick pass that loaded state before the launch keeps the seated run.
+    let dir = dir_of(&w);
+    let mut stale = State::default();
+    adopt_midpass_launch(&dir, &mut stale, true);
+    assert!(
+        stale.head_run.is_none(),
+        "a run seated at load is the pass's own"
+    );
+    adopt_midpass_launch(&dir, &mut stale, false);
+    assert_eq!(stale.head_run.map(|r| r.sha), Some(SHA.to_string()));
 }

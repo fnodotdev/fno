@@ -2327,6 +2327,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         return "gate off: evals.gate.daily_usd is 0".into();
     }
     let mut state = load_state(&p.state_dir);
+    let seated_at_load = state.head_run.is_some();
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
@@ -2350,9 +2351,26 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     } else if cleared {
         close_drought(p.repo);
     }
+    adopt_midpass_launch(&p.state_dir, &mut state, seated_at_load);
     state.last_note = note.clone();
     save_state(&p.state_dir, &state);
     note
+}
+
+/// `gate-run` can seat the head slot while a pass is mid-flight on state it
+/// loaded earlier. The pass keeps that run instead of saving it away, so the
+/// run still settles. A pass that seated a run itself keeps its own.
+fn adopt_midpass_launch(dir: &Path, state: &mut State, seated_at_load: bool) {
+    if seated_at_load || state.head_run.is_some() {
+        return;
+    }
+    let disk = load_state(dir);
+    if let Some(run) = disk.head_run {
+        if let Some(disposition) = disk.heads.get(&run.sha) {
+            state.heads.insert(run.sha.clone(), disposition.clone());
+        }
+        state.head_run = Some(run);
+    }
 }
 
 /// The log is replaced at each launch, so one file per leg bounds its size.
@@ -2481,6 +2499,164 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
         "idle".into()
     } else {
         notes.join("; ")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GateRunError {
+    OriginUnread,
+    PrsUnread,
+    NoPr(String),
+    Settling,
+    FilesUnread,
+    NoSha,
+}
+
+impl std::fmt::Display for GateRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OriginUnread => f.write_str("origin slug unread"),
+            Self::PrsUnread => f.write_str("open PR read failed"),
+            Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
+            Self::Settling => f.write_str("the gate is settling a run; retry in a minute"),
+            Self::FilesUnread => f.write_str("PR files unread"),
+            Self::NoSha => {
+                f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
+            }
+        }
+    }
+}
+
+/// The injectable core of `gate-run`: seat the head's own run now instead of
+/// waiting for the arm's pass. The settle lock covers the read-launch-save, so
+/// two callers never both take the one head slot. A busy slot, or a refusing
+/// spawn gate, queues the head for the arm instead.
+fn run_head_with(
+    p: &Paths,
+    d: &Deps,
+    prefix: &str,
+    can_launch: bool,
+) -> Result<String, GateRunError> {
+    let daily_usd = config_daily_usd(p.repo);
+    if daily_usd <= 0.0 {
+        return Ok("gate off: evals.gate.daily_usd is 0".into());
+    }
+    let slug =
+        crate::stacked_base_stamp::origin_slug(p.repo, d.run).ok_or(GateRunError::OriginUnread)?;
+    let prs = open_prs(p, d, &slug).ok_or(GateRunError::PrsUnread)?;
+    let pr = prs
+        .iter()
+        .find(|pr| pr.sha.starts_with(prefix))
+        .ok_or_else(|| GateRunError::NoPr(prefix.to_string()))?;
+    let mut state = load_state(&p.state_dir);
+    let Some(_lock) = SettleLock::acquire_or_sync(&p.state_dir, &mut state) else {
+        return Err(GateRunError::Settling);
+    };
+    if state.head_run.as_ref().is_some_and(|run| run.sha == pr.sha) {
+        return Ok(format!("head {} already running", short(&pr.sha)));
+    }
+    match state.heads.get(&pr.sha).map(String::as_str) {
+        Some(DONE) => {
+            return Ok(format!(
+                "head {} already graded; gate-retry {} runs it again",
+                short(&pr.sha),
+                short(&pr.sha)
+            ))
+        }
+        Some(SKIP) => return Ok(format!("no gate golden applies at head {}", short(&pr.sha))),
+        _ => {}
+    }
+    if !state.heads.contains_key(&pr.sha) {
+        match head_is_gated(p, d, &slug, pr, &main_covers(p)) {
+            Some(true) => {}
+            Some(false) => {
+                state.heads.insert(pr.sha.clone(), SKIP.into());
+                save_state(&p.state_dir, &state);
+                return Ok(format!("no gate golden applies at head {}", short(&pr.sha)));
+            }
+            None => return Err(GateRunError::FilesUnread),
+        }
+    }
+    if state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED) {
+        post_status(
+            p,
+            d,
+            &slug,
+            &pr.sha,
+            "pending",
+            "queued for the gate goldens",
+        );
+        queue_head(&mut state, &pr.sha, d.now.timestamp());
+    }
+    let note = if let Some(busy) = &state.head_run {
+        format!(
+            "head {} queued behind {}; the arm launches it next",
+            short(&pr.sha),
+            short(&busy.sha)
+        )
+    } else if !can_launch {
+        format!(
+            "head {} queued; the spawn gate holds launches",
+            short(&pr.sha)
+        )
+    } else {
+        let baseline = state.worker.baseline.clone();
+        let today = d.now.format("%Y-%m-%d").to_string();
+        launch_head(
+            p,
+            d,
+            &mut state,
+            &slug,
+            pr,
+            baseline.as_deref(),
+            daily_usd,
+            &today,
+        )
+    };
+    save_state(&p.state_dir, &state);
+    Ok(note)
+}
+
+/// `fno-agent evals gate-run [<sha>]`: start the change gate's head run for an
+/// open PR head now. The sha defaults to the checkout's HEAD. The daemon still
+/// settles the run and backstops any head nobody started.
+pub(crate) fn run_head(rest: &[String]) -> i32 {
+    let Some(repo) = crate::evals_arm::any_bank_repo() else {
+        eprintln!("gate-run: no checkout with an evals bank");
+        return 1;
+    };
+    let history = crate::evals::history_path();
+    let fno_bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
+    let paths = Paths {
+        history: &history,
+        fno_bin: &fno_bin,
+        repo: &repo,
+        state_dir: state_dir(&history),
+        graph: None,
+    };
+    let can_launch = crate::evals_arm::launch_admitted();
+    let result = with_live_deps(|d| {
+        let prefix = match rest.first() {
+            Some(sha) => sha.clone(),
+            None => (d.run)(&["git", "rev-parse", "HEAD"], Path::new("."))
+                .filter(|r| r.ok)
+                .map(|r| r.stdout.trim().to_string())
+                .ok_or(GateRunError::NoSha)?,
+        };
+        if prefix.len() < 7 {
+            return Err(GateRunError::NoSha);
+        }
+        run_head_with(&paths, d, &prefix, can_launch)
+    });
+    match result {
+        Ok(note) => {
+            println!("{note}");
+            0
+        }
+        Err(e) => {
+            eprintln!("gate-run: {e}");
+            1
+        }
     }
 }
 
