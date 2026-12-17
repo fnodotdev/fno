@@ -120,7 +120,7 @@ pub fn root(all: bool) -> String {
     let mut text = render(
         "fno: idea to shipped PR.\n\nUsage: fno <command> [args]",
         &live,
-        "Run fno <command> --help for a command's own help.\n",
+        "Run fno <command> --help for a command's own help.\nIsolate a private fleet: fno --mux-dir <dir> --agent-home <dir> <command> (the flag twins of FNO_MUX_DIR and FNO_AGENT_HOME).\n",
     );
     if all {
         let retired = crate::command_names::retired_root_rows();
