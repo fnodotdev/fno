@@ -787,7 +787,7 @@ fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {out_path}: {e}");
             2
         }
     }

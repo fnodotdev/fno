@@ -148,9 +148,8 @@ pub(crate) fn export_pairs(
     days: u64,
     ctx: &mut ExportCtx,
     out_path: &Path,
-) -> Result<Value, String> {
-    let fail = |e: std::io::Error| format!("fno-agent evals: {}: {e}", out_path.display());
-    let mut w = std::io::BufWriter::new(std::fs::File::create(out_path).map_err(fail)?);
+) -> std::io::Result<Value> {
+    let mut w = std::io::BufWriter::new(std::fs::File::create(out_path)?);
     let mut scrub = ScrubCounts::default();
     let mut seen: HashSet<String> = HashSet::new();
     let mut sessions: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
@@ -178,11 +177,11 @@ pub(crate) fn export_pairs(
                 }
                 *counts.entry(split).or_insert(0) += 1;
                 sessions.entry(split).or_default().insert(session);
-                writeln!(w, "{row}").map_err(fail)?;
+                writeln!(w, "{row}")?;
             }
         }
     }
-    w.flush().map_err(fail)?;
+    w.flush()?;
     let overlap = match (sessions.get("train"), sessions.get("heldout")) {
         (Some(a), Some(b)) => a.intersection(b).count(),
         _ => 0,
