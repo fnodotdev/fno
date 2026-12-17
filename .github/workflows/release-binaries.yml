@@ -97,9 +97,13 @@ jobs:
       # door compiles fno-agent again as a library, so a cold build pays the
       # dependency graph twice per platform. Restoring the release target dirs
       # leaves cargo only the crates whose sources changed. The key carries the
-      # matrix target so the two macOS legs never share one. Stamped release
-      # builds (version set) compile cold: what ships to users never links
-      # artifacts restored from a shared cache.
+      # matrix target so the two macOS legs never share one, and github.sha so
+      # each commit saves its own entry: an exact primary-key hit skips the
+      # save, so the rarely-changing lockfile hash would freeze one snapshot
+      # forever. restore-keys matches the newest entry under the bare prefix,
+      # so the first run after this change still restores the lockfile-keyed
+      # snapshot saved before it. Stamped release builds (version set) compile
+      # cold: what ships to users never links artifacts restored from a cache.
       - name: Cache Cargo registry + release artifacts
         if: inputs.version == ''
         uses: actions/cache@v5
@@ -109,7 +113,7 @@ jobs:
             ~/.cargo/git
             crates/fno-agent/target
             crates/fno/target
-          key: release-cargo-${{ matrix.target.name }}-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
+          key: release-cargo-${{ matrix.target.name }}-${{ github.sha }}
           restore-keys: |
             release-cargo-${{ matrix.target.name }}-
 
