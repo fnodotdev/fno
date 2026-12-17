@@ -51,45 +51,37 @@ fn unreadable_question_store_is_a_named_source_and_a_nonzero_exit() {
     assert_eq!(questions.get("readable"), Some(&Value::Bool(false)));
 }
 
-#[test]
-fn answer_option_zero_refuses_at_parse_and_one_admits() {
-    let dir = workdir("option-zero");
-    let refuse = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+/// One spawn of the binary at the answer door with the file's standard
+/// home and owner env; `option` is the value under test.
+fn answer_leg(dir: &Path, option: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fno-agent"))
         .args([
             "needs",
             "--answer",
             "zz-fake-id",
             "--option",
-            "0",
+            option,
             "--sink",
             "mux",
         ])
-        .current_dir(&dir)
+        .current_dir(dir)
         .env("FNO_AGENT_HOME", dir.join("fno-agent"))
         .envs(fno_agent::test_run::self_owner_env())
         .output()
-        .expect("binary spawns");
+        .expect("binary spawns")
+}
+
+#[test]
+fn answer_option_zero_refuses_at_parse_and_one_admits() {
+    let dir = workdir("option-zero");
+    let refuse = answer_leg(&dir, "0");
     assert_eq!(refuse.status.code(), Some(2), "exit 2 on --option 0");
     let stderr = String::from_utf8_lossy(&refuse.stderr);
     assert!(
         stderr.contains("positive option number"),
         "refusal names the legal range, got: {stderr}"
     );
-    let admit = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
-        .args([
-            "needs",
-            "--answer",
-            "zz-fake-id",
-            "--option",
-            "1",
-            "--sink",
-            "mux",
-        ])
-        .current_dir(&dir)
-        .env("FNO_AGENT_HOME", dir.join("fno-agent"))
-        .envs(fno_agent::test_run::self_owner_env())
-        .output()
-        .expect("binary spawns");
+    let admit = answer_leg(&dir, "1");
     assert_eq!(
         admit.status.code(),
         Some(2),
