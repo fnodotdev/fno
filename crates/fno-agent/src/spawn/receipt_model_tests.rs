@@ -7,8 +7,14 @@ fn argv(tokens: &[&str]) -> Vec<String> {
 #[test]
 fn codex_config_model_reads_the_top_level_key_only() {
     let text = "model = \"gpt-6.3-astra\"\n[profiles.fast]\nmodel = \"gpt-mini\"\n";
-    assert_eq!(codex_config_model(text).as_deref(), Some("gpt-6.3-astra"));
-    assert_eq!(codex_config_model("[profiles.fast]\nmodel = \"x\"\n"), None);
+    assert_eq!(
+        codex_config_model(text, None).as_deref(),
+        Some("gpt-6.3-astra")
+    );
+    assert_eq!(
+        codex_config_model("[profiles.fast]\nmodel = \"x\"\n", None),
+        None
+    );
 }
 
 #[test]
@@ -19,6 +25,7 @@ fn argv_pin_names_the_model_with_its_compose_tier() {
         None,
         Path::new("/tmp"),
         Some("agents.leads.default"),
+        &[],
     );
     assert_eq!(pinned.model.as_deref(), Some("gpt-x"));
     assert_eq!(pinned.basis, "agents.leads.default");
@@ -28,6 +35,7 @@ fn argv_pin_names_the_model_with_its_compose_tier() {
         None,
         Path::new("/tmp"),
         None,
+        &[],
     );
     assert_eq!(
         (typed.model.as_deref(), typed.basis.as_str()),
@@ -74,5 +82,42 @@ fn stamp_line_names_a_lane_default_the_config_answered() {
     assert_eq!(
         m.stamp_line("{\"harness\": \"claude\", \"model_basis\": \"lane-default\", \"status\": \"live\"}\n"),
         "{\"harness\": \"claude\", \"model\": \"opus\", \"model_basis\": \"harness-config\", \"status\": \"live\"}\n"
+    );
+}
+
+#[test]
+fn codex_profile_picks_its_own_model_and_an_undeclared_one_none() {
+    let text =
+        "model = \"top\"\nprofile = \"fast\"\n[profiles.fast]\nmodel = \"mini\"\n[profiles.bare]\n";
+    assert_eq!(codex_config_model(text, None).as_deref(), Some("mini"));
+    assert_eq!(
+        codex_config_model(text, Some("bare")).as_deref(),
+        Some("top")
+    );
+    assert_eq!(codex_config_model(text, Some("ghost")), None);
+}
+
+#[test]
+fn claude_default_follows_local_project_user_precedence_and_worker_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join(".claude");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("settings.json"), r#"{"model":"project"}"#).unwrap();
+    assert_eq!(
+        claude_default(&[], dir.path(), &[]).as_deref(),
+        Some("project")
+    );
+    std::fs::write(project.join("settings.local.json"), r#"{"model":"local"}"#).unwrap();
+    assert_eq!(
+        claude_default(&[], dir.path(), &[]).as_deref(),
+        Some("local")
+    );
+    assert_eq!(
+        claude_default(&[], dir.path(), &[("ANTHROPIC_MODEL", "env")]).as_deref(),
+        Some("env")
+    );
+    assert_eq!(
+        claude_default(&argv(&["--settings", "x.json"]), dir.path(), &[]),
+        None
     );
 }

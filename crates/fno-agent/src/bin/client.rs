@@ -564,6 +564,7 @@ fn daemon_spawn_model(
         req.route.as_deref(),
         std::path::Path::new(req.cwd.as_deref().unwrap_or(".")),
         timing.and_then(|t| t.model_basis()),
+        &[],
     )
 }
 
@@ -2133,6 +2134,7 @@ fn receipt_model_of(
             .as_deref(),
         call.cwd,
         call.claude_flags.model_basis,
+        call.route_env,
     )
 }
 
