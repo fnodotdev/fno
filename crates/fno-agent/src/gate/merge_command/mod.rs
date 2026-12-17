@@ -14,7 +14,6 @@
 //! hop the terminal arm uses, so this command and the terminal arm cannot
 //! disagree about who may merge.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -25,7 +24,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CLOSE_LEG_TIMEOUT: Duration = Duration::from_secs(120);
 const MERGE_LOCK_WAIT_S: u64 = 120;
 const MERGE_LOCK_POLL_S: u64 = 5;
-const FLAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 const BIN_MISSING: &str =
     "the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN";
 
@@ -55,6 +53,78 @@ impl Drop for ClearReadFlag {
     }
 }
 
+/// Clears the flow's `--flow-ceiling-secs` on every return, same contract
+/// as [`ClearReadFlag`].
+struct ClearCeilingFlag;
+
+impl Drop for ClearCeilingFlag {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_flow_ceiling_flag(0);
+    }
+}
+
+/// One merge flow's wall ceiling. The pre-effect stage boundaries check it:
+/// past the ceiling the flow trips held, naming the stage it was about to
+/// enter and the elapsed wall. An effect hop already dispatched keeps its
+/// own budget; if the ceiling spends mid-effect, the flow reports the fact
+/// beside the effect's real outcome ([`FlowCeiling::honesty_note`]).
+struct FlowCeiling {
+    start: std::time::Instant,
+    secs: u64,
+}
+
+impl FlowCeiling {
+    fn start(secs: u64) -> Self {
+        FlowCeiling {
+            start: std::time::Instant::now(),
+            secs,
+        }
+    }
+
+    fn elapsed_s(&self) -> u64 {
+        self.start.elapsed().as_secs()
+    }
+
+    fn spent(&self) -> bool {
+        self.elapsed_s() >= self.secs
+    }
+
+    /// The held reason when the ceiling is spent before `stage`, else None.
+    fn tripped(&self, stage: &str) -> Option<String> {
+        let elapsed = self.elapsed_s();
+        (elapsed >= self.secs).then(|| {
+            format!(
+                "merge flow ceiling ({}s) fired before {stage} after {elapsed}s",
+                self.secs
+            )
+        })
+    }
+
+    /// The wall a hop may still spend: its own budget, never past the
+    /// ceiling's remaining wall.
+    fn clamp(&self, hop: Duration) -> Duration {
+        hop.min(Duration::from_secs(self.secs).saturating_sub(self.start.elapsed()))
+    }
+
+    /// The stderr fact for a ceiling that spent while the effect hop ran:
+    /// the flow reports it before the effect's real outcome.
+    fn honesty_note(&self) -> Option<String> {
+        self.spent().then(|| {
+            format!(
+                "merge flow ceiling ({}s) fired while the effect hop ran; reporting its real outcome",
+                self.secs
+            )
+        })
+    }
+}
+
+/// A ceiling trip: the held receipt naming the ceiling, the live stage and
+/// the elapsed wall, plus the JSON line; exit 2.
+fn emit_ceiling_trip(flow: &mut FlowResult, pr: i64, reason: &str) -> i32 {
+    emit(flow, pr, "held", reason, "none", true, None);
+    2
+}
+
 /// One flow's collected output: every stdout/stderr line in write order, the
 /// final receipt, and the authorized receipt's observed head when one rendered.
 pub struct FlowResult {
@@ -64,6 +134,10 @@ pub struct FlowResult {
     pub lines: Vec<(bool, String)>,
     pub receipt: Option<Value>,
     pub observed_head: Option<Value>,
+    /// A live line sink the caller owns: `push` mirrors every emitted line to
+    /// it as the flow produces it, so a run killed mid-flow leaves the lines
+    /// it already produced on the caller's writer.
+    sink: Option<Box<dyn FnMut(bool, &str)>>,
 }
 
 impl FlowResult {
@@ -73,30 +147,24 @@ impl FlowResult {
             lines: Vec::new(),
             receipt: None,
             observed_head: None,
+            sink: None,
         }
+    }
+
+    /// Emits one line: to the live sink first, so a caller streaming output
+    /// sees it before the flow returns, then into `lines` in write order.
+    fn push(&mut self, line: (bool, String)) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink(line.0, &line.1);
+        }
+        self.lines.push(line);
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct CommandErr {
     message: String,
     returncode: Option<i32>,
-}
-
-pub(crate) enum ClaimErr {
-    /// rc 1 with `held_by_other`: a real holder, retried by polling callers.
-    Held {
-        holder: String,
-        pid: Value,
-        host: String,
-    },
-    /// The transport itself is down (binary missing, spawn failed): callers
-    /// with a retry loop keep polling, like `CLAIM_UNAVAILABLE` on the
-    /// Python side.
-    Unavailable(String),
-    /// An answer that failed to decode or a failed operation: terminal for
-    /// the merge lock, which degrades to unlocked rather than blocking a
-    /// merge on its own tooling.
-    Verdict(String),
 }
 
 struct MergeLockGuard {
@@ -107,7 +175,6 @@ struct MergeLockGuard {
 enum LockOutcome {
     Acquired(MergeLockGuard),
     Held(String),
-    Unavailable(String),
 }
 
 struct Ask<'a> {
@@ -124,14 +191,23 @@ pub(crate) fn run_operand(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("merge") => {
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let mut flow = run_flow(&args[1..], &cwd, &authority, 300);
-            for (err, line) in std::mem::take(&mut flow.lines) {
-                if err {
-                    eprint!("{}", line);
-                } else {
-                    print!("{}", line);
-                }
-            }
+            // The arm matched a first element, so `get(1..)` is always Some.
+            let argv = args.get(1..).unwrap_or(&[]);
+            // Lines stream to the terminal as the flow produces them, so a
+            // run killed by the ceiling still leaves everything it printed.
+            let flow = run_flow(
+                argv,
+                &cwd,
+                &authority,
+                300,
+                Some(Box::new(|err, line: &str| {
+                    if err {
+                        eprint!("{line}");
+                    } else {
+                        print!("{line}");
+                    }
+                })),
+            );
             flow.exit_code
         }
         Some("hold-check") => run_hold_check_operand(&args[1..]),
@@ -169,7 +245,7 @@ pub(crate) fn run_op(op: &str, payload: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let mut flow = run_flow(&argv, &cwd, authority, 300);
+            let mut flow = run_flow(&argv, &cwd, authority, 300, None);
             // A flow that returns before any emit leaves the caller's last
             // receipt untouched on the Python side; carry only `exit` here.
             let mut answer = match flow.receipt.take() {
@@ -247,11 +323,11 @@ fn run_hold_check_operand(args: &[String]) -> i32 {
             if crate::merge_gates::visual_holds_merge(&blocker.code) {
                 hold_refusal(&mut flow, pr, &cwd, &repo, &why);
             } else {
-                flow.lines.push((true, format!("warn: {why}\n")));
+                flow.push((true, format!("warn: {why}\n")));
             }
         }
         if let Some(why) = docs_hold(pr, &cwd) {
-            flow.lines.push((true, format!("warn: {why}\n")));
+            flow.push((true, format!("warn: {why}\n")));
         }
     }
     for (err, line) in std::mem::take(&mut flow.lines) {
@@ -314,8 +390,7 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     let mut flow = FlowResult::new();
     let Some(number) = u64::try_from(pr).ok().filter(|number| *number > 0) else {
-        flow.lines
-            .push((true, "hold-check: PR number must be positive\n".into()));
+        flow.push((true, "hold-check: PR number must be positive\n".into()));
         flow.exit_code = 1;
         return flow;
     };
@@ -331,7 +406,7 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
         crate::authorized_merge::ProbeOutcome::Refused(reason) => {
-            flow.lines.push((true, format!("{reason}\n")));
+            flow.push((true, format!("{reason}\n")));
             flow.exit_code = 3;
         }
         crate::authorized_merge::ProbeOutcome::Inconclusive(reason) => {
@@ -342,8 +417,14 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
 }
 
 fn hold_clear(flow: &mut FlowResult, pr: i64) {
-    flow.lines
-        .push((false, format!("PR {pr}: no plan dispatch hold\n")));
+    flow.receipt = Some(receipt_row(
+        pr,
+        "clear",
+        "no plan dispatch hold",
+        "none",
+        None,
+    ));
+    flow.push((false, format!("PR {pr}: no plan dispatch hold\n")));
     flow.exit_code = 0;
 }
 
@@ -351,7 +432,8 @@ fn hold_clear(flow: &mut FlowResult, pr: i64) {
 /// armed auto-merge alone. No verdict was read, so nothing justifies turning
 /// off a merge a green PR already earned; the next gate read decides.
 fn hold_unknown(flow: &mut FlowResult, pr: i64, why: &str) {
-    flow.lines.push((
+    flow.receipt = Some(receipt_row(pr, "unknown", why, "none", None));
+    flow.push((
         true,
         format!("{why}; PR {pr} stays armed, retry the hold read\n"),
     ));
@@ -360,28 +442,59 @@ fn hold_unknown(flow: &mut FlowResult, pr: i64, why: &str) {
 
 /// A look refusal retains its queue disarm through the shared scoped owner.
 fn hold_refusal(flow: &mut FlowResult, pr: i64, base: &Path, repo: &str, why: &str) {
+    flow.receipt = Some(receipt_row(pr, "refused", why, "none", None));
     let note = u64::try_from(pr)
         .map(|pr| crate::merge_hold::disarm_automerge(base, pr, repo))
         .unwrap_or_else(|_| "not issued: PR number is invalid".into());
-    flow.lines.push((
+    flow.push((
         true,
         format!("hold: auto-merge disarm for PR {pr}: {note}\n"),
     ));
-    flow.lines
-        .push((true, format!("{why}; refusing to assume unheld\n")));
+    flow.push((true, format!("{why}; refusing to assume unheld\n")));
     flow.exit_code = 3;
 }
 
-pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) -> FlowResult {
+fn receipt_row(
+    pr: i64,
+    outcome: &str,
+    reason: &str,
+    strategy: &str,
+    warnings: Option<&Value>,
+) -> Value {
+    let mut row = Map::new();
+    row.insert("pr".into(), json!(pr));
+    row.insert("outcome".into(), json!(outcome));
+    row.insert("reason".into(), json!(reason));
+    row.insert("strategy".into(), json!(strategy));
+    row.insert("merge_door_build".into(), merge_door_build());
+    if let Some(warnings) = warnings {
+        row.insert("warnings".into(), warnings.clone());
+    }
+    Value::Object(row)
+}
+
+// The flow is one linear stage sequence ending in a single receipt; splitting
+// it to fit the line cap would scatter the ceiling and sink state across
+// helpers. Same treatment as do_merge's argument-count allow.
+#[allow(clippy::too_many_lines)]
+pub fn run_flow(
+    argv: &[String],
+    cwd: &Path,
+    authority: &str,
+    timeout_s: u64,
+    sink: Option<Box<dyn FnMut(bool, &str)>>,
+) -> FlowResult {
     let mut flow = FlowResult::new();
+    flow.sink = sink;
     // First line, every outcome: what bytes ran this merge. A post-merge
     // anomaly once had no way to answer that about itself.
-    flow.lines.push((false, merge_door_build_line()));
+    flow.push((false, merge_door_build_line()));
     let mut repo = cwd.to_path_buf();
     let mut pr_raw: Option<String> = None;
     let mut accept_flake = false;
     let mut named_repo: Option<String> = None;
     let mut gh_read_secs = 0;
+    let mut flow_ceiling_secs = 0;
     let mut args = argv.iter();
     while let Some(arg) = args.next() {
         if arg.starts_with("--invoker=") {
@@ -398,9 +511,30 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
             {
                 Some(secs) => gh_read_secs = secs,
                 None => {
-                    flow.lines.push((
+                    flow.push((
                         true,
                         "Error: --gh-read-secs takes a positive number of seconds\n".into(),
+                    ));
+                    flow.exit_code = 1;
+                    return flow;
+                }
+            }
+            continue;
+        }
+        if arg == "--flow-ceiling-secs" || arg.starts_with("--flow-ceiling-secs=") {
+            let value = match arg.strip_prefix("--flow-ceiling-secs=") {
+                Some(v) => Some(v.to_string()),
+                None => args.next().cloned(),
+            };
+            match value
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+            {
+                Some(secs) => flow_ceiling_secs = secs,
+                None => {
+                    flow.push((
+                        true,
+                        "Error: --flow-ceiling-secs takes a positive number of seconds\n".into(),
                     ));
                     flow.exit_code = 1;
                     return flow;
@@ -420,8 +554,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
             match value.filter(|v| is_repo_slug(v)) {
                 Some(slug) => named_repo = Some(slug),
                 None => {
-                    flow.lines
-                        .push((true, "Error: --repo takes owner/repo\n".into()));
+                    flow.push((true, "Error: --repo takes owner/repo\n".into()));
                     flow.exit_code = 1;
                     return flow;
                 }
@@ -436,8 +569,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         match arg.chars().next() {
             Some(c) if c.is_numeric() => pr_raw = Some(arg.clone()),
             _ => {
-                flow.lines
-                    .push((true, format!("Error: unknown arg '{arg}'\n")));
+                flow.push((true, format!("Error: unknown arg '{arg}'\n")));
                 flow.exit_code = 1;
                 return flow;
             }
@@ -445,8 +577,10 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     }
     crate::agents_config::set_merge_gh_read_flag(gh_read_secs);
     let _clear_flag = ClearReadFlag;
+    crate::agents_config::set_merge_flow_ceiling_flag(flow_ceiling_secs);
+    let _clear_ceiling = ClearCeilingFlag;
     let Some(raw) = pr_raw.as_deref() else {
-        flow.lines.push((true, "pr_number required\n".into()));
+        flow.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
         return flow;
     };
@@ -464,6 +598,16 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         return flow;
     }
     let pr: i64 = raw.parse().expect("validated pr digits");
+
+    // The flow's wall ceiling starts here, after the flag parse so
+    // --flow-ceiling-secs outranks the env. Every pre-effect stage boundary
+    // checks it: a spent ceiling trips held with the stage it guarded, so a
+    // flow that cannot advance answers instead of hanging.
+    let ceiling = FlowCeiling::start(crate::agents_config::merge_flow_ceiling_secs(cwd));
+    if let Some(reason) = ceiling.tripped("the pr-worktree resolve") {
+        flow.exit_code = emit_ceiling_trip(&mut flow, pr, &reason);
+        return flow;
+    }
 
     // The merge runs against the cwd checkout's origin. A repo the operand
     // names, or one the session node's rows record for this number, that is
@@ -543,34 +687,15 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         posture_source = source;
     }
 
-    // (2) gh must be installed.
-    if !gh_on_path() {
-        emit(
-            &mut flow,
-            pr,
-            "failed",
-            "gh CLI not installed",
-            "none",
-            true,
-            None,
-        );
-        flow.exit_code = 127;
-        return flow;
-    }
-
     let require_checks = crate::agents_config::auto_merge_require_checks_pass(&repo);
 
     // The owner captures and pins fresh PR facts. This preliminary rerun
     // evidence does not provide or withhold the effect's head pin.
     let flake: Option<Value> = if require_checks {
-        match command_call(
-            "authorized-merge",
-            &json!({"op": "status-rerun", "cwd": repo.to_string_lossy(), "pr": pr, "sha": ""}),
-            FLAKE_PROBE_TIMEOUT,
-        ) {
+        match flake_probe(&repo, pr) {
             Ok(v) => Some(v),
             Err(e) => {
-                flow.lines.push((
+                flow.push((
                     true,
                     format!(
                         "pr-merge: rerun-recovery probe unavailable ({}); merging without the flake hold\n",
@@ -589,12 +714,6 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
     // a peer merge cannot land between that read and this merge.
     let lock = acquire_merge_lock(&repo, pr);
     match &lock {
-        LockOutcome::Unavailable(exc) => {
-            flow.lines.push((
-                true,
-                format!("pr-merge: merge lock unavailable ({exc}); proceeding\n"),
-            ));
-        }
         LockOutcome::Held(reason) => {
             emit(&mut flow, pr, "held", reason, "none", false, None);
             flow.exit_code = 2;
@@ -611,6 +730,7 @@ pub fn run_flow(argv: &[String], cwd: &Path, authority: &str, timeout_s: u64) ->
         authority,
         accept_flake,
         timeout_s,
+        &ceiling,
         flake.as_ref(),
         posture_approved,
         &posture_source,
@@ -640,6 +760,7 @@ fn do_merge(
     authority: &str,
     accept_flake: bool,
     timeout_s: u64,
+    ceiling: &FlowCeiling,
     flake: Option<&Value>,
     posture_approved: Option<bool>,
     posture_source: &str,
@@ -658,7 +779,15 @@ fn do_merge(
     // head for the web button, which enforces only the coverage context, so
     // stamping it ahead of a refusal would open the door this flow is about
     // to close.
-    let decision = authorized_merge(pr, repo, &ask, true, timeout_s);
+    if let Some(reason) = ceiling.tripped("the authorized-merge decide hop") {
+        return emit_ceiling_trip(flow, pr, &reason);
+    }
+    // The decide hop may not spend past the ceiling: clamp its budget to
+    // the remaining wall so a stalled decide dies at the clamp (the kill
+    // names the hop through the existing unknown receipt) instead of
+    // hanging past the ceiling while holding the merge lock.
+    let decide_budget = ceiling.clamp(Duration::from_secs(timeout_s)).as_secs();
+    let decision = authorized_merge(pr, repo, &ask, true, decide_budget);
     if decision.get("outcome").and_then(Value::as_str) != Some("authorized") {
         return emit_authorized_outcome(flow, pr, &decision, &strategy);
     }
@@ -677,16 +806,11 @@ fn do_merge(
     }
 
     // Server-visible receipt of the verdict the gate acted on, posted to the
-    // head GitHub names for the PR. The head resolution stays the staged command
-    // hop the captured goldens record - the fold parity reads it - and the
-    // POST rides the in-process publisher. Best-effort: the durable verdict
-    // is the event row, and a failed POST leaves the status absent, which the
-    // ruleset reads as not-passing.
-    let publish_head = match command_call(
-        "authorized-merge",
-        &json!({"op": "pr-head", "pr": pr, "cwd": repo.to_string_lossy()}),
-        command_timeout(&repo),
-    ) {
+    // head GitHub names for the PR. The head resolution answers in process
+    // through the head_probe read; the POST rides the same in-process path.
+    // Best-effort: the durable verdict is the event row, and a failed POST
+    // leaves the status absent, which the ruleset reads as not-passing.
+    let publish_head = match pr_head_receipt(&repo, pr) {
         Ok(v) => v
             .get("head")
             .and_then(Value::as_str)
@@ -705,7 +829,7 @@ fn do_merge(
         }
     };
     if !posted {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: coverage status not posted: {note}\n"),
         ));
@@ -715,7 +839,13 @@ fn do_merge(
     // is closed again by the same guards, and the merge stays pinned to the
     // head those guards read. The second pass is the price of that window,
     // not an oversight: do not fold it into one pass.
+    if let Some(reason) = ceiling.tripped("the authorized-merge effect hop") {
+        return emit_ceiling_trip(flow, pr, &reason);
+    }
     let receipt = authorized_merge(pr, repo, &ask, false, timeout_s);
+    if let Some(note) = ceiling.honesty_note() {
+        flow.push((true, format!("{note}\n")));
+    }
     let code = emit_authorized_outcome(flow, pr, &receipt, &strategy);
     if crate::backlog::row_facts::str_field(&receipt, "outcome") == Some("merged") {
         record_folded_pr(flow, pr, repo);
@@ -733,7 +863,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
     let slug = match crate::pr_list::origin_slug(repo, None) {
         Ok(slug) => slug,
         Err(_) => {
-            flow.lines.push((
+            flow.push((
                 true,
                 "pr-merge: fold not recorded: the origin slug is unreadable\n".to_string(),
             ));
@@ -746,7 +876,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .unwrap_or(Value::Null);
     let base = pulls_base_ref(&facts);
     if base.is_empty() {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: fold not recorded: PR #{pr}'s base ref is unreadable\n"),
         ));
@@ -771,14 +901,14 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
     let bound_pr = match fold_target(&base, None, bound_pr) {
         FoldTarget::Bind(bound_pr) => bound_pr,
         FoldTarget::UnreadableBase => {
-            flow.lines.push((
+            flow.push((
                 true,
                 "pr-merge: fold not recorded: the base ref is unreadable\n".to_string(),
             ));
             return;
         }
         FoldTarget::NoStack => {
-            flow.lines.push((
+            flow.push((
                 true,
                 format!("pr-merge: fold not recorded: no open PR heads {base}\n"),
             ));
@@ -792,7 +922,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .as_ref()
         .and_then(|row| crate::backlog::row_facts::str_field(row, "id"))
     else {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: fold not recorded: PR #{bound_pr} binds no node\n"),
         ));
@@ -870,7 +1000,7 @@ fn close_merged_nodes(flow: &mut FlowResult, pr: i64, repo: &Path) {
     }
     let run = run_leg(&argv, repo, CLOSE_LEG_TIMEOUT, true);
     if !run.ok() {
-        flow.lines.push((
+        flow.push((
             true,
             format!(
                 "pr-merge: node close did not finish (exit {}); run `fno backlog reconcile --pr-number {pr}`, or let the daemon's merge_close arm close the node within 15 minutes\n",
@@ -939,7 +1069,7 @@ fn emit_authorized_outcome(flow: &mut FlowResult, pr: i64, receipt: &Value, stra
                 warning.get("code").and_then(Value::as_str),
                 warning.get("detail").and_then(Value::as_str),
             ) {
-                flow.lines.push((true, format!("warn: {code}: {detail}\n")));
+                flow.push((true, format!("warn: {code}: {detail}\n")));
             }
         }
     }
@@ -980,15 +1110,16 @@ impl PipeIfEmpty for String {
 
 fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     const UNKNOWN: &str = "unknown";
-    let payload = json!({"op": "grant-verdict", "pr": pr, "cwd": repo.to_string_lossy()});
-    let out = match command_call("authorized-merge", &payload, command_timeout(repo)) {
+    let payload = json!({"pr": pr, "cwd": repo.to_string_lossy()});
+    let raw = crate::merge_grant::run_op("grant-verdict", &payload);
+    let out = match serde_json::from_str::<Value>(&raw) {
         Ok(v) => v,
         Err(e) => {
             return (
                 UNKNOWN.to_string(),
                 format!(
                     "the durable-grant resolver could not be reached ({}); an unread grant never grants",
-                    e.message
+                    e
                 ),
             )
         }
@@ -1006,22 +1137,60 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     (state, reason)
 }
 
+/// The rerun-recovery probe's receipt for one PR. The status door answers in
+/// process, so no child hop sits between the merge flow and the receipt. A
+/// door failure or an unparseable receipt reads as "probe unavailable" at the
+/// call site, which merges without the flake hold.
+fn flake_probe(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
+    let payload = json!({
+        "cwd": repo.to_string_lossy(),
+        "pr": pr,
+        "sha": "",
+        "deadline_s": crate::agents_config::merge_gh_read_secs(repo),
+    });
+    let (exit, stdout, stderr) = crate::pr_status::cache::run_door("status-rerun", &payload);
+    if exit != 0 {
+        let message = match stderr.trim().is_empty() {
+            true => format!("status door exited {exit}"),
+            false => stderr.trim().to_string(),
+        };
+        return Err(CommandErr {
+            message,
+            returncode: Some(exit),
+        });
+    }
+    serde_json::from_str(stdout.trim()).map_err(|e| CommandErr {
+        message: e.to_string(),
+        returncode: None,
+    })
+}
+
+/// The pr-head receipt for the status POST: the head_probe read answers in
+/// process, so no authorized-merge child hop sits between the merge flow and
+/// the head. The read never fails at a spawn seam; an unread PR answers a
+/// receipt whose head is null, which the call site reads as "no head".
+fn pr_head_receipt(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
+    Ok(crate::gate::authorized_merge::head_probe::receipt(&json!({
+        "pr": pr,
+        "cwd": repo.to_string_lossy(),
+    })))
+}
+
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
-    let payload = json!({"cwd": repo.to_string_lossy(), "pr": pr});
-    match command_call("pr-worktree", &payload, command_timeout(repo)) {
-        Ok(v) => match v.get("worktree") {
-            Some(w) => Ok(PathBuf::from(py_str(w))),
-            // A zero-exit answer without the key surfaces as the KeyError
-            // text the Python leg would raise.
-            None => Err("'worktree'".to_string()),
-        },
-        Err(e) => {
-            if e.returncode == Some(3) && e.message.contains("no local worktree") {
-                Ok(PathBuf::new())
-            } else {
-                Err(e.message)
-            }
-        }
+    // The pr-worktree leg answers in process: one fno-agent launch per merge
+    // cost 10-20s wall under load, and a failed launch read as a held merge.
+    // The bound stays this door's command_timeout; the "no local worktree"
+    // refusal keeps its empty-answer mapping, and every other refusal keeps
+    // the read's own text for the held receipt.
+    match crate::gate::pr_worktree::resolve_pr_with_timeout(
+        repo,
+        &pr.to_string(),
+        "gh",
+        command_timeout(repo),
+    ) {
+        Ok(path) => Ok(path),
+        Err(e) if e.contains("no local worktree") => Ok(PathBuf::new()),
+        Err(e) => Err(e),
     }
 }
 
@@ -1057,17 +1226,9 @@ fn emit(
     err: bool,
     warnings: Option<&Value>,
 ) {
-    let mut row = Map::new();
-    row.insert("pr".into(), json!(pr));
-    row.insert("outcome".into(), json!(outcome));
-    row.insert("reason".into(), json!(reason));
-    row.insert("strategy".into(), json!(strategy));
-    row.insert("merge_door_build".into(), merge_door_build());
-    if let Some(warnings) = warnings {
-        row.insert("warnings".into(), warnings.clone());
-    }
-    flow.receipt = Some(Value::Object(row.clone()));
-    flow.lines.push((err, format!("{}\n", Value::Object(row))));
+    let row = receipt_row(pr, outcome, reason, strategy, warnings);
+    flow.receipt = Some(row.clone());
+    flow.push((err, format!("{}\n", row)));
 }
 
 fn is_repo_slug(raw: &str) -> bool {
@@ -1183,7 +1344,7 @@ fn resolve_agents_bin() -> Option<PathBuf> {
 
 /// The hop target for a caller whose own exe is `exe`: itself, unless that exe
 /// IS the resident daemon binary, in which case the client sibling beside it.
-/// `command_call` and `native_claim` execute this path.
+/// `command_call` executes this path.
 /// Returning the daemon path here once booted a FULL RESIDENT DAEMON wearing
 /// the hop's argv (`fno-agent-daemon pr-worktree`) that went on to win the
 /// freed singleton and serve as the control plane (observed 2026-11-03); the
@@ -1328,34 +1489,6 @@ fn trace_free(stderr: &str) -> String {
         .join("\n")
 }
 
-/// `shutil.which("gh")`: a PATH scan for an executable file named `gh`.
-fn gh_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let candidate = dir.join("gh");
-        if let Ok(meta) = fs::metadata(&candidate) {
-            if meta.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o111 != 0 {
-                        return true;
-                    }
-                    continue;
-                }
-                #[cfg(not(unix))]
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn py_str(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -1363,150 +1496,10 @@ fn py_str(v: &Value) -> String {
     }
 }
 
-/// `urllib.parse.quote(key, safe="")`: unreserved bytes pass, everything
-/// else becomes uppercase `%XX`.
-fn encode_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    for b in key.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
-                out.push(*b as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
 fn configured_claim_root() -> Option<PathBuf> {
     std::env::var_os("FNO_CLAIMS_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-}
-
-/// Mirror of `claims.io.claims_dir(None)` through the shared resolver: the
-/// env root wins and nests `.fno/claims` beneath it; without one the repo
-/// space holds the claims directory directly (no nested `.fno` segment).
-/// The merge-lock key carries no global-id prefix, so the resolver never
-/// routes it to the machine-wide root.
-fn claim_path(cwd: &Path, key: &str) -> PathBuf {
-    crate::claims_root::claims_dir_in(
-        key,
-        None,
-        || Ok(cwd.to_path_buf()),
-        std::env::var_os("FNO_CLAIMS_ROOT"),
-        None,
-    )
-    .expect("cwd is in hand, the space fallback cannot fail")
-    .join(format!("{}.lock", encode_key(key)))
-}
-
-fn claim_root_flags() -> Vec<String> {
-    match configured_claim_root() {
-        Some(root) => vec!["--root".to_string(), root.to_string_lossy().to_string()],
-        None => Vec::new(),
-    }
-}
-
-/// One claim operation through the binary: `[bin, claim, operation]` (+ key,
-/// flags, `--json`), JSON on stdout. Empty stdout is an empty object, a
-/// corrupted status row is an answer, and rc 1 with `held_by_other` is the
-/// typed held error the merge lock polls on.
-fn native_claim(operation: &str, key: Option<&str>, flags: &[String]) -> Result<Value, ClaimErr> {
-    let bin = resolve_agents_bin().ok_or_else(|| {
-        ClaimErr::Unavailable(
-            "fno-agent claim unavailable: set FNO_AGENT_BIN or reinstall fno".into(),
-        )
-    })?;
-    let mut argv: Vec<String> = vec!["claim".into(), operation.to_string()];
-    if let Some(k) = key {
-        // The root op's key IS the question and an empty key is legal input;
-        // every other operation skips an empty key. The merge command never
-        // calls root.
-        if !k.is_empty() || operation == "root" {
-            argv.push(k.to_string());
-        }
-    }
-    argv.extend(flags.iter().cloned());
-    argv.push("--json".into());
-    let output = Command::new(&bin)
-        .args(&argv)
-        .stdin(Stdio::null())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|e| ClaimErr::Unavailable(format!("fno-agent claim could not run: {e}")))?;
-    let rc = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    let payload: Value = if stdout.trim().is_empty() {
-        Value::Object(Map::new())
-    } else {
-        match serde_json::from_str(stdout.trim()) {
-            Ok(v) => v,
-            Err(e) => {
-                return Err(ClaimErr::Verdict(format!(
-                    "fno-agent claim returned invalid JSON: {e}"
-                )))
-            }
-        }
-    };
-    if rc == 1 && payload.get("outcome").and_then(Value::as_str) == Some("held_by_other") {
-        return Err(ClaimErr::Held {
-            holder: payload
-                .get("holder")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string(),
-            pid: payload.get("pid").cloned().unwrap_or(Value::Null),
-            host: payload
-                .get("host")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("unknown")
-                .to_string(),
-        });
-    }
-    // A corrupted row is an answer, not a failure: status prints its verdict
-    // and exits 2 so shell callers notice.
-    if operation == "status" && payload.get("state").and_then(Value::as_str) == Some("corrupted") {
-        return Ok(payload);
-    }
-    if rc != 0 {
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            format!("exit {rc}")
-        };
-        return Err(ClaimErr::Verdict(format!(
-            "fno-agent claim {operation} failed: {detail}"
-        )));
-    }
-    if operation == "list" && payload.is_array() {
-        return Ok(json!({ "rows": payload }));
-    }
-    if !payload.is_object() {
-        return Err(ClaimErr::Verdict(
-            "fno-agent claim returned a non-object JSON value".into(),
-        ));
-    }
-    Ok(payload)
-}
-
-fn acquire_flags(holder: &str) -> Vec<String> {
-    // acquire_claim(key, holder, reason="serialized PR merge (LD#9)"): no
-    // ttl, no metadata, no host/harness; pid defaults to this process.
-    let mut flags = vec![
-        "--holder".to_string(),
-        holder.to_string(),
-        "--reason".to_string(),
-        "serialized PR merge (LD#9)".to_string(),
-        "--pid".to_string(),
-        std::process::id().to_string(),
-    ];
-    flags.extend(claim_root_flags());
-    flags
 }
 
 /// The merge lock's repo-wide key: one `merge:<canonical-root>` claim per
@@ -1523,28 +1516,26 @@ fn lock_repo_root(cwd: &Path) -> PathBuf {
 
 /// Best-effort claim age for the held report; any failure just drops the
 /// ", held Ns" suffix from the reason.
-fn read_lock_age(cwd: &Path, key: &str) -> Option<i64> {
-    let path = claim_path(cwd, key);
-    let payload = native_claim("read-path", Some(&path.to_string_lossy()), &[]).ok()?;
-    let acquired_at = payload.get("acquired_at").and_then(Value::as_i64)?;
+fn read_lock_age(key: &str) -> Option<i64> {
+    let (_, record) =
+        crate::claims::status_checked(key, configured_claim_root().as_deref()).ok()?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_millis() as i64;
-    Some(0.max((now_ms - acquired_at) / 1000))
+    Some(0.max((now_ms - record?.acquired_at) / 1000))
 }
 
 impl Drop for MergeLockGuard {
     fn drop(&mut self) {
-        // release_claim strict=False; pid-liveness frees the lock anyway, so
-        // errors are ignored.
-        let mut flags = vec![
-            "--holder".to_string(),
-            self.holder.clone(),
-            "--with-claim".to_string(),
-        ];
-        flags.extend(claim_root_flags());
-        let _ = native_claim("release", Some(&self.key), &flags);
+        // Non-strict release; pid-liveness frees the lock anyway, so errors
+        // are ignored.
+        let _ = crate::claims::release(
+            &self.key,
+            &self.holder,
+            configured_claim_root().as_deref(),
+            None,
+        );
     }
 }
 
@@ -1567,27 +1558,28 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
     let key = merge_lock_key(cwd);
     let holder = format!("pr-merge:pr{pr}:{}", std::process::id());
     let deadline = Instant::now() + Duration::from_secs(MERGE_LOCK_WAIT_S);
-    let mut held_detail: Option<(String, Value, String)> = None;
+    let mut held_detail: Option<String> = None;
     loop {
-        match native_claim("acquire", Some(&key), &acquire_flags(&holder)) {
-            Ok(_) => return LockOutcome::Acquired(MergeLockGuard { key, holder }),
-            Err(ClaimErr::Held {
-                holder: h,
-                pid,
-                host,
-            }) => held_detail = Some((h, pid, host)),
-            // Stale claims are stolen by the claims layer, so a held report
-            // always names a holder live at the last poll. A decode failure
-            // degrades to unlocked: the lock is coordination, GitHub stays
-            // the merge authority, and our own tooling failing must never
-            // block a merge.
-            Err(ClaimErr::Verdict(message)) => return LockOutcome::Unavailable(message),
-            Err(ClaimErr::Unavailable(message)) => {
-                // The transport being down still waits out the window: at
-                // the exact moment two mergers race hardest is when the
-                // serialization matters.
-                let _ = message;
+        match crate::claims::acquire(
+            &key,
+            &holder,
+            crate::claims::AcquireOpts {
+                pid: Some(std::process::id()),
+                reason: Some("serialized PR merge (LD#9)".into()),
+                root: configured_claim_root(),
+                ..Default::default()
+            },
+        ) {
+            crate::claims::AcquireOutcome::Acquired(_) => {
+                return LockOutcome::Acquired(MergeLockGuard { key, holder })
             }
+            crate::claims::AcquireOutcome::HeldByOther { holder: h, .. } => held_detail = Some(h),
+            // Stale claims are stolen by the claims layer, so a held report
+            // always names a holder live at the last poll. A store error
+            // waits out the window like any other holder: at the exact moment
+            // two mergers race hardest is when the serialization matters, and
+            // GitHub stays the merge authority regardless.
+            crate::claims::AcquireOutcome::Error(_) => {}
         }
         if Instant::now() >= deadline {
             break;
@@ -1595,9 +1587,9 @@ fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {
         std::thread::sleep(Duration::from_secs(MERGE_LOCK_POLL_S));
     }
     let reason = match held_detail {
-        Some((h, _pid, _host)) => {
+        Some(h) => {
             let mut age_part = String::new();
-            if let Some(age) = read_lock_age(cwd, &key) {
+            if let Some(age) = read_lock_age(&key) {
                 if age > 0 {
                     age_part = format!(", held {age}s");
                 }
@@ -1632,5 +1624,13 @@ mod manifest_posture_tests;
 mod fold_base_tests;
 
 #[cfg(test)]
+#[path = "hop_cut_tests.rs"]
+mod hop_cut_tests;
+
+#[cfg(test)]
 #[path = "repo_operand_tests.rs"]
 mod repo_operand_tests;
+
+#[cfg(test)]
+#[path = "ceiling_tests.rs"]
+mod ceiling_tests;
