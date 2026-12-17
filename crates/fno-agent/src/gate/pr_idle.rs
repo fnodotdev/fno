@@ -46,7 +46,7 @@ pub(crate) const RERAISE_AFTER_MS: i64 = 6 * 3_600_000;
 const SENDER: &str = "fno/pr-idle";
 /// A 2 hour threshold needs no finer beat, and a slower beat spends less of
 /// the shared status cache.
-const INTERVAL: Duration = Duration::from_secs(15 * 60);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

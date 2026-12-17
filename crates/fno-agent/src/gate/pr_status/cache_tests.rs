@@ -587,3 +587,27 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The nudge ladder's reader: a row for the checkout's head younger than the
+/// window serves with no network. Past the window, or for another head, the
+/// caller falls through to the door.
+#[test]
+fn an_aged_serve_answers_inside_its_window_and_falls_through_past_it() {
+    let dir = temp_cache_dir("aged");
+    let head = "aaaaaaaa1111";
+    seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", head);
+    let at = |age: f64, head: &str| {
+        aged_serve(&dir, &dir, "Owner--Repo", "42", now_secs() + age, 900, head)
+    };
+    let inside = at(600.0, head).expect("a row 10 minutes old serves a 15 minute window");
+    assert!(inside.1.contains("\"cached\":true"), "{}", inside.1);
+    assert!(
+        at(1000.0, head).is_none(),
+        "past the window the caller reads through the door"
+    );
+    assert!(
+        at(600.0, "bbbbbbbb2222").is_none(),
+        "a pushed head misses the old row"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

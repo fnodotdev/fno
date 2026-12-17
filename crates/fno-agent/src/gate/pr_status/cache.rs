@@ -935,6 +935,41 @@ fn fresh_serve<P: GhProbe>(
     serve(&row, false)
 }
 
+/// The newest row for `pr` when it is under `max_age_s` old, served with no
+/// network; None past that or when nothing resolves, so the caller falls
+/// through to the door. For a daemon reader that runs each sweep pass and
+/// tolerates an answer as old as the beat that refreshes it. Only a row
+/// minted for the checkout's own HEAD serves: a pushed fix misses at once.
+pub(crate) fn serve_within(cwd: &str, pr: u64, max_age_s: u64) -> Option<(i32, String, String)> {
+    let path = Path::new(cwd);
+    let head = super::wait::local_head_sha(path)?;
+    let slug = crate::gate::loopcheck::pr_read::session_node_pr_repo(path, pr)
+        .filter(|s| !s.is_empty())
+        .or_else(|| git_slug(path))?;
+    let dir = cache_dir(path)?;
+    let (slug_key, pr) = (slug.replace('/', "--"), pr.to_string());
+    aged_serve(path, &dir, &slug_key, &pr, now_secs(), max_age_s, &head)
+}
+
+fn aged_serve(
+    cwd: &Path,
+    dir: &Path,
+    slug_key: &str,
+    pr: &str,
+    now: f64,
+    max_age_s: u64,
+    head: &str,
+) -> Option<(i32, String, String)> {
+    let row = newest_row(dir, slug_key, pr)?;
+    if now - num(&row, "ts") >= max_age_s as f64
+        || !serve_head_ok(&row, Some(head))
+        || !architecture_fresh(cwd, pr, &row)
+    {
+        return None;
+    }
+    serve(&row, false)
+}
+
 /// The light head read behind the wait's cache guard: `read_head`'s block
 /// (head sha, state, pulls) with the gh calls it spent, or None when the
 /// read refuses (the caller then guards with an empty sha and rides the
