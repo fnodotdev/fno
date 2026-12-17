@@ -296,7 +296,7 @@ fn production_run(argv: &[String], cwd: &str) -> (i32, String, String) {
 /// spawns. Tests stage their own runner, so the seam stays theirs.
 fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     if argv.len() > 4 && argv[2] == "pr" && argv[3] == "status" {
-        let pr = argv[4].parse::<u64>().unwrap_or(0);
+        let pr = argv.get(4).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
         // The ladder runs every sweep pass; the pr_idle beat already
         // refreshes each open PR's row. Reuse that row while it is younger
         // than the beat, so a PR costs one live walk per beat, not two.
