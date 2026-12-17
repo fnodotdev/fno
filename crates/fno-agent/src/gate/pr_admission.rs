@@ -440,17 +440,17 @@ fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> 
             Err(HoldReadError::Unreadable(reason.to_string()))
         }
         None => {
-            let o = std::process::Command::new(crate::scrape::fno_bin())
+            let spawned = std::process::Command::new(crate::scrape::fno_bin())
                 .args(&args)
                 .current_dir(cwd)
                 .output_bounded(LOCAL_SECS)
                 .map_err(|e| HoldReadError::Spawn(e.to_string()))?;
-            if o.status.success() {
-                Ok(o.stdout)
+            if spawned.status.success() {
+                Ok(spawned.stdout)
             } else {
                 Err(HoldReadError::Exited {
-                    code: o.status.code().unwrap_or(-1),
-                    stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                    code: spawned.status.code().unwrap_or(-1),
+                    stderr: String::from_utf8_lossy(&spawned.stderr).trim().to_string(),
                 })
             }
         }
