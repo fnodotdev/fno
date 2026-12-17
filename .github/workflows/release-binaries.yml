@@ -28,7 +28,7 @@ jobs:
   build:
     name: binary ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runs-on }}
-    timeout-minutes: 75
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +92,23 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target.rust-target }}
+
+      # Each crate is its own workspace with its own target dir, and the front
+      # door compiles fno-agent again as a library, so a cold build pays the
+      # whole dependency graph four times per platform. Restoring the release
+      # target dirs leaves cargo only the crates whose sources changed. The
+      # key carries the matrix target so the two macOS legs never share one.
+      - name: Cache Cargo registry + release artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno-agent/target
+            crates/fno/target
+          key: release-cargo-${{ matrix.target.name }}-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
+          restore-keys: |
+            release-cargo-${{ matrix.target.name }}-
 
       - name: Install musl tools (linux)
         if: startsWith(matrix.target.name, 'linux')
