@@ -285,8 +285,8 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     // its own process resolved (`freeze_store_word`); the op door runs the
     // same flow in process for callers that did not. A changed store
     // resolution rekeys every row of the repo, so a merge_freeze verdict
-    // minted under another store never serves inside the TTL (the PR 4730
-    // specimen).
+    // minted under another store never serves inside the TTL (a stale
+    // blocker once outlived a restart on the pre-key cache).
     let freeze_word = match payload
         .pointer("/freeze_store_word")
         .and_then(Value::as_str)
@@ -328,17 +328,26 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     json!({"key": format!("{slug}-{pr}-{}", &digest[..12])})
 }
 
-/// The word for the freeze store this process resolves: the store URL when
-/// one is configured, a stable local word when the repo keeps no remote
-/// store, or the resolution fault's detail. The key material and the row
-/// stamp share it, so within one process they agree by construction (the
-/// `configured()` OnceLock).
+/// The word for the freeze store this process resolves: a sha256 digest of
+/// the store URL when one is configured, a stable local word when the repo
+/// keeps no remote store, or a digest of the resolution fault's detail.
+/// Rows never carry the plain URL or fault text. The key material and the
+/// row stamp share it, so within one process they agree by construction
+/// (the `configured()` OnceLock).
 pub(crate) fn freeze_store_word() -> String {
     match crate::store_remote::configured() {
         Ok(None) => "local".to_string(),
-        Ok(Some(remote)) => remote.url().to_string(),
-        Err(detail) => detail,
+        Ok(Some(remote)) => word_digest(remote.url()),
+        Err(detail) => word_digest(&detail),
     }
+}
+
+/// The stamp form for anything the store resolution names: a hex digest, so
+/// a cache row never leaks the address or fault text it was minted under.
+fn word_digest(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 // ---------------------------------------------------------------------------

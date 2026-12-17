@@ -604,7 +604,7 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
     }
 }
 
-/// The freeze-store word closes the PR 4730 specimen on both arms: the key
+/// The freeze-store word closes the stale-blocker specimen on both arms: the key
 /// material carries the word, so a row minted under one resolved store
 /// misses the key-matched serves after `store.remote_url` changes, and the
 /// pre-key serve refuses a row minted under another word or before rows

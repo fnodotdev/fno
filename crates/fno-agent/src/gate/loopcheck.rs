@@ -71,13 +71,12 @@ pub enum TerminationReason {
     /// required review bot is rate-limited: it posted a usage-limit (quota)
     /// comment instead of a review, so the gate cannot be auto-satisfied. The
     /// agent cannot make a rate-limited bot recover, so holding would wedge to
-    /// budget death (the PR #214 shape); instead the loop terminates cleanly.
+    /// budget death; instead the loop terminates cleanly.
     /// Terminal, but NOT a ship reason (like DoneAwaitingMerge): never merges,
     /// never graduates - a human merges after a real review (or quota recovery
     /// / a local review and a re-run), then the out-of-band-merge reconcile
     /// path closes it. This is the fail-closed flip of the old "drop the bot
-    /// and proceed" behavior that let ~10 PRs (#890-#912) merge unreviewed
-    ///.
+    /// and proceed" behavior that let PRs merge unreviewed.
     DoneAwaitingReview,
     /// The question gate's second fire on a question that is still genuinely
     /// open (ask row present, no close row on any substrate the gate folds):
