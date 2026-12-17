@@ -975,6 +975,9 @@ pub(crate) fn serve_within(cwd: &str, pr: u64, max_age_s: u64) -> Option<(i32, S
     aged_serve(path, &dir, &slug_key, &pr, now_secs(), max_age_s, &head)
 }
 
+/// The nudge ladder's reuse read, and the stamp guard rides here too: a row
+/// minted under another freeze store (or before rows carried the stamp)
+/// must not answer any status-shaped reader, the ladder's included.
 fn aged_serve(
     cwd: &Path,
     dir: &Path,
@@ -988,6 +991,7 @@ fn aged_serve(
     if now - num(&row, "ts") >= max_age_s as f64
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
+        || !freeze_store_ok(&row)
     {
         return None;
     }

@@ -10,8 +10,10 @@ fn temp_cache_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// A row as the writer mints it, freeze-store stamp included: the serve
+/// guards refuse a row that predates the stamp.
 fn seed_row(dir: &Path, name: &str, head: &str) {
-    let row = json!({
+    let mut row = json!({
         "ts": now_secs(),
         "exit": 0,
         "architect": {"repo":"canonical/repo", "material": crate::merge_architect::cache_material(dir, "canonical/repo", 42, head)},
@@ -19,6 +21,10 @@ fn seed_row(dir: &Path, name: &str, head: &str) {
             "evals_gate": {"state":"FAILURE", "description":"old gate evidence"},
             "merge_decision": {"outcome":"authorized", "warnings":[{"code":"docs_line_missing", "detail":"doc evidence"}]}},
     });
+    row.as_object_mut().unwrap().insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
     write_row(dir, name, &row);
 }
 
@@ -282,7 +288,7 @@ impl GhProbe for CaseProbe {
 }
 
 /// A settled green row for `head`, carrying `fingerprint` (null omits the
-/// field: the legacy-row arm).
+/// field: the legacy-row arm) and the freeze-store stamp the writer mints.
 fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
     let mut output = json!({
         "head": head,
@@ -296,13 +302,18 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
             .unwrap()
             .insert("runs_fingerprint".into(), fingerprint.clone());
     }
-    json!({"ts": now_secs(), "exit": 0, "output": output})
+    let mut row = json!({"ts": now_secs(), "exit": 0, "output": output});
+    row.as_object_mut().unwrap().insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
+    row
 }
 
 /// A pending row for `head`: the fingerprint rides along even though the
-/// plateau guard never fires for this shape.
+/// plateau guard never fires for this shape. Stamped like the writer mints.
 fn pending_row_json(head: &str, fingerprint: &Value) -> Value {
-    json!({
+    let mut row = json!({
         "ts": now_secs(),
         "exit": 3,
         "output": {
@@ -312,7 +323,12 @@ fn pending_row_json(head: &str, fingerprint: &Value) -> Value {
             "green": false,
             "runs_fingerprint": fingerprint,
         },
-    })
+    });
+    row.as_object_mut().unwrap().insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
+    row
 }
 
 /// The fingerprint contract table. The G3 scope caps new test declarations
@@ -666,9 +682,24 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
             None,
         )
     };
+    let aged = |dir: &Path| {
+        aged_serve(
+            dir,
+            dir,
+            "Owner--Repo",
+            "42",
+            now_secs(),
+            900,
+            "aaaaaaaa1111",
+        )
+    };
     assert!(
         served(&dir).is_some(),
         "a row minted under the resolved freeze store serves"
+    );
+    assert!(
+        aged(&dir).is_some(),
+        "the nudge ladder's aged serve rides the same stamp"
     );
 
     let mut foreign = base_row.clone();
@@ -681,11 +712,19 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
         served(&dir).is_none(),
         "a row minted under another store must not answer"
     );
+    assert!(
+        aged(&dir).is_none(),
+        "the aged serve refuses another store's row too"
+    );
 
     write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &base_row);
     assert!(
         served(&dir).is_none(),
         "a pre-upgrade row carries no word and must not answer"
+    );
+    assert!(
+        aged(&dir).is_none(),
+        "the aged serve refuses a pre-upgrade row too"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
