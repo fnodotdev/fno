@@ -345,6 +345,8 @@ pub(crate) fn freeze_store_word() -> String {
 /// The stamp form for anything the store resolution names: a hex digest, so
 /// a cache row never leaks the address or fault text it was minted under.
 fn word_digest(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     format!("{:x}", hasher.finalize())
