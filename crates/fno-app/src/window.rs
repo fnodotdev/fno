@@ -1263,7 +1263,10 @@ impl Root {
                 // refused one takes a retry.
                 Some(_) if answer::in_flight_or_done(self.answers.get(&id)) => {}
                 Some(poller) => {
-                    if poller.answer(id.clone(), fno::needs_overlay::AnswerPick::Option(option)) {
+                    if poller.answer(
+                        id.clone(),
+                        fno::needs_overlay::AnswerPick::Option(option, None),
+                    ) {
                         self.answers.insert(id, AnswerState::Sending(option));
                     } else {
                         self.say("the board poll stopped: cannot answer".into(), cx);

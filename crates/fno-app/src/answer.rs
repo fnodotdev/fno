@@ -365,9 +365,10 @@ pub(super) fn in_flight_or_done(state: Option<&AnswerState>) -> bool {
     )
 }
 
-/// The Answer button and Enter: the typed words win over the picked
-/// choice. The in-flight and answered states land in the same map the
-/// board rows read, so every surface stops double-answering together.
+/// The Answer button and Enter: the picked choice wins and the typed
+/// words ride beside it as notes. The in-flight and answered states land
+/// in the same map the board rows read, so every surface stops
+/// double-answering together.
 pub(super) fn submit(root: &mut Root, cx: &mut Context<Root>) {
     let Some(sheet) = root.answer.as_ref() else {
         return;
@@ -381,10 +382,13 @@ pub(super) fn submit(root: &mut Root, cx: &mut Context<Root>) {
     if in_flight_or_done(root.answers.get(&id)) {
         return;
     }
-    let (answer, state) = if !words.is_empty() {
+    let (answer, state) = if let Some(option) = pick {
+        (
+            AnswerPick::Option(option, (!words.is_empty()).then_some(words)),
+            AnswerState::Sending(option),
+        )
+    } else if !words.is_empty() {
         (AnswerPick::Words(words), AnswerState::SendingWords)
-    } else if let Some(option) = pick {
-        (AnswerPick::Option(option), AnswerState::Sending(option))
     } else {
         root.say("pick a choice or type your answer".into(), cx);
         return;
