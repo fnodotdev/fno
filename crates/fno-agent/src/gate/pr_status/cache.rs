@@ -703,6 +703,16 @@ fn follower_serve<P: GhProbe>(
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
+    // The share rides this host's resolved store (`primary` resolves the
+    // same configured store the row was published through), so the rebuilt
+    // row carries this host's word and the peer's freeze verdict transfers.
+    let Some(obj) = row.as_object_mut() else {
+        return None;
+    };
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -821,6 +831,18 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
     }
 }
 
+/// A row answers only when it was minted under the freeze store this
+/// process resolves: a row minted under another store's word, or before
+/// rows carried the word, may replay a merge_freeze verdict this store
+/// cannot vouch for (a stale blocker once outlived a restart: the cache
+/// file survived while the resolved store changed). The key-matched serves
+/// need no check - their key digest
+/// already carries the word - and the degraded serves replace blockers.
+fn freeze_store_ok(row: &Value) -> bool {
+    row.pointer("/freeze_store").and_then(Value::as_str)
+        == Some(crate::pr_status_facts::freeze_store_word().as_str())
+}
+
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
     pulls
         .and_then(|p| p.get("html_url"))
@@ -926,6 +948,9 @@ fn fresh_serve<P: GhProbe>(
     if !serve_head_ok(&row, require_head) {
         return None;
     }
+    if !freeze_store_ok(&row) {
+        return None;
+    }
     if !architecture_fresh(cwd, pr, &row) {
         return None;
     }
@@ -951,6 +976,9 @@ pub(crate) fn serve_within(cwd: &str, pr: u64, max_age_s: u64) -> Option<(i32, S
     aged_serve(path, &dir, &slug_key, &pr, now_secs(), max_age_s, &head)
 }
 
+/// The nudge ladder's reuse read, and the stamp guard rides here too: a row
+/// minted under another freeze store (or before rows carried the stamp)
+/// must not answer any status-shaped reader, the ladder's included.
 fn aged_serve(
     cwd: &Path,
     dir: &Path,
@@ -964,6 +992,7 @@ fn aged_serve(
     if now - num(&row, "ts") >= max_age_s as f64
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
+        || !freeze_store_ok(&row)
     {
         return None;
     }
@@ -1167,7 +1196,13 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
-        let row = json!({"ts": now_secs(), "exit": code, "output": out, "architect": {"repo": repo, "material": material}});
+        let row = json!({
+            "ts": now_secs(),
+            "exit": code,
+            "output": out,
+            "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "architect": {"repo": repo, "material": material},
+        });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
         prune_rows(dir, &slug_key, &pr.to_string(), key);
