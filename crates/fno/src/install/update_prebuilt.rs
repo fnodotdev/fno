@@ -35,6 +35,10 @@ const UNPACK_SECS: u64 = 120;
 /// without this list learning about it.
 pub(crate) const BINARIES: [&str; 2] = ["fno-agent", "fno"];
 
+/// Shims the tarball carries only so an updater that predates the fold finds
+/// the bins it requires (crates/fno/compat-bins). This updater never lands them.
+const COMPAT_SHIMS: [&str; 2] = ["fno-agent-daemon", "fno-agent-worker"];
+
 /// The compat stub's own markers: a sh shebang on the first line plus the
 /// retirement line anywhere in the file. Only a file carrying both is the
 /// no-op stub the old tarballs packed; a real binary fails the read or the
@@ -477,7 +481,7 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
             .filter(|e| e.path().is_file())
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !is_release_archive(n))
+            .filter(|n| !is_release_archive(n) && !COMPAT_SHIMS.contains(&n.as_str()))
             .collect(),
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
@@ -572,6 +576,28 @@ mod tests {
             .collect();
         got.sort();
         assert!(got.iter().all(|n| !n.contains(".tar.gz")), "{got:?}");
+    }
+
+    #[test]
+    fn swap_skips_the_compat_shims_and_the_shims_delegate_to_the_image() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        for name in BINARIES.iter().chain(COMPAT_SHIMS.iter()) {
+            std::fs::write(src.path().join(name), b"new").unwrap();
+        }
+        swap_into(src.path(), dest.path()).unwrap();
+        for name in COMPAT_SHIMS {
+            assert!(!dest.path().join(name).exists(), "{name} landed");
+        }
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("compat-bins");
+        for (name, lane) in COMPAT_SHIMS.iter().zip(["daemon", "worker"]) {
+            let text = std::fs::read_to_string(shipped.join(name)).unwrap();
+            assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+            assert!(
+                text.contains(&format!("agent internal runtime {lane} ")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

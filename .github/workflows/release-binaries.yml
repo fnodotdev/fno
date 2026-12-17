@@ -217,11 +217,15 @@ jobs:
           # the first, so the fno leg chdir'd into
           # crates/fno-agent/target/.../crates/fno/target/... and failed to
           # open. Anchor both dirs at the workspace.
+          # crates/fno/compat-bins holds the shims an updater that predates
+          # the fold still requires in the tarball.
+          compat=( $(ls crates/fno/compat-bins) )
           args=(
             tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
             -C "$PWD/crates/fno-agent/target/${{ matrix.target.rust-target }}/release"
               "fno-agent"
             -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release" "fno"
+            -C "$PWD/crates/fno/compat-bins" "${compat[@]}"
           )
           "${args[@]}"
 

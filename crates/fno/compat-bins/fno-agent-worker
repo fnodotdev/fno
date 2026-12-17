@@ -1,0 +1,3 @@
+#!/bin/sh
+# Shipped so an updater that predates the fold still finds its bin.
+exec "$(dirname "$0")/fno" agent internal runtime worker "$@"
