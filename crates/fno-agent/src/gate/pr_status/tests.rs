@@ -758,19 +758,25 @@ fn a_hold_only_red_reports_code_green_and_the_hold() {
 
     let (exit, payload, stderr) = compose(json!([code_ok, aggregate]), hold.clone());
     assert_eq!(exit, 1, "the CI exit code is untouched");
-    assert_eq!(payload["verdict"], "red");
-    assert_eq!(payload["code_verdict"], "green");
-    assert_eq!(payload["ci_hold"], "the owner holds PR #1346");
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("red")));
+    assert_eq!(payload.pointer("/code_verdict"), Some(&json!("green")));
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        Some(&json!("the owner holds PR #1346"))
+    );
     assert!(
-        stderr[0].contains("red(code green, HELD by pr-hold)"),
+        stderr
+            .first()
+            .is_some_and(|line| line.contains("red(code green, HELD by pr-hold)")),
         "{stderr:?}"
     );
 
     let (_, payload, _) = compose(json!([code_bad, aggregate]), hold);
-    assert!(
-        payload["ci_hold"].is_null(),
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        None,
         "a real failure stays a bare red"
     );
     let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
-    assert!(payload["ci_hold"].is_null(), "no hold, no hold fact");
+    assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
 }
