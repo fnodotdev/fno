@@ -785,17 +785,6 @@ impl<'a> Builder<'a> {
             } else if typed && !self.reacted {
                 let row = self.reaction_row(reaction_rule(text), &call, ts, uuid);
                 self.push(row, call.sensitive);
-                if reaction_rule(text) == Some("correct") {
-                    let stamp = rfc3339(ts).as_str().map(str::to_string);
-                    let rejected = (self.turn_text.as_str(), call_line(&call));
-                    self.pairs.open(
-                        uuid,
-                        stamp,
-                        (rejected.0, rejected.1.as_str()),
-                        text,
-                        self.turn_sensitive || call.sensitive,
-                    );
-                }
             }
             let gap = ts.zip(self.turn_ts).map(|(u, a)| u - a);
             if self.turn_has_ask_call {
@@ -809,6 +798,14 @@ impl<'a> Builder<'a> {
             } else if wake {
                 self.pending_negative = Some(self.ask_row(Some(false), ts, "machine_wake"));
             }
+        }
+        let acted = !self.turn_text.is_empty() || !self.turn_calls.is_empty();
+        if typed && !self.reacted && acted && reaction_rule(text) == Some("correct") {
+            let call = self.turn_calls.last().map(call_line).unwrap_or_default();
+            let stamp = rfc3339(ts).as_str().map(str::to_string);
+            let rejected = (self.turn_text.as_str(), call.as_str());
+            self.pairs
+                .open(uuid, stamp, rejected, text, self.turn_sensitive);
         }
         if typed {
             self.pairs.note_typed(text);

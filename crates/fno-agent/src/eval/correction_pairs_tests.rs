@@ -68,6 +68,24 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
             line("user", "u2", &ts(50), json!("thanks")),
         ],
     );
+    write(
+        &root,
+        "s-call-only",
+        &[
+            line("user", "u0", &ts(0), json!("fix the parser")),
+            line(
+                "assistant",
+                "a1",
+                &ts(5),
+                json!([
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cargo fmt"}}
+                ]),
+            ),
+            line("user", "u1", &ts(30), json!("no, wrong tool")),
+            line("assistant", "a2", &ts(40), text("Switching.")),
+            line("user", "u2", &ts(50), json!("thanks")),
+        ],
+    );
     let sources: Vec<Box<dyn TranscriptSource>> = vec![Box::new(crate::provenance::ClaudeSource {
         projects_dir: root.join("projects"),
         roots: None,
@@ -80,11 +98,15 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     };
     let out = root.join("pairs.jsonl");
     let summary = export_pairs(&sources, 0, &mut ctx, &out).unwrap();
-    assert_eq!(summary["pairs"], 1);
+    assert_eq!(summary["pairs"], 2, "the call-only turn pairs too");
     assert_eq!(summary["sessions_in_both_splits"], 0);
-    assert_eq!(summary["clean_pairs_per_week"]["2026-W51"], 1);
+    assert_eq!(summary["clean_pairs_per_week"]["2026-W51"], 2);
     let text = std::fs::read_to_string(&out).unwrap();
-    let pair: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let pair = text
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|p| p["_meta"]["session"] == "s-pair")
+        .unwrap();
     assert_eq!(pair["context"], "fix the parser");
     assert_eq!(pair["rejected"]["text"], "Patching the lexer.");
     assert!(pair["user_words"]

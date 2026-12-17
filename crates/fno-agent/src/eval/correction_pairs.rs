@@ -23,6 +23,7 @@ use std::path::Path;
 
 const CONTEXT_CAP: usize = 1_200;
 const TEXT_CAP: usize = 2_000;
+const ACCEPTED_CALLS_CAP: usize = 8;
 /// One session in this many is held out whole.
 const HELDOUT_ONE_IN: u8 = 5;
 
@@ -89,6 +90,9 @@ impl PairTracker {
 
     pub(crate) fn assistant(&mut self, text: &str) {
         if let Some(o) = self.open.as_mut() {
+            if o.accepted_text.chars().count() >= TEXT_CAP {
+                return;
+            }
             if !o.accepted_text.is_empty() {
                 o.accepted_text.push('\n');
             }
@@ -96,10 +100,15 @@ impl PairTracker {
         }
     }
 
+    /// The accepted act is the agent's first moves after the words, not the
+    /// whole run that follows: calls past the cap are dropped, but a
+    /// sensitive one still taints the pair.
     pub(crate) fn call(&mut self, line: String, sensitive: bool) {
         if let Some(o) = self.open.as_mut() {
             o.sensitive |= sensitive;
-            o.accepted_calls.push(line);
+            if o.accepted_calls.len() < ACCEPTED_CALLS_CAP {
+                o.accepted_calls.push(line);
+            }
         }
     }
 
