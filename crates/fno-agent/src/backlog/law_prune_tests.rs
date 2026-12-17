@@ -111,8 +111,12 @@ fn withdrawn_text_and_closed_nodes_retire_and_open_nodes_stay() {
     let closed = with_facts(None, &[], &[("x-b2a4", true)], |f| classify(&n, f)).unwrap();
     assert_eq!(closed.class, "node-closed");
     assert!(with_facts(None, &[], &[("x-b2a4", false)], |f| classify(&n, f)).is_none());
-    let mut standing = row("x-8e33a5c9", "opt-in", "2026-11-04T00:00:00Z");
-    standing["decision_id"] = json!("d-8e33a5c9");
+    let standing = json!({
+        "decision_id": "d-8e33a5c9",
+        "subject": "x-8e33a5c9",
+        "decision": "opt-in",
+        "ts": "2026-11-04T00:00:00Z",
+    });
     assert!(with_facts(None, &[], &[("x-8e33a5c9", true)], |f| classify(
         &standing, f
     ))
@@ -140,5 +144,6 @@ fn only_ticked_lines_retire_unless_all_is_passed() {
     let ids: Vec<String> = ticked(file, false).into_iter().map(|(i, _)| i).collect();
     assert_eq!(ids, ["D2", "d-abc"]);
     assert_eq!(ticked(file, true).len(), 3);
-    assert_eq!(ticked(file, false)[0].1, "why two");
+    let reasons: Vec<String> = ticked(file, false).into_iter().map(|p| p.1).collect();
+    assert_eq!(reasons.first().map(String::as_str), Some("why two"));
 }

@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::decision_index;
 use crate::law_match::{row_id, row_subject};
+use crate::org_board::budget;
 
 const GRANT_DAYS: i64 = 14;
 const HOLD_DAYS: i64 = 30;
@@ -137,6 +138,97 @@ fn is_standing(row: &Value) -> bool {
             .is_some_and(decision_index::is_pinned_standing)
 }
 
+/// One arm's answer: class, whether a measurement proved it, the reason.
+type Verdict = (&'static str, bool, String);
+
+/// A grant or hold: dead when its PR closed, or when the PR no longer
+/// resolves and the row is past its window.
+fn door_verdict(prefix: &str, subject: &str, age: Option<i64>, facts: &Facts) -> Option<Verdict> {
+    let (repo, number) = door_pr(subject)?;
+    if let Some(repo) = &repo {
+        match (facts.pr_state)(repo, number) {
+            Some(PrState::Merged(at)) => {
+                return Some(("pr-closed", true, format!("{repo}#{number} merged {at}")))
+            }
+            Some(PrState::Closed(at)) => {
+                return Some((
+                    "pr-closed",
+                    true,
+                    format!("{repo}#{number} closed unmerged {at}"),
+                ))
+            }
+            Some(PrState::Open) => return None,
+            None => {}
+        }
+    }
+    let limit = if prefix == "merge-grant:" {
+        GRANT_DAYS
+    } else {
+        HOLD_DAYS
+    };
+    let old = age.filter(|a| *a >= limit)?;
+    let why = match &repo {
+        Some(r) => format!("GitHub does not resolve {r}#{number}"),
+        None => format!("repo slug has no owner, so #{number} names a pre-rename repo"),
+    };
+    Some((
+        "stale-door",
+        prefix == "merge-grant:",
+        format!("{why}; row is {old}d old"),
+    ))
+}
+
+/// A release ruling is dead once the newest version it names has a tag.
+fn release_verdict(subject: &str, text: &str, facts: &Facts) -> Option<Verdict> {
+    let mut found = versions_in(subject);
+    if found.is_empty() {
+        found = versions_in(text);
+    }
+    let newest = found.into_iter().max_by_key(|v| {
+        v.split('.')
+            .filter_map(|p| p.parse::<u32>().ok())
+            .collect::<Vec<_>>()
+    })?;
+    facts.tags.contains(&format!("v{newest}")).then(|| {
+        (
+            "release-cut",
+            true,
+            format!("tag v{newest} exists, so the cut shipped"),
+        )
+    })
+}
+
+/// A ruling whose subject names nodes: dead when every one is closed.
+fn node_verdict(row: &Value, subject: &str, facts: &Facts) -> Option<Verdict> {
+    let nodes: Vec<String> = node_tokens(subject)
+        .into_iter()
+        .filter(|n| (facts.node_closed)(n).is_some())
+        .collect();
+    if nodes.is_empty() || is_standing(row) {
+        return None;
+    }
+    if nodes.iter().all(|n| (facts.node_closed)(n) == Some(true)) {
+        return Some((
+            "node-closed",
+            true,
+            format!(
+                "node {} closed; check the ruling is not a general rule",
+                nodes.join(", ")
+            ),
+        ));
+    }
+    nodes.iter().all(|n| (facts.node_superseded)(n)).then(|| {
+        (
+            "node-superseded",
+            false,
+            format!(
+                "node {} superseded, the supersession unverified",
+                nodes.join(", ")
+            ),
+        )
+    })
+}
+
 /// The one classifier: a row to its proposal, or none. Pure over `Facts`.
 pub(crate) fn classify(row: &Value, facts: &Facts) -> Option<Proposal> {
     let id = row_id(row).to_string();
@@ -164,91 +256,18 @@ pub(crate) fn classify(row: &Value, facts: &Facts) -> Option<Proposal> {
     let door = ["merge-grant:", "pr-hold:"]
         .into_iter()
         .find(|p| subject.starts_with(p));
-    if let Some(prefix) = door {
-        let (repo, number) = door_pr(&subject)?;
-        if let Some(repo) = &repo {
-            match (facts.pr_state)(repo, number) {
-                Some(PrState::Merged(at)) => {
-                    return mk("pr-closed", true, format!("{repo}#{number} merged {at}"))
-                }
-                Some(PrState::Closed(at)) => {
-                    return mk(
-                        "pr-closed",
-                        true,
-                        format!("{repo}#{number} closed unmerged {at}"),
-                    )
-                }
-                Some(PrState::Open) => return None,
-                None => {}
-            }
-        }
-        let limit = if prefix == "merge-grant:" {
-            GRANT_DAYS
-        } else {
-            HOLD_DAYS
-        };
-        let old = age.filter(|a| *a >= limit)?;
-        let why = match &repo {
-            Some(r) => format!("GitHub does not resolve {r}#{number}"),
-            None => format!("repo slug has no owner, so #{number} names a pre-rename repo"),
-        };
-        return mk(
-            "stale-door",
-            prefix == "merge-grant:",
-            format!("{why}; row is {old}d old"),
-        );
-    }
-    if (subject.starts_with("release:") || subject.starts_with("release-"))
+    let verdict = if let Some(prefix) = door {
+        door_verdict(prefix, &subject, age, facts)
+    } else if (subject.starts_with("release:") || subject.starts_with("release-"))
         && ["cut", "stable", "scope", "gate"]
             .iter()
             .any(|k| subject.contains(k))
     {
-        let mut found = versions_in(&subject);
-        if found.is_empty() {
-            found = versions_in(&text);
-        }
-        let newest = found.into_iter().max_by_key(|v| {
-            v.split('.')
-                .filter_map(|p| p.parse::<u32>().ok())
-                .collect::<Vec<_>>()
-        })?;
-        if facts.tags.contains(&format!("v{newest}")) {
-            return mk(
-                "release-cut",
-                true,
-                format!("tag v{newest} exists, so the cut shipped"),
-            );
-        }
-        return None;
-    }
-    let nodes: Vec<String> = node_tokens(&subject)
-        .into_iter()
-        .filter(|n| (facts.node_closed)(n).is_some())
-        .collect();
-    if nodes.is_empty() || is_standing(row) {
-        return None;
-    }
-    if nodes.iter().all(|n| (facts.node_closed)(n) == Some(true)) {
-        return mk(
-            "node-closed",
-            true,
-            format!(
-                "node {} closed; check the ruling is not a general rule",
-                nodes.join(", ")
-            ),
-        );
-    }
-    if nodes.iter().all(|n| (facts.node_superseded)(n)) {
-        return mk(
-            "node-superseded",
-            false,
-            format!(
-                "node {} superseded, the supersession unverified",
-                nodes.join(", ")
-            ),
-        );
-    }
-    None
+        release_verdict(&subject, &text, facts)
+    } else {
+        node_verdict(row, &subject, facts)
+    };
+    verdict.and_then(|(class, mechanical, reason)| mk(class, mechanical, reason))
 }
 
 /// Rulings that tune a freeze a later lift row ended. A lift row is a
@@ -344,17 +363,18 @@ pub(crate) fn ticked(file: &str, all: bool) -> Vec<(String, String)> {
 }
 
 fn gh_pr_state(repo: &str, number: i64) -> Option<PrState> {
-    let out = Command::new("gh")
-        .arg("api")
-        .arg(format!("repos/{repo}/pulls/{number}"))
-        .args([
-            "--jq",
-            "[.state,(.merged|tostring),(.merged_at // .closed_at // \"\")]|@tsv",
-        ])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let argv: Vec<String> = [
+        "gh",
+        "api",
+        format!("repos/{repo}/pulls/{number}").as_str(),
+        "--jq",
+        "[.state,(.merged|tostring),(.merged_at // .closed_at // \"\")]|@tsv",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let out = budget::run_with_timeout(&argv, Path::new("."), Duration::from_secs(20)).ok()?;
+    let text = String::from_utf8_lossy(&out).trim().to_string();
     let mut f = text.split('\t');
     let (state, merged, at) = (f.next()?, f.next()?, f.next().unwrap_or("").to_string());
     Some(match (state, merged) {
@@ -365,13 +385,10 @@ fn gh_pr_state(repo: &str, number: i64) -> Option<PrState> {
 }
 
 fn git_tags(root: &Path) -> BTreeSet<String> {
-    Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["tag", "-l"])
-        .output()
+    let argv: Vec<String> = ["git", "tag", "-l"].iter().map(|s| s.to_string()).collect();
+    budget::run_with_timeout(&argv, root, Duration::from_secs(20))
         .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
+            String::from_utf8_lossy(&o)
                 .lines()
                 .map(str::to_string)
                 .collect()
