@@ -14,6 +14,10 @@ Returns `(verdict, exit_code, counts)`. Classifies only the latest run per check
 
 When NO entry is a real check-run (the `name` key, from GitHub Actions and Checks-API apps), a would-be-green tally is refused. A PR whose only entries are fno's own self-published StatusContexts has had no real CI run. That covers a head conflicting at push time: no `pull_request` workflow ever started on it. fno's own StatusContexts (review-coverage, stacked-base-guard) still post and can all pass. An all-`context` rollup can therefore read as green with no CI having run at all. A fail or pending StatusContext is still a real, actionable signal and stays red/pending.
 
+## A hold-only red reads code green plus the hold
+
+The `pr-hold` label fails the ci-required aggregate while every code row passes. `verdict_for` still reads red, and the exit code stays 1, so a `wait --until settled` watcher never wakes on a held PR. Three facts mark the shape. The only failing latest row is the aggregate. The rollup without it reads green. The receipt carries the `pr_hold` blocker. Then the payload adds `code_verdict: "green"` and `ci_hold: <the hold's reason>`. The line renders `red(code green, HELD by pr-hold)`. A real failing row beside the aggregate, or no `pr_hold` blocker, leaves a bare red. `wait.rs` `hold_only_red` classifies the same shape over `gh pr checks` rows for the cancel path.
+
 ## The unmeasured head: zero completed runs is not green
 
 PR 82 merged 2026-11-12 01:06Z ready with no blockers while all 7 Actions runs on its head sat queued, none started. The rollup held only fno's own passing StatusContexts, so `verdict_for` read `unknown`, and unknown added no blocker; the loop then reported `DonePRGreen` for a head CI never measured. The ruling as it finally stands (lead correction 02:06Z, under D3173): queued CI never reads ready:false; the unmeasured head warns by name, and the loop's done() never reports DonePRGreen on a head where no run completed. Whether queued CI should block is the user's open D2100/D3173 question, recorded here so the next reader does not re-litigate it.
