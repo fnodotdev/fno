@@ -11,6 +11,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+mod shipped;
+
 use chrono::DateTime;
 use chrono::Utc;
 use serde_json::json;
@@ -18,7 +20,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: fno-agent evals-trend --history <jsonl> (--mode report [--since K] [--graduate N] [--json] [--compare A --to B [--repeats N] [--bank DIR] [--prices JSON]] [--by-failure-type [--repeats N] [--bank DIR]] [--check-metrics [--bank DIR] [--spend]] [--judge-agreement <labels.yaml>] [--draft-labels <labels.yaml>] [--planned <json>] [--qualification <manifest.json>] [--by-cohort [--prices <json>]] [--predict [--bank DIR]] [--climb --baseline C --trial C [--cohorts-yaml P] [--stage V --trial-lane L]] | --mode trend | --mode summary) [--stale-days N] [--now <rfc3339>]";
+const USAGE: &str = "usage: fno-agent evals-trend --history <jsonl> (--mode report [--since K] [--graduate N] [--json] [--compare A --to B [--repeats N] [--bank DIR] [--prices JSON]] [--by-failure-type [--repeats N] [--bank DIR]] [--check-metrics [--bank DIR] [--spend]] [--judge-agreement <labels.yaml>] [--draft-labels <labels.yaml>] [--planned <json>] [--qualification <manifest.json>] [--by-cohort [--prices <json>] [--shipped]] [--predict [--bank DIR]] [--climb --baseline C --trial C [--cohorts-yaml P] [--stage V --trial-lane L]] | --mode trend | --mode summary) [--stale-days N] [--now <rfc3339>]";
 
 /// One history row: the fields the folds read. Absent keys read as the
 /// Python fold read them (missing `variant` is baseline, missing `ts` is
@@ -969,6 +971,7 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
     let mut planned: Option<BTreeMap<String, usize>> = None;
     let mut qualification: Option<String> = None;
     let mut by_cohort = false;
+    let mut shipped = false;
     let mut predict = false;
     let mut by_failure_type = false;
     let mut check_metrics = false;
@@ -1086,6 +1089,7 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
                 Err(()) => return EXIT_USAGE,
             },
             "--by-cohort" => by_cohort = true,
+            "--shipped" => shipped = true,
             "--predict" => predict = true,
             "--by-failure-type" => by_failure_type = true,
             "--check-metrics" => check_metrics = true,
@@ -1162,6 +1166,11 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
 
     if mode == "summary" {
         return print_summary(&history, stale_days, now);
+    }
+    if shipped && !by_cohort {
+        eprintln!("evals-trend: --shipped is a --by-cohort modifier");
+        eprintln!("{USAGE}");
+        return EXIT_USAGE;
     }
     if climb && (mode != "report" || qualification.is_some() || by_cohort || compare.is_some()) {
         eprintln!("evals-trend: --climb is a report-mode fold and refuses other views (got mode '{mode}')");
@@ -1252,7 +1261,19 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
     }
     if by_cohort {
         let rows = read_rows(&history, None, since);
-        let fold = cohort_fold(&rows, prices.as_ref());
+        let mut fold = cohort_fold(&rows, prices.as_ref());
+        if shipped {
+            let repo = std::env::current_dir().unwrap_or_default();
+            let plans = crate::paths_cli::plans_dir_for(&repo);
+            let landed = shipped::fold(&rows, &repo, plans.as_deref());
+            if let Some(cohorts) = fold["cohorts"].as_object_mut() {
+                for (id, c) in cohorts {
+                    if let Some(v) = landed.get(id) {
+                        c["shipped"] = v.clone();
+                    }
+                }
+            }
+        }
         if json_out {
             println!(
                 "{}",
@@ -1304,8 +1325,17 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
                         parts.join(",")
                     };
                     let (lane, model) = (counts("requested_lanes"), counts("observed_models"));
+                    let suspects = match c.get("shipped") {
+                        None => String::new(),
+                        Some(sh) if sh["unresolved"] == true => " shipped=unresolved".into(),
+                        Some(sh) if sh["first"] == true => " shipped=first".into(),
+                        Some(sh) => format!(
+                            " shipped=prs{} nodes{} plans{}",
+                            sh["prs"], sh["nodes"], sh["plans"]
+                        ),
+                    };
                     println!(
-                        "  {id}: lane={lane} model={model} attempts={attempts} graded={graded} accepted={accepted} rate={rate_pct:.1}% [{lo_pct:.1},{hi_pct:.1}] median={median}s in={tok_in} out={tok_out} cache_r={cache_r} cache_w={cache_w} {cost}"
+                        "  {id}: lane={lane} model={model} attempts={attempts} graded={graded} accepted={accepted} rate={rate_pct:.1}% [{lo_pct:.1},{hi_pct:.1}] median={median}s in={tok_in} out={tok_out} cache_r={cache_r} cache_w={cache_w} {cost}{suspects}"
                     );
                 }
             }
