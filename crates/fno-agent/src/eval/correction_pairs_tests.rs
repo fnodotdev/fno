@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 fn line(kind: &str, uuid: &str, ts: &str, content: Value) -> Value {
     json!({"type": kind, "uuid": uuid, "timestamp": ts, "entrypoint": "cli",
@@ -98,25 +99,23 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     };
     let out = root.join("pairs.jsonl");
     let summary = export_pairs(&sources, 0, &mut ctx, &out).unwrap();
-    assert_eq!(summary["pairs"], 2, "the call-only turn pairs too");
-    assert_eq!(summary["sessions_in_both_splits"], 0);
-    assert_eq!(summary["clean_pairs_per_week"]["2026-W51"], 2);
+    assert_eq!(summary.pairs, 2, "the call-only turn pairs too");
+    assert_eq!(summary.sessions_in_both_splits, 0);
+    let weeks: Vec<_> = summary.clean_pairs_per_week.iter().collect();
+    assert_eq!(weeks, [(&"2026-W51".to_string(), &2)]);
     let text = std::fs::read_to_string(&out).unwrap();
     let pair = text
         .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .find(|p| p["_meta"]["session"] == "s-pair")
+        .map(|l| serde_json::from_str::<Pair>(l).unwrap())
+        .find(|p| p.meta.session == "s-pair")
         .unwrap();
-    assert_eq!(pair["context"], "fix the parser");
-    assert_eq!(pair["rejected"]["text"], "Patching the lexer.");
-    assert!(pair["user_words"]
-        .as_str()
-        .unwrap()
-        .starts_with("no, the bug"));
+    assert_eq!(pair.context, "fix the parser");
+    assert_eq!(pair.rejected.text, "Patching the lexer.");
+    assert!(pair.user_words.starts_with("no, the bug"));
     assert!(
         !text.contains("a@b.example"),
         "the email never reaches disk"
     );
-    assert_eq!(pair["accepted"]["text"], "Moving to the parser.");
-    assert_eq!(pair["split"], split_of("s-pair"));
+    assert_eq!(pair.accepted.text, "Moving to the parser.");
+    assert_eq!(pair.split, split_of("s-pair"));
 }

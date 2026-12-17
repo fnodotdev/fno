@@ -16,7 +16,8 @@
 use crate::correction_detect::{scrub_row, ScrubCounts};
 use crate::intel_corpus::{row_id, session_rows, ExportCtx};
 use crate::provenance::TranscriptSource;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
@@ -41,6 +42,52 @@ fn clip(s: &str, cap: usize) -> String {
         out.push_str(" [...]");
     }
     out
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Rejected {
+    pub(crate) text: String,
+    pub(crate) call: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Accepted {
+    pub(crate) text: String,
+    pub(crate) calls: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PairMeta {
+    pub(crate) id: String,
+    pub(crate) session: String,
+    pub(crate) harness: String,
+    pub(crate) turn: String,
+    pub(crate) ts: Option<String>,
+}
+
+/// One exported pair. `split` is stamped by the export, after the scrub.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Pair {
+    pub(crate) context: String,
+    pub(crate) rejected: Rejected,
+    pub(crate) user_words: String,
+    pub(crate) accepted: Accepted,
+    #[serde(rename = "_meta")]
+    pub(crate) meta: PairMeta,
+    #[serde(default)]
+    pub(crate) split: String,
+}
+
+/// What the export reports.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct PairSummary {
+    pub(crate) pairs: u64,
+    pub(crate) train: u64,
+    pub(crate) heldout: u64,
+    pub(crate) sessions_in_both_splits: usize,
+    pub(crate) clean_pairs_per_week: BTreeMap<String, u64>,
+    pub(crate) residual_drops: u64,
+    pub(crate) out: String,
 }
 
 struct Open {
@@ -123,16 +170,29 @@ impl PairTracker {
         if o.sensitive || !rejected || !accepted || o.words.trim().is_empty() {
             return;
         }
-        out.push(json!({
-            "context": o.context,
-            "rejected": {"text": o.rejected_text, "call": o.rejected_call},
-            "user_words": o.words,
-            "accepted": {"text": clip(&o.accepted_text, TEXT_CAP), "calls": o.accepted_calls},
-            "_meta": {
-                "id": row_id(session, &o.turn, "correction_pair", "0"),
-                "session": session, "harness": harness, "turn": o.turn, "ts": o.ts,
+        let pair = Pair {
+            context: o.context,
+            rejected: Rejected {
+                text: o.rejected_text,
+                call: o.rejected_call,
             },
-        }));
+            user_words: o.words,
+            accepted: Accepted {
+                text: clip(&o.accepted_text, TEXT_CAP),
+                calls: o.accepted_calls,
+            },
+            meta: PairMeta {
+                id: row_id(session, &o.turn, "correction_pair", "0"),
+                session: session.to_string(),
+                harness: harness.to_string(),
+                turn: o.turn,
+                ts: o.ts,
+            },
+            split: String::new(),
+        };
+        if let Ok(row) = serde_json::to_value(&pair) {
+            out.push(row);
+        }
     }
 }
 
@@ -148,53 +208,54 @@ pub(crate) fn export_pairs(
     days: u64,
     ctx: &mut ExportCtx,
     out_path: &Path,
-) -> std::io::Result<Value> {
+) -> std::io::Result<PairSummary> {
     let mut w = std::io::BufWriter::new(std::fs::File::create(out_path)?);
     let mut scrub = ScrubCounts::default();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut sessions: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+    let mut train_sessions: BTreeSet<String> = BTreeSet::new();
+    let mut held_sessions: BTreeSet<String> = BTreeSet::new();
     let mut per_week: BTreeMap<String, u64> = BTreeMap::new();
-    let mut counts = BTreeMap::from([("train", 0u64), ("heldout", 0u64)]);
+    let (mut train, mut heldout) = (0u64, 0u64);
     for source in sources {
         for file in source.sessions(days) {
             let built = session_rows(source.harness(), &file, &ctx.bus, &mut ctx.witness);
-            for pair in built.pairs {
-                let Some(mut row) = scrub_row(pair, &mut scrub) else {
+            for row in built.pairs {
+                let Some(row) = scrub_row(row, &mut scrub) else {
                     continue;
                 };
-                let id = row["_meta"]["id"].as_str().unwrap_or_default().to_string();
-                if !seen.insert(id) {
+                let Ok(mut pair) = serde_json::from_value::<Pair>(row) else {
+                    continue;
+                };
+                if !seen.insert(pair.meta.id.clone()) {
                     continue;
                 }
-                let session = row["_meta"]["session"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                let split = split_of(&session);
-                row["split"] = json!(split);
-                if let Some(week) = row["_meta"]["ts"].as_str().and_then(iso_week) {
+                let split = split_of(&pair.meta.session);
+                pair.split = split.to_string();
+                if let Some(week) = pair.meta.ts.as_deref().and_then(iso_week) {
                     *per_week.entry(week).or_insert(0) += 1;
                 }
-                *counts.entry(split).or_insert(0) += 1;
-                sessions.entry(split).or_default().insert(session);
-                writeln!(w, "{row}")?;
+                if split == "heldout" {
+                    heldout += 1;
+                    held_sessions.insert(pair.meta.session.clone());
+                } else {
+                    train += 1;
+                    train_sessions.insert(pair.meta.session.clone());
+                }
+                serde_json::to_writer(&mut w, &pair)?;
+                w.write_all(b"\n")?;
             }
         }
     }
     w.flush()?;
-    let overlap = match (sessions.get("train"), sessions.get("heldout")) {
-        (Some(a), Some(b)) => a.intersection(b).count(),
-        _ => 0,
-    };
-    Ok(json!({
-        "pairs": counts["train"] + counts["heldout"],
-        "train": counts["train"],
-        "heldout": counts["heldout"],
-        "sessions_in_both_splits": overlap,
-        "clean_pairs_per_week": per_week,
-        "residual_drops": scrub.residual_drops,
-        "out": out_path.display().to_string(),
-    }))
+    Ok(PairSummary {
+        pairs: train + heldout,
+        train,
+        heldout,
+        sessions_in_both_splits: train_sessions.intersection(&held_sessions).count(),
+        clean_pairs_per_week: per_week,
+        residual_drops: scrub.residual_drops,
+        out: out_path.display().to_string(),
+    })
 }
 
 #[cfg(test)]

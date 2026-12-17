@@ -783,7 +783,10 @@ fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
     let out = std::path::Path::new(out_path);
     match crate::correction_pairs::export_pairs(&sources, days, &mut ctx, out) {
         Ok(summary) => {
-            println!("{}", py_compact(&summary));
+            println!(
+                "{}",
+                py_compact(&serde_json::to_value(&summary).unwrap_or_default())
+            );
             0
         }
         Err(e) => {
