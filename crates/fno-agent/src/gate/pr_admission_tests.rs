@@ -333,6 +333,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:fnodotdev/fno#7",
         HOLD_DECISION,
         Some("operator"),
+        None,
     );
     assert_eq!(*seen.borrow(), 5);
     assert!(
@@ -348,11 +349,12 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:fnodotdev/fno#8",
         "do not merge this pull request: waits on the user's look",
         Some("role"),
+        None,
     );
     assert_eq!(*seen.borrow(), 5);
     assert!(out.is_some_and(|s| s.contains("converted fnodotdev/fno#8 to draft")));
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#8", HOLD_DECISION, Some("agent"));
+    let out = after_record_with(&gh, "pr-hold:o/r#8", HOLD_DECISION, Some("agent"), None);
     assert_eq!(*seen.borrow(), 5);
     assert!(out.is_some_and(|s| s.contains("converted o/r#8 to draft")));
     // The armed claim stays honest in the other two arms: an unarmed
@@ -360,13 +362,13 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // auto-merge line, and a read that cannot answer stays silent.
     // Both still disarm, draft and label, five calls each.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#12", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(&gh, "pr-hold:o/r#12", HOLD_DECISION, Some("operator"), None);
     assert_eq!(*seen.borrow(), 5);
     assert!(
         out.is_some_and(|s| s.contains("converted o/r#12 to draft") && !s.contains("auto-merge"))
     );
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#13", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(&gh, "pr-hold:o/r#13", HOLD_DECISION, Some("operator"), None);
     assert_eq!(*seen.borrow(), 5);
     assert!(
         out.is_some_and(|s| s.contains("converted o/r#13 to draft") && !s.contains("auto-merge"))
@@ -374,7 +376,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // A gh warning appended to a successful read must not hide an armed
     // auto-merge: the payload is the brace span, warnings ride after it.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#14", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(&gh, "pr-hold:o/r#14", HOLD_DECISION, Some("operator"), None);
     assert_eq!(*seen.borrow(), 5);
     assert!(out
         .is_some_and(|s| s.contains("disabled an armed auto-merge")
@@ -384,7 +386,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // third call and its stub failure skips the ci-required rerun. A
     // reasoned release fires the same three.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#9", "release", Some("operator"));
+    let out = after_record_with(&gh, "pr-hold:o/r#9", "release", Some("operator"), None);
     assert_eq!(*seen.borrow(), 3);
     assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
     let out = after_record_with(
@@ -392,26 +394,34 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:o/r#9",
         "release: the look landed",
         Some("operator"),
+        None,
     );
     assert_eq!(*seen.borrow(), 6);
     assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
-    assert!(after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent")).is_none());
+    assert!(after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent"), None).is_none());
     // A queued release runs no gh call: it releases only once recorded.
     assert!(after_queue_with(&gh, "pr-hold:o/r#9", "release", Some("operator")).is_none());
     assert!(after_record_with(
         &gh,
         "node-subject-that-is-not-a-hold",
         HOLD_DECISION,
-        Some("operator")
+        Some("operator"),
+        None
     )
     .is_none());
     assert_eq!(*seen.borrow(), 6);
+    // An agent release that supersedes a row acts: the door already
+    // refused any supersession the agent could not make, so the gate reads
+    // the hold released and the label must follow.
+    let out = after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent"), Some("d-1"));
+    assert!(out.is_some_and(|s| s.contains("removed pr-hold from o/r#7")));
     // A gh failure still returns the manual lines.
     let out = after_record_with(
         &|_| Err("spawn failed".to_string()),
         "pr-hold:o/r#9",
         HOLD_DECISION,
         Some("operator"),
+        None,
     );
     assert!(out
         .unwrap()

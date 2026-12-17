@@ -475,12 +475,15 @@ pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// the PR and labels it `pr-hold`. A `release` row restores ready, drops
 /// the label and reruns the failed ci-required run at the head. Never
 /// fails the record; other subjects return None with no process spawned.
+/// `supersedes` is the row the release names: the door already refused a
+/// supersession its authority could not make.
 pub(crate) fn after_record(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    supersedes: Option<&str>,
 ) -> Option<String> {
-    after_record_with(&real_gh, subject, decision, authority)
+    after_record_with(&real_gh, subject, decision, authority, supersedes)
 }
 
 /// Called by the decide door after a ruling is queued. A hold stops work
@@ -502,7 +505,7 @@ fn after_queue_with(
     if !is_hold_text(decision) {
         return None;
     }
-    after_record_with(gh, subject, decision, authority)
+    after_record_with(gh, subject, decision, authority, None)
 }
 
 pub(crate) fn after_record_with(
@@ -510,6 +513,7 @@ pub(crate) fn after_record_with(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    supersedes: Option<&str>,
 ) -> Option<String> {
     let rest = subject.strip_prefix(HOLD_SUBJECT)?.strip_prefix(':')?;
     let (slug, pr) = rest.split_once('#')?;
@@ -520,9 +524,14 @@ pub(crate) fn after_record_with(
     if is_hold_text(decision) {
         return Some(hold_effects(gh, slug, pr));
     }
-    // The release word takes a trailing rationale like the hold does. Only
-    // an operator or role row can supersede a hold, so only those act.
-    if authority != Some("operator") && authority != Some("role") {
+    // The release word takes a trailing rationale like the hold does. An
+    // operator or role release acts. Any other release acts only when it
+    // supersedes a row: the door admitted that supersession, so the merge
+    // gate already reads the hold released, and a label left behind keeps
+    // ci-required red on a PR nothing holds.
+    let trusted = authority == Some("operator") || authority == Some("role");
+    let supersedes_a_row = supersedes.is_some_and(|s| !s.trim().is_empty());
+    if !trusted && !supersedes_a_row {
         return None;
     }
     if is_release_text(decision) {
