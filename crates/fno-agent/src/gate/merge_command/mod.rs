@@ -195,7 +195,7 @@ pub(crate) fn run_operand(args: &[String]) -> i32 {
             let argv = args.get(1..).unwrap_or(&[]);
             // Lines stream to the terminal as the flow produces them, so a
             // run killed by the ceiling still leaves everything it printed.
-            let mut flow = run_flow(
+            let flow = run_flow(
                 argv,
                 &cwd,
                 &authority,
