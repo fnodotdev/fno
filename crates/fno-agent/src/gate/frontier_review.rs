@@ -288,11 +288,7 @@ fn head_age_minutes(
     now_unix: u64,
     gh: &dyn Fn(&[String]) -> Option<String>,
 ) -> Option<u64> {
-    let local = std::process::Command::new("git")
-        .args(["show", "-s", "--format=%ct", head])
-        .current_dir(cwd)
-        .output()
-        .ok()
+    let local = crate::loopcheck::git_bounded("git", &["show", "-s", "--format=%ct", head], cwd)
         .filter(|out| out.status.success())
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .and_then(|text| text.trim().parse::<u64>().ok());

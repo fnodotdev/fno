@@ -13,11 +13,7 @@ fn node(model: &str) -> Value {
 }
 
 fn attestation(model: Option<&str>, verdict: &str, head: &str) -> Value {
-    let mut data = json!({"verdict": verdict, "head_sha": head});
-    if let Some(model) = model {
-        data["model"] = json!(model);
-    }
-    json!({"type": "review_attestation", "data": data})
+    json!({"type": "review_attestation", "data": {"verdict": verdict, "head_sha": head, "model": model}})
 }
 
 fn live(max_wait_minutes: u64, head_age_minutes: Option<u64>) -> LapseFacts {
