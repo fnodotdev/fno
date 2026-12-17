@@ -862,7 +862,7 @@ pub fn connect_with_retry(sock: &Path) -> std::os::unix::net::UnixStream {
     connect_with_retry_for(sock, Duration::from_secs(10), "server startup")
 }
 
-/// Wait for a specific server startup phase and include its stderr tail on failure.
+/// Wait for a specific server startup phase and include the boot-log tails on failure.
 pub fn connect_with_retry_for(
     sock: &Path,
     budget: Duration,
@@ -876,23 +876,63 @@ pub fn connect_with_retry_for(
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
-                let server_log = sock
-                    .parent()
-                    .map(|parent| parent.join("server.log"))
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .map(|log| {
-                        log.lines()
-                            .rev()
-                            .take(40)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                let parent = sock.parent();
+                let tail = |name: &str| {
+                    parent
+                        .and_then(|dir| std::fs::read_to_string(dir.join(name)).ok())
+                        .map(|log| {
+                            log.lines()
+                                .rev()
+                                .take(40)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_else(|| format!("(no {name} available)"))
+                };
+                // Boot decisions land in main.log, never stderr: an
+                // AlreadyRunning exit and a refused bind both print there and
+                // leave server.log empty. The scratch listing plus the
+                // `main.start` marker and its pid name the rebind handshake's
+                // view of the world; a live pid under a foreign command in
+                // the ps row is pid reuse.
+                let main_log = tail("main.log");
+                let server_log = tail("server.log");
+                let listing = parent
+                    .map(|dir| std::fs::read_dir(dir))
+                    .map(|rows| {
+                        let mut names: Vec<String> = rows
+                            .flatten()
+                            .map(|row| row.file_name().to_string_lossy().into_owned())
+                            .collect();
+                        names.sort();
+                        names.join(", ")
                     })
-                    .unwrap_or_else(|| "(no server log available)".into());
+                    .unwrap_or_else(|| "(no scratch dir)".into());
+                let marker = parent
+                    .and_then(|dir| std::fs::read_to_string(dir.join("main.start")).ok())
+                    .unwrap_or_else(|| "(absent)".into());
+                let ps = marker
+                    .split(':')
+                    .next()
+                    .and_then(|pid| pid.parse::<i32>().ok())
+                    .map(|pid| {
+                        std::process::Command::new("ps")
+                            .args(["-p", &pid.to_string(), "-o", "pid=,stat=,etime=,command="])
+                            .output()
+                            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                            .unwrap_or_else(|_| "(ps failed)".into())
+                    })
+                    .unwrap_or_else(|| "(marker names no pid)".into());
                 panic!(
-                    "server never came up during {phase} within {budget:?} at {}: {e}\nserver stderr (last 40 lines):\n{server_log}",
+                    "server never came up during {phase} within {budget:?} at {}: {e}\n\
+                     scratch dir: {listing}\n\
+                     main.start: {marker}\n\
+                     marker pid ps: {ps}\n\
+                     main log (last 40 lines):\n{main_log}\n\
+                     server stderr (last 40 lines):\n{server_log}",
                     sock.display()
                 );
             }
