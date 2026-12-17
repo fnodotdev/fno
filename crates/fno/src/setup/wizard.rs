@@ -707,15 +707,13 @@ fn harness_options(detect: &Detect) -> Vec<Opt> {
     HARNESS_LIST
         .iter()
         .map(|h| {
-            let by = detect
-                .harnesses
-                .iter()
-                .find(|f| f.name == h.name)
-                .map(|f| f.by)
-                .unwrap_or("not looked for");
+            let label = match detect.harnesses.iter().find(|f| f.name == h.name) {
+                Some(f) => format!("{} (found {})", h.label, f.by),
+                None => format!("{} (not found)", h.label),
+            };
             Opt {
                 name: h.name,
-                label: format!("{} (found {})", h.label, by),
+                label,
             }
         })
         .collect()
