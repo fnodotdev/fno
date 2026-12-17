@@ -613,7 +613,10 @@ export default function (pi: {
 
   // omp-only: the wrapper emits the approval pair only when a handler is
   // registered, and pi never emits it. Requested parks the row blocked;
-  // resolved (approved or denied) reads working again.
+  // resolved (approved or denied) reads working again. Observability only:
+  // omp discards the emit result (oh-my-pi 3f89ab0ac2 wrapper.ts:373, no
+  // assignment) and decides from the UI answer (wrapper.ts:425), and its
+  // handler type returns undefined (types.ts:1585,1685; docs/extensions.md:551).
   if (HARNESS === "omp") {
     pi.on("tool_approval_requested", (event, ctx) => {
       const ev = event as { toolName?: string; reason?: string }
