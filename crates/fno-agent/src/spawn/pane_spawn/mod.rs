@@ -1660,6 +1660,10 @@ impl PaneReceipt {
             ctx.route.as_deref(),
             &ctx.cwd,
             ctx.model_basis.as_deref(),
+            &ctx.account_env
+                .iter()
+                .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)))
+                .collect::<Vec<_>>(),
         )
         .stamp(&mut obj);
         PaneReceipt {

@@ -67,13 +67,16 @@ impl ReceiptModel {
 }
 
 /// Resolve the receipt's model for one spawn. `compose_basis` is the tier
-/// the compose stage named for a pinned `--model`.
+/// the compose stage named for a pinned `--model`. `worker_env` is the env
+/// the launch injects for the worker (a route's or an account's), the only
+/// env the receipt may read: the spawner's own env never reaches a pane.
 pub fn resolve(
     harness: &str,
     passthrough: &[String],
     route: Option<&str>,
     cwd: &Path,
     compose_basis: Option<&str>,
+    worker_env: &[(&str, &str)],
 ) -> ReceiptModel {
     if let Some(model) = route
         .filter(|r| !r.is_empty())
@@ -90,7 +93,7 @@ pub fn resolve(
             basis: compose_basis.unwrap_or("requested").to_string(),
         };
     }
-    match harness_default(harness) {
+    match harness_default(harness, passthrough, cwd, worker_env) {
         Some(model) => ReceiptModel {
             model: Some(model),
             basis: "harness-config".into(),
@@ -107,19 +110,24 @@ fn argv_model(harness: &str, passthrough: &[String]) -> Option<String> {
     if let Some(model) = passthrough_value(passthrough, "--model", Some("-m")) {
         return Some(model.to_string());
     }
-    if harness != "codex" {
-        return None;
-    }
+    (harness == "codex")
+        .then(|| codex_override(passthrough, "model"))
+        .flatten()
+}
+
+/// The last `-c key=value` / `--config key=value` pair a codex argv names.
+fn codex_override(passthrough: &[String], key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
     let mut it = passthrough.iter();
     let mut found = None;
     while let Some(tok) = it.next() {
         if matches!(tok.as_str(), "-c" | "--config") {
-            if let Some(value) = it.next().and_then(|kv| kv.strip_prefix("model=")) {
+            if let Some(value) = it.next().and_then(|kv| kv.strip_prefix(prefix.as_str())) {
                 found = Some(value.trim_matches(|c| c == '"' || c == '\'').to_string());
             }
         }
     }
-    found.filter(|m| !m.is_empty())
+    found.filter(|v| !v.is_empty())
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -134,40 +142,86 @@ fn env_dir(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The model the harness picks with no flag, read from its own config.
-fn harness_default(harness: &str) -> Option<String> {
+/// The model the harness picks with no flag, read from its own config. A
+/// config layer this read cannot see answers `None`: a confident wrong
+/// name is worse than `lane-default`.
+fn harness_default(
+    harness: &str,
+    passthrough: &[String],
+    cwd: &Path,
+    worker_env: &[(&str, &str)],
+) -> Option<String> {
     match harness {
         "codex" => {
-            let home = env_dir("CODEX_HOME").or_else(|| home_dir().map(|h| h.join(".codex")))?;
-            codex_config_model(&std::fs::read_to_string(home.join("config.toml")).ok()?)
-        }
-        "claude" => {
-            if let Some(m) = std::env::var("ANTHROPIC_MODEL")
-                .ok()
-                .filter(|m| !m.is_empty())
-            {
-                return Some(m);
+            // A project-local config overrides the user's once trusted, and trust is not readable here.
+            if cwd.join(".codex").join("config.toml").exists() {
+                return None;
             }
-            let dirs = crate::claude_config_tmp::claude_config_dirs();
-            json_model(&std::fs::read_to_string(dirs.first()?.join("settings.json")).ok()?)
+            let home = env_dir("CODEX_HOME").or_else(|| home_dir().map(|h| h.join(".codex")))?;
+            let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
+            let profile = passthrough_value(passthrough, "--profile", Some("-p"))
+                .map(str::to_string)
+                .or_else(|| codex_override(passthrough, "profile"));
+            codex_config_model(&text, profile.as_deref())
         }
+        "claude" => claude_default(passthrough, cwd, worker_env),
         // Every opencode lane launches on this pinned model when none is typed.
         "opencode" => Some(crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
         _ => None,
     }
 }
 
-/// The top-level `model` key of a codex `config.toml`. A profile's own
-/// `model` lives in a table and never answers here.
-pub(crate) fn codex_config_model(text: &str) -> Option<String> {
+/// Claude applies local, then project, then user settings, and an
+/// `ANTHROPIC_MODEL` the launch injects beats all three. `--settings` names
+/// a layer this read does not parse.
+fn claude_default(
+    passthrough: &[String],
+    cwd: &Path,
+    worker_env: &[(&str, &str)],
+) -> Option<String> {
+    if let Some((_, model)) = worker_env
+        .iter()
+        .find(|(key, value)| *key == "ANTHROPIC_MODEL" && !value.is_empty())
+    {
+        return Some((*model).to_string());
+    }
+    if passthrough
+        .iter()
+        .any(|t| t == "--settings" || t.starts_with("--settings="))
+    {
+        return None;
+    }
+    let project = cwd.join(".claude");
+    ["settings.local.json", "settings.json"]
+        .iter()
+        .find_map(|name| json_model(&std::fs::read_to_string(project.join(name)).ok()?))
+        .or_else(|| {
+            let dirs = crate::claude_config_tmp::claude_config_dirs();
+            json_model(&std::fs::read_to_string(dirs.first()?.join("settings.json")).ok()?)
+        })
+}
+
+/// The model a codex `config.toml` resolves to: the active profile's own
+/// `model`, else the top-level one. A profile the file does not declare
+/// resolves to nothing.
+pub(crate) fn codex_config_model(text: &str, profile_arg: Option<&str>) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct ProfileModel {
+        model: Option<String>,
+    }
     #[derive(serde::Deserialize)]
     struct CodexConfig {
         model: Option<String>,
+        profile: Option<String>,
+        #[serde(default)]
+        profiles: std::collections::HashMap<String, ProfileModel>,
     }
-    toml::from_str::<CodexConfig>(text)
-        .ok()?
-        .model
-        .filter(|m| !m.is_empty())
+    let cfg = toml::from_str::<CodexConfig>(text).ok()?;
+    let model = match profile_arg.or(cfg.profile.as_deref()) {
+        Some(name) => cfg.profiles.get(name)?.model.clone().or(cfg.model),
+        None => cfg.model,
+    };
+    model.filter(|m| !m.is_empty())
 }
 
 fn json_model(text: &str) -> Option<String> {
