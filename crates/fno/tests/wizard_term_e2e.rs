@@ -101,7 +101,7 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     });
 
     // "Pick another" re-asks the checklist. It lists every harness in
-    // HARNESS_LIST order; x-956d scopes the found vec to rows on PATH, so
+    // HARNESS_LIST order; the found vec holds only rows on PATH, so
     // the not-found rows read "(not found)" and default unticked, and the
     // rejected claude stays unticked. Codex and opencode are already the
     // only ticks: exercise space on gemini (tick on, tick off), then
