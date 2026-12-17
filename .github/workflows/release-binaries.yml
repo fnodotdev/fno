@@ -255,10 +255,11 @@ jobs:
   # build), but unbounded per-sha entries would churn the repo's shared 10 GB
   # cache cap and evict the far larger cli-ci entries PR CI depends on. This
   # job runs after build's post-job save and keeps exactly one entry per macOS
-  # leg: the key of THIS run's sha, the one the next main merge restores. The
-  # Linux legs cache nothing, so there is nothing to trim for them. Skipped on
-  # the release path (version set), where no cache step ran. A failed build
-  # leg keeps the old entries, so the next merge still restores warm.
+  # leg: the newest under the prefix, whichever run saved it last, so two
+  # overlapping runs' trims cannot erase each other's kept entries. The Linux
+  # legs cache nothing, so there is nothing to trim for them. Skipped on the
+  # release path (version set), where no cache step ran. A failed build leg
+  # keeps the old entries, so the next merge still restores warm.
   trim-cache:
     name: trim release cargo cache entries
     needs: build
@@ -268,19 +269,17 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Delete release cargo entries except this sha
+      - name: Delete older release cargo entries
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          KEEP: ${{ github.sha }}
         run: |
           set -euo pipefail
           for target in macos-arm64 macos-x64; do
             export CACHE_PREFIX="release-cargo-$target-"
-            export CACHE_KEEP="release-cargo-$target-$KEEP"
             ids="$(gh api --paginate --slurp \
               "/repos/$REPO/actions/caches?per_page=100" \
-              --jq '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX) and .key != $ENV.CACHE_KEEP) | .id] | join(" ")')"
+              --jq '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX))] | sort_by(.created_at) | reverse | .[1:] | map(.id) | join(" ")')"
             if [ -n "$ids" ]; then
               for id in $ids; do
                 echo "deleting cache $id"
