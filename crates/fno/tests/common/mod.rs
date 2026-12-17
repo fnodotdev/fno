@@ -901,10 +901,10 @@ pub fn connect_with_retry_for(
                 let main_log = tail("main.log");
                 let server_log = tail("server.log");
                 let listing = parent
-                    .map(|dir| std::fs::read_dir(dir))
+                    .and_then(|dir| std::fs::read_dir(dir).ok())
                     .map(|rows| {
                         let mut names: Vec<String> = rows
-                            .flatten()
+                            .filter_map(|row| row.ok())
                             .map(|row| row.file_name().to_string_lossy().into_owned())
                             .collect();
                         names.sort();
