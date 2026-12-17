@@ -97,6 +97,7 @@ pub(crate) struct Seat<'a> {
 /// The pure pass. `graph` reads one PR's node rows, `list` reads one repo's
 /// open-PR listing from a covered node's cwd, and `mail` sends one team
 /// mail; all handed in so a test drives the whole pass.
+#[cfg(test)]
 pub(crate) fn evaluate(
     payload: &Value,
     store: &Path,

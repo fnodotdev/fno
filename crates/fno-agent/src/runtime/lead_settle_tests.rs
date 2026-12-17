@@ -180,7 +180,9 @@ fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
                 now,
             );
         }
-        (lead.borrow().len(), seat_log.borrow().clone())
+        let seat_mails = seat_log.borrow().clone();
+        let lead_mails = lead.borrow().len();
+        (lead_mails, seat_mails)
     };
     let (lead, seat) = run("claude-sonnet-5-5", "seat-sonnet");
     assert_eq!(lead, 1);

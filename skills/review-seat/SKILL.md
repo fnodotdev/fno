@@ -52,4 +52,4 @@ The predicate, the modes and the lapse bound are in [docs/architecture/review-la
 
 ## Known Limitations and Deferred Work
 
-- The probe sees only this machine's registry row.
+- The probe sees only this machine's registry row. See [LIMITATIONS.md](LIMITATIONS.md).
