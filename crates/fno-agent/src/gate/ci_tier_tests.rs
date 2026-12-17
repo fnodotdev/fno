@@ -36,6 +36,20 @@ fn a_head_folds_to_its_latest_run_per_workflow_and_skips_the_queue_gate() {
         head_of(&runs, "merge-queue-gate.yml"),
         head(&[11], &[13], false, 1, 3)
     );
+    // A held head: the aggregate fails on the pr-hold label alone, so the
+    // head is not failed and its cancelled code run stays rerunnable. A
+    // real code failure beside it still fails the head.
+    let held = vec![
+        run(30, "ci-required", "completed", "failure"),
+        run(31, "rust-ci", "completed", "cancelled"),
+    ];
+    assert_eq!(
+        head_of(&held, "merge-queue-gate.yml"),
+        head(&[], &[31], false, 0, 2)
+    );
+    let mut red = held.clone();
+    red.push(run(32, "cli-ci", "completed", "failure"));
+    assert!(head_of(&red, "merge-queue-gate.yml").failed);
     // A custom gate name from config keeps its runs out of the fold too.
     assert_eq!(
         head_of(&[run(20, "my-gate", "completed", "success")], "my-gate.yml"),

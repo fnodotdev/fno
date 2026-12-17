@@ -54,6 +54,13 @@ pub mod feed;
 /// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
 
+/// The one runtime-lane resolver (image to exec plus the nested lane argv), std-only,
+/// shared by `fno-agent` and the `fno` contract build.
+pub mod lane;
+
+/// The loop-termination vocabulary `fno-agent` and the `fno` contract build share.
+pub mod termination;
+
 /// `#[serde(default = ...)]` helper for a field whose omitted default is `true`
 /// rather than serde's `bool` default of `false` (`PaneSplit.no_focus`).
 fn default_true() -> bool {

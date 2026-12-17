@@ -719,7 +719,7 @@ impl PtyShell {
     /// feed those bytes into the pane's VT once registered.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_cmd_keeper_with_permit(
-        keeper_launch: &fno_agent::lane::LaneLaunch,
+        keeper_launch: &fno_proto::lane::LaneLaunch,
         argv: &[String],
         rows: u16,
         cols: u16,
@@ -1161,7 +1161,7 @@ pub fn adopt_keeper_socket(
 /// out of this process group before anything else.
 #[allow(clippy::too_many_arguments)]
 fn keeper_command(
-    keeper_launch: &fno_agent::lane::LaneLaunch,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1220,7 +1220,7 @@ fn keeper_command(
 /// fork guard (never overlap a fork with another spawn's fork window).
 #[allow(clippy::too_many_arguments)]
 fn launch_keeper(
-    keeper_launch: &fno_agent::lane::LaneLaunch,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -2377,9 +2377,9 @@ mod tests {
         // worker watchdog reads, so the keeper reaps when the test process
         // exits. No keeper binary is needed to assert the command shape.
         let cmd = keeper_command(
-            &fno_agent::lane::LaneLaunch::for_image(
+            &fno_proto::lane::LaneLaunch::for_image(
                 std::path::PathBuf::from("fno"),
-                fno_agent::lane::Lane::Worker,
+                fno_proto::lane::Lane::Worker,
             ),
             std::path::Path::new("/tmp/keeper-command-test.sock"),
             "test",

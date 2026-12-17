@@ -134,9 +134,9 @@ fn resolve_daemon_image() -> String {
             .filter(|bin| bin.is_file())
             .map(|bin| bin.display().to_string())
     };
-    which(fno_agent::lane::IMAGE_NAME)
+    which(fno_proto::lane::IMAGE_NAME)
         .map(String::from)
-        .or_else(|| sibling(fno_agent::lane::IMAGE_NAME))
+        .or_else(|| sibling(fno_proto::lane::IMAGE_NAME))
         .unwrap_or_default()
 }
 
@@ -253,9 +253,9 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     let home = home();
     let logs = crate::state_layout::home_of(&home.join(".fno"), "logs");
     let esc = xml_escape;
-    let launch = fno_agent::lane::LaneLaunch::for_image(
+    let launch = fno_proto::lane::LaneLaunch::for_image(
         PathBuf::from(daemon_bin),
-        fno_agent::lane::Lane::Daemon,
+        fno_proto::lane::Lane::Daemon,
     );
     let mut argv: Vec<String> = std::iter::once(launch.image.display().to_string())
         .chain(launch.lane_argv.iter().map(|s| s.to_string()))

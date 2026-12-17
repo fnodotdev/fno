@@ -8,7 +8,7 @@
 //! surfaces (mux doctor, refusal messages); none of them re-derive
 //! availability from error prose. Resolution itself stays with its existing
 //! owners: the paired-binary resolver in `digest_overlay` and the agent
-//! runtime's lane resolver (`fno_agent::lane`).
+//! runtime's lane resolver (`fno_proto::lane`).
 
 use serde::Serialize;
 #[cfg(feature = "app")]

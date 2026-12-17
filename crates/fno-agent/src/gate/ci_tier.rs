@@ -105,6 +105,11 @@ pub(crate) fn head_of(runs: &[Value], gate: &str) -> Head {
                     head.recancelled.push(id(run));
                 }
             }
+            // The ci-required aggregate's own red is a pr-hold label or the
+            // aggregate's timeout: a real failure also fails the code run
+            // itself. Read as failed, a held head's cancelled code runs
+            // would never rerun, and its code CI would never finish.
+            ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {}
             ("completed", _) => head.failed = true,
             _ => head.in_flight.push(id(run)),
         }

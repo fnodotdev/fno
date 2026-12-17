@@ -1377,6 +1377,7 @@ Do NOT re-run decide; that records it twice.",
         &subject,
         &decision,
         provenance.authority_source.as_deref(),
+        door.supersedes.as_deref(),
     ) {
         eprintln!("{line}");
     }
