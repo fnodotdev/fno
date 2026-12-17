@@ -2333,7 +2333,10 @@ fn launch_claude_thread(
         eprint!("{}", outcome.stderr);
     }
     if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
+        print!(
+            "{}",
+            receipt_model_of(call, "claude").stamp_line(&outcome.stdout)
+        );
     }
     // Flush the receipt BEFORE the bounded QoS roster poll so
     // line-parsing consumers never wait on the demotion.

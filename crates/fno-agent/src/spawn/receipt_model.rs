@@ -41,6 +41,17 @@ impl ReceiptModel {
     pub fn stamp_line(&self, line: &str) -> String {
         let body = line.trim_end();
         let tail = &line[body.len()..];
+        // A lane that could not name its default says `lane-default`; the
+        // harness config read names it, in the same position.
+        const UNNAMED: &str = "\"model_basis\": \"lane-default\"";
+        if let (Some(model), true) = (&self.model, body.contains(UNNAMED)) {
+            let named = format!(
+                "\"model\": {}, \"model_basis\": {}",
+                crate::claude_ask::json_string_ascii(model),
+                crate::claude_ask::json_string_ascii(&self.basis)
+            );
+            return format!("{}{tail}", body.replacen(UNNAMED, &named, 1));
+        }
         if !body.starts_with('{') || !body.ends_with('}') || body.contains("\"model_basis\"") {
             return line.to_string();
         }

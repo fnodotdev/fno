@@ -62,3 +62,15 @@ fn stamp_line_appends_to_a_lane_receipt_and_skips_a_named_basis() {
     assert_eq!(m.stamp_line(named), named);
     assert_eq!(m.stamp_line("a model reply"), "a model reply");
 }
+
+#[test]
+fn stamp_line_names_a_lane_default_the_config_answered() {
+    let m = ReceiptModel {
+        model: Some("opus".into()),
+        basis: "harness-config".into(),
+    };
+    assert_eq!(
+        m.stamp_line("{\"harness\": \"claude\", \"model_basis\": \"lane-default\", \"status\": \"live\"}\n"),
+        "{\"harness\": \"claude\", \"model\": \"opus\", \"model_basis\": \"harness-config\", \"status\": \"live\"}\n"
+    );
+}
