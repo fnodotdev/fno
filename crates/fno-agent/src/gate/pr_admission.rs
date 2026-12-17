@@ -418,30 +418,40 @@ pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
         .collect()
 }
 
+/// The ways the hold subject's decisions read fails.
+#[derive(Debug, thiserror::Error)]
+enum HoldReadError {
+    #[error("the decisions read exited 1: {0}")]
+    Unreadable(String),
+    #[error("the decisions read exited {code}: {stderr}")]
+    Exited { code: i32, stderr: String },
+    #[error("{0}")]
+    Spawn(String),
+}
+
 /// The decisions payload at one PR's hold subject. The cached in-process
 /// read answers the exact argv the CLI would take in process; the spawn
 /// stays for an argv shape the cache declines.
-fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, String> {
+fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
     let args = hold_read_args(slug, pr);
     match crate::backlog::decisions_cache::payload(&args) {
         Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Ok(bytes),
         Some(crate::backlog::decisions_cache::Answer::Unreadable(reason)) => {
-            Err(format!("the decisions read exited 1: {reason}"))
+            Err(HoldReadError::Unreadable(reason.to_string()))
         }
         None => {
             let o = std::process::Command::new(crate::scrape::fno_bin())
                 .args(&args)
                 .current_dir(cwd)
                 .output_bounded(LOCAL_SECS)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| HoldReadError::Spawn(e.to_string()))?;
             if o.status.success() {
                 Ok(o.stdout)
             } else {
-                Err(format!(
-                    "the decisions read exited {}: {}",
-                    o.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ))
+                Err(HoldReadError::Exited {
+                    code: o.status.code().unwrap_or(-1),
+                    stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                })
             }
         }
     }
