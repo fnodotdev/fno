@@ -148,12 +148,14 @@ impl FrontierVerdict {
         if !self.owed {
             return ProbeOutcome::Clear;
         }
+        let lane = self.lane.label();
         match &self.lapsed {
-            None => {
-                ProbeOutcome::Refused(format!("PR {pr} owes a frontier review: {}", self.reason))
-            }
+            None => ProbeOutcome::Refused(format!(
+                "PR {pr} built on {lane} owes a frontier review: {}",
+                self.reason
+            )),
             Some(why) => ProbeOutcome::Inconclusive(format!(
-                "PR {pr} owes a frontier review and it lapsed ({why}): {}",
+                "PR {pr} built on {lane} owes a frontier review and it lapsed ({why}): {}",
                 self.reason
             )),
         }
