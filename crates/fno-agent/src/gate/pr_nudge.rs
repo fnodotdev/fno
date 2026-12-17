@@ -296,10 +296,16 @@ fn production_run(argv: &[String], cwd: &str) -> (i32, String, String) {
 /// spawns. Tests stage their own runner, so the seam stays theirs.
 fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     if argv.len() > 4 && argv[2] == "pr" && argv[3] == "status" {
-        let payload = serde_json::json!({
-            "cwd": cwd,
-            "pr": argv[4].parse::<u64>().unwrap_or(0),
-        });
+        let pr = argv[4].parse::<u64>().unwrap_or(0);
+        // The ladder runs every sweep pass; the pr_idle beat already
+        // refreshes each open PR's row. Reuse that row while it is younger
+        // than the beat, so a PR costs one live walk per beat, not two.
+        if let Some(answer) =
+            crate::pr_status::cache::serve_within(cwd, pr, crate::pr_idle::INTERVAL.as_secs())
+        {
+            return answer;
+        }
+        let payload = serde_json::json!({"cwd": cwd, "pr": pr});
         return crate::pr_status::cache::run_door("status-read", &payload);
     }
     production_run(argv, cwd)
