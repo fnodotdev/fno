@@ -2699,6 +2699,10 @@ pub(crate) fn retry(rest: &[String]) -> i32 {
         return 2;
     };
     let dir = state_dir(&crate::evals::history_path());
+    let Some(_gate) = GateLock::try_acquire(&dir) else {
+        eprintln!("gate-retry: {}", GateRunError::Busy);
+        return 1;
+    };
     let mut state = load_state(&dir);
     let found: Vec<String> = state
         .heads
