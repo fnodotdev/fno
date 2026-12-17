@@ -26,7 +26,8 @@ pub(super) struct SpawnOrder {
     /// never argv (the mail-attach ruling).
     pub(super) env: Vec<(String, String)>,
     pub(super) permit: crate::process_admission::AdmissionPermit,
-    /// `true` routes through a `fno-agent-worker --pane` keeper; the inline
+    /// `true` routes through a worker-lane keeper (the fno image at the
+    /// nested `agent internal runtime worker --pane` argv); the inline
     /// pty is then only the named fallback for a keeper that cannot start.
     pub(super) keeper: bool,
 }
@@ -86,11 +87,9 @@ pub(crate) fn walk_shell_candidates(
         };
         let Some(keeper_launch) = keeper_worker_launch() else {
             let _ = std::fs::remove_dir_all(&rc_dir);
-            return Err(
-                "no fno image or legacy fno-agent-worker binary found; the pane lane \
-                 needs the fno-agent runtime"
-                    .into(),
-            );
+            return Err("the pane lane is unavailable: no fno image found \
+                 (set FNO_AGENT_WORKER, or install fno)"
+                .into());
         };
         match PtyShell::spawn_cmd_keeper_with_permit(
             &keeper_launch,
@@ -311,8 +310,8 @@ impl SpawnJob {
                 shell,
                 ring: Vec::new(),
                 fell_back: Some(
-                    "no fno image or legacy fno-agent-worker binary found; \
-                     the pane lane needs the fno-agent runtime"
+                    "the pane lane is unavailable: no fno image found \
+                     (set FNO_AGENT_WORKER, or install fno)"
                         .into(),
                 ),
                 rc_dir: None,

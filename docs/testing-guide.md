@@ -77,8 +77,6 @@ Three validation scripts enforce structural and process rules:
 | Script | Purpose |
 |--------|---------|
 | `crates/fno-agent/src/backlog/wave_ready.rs` | Wave commands behind `fno agent internal target wave` |
-| `scripts/metrics/register-task.py` | Task registration for metrics tracking |
-| `scripts/metrics/session-cost.py` | Session cost calculation and reporting |
 
 ### Supporting Infrastructure
 
@@ -86,7 +84,6 @@ Three validation scripts enforce structural and process rules:
 |-----------|------|---------|
 | Events library | `scripts/lib/events.sh` | Event logging for test assertions |
 | Config library | `scripts/lib/config.sh` | Settings reader used in tests |
-| Config tests | `scripts/lib/test_config.sh` | Tests for the config library itself |
 | Flock library | `scripts/lib/flock.sh` | File locking for concurrent test safety |
 
 ---
@@ -721,7 +718,7 @@ A test exceeded the 120-second per-test ceiling in `tests/py/pytest.ini`, and py
 
 The stack in the failure report (the `~~ Stack of MainThread ~~` block) is the evidence. It points at the call the test was blocked in, usually a wait on a subprocess, a lock, or a keeper process. Read the stack before touching the test. A rerun tells you nothing the hang did not.
 
-File what the stack shows as its own finding. Two known consumers wait on exactly this evidence. One is the open node about a leaked `fno-agent-worker` keeper process surviving job cleanup. The other is the pr-watch work that classifies a pytest red as rerunnable. A named pytest failure is an input that classifier already parses. The ceiling itself is guarded by `tests/py/unit/test_pytest_timeout_configured.py`, so an edit to `pytest.ini` cannot quietly drop it.
+File what the stack shows as its own finding. Two known consumers wait on exactly this evidence. One is the open node about a leaked worker-lane keeper process surviving job cleanup. The other is the pr-watch work that classifies a pytest red as rerunnable. A named pytest failure is an input that classifier already parses. The ceiling itself is guarded by `tests/py/unit/test_pytest_timeout_configured.py`, so an edit to `pytest.ini` cannot quietly drop it.
 
 ### Debug Mode
 

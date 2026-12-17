@@ -70,7 +70,7 @@ jobs:
           (cd crates/fno && cargo zigbuild --target x86_64-unknown-linux-musl --bin fno)
           bin="$RUNNER_TEMP/bin"
           mkdir -p "$bin/linux"
-          for b in fno-agent fno-agent-daemon fno-agent-worker; do
+          for b in fno-agent; do
             cp "crates/fno-agent/target/x86_64-unknown-linux-musl/debug/$b" "$bin/"
           done
           cp crates/fno/target/x86_64-unknown-linux-musl/debug/fno "$bin/"

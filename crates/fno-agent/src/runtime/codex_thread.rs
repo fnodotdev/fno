@@ -2,7 +2,7 @@
 //!
 //! This module is a WebSocket CLIENT of the one `codex app-server daemon`
 //! running on the machine. It owns no process: the daemon owns the thread, so
-//! a thread outlives this driver's connection, the mux, and `fno-agent-daemon`
+//! a thread outlives this driver's connection, the mux, and the daemon lane
 //! itself, and stays visible to `codex agents`, `codex resume`, `codex fork`
 //! and Remote Control, all of which are scoped to that shared daemon.
 //!
@@ -21,7 +21,7 @@
 //! EXEC'd in a pane; the frames read here drive
 //! turns and never paint a screen. A future change that reads frames to draw
 //! something has rebuilt the layer this lane deleted, and the process tree is
-//! how you tell: no `codex app-server` may have `fno-agent-daemon` as its
+//! how you tell: no `codex app-server` may have a daemon-lane process as its
 //! parent, and no `fno` process may sit between a viewer terminal and `codex`.
 
 use crate::codex_inject::{

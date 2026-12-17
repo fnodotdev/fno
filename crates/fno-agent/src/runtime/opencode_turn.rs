@@ -1,5 +1,5 @@
 //! One opencode thread turn, driven by fno over HTTP:
-//! `fno-agent-worker --opencode-turn <spec.json>`. The serve lane launches
+//! the worker lane (`fno agent internal runtime worker --opencode-turn <spec.json>`). The serve lane launches
 //! it detached for every turn (launch and steering alike), in the place the
 //! `opencode run --attach` writer used to hold. That writer answered every
 //! ask itself: `once` under `--dangerously-skip-permissions`, `reject`

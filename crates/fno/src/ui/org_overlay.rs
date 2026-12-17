@@ -1176,7 +1176,7 @@ mod tests {
                  "top_consumers": [
                    {"name": "fno-agent", "procs": 23, "cpu_pct": 41.2,
                     "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 22},
-                   {"name": "fno-agent-worker", "procs": 18, "cpu_pct": 27.9,
+                   {"name": "fno", "procs": 18, "cpu_pct": 27.9,
                     "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 18}
                  ]},
       "arms": [
@@ -1448,7 +1448,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("18 of fno-agent-worker in .fno/worktrees/x-aaaa"),
+            text.contains("18 of fno in .fno/worktrees/x-aaaa"),
             "{text}"
         );
 

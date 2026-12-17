@@ -1,4 +1,4 @@
-//! The test-owner identity the fno-agent-worker watchdog reads from
+//! The test-owner identity the worker-lane watchdog reads from
 //! FNO_TEST_OWNER_PID/FNO_TEST_OWNER_BIRTH: a test-spawned server
 //! passes it to every keeper it launches, so the keeper reaps when the test
 //! run ends instead of orphaning as a ppid-1 pane keeper for hours.

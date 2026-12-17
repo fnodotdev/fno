@@ -37,7 +37,7 @@ The loop closes through the same `footnote.ts` in the pi agent dir. If that file
 - The spawn `--resume` fork door is retired. Revive the same row by name with `fno agent resume <name>`.
 - An unmeasured substrate. Spawn names it and stops.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).
 
 ## Flags from --help
 

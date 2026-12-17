@@ -67,14 +67,14 @@ assert_eq()       { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (expected='$3' actu
 # file for `target/debug/fno-agent` when it selects the harness's cargo build
 # step, and a split spelling selects the harness without its build.
 FRONT_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
-WORKER_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
+WORKER_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
 AGENTS_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
 if [ ! -x "$FRONT_BIN" ] || [ ! -x "$WORKER_BIN" ] || [ ! -x "$AGENTS_BIN" ]; then
   # NOT a skip, and deliberately not exit 0: this file is the only thing that
   # pins the hook's behaviour, so a silent pass is worth less than a red run.
   echo "FAIL: this suite needs the checkout builds:" >&2
   echo "      $FRONT_BIN" >&2
-  echo "      $AGENTS_BIN (and fno-agent-worker)" >&2
+  echo "      $AGENTS_BIN (and the worker-lane image: $WORKER_BIN)" >&2
   echo "      Fix: (cd crates/fno && cargo build --bin fno) && (cd crates/fno-agent && cargo build --bins)" >&2
   exit 1
 fi

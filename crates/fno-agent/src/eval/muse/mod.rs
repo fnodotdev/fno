@@ -1,5 +1,6 @@
 //! `-H muse`: Muse Code. A thread is one `muse serve` session held over MSP
-//! by an fno-owned host (`fno-agent-worker --muse-host`, host.rs); headless
+//! by an fno-owned host (`fno agent internal runtime worker --muse-host`,
+//! host.rs); headless
 //! is one `muse exec --json` turn (once.rs). Neither lane uses a PTY.
 
 pub mod host;

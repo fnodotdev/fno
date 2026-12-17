@@ -214,7 +214,7 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
     }
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fno-agent"));
-    // The keeper-reap guard requires every triad-spawning test to declare
+    // The keeper-reap guard requires every client-spawning test to declare
     // its owner, so the spawned client is attributed to this test process.
     cmd.envs(fno_agent::test_run::self_owner_env());
     // A `stage_claim` case plants one live peer holder in the case's

@@ -1,5 +1,5 @@
 //! A keeper-hosted pane spawned by this crate's tests must die with the test
-//! run (fourteen `fno-agent-worker --pane` processes with ppid 1 and
+//! run (fourteen worker-lane `--pane` processes with ppid 1 and
 //! `--session test` ran for hours on fno-mux-test-* sockets). The worker's
 //! watchdog already exists (FNO_TEST_OWNER_PID/BIRTH, the fno-agent crate's
 //! PR 1992); what was missing was the plumbing - this crate's test harness
@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Every test-source file that can spawn an `fno-agent-worker` keeper must
-/// route the spawn through the owner-wiring harness (`Scratch` commands,
-/// `spawn_server`, `self_owner_env`, or `spawn_keeper_for_test`). A raw
-/// `Command::new` at a keeper path is exactly the orphan factory this node
-/// closed, so a new file that names the worker without the wiring fails here.
+/// Every test-source file that can spawn a keeper must route the spawn
+/// through the owner-wiring harness (`Scratch` commands, `spawn_server`,
+/// `self_owner_env`, or `spawn_keeper_for_test`). A raw `Command::new` at a
+/// keeper path is exactly the orphan factory this node closed, so a new file
+/// that names the worker lane without the wiring fails here.
 #[test]
 fn every_keeper_spawning_test_file_routes_through_the_owner_wiring() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -46,9 +46,8 @@ fn every_keeper_spawning_test_file_routes_through_the_owner_wiring() {
         }
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        let spawns_keepers = source.contains("fno-agent-worker")
-            || source.contains("FNO_AGENT_WORKER_BIN")
-            || source.contains("spawn_keeper_for_test");
+        let spawns_keepers =
+            source.contains("FNO_AGENT_WORKER_BIN") || source.contains("spawn_keeper_for_test");
         if !spawns_keepers {
             continue;
         }
@@ -262,7 +261,9 @@ fn an_exited_keeper_pane_leaves_no_zombie_under_its_server() {
     let keeper_pid = loop {
         let under_server: Vec<(i32, i32, String)> = ps_rows()
             .into_iter()
-            .filter(|(_, ppid, cmd)| *ppid == server_pid as i32 && cmd.contains("fno-agent-worker"))
+            .filter(|(_, ppid, cmd)| {
+                *ppid == server_pid as i32 && cmd.contains("internal runtime worker")
+            })
             .collect();
         if let [row] = under_server.as_slice() {
             break row.0;

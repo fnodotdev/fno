@@ -136,13 +136,12 @@ fn absolute_lexical(graph: &Path) -> PathBuf {
 
 /// The refusal every worker door shares: the lane resolves nowhere, so the
 /// command cannot answer. `FNO_AGENT_WORKER` still names the image directly.
-pub(crate) const WORKER_LANE_REFUSAL: &str =
-    "the worker lane is unavailable: no fno image or legacy fno-agent-worker binary found \
+pub(crate) const WORKER_LANE_REFUSAL: &str = "the worker lane is unavailable: no fno image found \
      (set FNO_AGENT_WORKER, or install fno)";
 
 /// The worker lane the doors exec: the fno image with the nested
-/// `agent internal runtime worker` argv (a legacy `fno-agent-worker` keeps
-/// the bare spelling). None when the shared resolver finds nothing.
+/// `agent internal runtime worker` argv. None when the shared resolver
+/// finds nothing.
 pub(crate) fn worker_lane() -> Option<fno_agent::lane::LaneLaunch> {
     fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
 }
@@ -920,10 +919,10 @@ mod tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// A stub `fno-agent-worker` script: swallows stdin, answers a fixed
-    /// reply envelope. Enough to prove the dead-socket route execs instead
-    /// of spawning a resident keeper; the lane's serving half is proven in
-    /// graph_keeper's own suite.
+    /// A stub lane image: swallows stdin, answers a fixed reply envelope.
+    /// Enough to prove the dead-socket route execs instead of spawning a
+    /// resident keeper; the lane's serving half is proven in graph_keeper's
+    /// own suite.
     fn stub_worker(dir: &Path, name: &str, body: &str) -> PathBuf {
         let script = dir.join(name);
         std::fs::write(&script, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();

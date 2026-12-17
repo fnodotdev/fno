@@ -6,10 +6,25 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 fn short_home(tag: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -56,8 +71,12 @@ async fn census_finds_a_store_keeper_by_self_report() {
     let graph = home.join("graph.json");
     fno_agent::graph_store::seed_rows(&graph, &[]).unwrap();
     let sock = home.join("graph.json.store.sock");
-    let mut keeper = Command::new(WORKER_BIN)
-        .args([
+    // The ps walk recognizes a keeper only by argv0's image name and the
+    // nested lane prefix; the plain re-exec helper carries neither.
+    let mut keeper = common::lane_child_command_in_lane_shape(
+        "worker",
+        fno_agent::lane::Lane::Worker,
+        &[
             "--store-keeper",
             "--sock",
             sock.to_str().unwrap(),
@@ -65,11 +84,12 @@ async fn census_finds_a_store_keeper_by_self_report() {
             graph.to_str().unwrap(),
             "--session",
             "census-walk",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn keeper");
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn keeper");
     wait_for_socket(&sock);
 
     let rows = fno_agent::census::census().await;
@@ -98,7 +118,7 @@ async fn census_finds_a_store_keeper_by_self_report() {
     let reply = rpc(&mut stream, 1, "read", json!({}));
     assert_eq!(reply["ok"], true);
     // Reap: a dropped Child is not a killed one, and the runner's orphan
-    // cleanup fails the whole job on a surviving fno-agent-worker.
+    // cleanup fails the whole job on a surviving lane child.
     let _ = keeper.kill();
     let _ = keeper.wait();
 }

@@ -36,7 +36,7 @@ Accordingly, the substrate here is written **worker-side**: `PtySession` is what
 
 ### Shipped in Wave 3 (daemon + IPC + worker shim)
 
-The supervisor layer on top of the substrate. Three binaries compile from this crate: `fno-agent` (client), `fno-agent-daemon`, `fno-agent-worker`.
+The supervisor layer on top of the substrate. One binary compiles from this crate: `fno-agent` (client). The daemon and worker arms are library code the `fno` image runs at their lane argv (`agent internal runtime daemon|worker`), folded into the image in wave 4.
 
 | Module | Contents |
 |---|---|

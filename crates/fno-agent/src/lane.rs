@@ -8,28 +8,20 @@
 //!
 //! The ladder, first hit wins:
 //! 1. the lane's env pin (`FNO_AGENT_DAEMON_BIN`, `FNO_AGENT_WORKER_BIN` or
-//!    `FNO_AGENT_WORKER`), authoritative when set. A legacy standalone name
-//!    (`fno-agent-daemon`, `fno-agent-worker`) launches bare, because that
-//!    binary IS the lane; anything else is treated as the `fno` image and
-//!    launches nested. A pin naming a missing file still wins - the exec
-//!    names the stale path itself, exactly as the pre-fold resolution did
-//!    (`paired_bin` returned a set pin unchecked; so did
-//!    `resolve_daemon_bin`).
+//!    `FNO_AGENT_WORKER`), authoritative when set: the pin names the `fno`
+//!    image, which launches nested through the lane dispatch. A pin naming
+//!    a missing file still wins - the exec names the stale path itself,
+//!    exactly as the pre-fold resolution did (`paired_bin` returned a set
+//!    pin unchecked; so did `resolve_daemon_bin`).
 //! 2. the running executable, when it IS the `fno` image: the common
 //!    production case, where `fno` spawns its own lanes.
 //! 3. a sibling of the running executable named `fno`: the deployed layout
-//!    ships the triad in one dir. A workspace test binary sits in
+//!    ships the pair in one dir. A workspace test binary sits in
 //!    `target/debug/deps/`, a level deeper, so the probe misses there and
 //!    the tests' sanitized-PATH refusal paths stay honest.
 //! 4. a sibling of `FNO_AGENT_FRONT` named `fno`: the dev export points at
 //!    the client binary, whose build dir holds the image too.
-//! 5. the lane's standalone binary beside the running executable, launched
-//!    bare: the workspace and dev layouts build the triad into one dir with
-//!    no `fno` image beside it, and the sibling is the same build as the
-//!    running client, so it outranks the machine-global probes below.
-//! 6. `fno` on `PATH`.
-//! 7. a `PATH` copy of the lane's standalone binary, launched bare, so a new
-//!    `fno-agent` still works on a machine upgraded one piece at a time.
+//! 5. `fno` on `PATH`.
 //!
 //! `None` means nothing resolved; each launcher renders its own refusal.
 
@@ -44,11 +36,6 @@ pub const DAEMON_LANE_ARGV: &[&str] = &["agent", "internal", "runtime", "daemon"
 /// The argv between the `fno` image and the worker lane's own flags
 /// (`--keeper`, `--store-exec`, `--footnote-host`, ...).
 pub const WORKER_LANE_ARGV: &[&str] = &["agent", "internal", "runtime", "worker"];
-
-/// The legacy standalone binaries, matched by basename for one release.
-/// Wave 4 deletes the bins and with them every arm keyed on these names.
-const LEGACY_DAEMON_NAMES: &[&str] = &["fno-agent-daemon", "fno-agent-daemon.exe"];
-const LEGACY_WORKER_NAMES: &[&str] = &["fno-agent-worker", "fno-agent-worker.exe"];
 
 /// The ladder's first rung: the pinned-image env var per lane. UPPER_SNAKE
 /// consts spelled inside the `var_os` calls so the env-registry scanner
@@ -75,34 +62,17 @@ impl Lane {
             Lane::Worker => WORKER_LANE_ARGV,
         }
     }
-
-    fn legacy_names(self) -> &'static [&'static str] {
-        match self {
-            Lane::Daemon => LEGACY_DAEMON_NAMES,
-            Lane::Worker => LEGACY_WORKER_NAMES,
-        }
-    }
 }
 
 /// One launch answer: the image to exec and the argv that names the lane
-/// inside it. `lane_argv` is empty exactly when the image is a legacy
-/// standalone lane binary, which launches with its own flags directly.
+/// inside it. The child is the `fno` image; the prefix names the lane body
+/// in process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneLaunch {
-    /// The `fno` image the child runs, or a legacy standalone lane binary
-    /// under the one-release grace.
+    /// The `fno` image the child runs.
     pub image: PathBuf,
-    /// [`Lane::lane_argv`] for the nested spelling; empty for the legacy
-    /// bare shape. Push these before the lane's own flags.
+    /// [`Lane::lane_argv`]. Push these before the lane's own flags.
     pub lane_argv: &'static [&'static str],
-}
-
-impl LaneLaunch {
-    /// True when the image is a legacy standalone lane binary. Readers key
-    /// on this to keep matching old-shaped processes for one release.
-    pub fn is_legacy(&self) -> bool {
-        self.lane_argv.is_empty()
-    }
 }
 
 /// The image name every nested launch resolves to.
@@ -144,39 +114,16 @@ pub fn runtime_lane(lane: Lane) -> Option<LaneLaunch> {
         let candidate = dir.join(IMAGE_NAME);
         candidate.is_file().then_some(candidate)
     }) {
-        return Some(LaneLaunch::nested(sibling, lane));
+        return Some(LaneLaunch::for_image(sibling, lane));
     }
     if let Some(front) = std::env::var_os("FNO_AGENT_FRONT") {
         let candidate = Path::new(&front).parent().map(|dir| dir.join(IMAGE_NAME));
         if let Some(image) = candidate.filter(|p| p.is_file()) {
-            return Some(LaneLaunch::nested(image, lane));
+            return Some(LaneLaunch::for_image(image, lane));
         }
     }
-    // Same-dir legacy grace, ABOVE the machine-global probes: the sibling is
-    // the same build as the running client (the workspace and dev layouts
-    // build the triad into one dir with no `fno` image beside it), while a
-    // PATH `fno` is an unrelated installation that may predate the lane
-    // dispatch. Bare shape: that binary IS the lane.
-    let legacy_sibling = |name: &str| -> Option<PathBuf> {
-        exe.as_ref()
-            .and_then(|p| p.parent())
-            .map(|dir| dir.join(name))
-            .filter(|p| p.is_file())
-    };
-    if let Some(found) = lane
-        .legacy_names()
-        .iter()
-        .find_map(|name| legacy_sibling(name))
-    {
-        return Some(LaneLaunch::bare(found));
-    }
     if let Some(on_path) = which(IMAGE_NAME) {
-        return Some(LaneLaunch::nested(on_path, lane));
-    }
-    // Machine-global legacy grace: a PATH copy of the standalone lane binary,
-    // for a machine upgraded one piece at a time.
-    if let Some(found) = lane.legacy_names().iter().find_map(|name| which(name)) {
-        return Some(LaneLaunch::bare(found));
+        return Some(LaneLaunch::for_image(on_path, lane));
     }
     None
 }
@@ -208,21 +155,15 @@ fn runnable(path: &Path) -> bool {
     }
 }
 
-/// Reader-side match: does this argv name the lane's live process? True for
-/// the nested spelling (argv[0] is the `fno` image and the tokens after it
-/// start with the lane argv) and, for one release, a legacy standalone
-/// basename. The process readers - the census keeper rows, the watchdog
-/// keeper lane, the orphan sweep's daemon exemption - match through this so
-/// old- and new-shaped processes stay visible while the standalone bins
-/// exist (wave 4 deletes the legacy leg).
+/// Reader-side match: does this argv name the lane's live process? True
+/// for the nested spelling: argv[0] is the `fno` image and the tokens
+/// after it start with the lane argv. The process readers - the census
+/// keeper rows, the watchdog keeper lane, the orphan sweep's daemon
+/// exemption - match through this.
 pub fn is_lane_process<S: AsRef<str>>(lane: Lane, argv: &[S]) -> bool {
     let Some(first) = argv.first() else {
         return false;
     };
-    let base = first.as_ref().rsplit('/').next().unwrap_or_default();
-    if lane.legacy_names().contains(&base) {
-        return true;
-    }
     if !is_image_name(Path::new(first.as_ref())) {
         return false;
     }
@@ -235,41 +176,13 @@ pub fn is_lane_process<S: AsRef<str>>(lane: Lane, argv: &[S]) -> bool {
 }
 
 impl LaneLaunch {
-    /// The launch shape for one image path, decided by its basename: the
-    /// `fno` image (or anything not naming a legacy lane binary) launches
-    /// nested; a legacy standalone name launches bare. The pure half of
-    /// [`runtime_lane`]; tests drive this.
+    /// The launch shape: the image always launches nested, with the lane's
+    /// argv prefix before its own flags. The pure half of [`runtime_lane`];
+    /// tests drive this.
     pub fn for_image(image: PathBuf, lane: Lane) -> LaneLaunch {
-        let name = image
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if lane.legacy_names().contains(&name) {
-            LaneLaunch {
-                image,
-                lane_argv: &[],
-            }
-        } else {
-            LaneLaunch {
-                image,
-                lane_argv: lane.lane_argv(),
-            }
-        }
-    }
-
-    /// A nested launch on a known `fno` image.
-    fn nested(image: PathBuf, lane: Lane) -> LaneLaunch {
         LaneLaunch {
             image,
             lane_argv: lane.lane_argv(),
-        }
-    }
-
-    /// A bare launch of a legacy standalone lane binary.
-    fn bare(image: PathBuf) -> LaneLaunch {
-        LaneLaunch {
-            image,
-            lane_argv: &[],
         }
     }
 }
@@ -288,22 +201,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn override_naming_a_legacy_lane_binary_launches_bare() {
-        let launch =
-            LaneLaunch::for_image(PathBuf::from("/opt/bin/fno-agent-worker"), Lane::Worker);
-        assert_eq!(launch.image, PathBuf::from("/opt/bin/fno-agent-worker"));
-        assert!(launch.lane_argv.is_empty());
-        assert!(launch.is_legacy());
-        let daemon =
-            LaneLaunch::for_image(PathBuf::from("/opt/bin/fno-agent-daemon"), Lane::Daemon);
-        assert!(daemon.is_legacy());
-    }
-
-    #[test]
     fn override_naming_the_image_or_anything_else_launches_nested() {
         let launch = LaneLaunch::for_image(PathBuf::from("/usr/local/bin/fno"), Lane::Worker);
         assert_eq!(launch.lane_argv, WORKER_LANE_ARGV);
-        assert!(!launch.is_legacy());
         // A foreign path is treated as an image, never a bare binary: the
         // nested prefix is what the fno dispatch matches, and a non-image
         // path there refuses loudly instead of running a random program.
@@ -322,23 +222,10 @@ mod tests {
             &["agent", "internal", "runtime", "worker"]
         );
         assert_eq!(Lane::Worker.lane_argv(), WORKER_LANE_ARGV);
-        assert!(Lane::Worker.legacy_names().contains(&"fno-agent-worker"));
     }
 
     #[test]
-    fn legacy_names_launch_bare_by_the_platform_basename() {
-        let launch = LaneLaunch::for_image(PathBuf::from("fno-agent-worker"), Lane::Worker);
-        assert!(launch.is_legacy());
-        // Basename splitting is the platform's: Windows reads the .exe arm,
-        // while on unix the whole backslash-spelled string is one legal
-        // basename and reads as a foreign image.
-        let win =
-            LaneLaunch::for_image(PathBuf::from("C:\\bin\\fno-agent-worker.exe"), Lane::Worker);
-        assert_eq!(win.is_legacy(), cfg!(windows));
-    }
-
-    #[test]
-    fn reader_match_accepts_both_argv_shapes_and_nothing_else() {
+    fn reader_match_accepts_the_nested_argv_and_nothing_else() {
         let nested = ["fno", "agent", "internal", "runtime", "worker", "--keeper"];
         assert!(is_lane_process(Lane::Worker, &nested));
         let deployed = [
@@ -353,8 +240,6 @@ mod tests {
         assert!(is_lane_process(Lane::Daemon, &deployed));
         // The lane prefix decides: a worker argv is no daemon process.
         assert!(!is_lane_process(Lane::Daemon, &nested));
-        let legacy = ["/opt/bin/fno-agent-worker", "--keeper"];
-        assert!(is_lane_process(Lane::Worker, &legacy));
         // A bare image without the lane prefix, a lookalike middle token and
         // a truncated prefix are not lane processes.
         let lookalike = ["fno", "agent", "internal", "spawn", "worker"];

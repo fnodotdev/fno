@@ -39,7 +39,7 @@ On spawn, `-Y` maps to codex `--dangerously-bypass-approvals-and-sandbox`. On th
 - `--permission-mode` on a thread or headless spawn. Use `-Y`, or run the native line in a pane.
 - `--agent` is rejected. codex reaches sub-agents through its own project agents.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).
 
 ## Flags from --help
 

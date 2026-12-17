@@ -665,7 +665,8 @@ pub fn needs_rust_binary(root: &Path, rel: &str) -> bool {
 /// Turn selections into runner steps, fastest-signal first.
 ///
 /// "Fastest-signal first" has one exception: the graph store's read path is
-/// the keeper, and the keeper needs `fno-agent-worker` on disk. A packet
+/// the keeper, and the keeper launches its worker lane through the `fno`
+/// image. A packet
 /// that runs pytest before the build makes every graph-touching test crash
 /// with StoreUnavailable instead of answering. So when pytest AND the build
 /// are both mapped, the build goes first, exactly as the full smoke orders

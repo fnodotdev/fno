@@ -287,9 +287,8 @@ pub fn arm(home: &crate::paths::AgentsHome, cwd: &Path) -> Result<(), (i32, Stri
 /// is sync inside the client's runtime, so the async start runs on a scoped
 /// thread with its own runtime.
 fn start_daemon(home: &crate::paths::AgentsHome) -> std::io::Result<()> {
-    let lane = crate::client::daemon_lane().ok_or_else(|| {
-        std::io::Error::other("no fno image or legacy daemon binary found for the daemon lane")
-    })?;
+    let lane = crate::client::daemon_lane()
+        .ok_or_else(|| std::io::Error::other("no fno image found for the daemon lane"))?;
     std::thread::scope(|s| {
         s.spawn(|| {
             let rt = tokio::runtime::Builder::new_current_thread()

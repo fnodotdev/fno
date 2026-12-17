@@ -121,14 +121,14 @@ need_grep() { # <label> <regex> <human>
 need_grep "tarball-url"   'url "https://github\.com/[^"]*fno-agent-macos-x64\.tar\.gz"' "pins the release tarball as the top-level url"
 need_grep "arm-url"       'fno-agent-macos-arm64\.tar\.gz' "pins the arm tarball in the on_macos arm block"
 need_grep "no-python-dep" 'depends_on :macos' "declares macOS only (no Python dependency)"
-need_grep "libexec-install" 'libexec\.install "fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"' \
+need_grep "libexec-install" 'libexec\.install "fno", "fno-agent"' \
   "installs the tarball's binaries into libexec"
 need_grep "symlink"       'bin\.install_symlink +libexec/"fno-agent"' \
   "symlinks the agent binaries onto the keg bin (Locked Decision 4)"
 need_grep "frontdoor"     'bin\.install_symlink +libexec/"fno"' \
   "symlinks the Rust fno front door onto the keg bin"
-need_grep "test-binaries" 'fno-agent.+fno-agent-daemon.+fno-agent-worker' \
-  "test block asserts all three agent binaries"
+need_grep "test-binaries" '%w\\[fno fno-agent\\]' \
+  "test block asserts both binaries"
 need_grep "test-frontdoor" 'fno mux ls' \
   "test block proves the front door runs (mux ls)"
 need_grep "license"     'license +"Apache-2\.0"' "declares the license"
@@ -205,16 +205,14 @@ class Fno < Formula
   depends_on :macos
 
   def install
-    libexec.install "fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"
+    libexec.install "fno", "fno-agent"
     bin.install_symlink libexec/"fno"
     bin.install_symlink libexec/"fno-agent"
-    bin.install_symlink libexec/"fno-agent-daemon"
-    bin.install_symlink libexec/"fno-agent-worker"
   end
 
   test do
     assert_match "[]", shell_output("#{bin}/fno mux ls --json")
-    %w[fno fno-agent fno-agent-daemon fno-agent-worker].each do |b|
+    %w[fno fno-agent].each do |b|
       assert_predicate bin/b, :executable?, "#{b} missing from the keg bin"
     end
   end
@@ -231,8 +229,8 @@ RUBY
 
   KEGBIN="$(brew --prefix 2>/dev/null)/bin"
 
-  # --- check 5: all four core executables resolve under the keg bin ---
-  for b in fno fno-agent fno-agent-daemon fno-agent-worker; do
+  # --- check 5: both core executables resolve under the keg bin ---
+  for b in fno fno-agent; do
     if [ -x "$KEGBIN/$b" ]; then pass "binary:$b" "present + executable on the keg bin"
     else miss "binary:$b" "absent (the explicit symlink must surface the tarball's binaries)"; fi
   done

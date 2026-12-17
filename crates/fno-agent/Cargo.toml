@@ -29,20 +29,15 @@ exclude = ["tests/**", "examples/**", "clippy.toml", "Cargo.lock", "src/**/*_tes
 name = "fno_agent"
 path = "src/lib.rs"
 
-# Wave 3 binaries: daemon (supervisor), client (thin command forwarder), and the
-# per-agent worker shim that owns the PTY master and outlives the daemon
-# (Outcome B). All three compile from this crate.
+# One binary: the thin client command forwarder. Wave 4 of the one-binary
+# fold deleted the daemon and worker bins;
+# their bodies dispatch in process from the fno image (`fno agent internal
+# runtime daemon|worker`). src/bin/pr-affected.rs is no bin: CI rustc-compiles
+# it directly, and the explicit [[bin]] section keeps cargo's bin
+# autodiscovery off so it never ships as one.
 [[bin]]
 name = "fno-agent"
 path = "src/bin/client.rs"
-
-[[bin]]
-name = "fno-agent-daemon"
-path = "src/bin/daemon.rs"
-
-[[bin]]
-name = "fno-agent-worker"
-path = "src/bin/worker.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
