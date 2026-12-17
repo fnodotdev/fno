@@ -137,7 +137,6 @@ pub struct FlowResult {
     /// A live line sink the caller owns: `push` mirrors every emitted line to
     /// it as the flow produces it, so a run killed mid-flow leaves the lines
     /// it already produced on the caller's writer.
-    #[allow(dead_code)] // RED scaffold: push does not read the sink yet
     sink: Option<Box<dyn FnMut(bool, &str)>>,
 }
 
@@ -150,6 +149,15 @@ impl FlowResult {
             observed_head: None,
             sink: None,
         }
+    }
+
+    /// Emits one line: to the live sink first, so a caller streaming output
+    /// sees it before the flow returns, then into `lines` in write order.
+    fn push(&mut self, line: (bool, String)) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink(line.0, &line.1);
+        }
+        self.lines.push(line);
     }
 }
 
@@ -185,14 +193,21 @@ pub(crate) fn run_operand(args: &[String]) -> i32 {
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             // The arm matched a first element, so `get(1..)` is always Some.
             let argv = args.get(1..).unwrap_or(&[]);
-            let mut flow = run_flow(argv, &cwd, &authority, 300, None);
-            for (err, line) in std::mem::take(&mut flow.lines) {
-                if err {
-                    eprint!("{}", line);
-                } else {
-                    print!("{}", line);
-                }
-            }
+            // Lines stream to the terminal as the flow produces them, so a
+            // run killed by the ceiling still leaves everything it printed.
+            let mut flow = run_flow(
+                argv,
+                &cwd,
+                &authority,
+                300,
+                Some(Box::new(|err, line: &str| {
+                    if err {
+                        eprint!("{line}");
+                    } else {
+                        print!("{line}");
+                    }
+                })),
+            );
             flow.exit_code
         }
         Some("hold-check") => run_hold_check_operand(&args[1..]),
@@ -308,11 +323,11 @@ fn run_hold_check_operand(args: &[String]) -> i32 {
             if crate::merge_gates::visual_holds_merge(&blocker.code) {
                 hold_refusal(&mut flow, pr, &cwd, &repo, &why);
             } else {
-                flow.lines.push((true, format!("warn: {why}\n")));
+                flow.push((true, format!("warn: {why}\n")));
             }
         }
         if let Some(why) = docs_hold(pr, &cwd) {
-            flow.lines.push((true, format!("warn: {why}\n")));
+            flow.push((true, format!("warn: {why}\n")));
         }
     }
     for (err, line) in std::mem::take(&mut flow.lines) {
@@ -392,7 +407,7 @@ pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
         crate::authorized_merge::ProbeOutcome::Refused(reason) => {
-            flow.lines.push((true, format!("{reason}\n")));
+            flow.push((true, format!("{reason}\n")));
             flow.exit_code = 3;
         }
         crate::authorized_merge::ProbeOutcome::Inconclusive(reason) => {
@@ -420,7 +435,7 @@ fn hold_clear(flow: &mut FlowResult, pr: i64) {
 /// off a merge a green PR already earned; the next gate read decides.
 fn hold_unknown(flow: &mut FlowResult, pr: i64, why: &str) {
     flow.receipt = Some(receipt_row(pr, "unknown", why, "none", None));
-    flow.lines.push((
+    flow.push((
         true,
         format!("{why}; PR {pr} stays armed, retry the hold read\n"),
     ));
@@ -433,7 +448,7 @@ fn hold_refusal(flow: &mut FlowResult, pr: i64, base: &Path, repo: &str, why: &s
     let note = u64::try_from(pr)
         .map(|pr| crate::merge_hold::disarm_automerge(base, pr, repo))
         .unwrap_or_else(|_| "not issued: PR number is invalid".into());
-    flow.lines.push((
+    flow.push((
         true,
         format!("hold: auto-merge disarm for PR {pr}: {note}\n"),
     ));
@@ -476,7 +491,7 @@ pub fn run_flow(
     flow.sink = sink;
     // First line, every outcome: what bytes ran this merge. A post-merge
     // anomaly once had no way to answer that about itself.
-    flow.lines.push((false, merge_door_build_line()));
+    flow.push((false, merge_door_build_line()));
     let mut repo = cwd.to_path_buf();
     let mut pr_raw: Option<String> = None;
     let mut accept_flake = false;
@@ -499,7 +514,7 @@ pub fn run_flow(
             {
                 Some(secs) => gh_read_secs = secs,
                 None => {
-                    flow.lines.push((
+                    flow.push((
                         true,
                         "Error: --gh-read-secs takes a positive number of seconds\n".into(),
                     ));
@@ -520,7 +535,7 @@ pub fn run_flow(
             {
                 Some(secs) => flow_ceiling_secs = secs,
                 None => {
-                    flow.lines.push((
+                    flow.push((
                         true,
                         "Error: --flow-ceiling-secs takes a positive number of seconds\n".into(),
                     ));
@@ -570,7 +585,7 @@ pub fn run_flow(
     crate::agents_config::set_merge_flow_ceiling_flag(flow_ceiling_secs);
     let _clear_ceiling = ClearCeilingFlag;
     let Some(raw) = pr_raw.as_deref() else {
-        flow.lines.push((true, "pr_number required\n".into()));
+        flow.push((true, "pr_number required\n".into()));
         flow.exit_code = 1;
         return flow;
     };
@@ -685,7 +700,7 @@ pub fn run_flow(
         match flake_probe(&repo, pr) {
             Ok(v) => Some(v),
             Err(e) => {
-                flow.lines.push((
+                flow.push((
                     true,
                     format!(
                         "pr-merge: rerun-recovery probe unavailable ({}); merging without the flake hold\n",
@@ -819,7 +834,7 @@ fn do_merge(
         }
     };
     if !posted {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: coverage status not posted: {note}\n"),
         ));
@@ -834,7 +849,7 @@ fn do_merge(
     }
     let receipt = authorized_merge(pr, repo, &ask, false, timeout_s);
     if let Some(note) = ceiling.honesty_note() {
-        flow.lines.push((true, format!("{note}\n")));
+        flow.push((true, format!("{note}\n")));
     }
     let code = emit_authorized_outcome(flow, pr, &receipt, &strategy);
     if crate::backlog::row_facts::str_field(&receipt, "outcome") == Some("merged") {
@@ -853,7 +868,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
     let slug = match crate::pr_list::origin_slug(repo, None) {
         Ok(slug) => slug,
         Err(_) => {
-            flow.lines.push((
+            flow.push((
                 true,
                 "pr-merge: fold not recorded: the origin slug is unreadable\n".to_string(),
             ));
@@ -866,7 +881,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .unwrap_or(Value::Null);
     let base = pulls_base_ref(&facts);
     if base.is_empty() {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: fold not recorded: PR #{pr}'s base ref is unreadable\n"),
         ));
@@ -891,14 +906,14 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
     let bound_pr = match fold_target(&base, None, bound_pr) {
         FoldTarget::Bind(bound_pr) => bound_pr,
         FoldTarget::UnreadableBase => {
-            flow.lines.push((
+            flow.push((
                 true,
                 "pr-merge: fold not recorded: the base ref is unreadable\n".to_string(),
             ));
             return;
         }
         FoldTarget::NoStack => {
-            flow.lines.push((
+            flow.push((
                 true,
                 format!("pr-merge: fold not recorded: no open PR heads {base}\n"),
             ));
@@ -912,7 +927,7 @@ fn record_folded_pr(flow: &mut FlowResult, pr: i64, repo: &Path) {
         .as_ref()
         .and_then(|row| crate::backlog::row_facts::str_field(row, "id"))
     else {
-        flow.lines.push((
+        flow.push((
             true,
             format!("pr-merge: fold not recorded: PR #{bound_pr} binds no node\n"),
         ));
@@ -990,7 +1005,7 @@ fn close_merged_nodes(flow: &mut FlowResult, pr: i64, repo: &Path) {
     }
     let run = run_leg(&argv, repo, CLOSE_LEG_TIMEOUT, true);
     if !run.ok() {
-        flow.lines.push((
+        flow.push((
             true,
             format!(
                 "pr-merge: node close did not finish (exit {}); run `fno backlog reconcile --pr-number {pr}`, or let the daemon's merge_close arm close the node within 15 minutes\n",
@@ -1059,7 +1074,7 @@ fn emit_authorized_outcome(flow: &mut FlowResult, pr: i64, receipt: &Value, stra
                 warning.get("code").and_then(Value::as_str),
                 warning.get("detail").and_then(Value::as_str),
             ) {
-                flow.lines.push((true, format!("warn: {code}: {detail}\n")));
+                flow.push((true, format!("warn: {code}: {detail}\n")));
             }
         }
     }
@@ -1218,7 +1233,7 @@ fn emit(
 ) {
     let row = receipt_row(pr, outcome, reason, strategy, warnings);
     flow.receipt = Some(row.clone());
-    flow.lines.push((err, format!("{}\n", row)));
+    flow.push((err, format!("{}\n", row)));
 }
 
 fn is_repo_slug(raw: &str) -> bool {
