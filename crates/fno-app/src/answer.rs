@@ -3,8 +3,8 @@
 //! and an esc hint on top, the choices headed in the accent, the recommended
 //! one marked with the accent chevron and its tag, a field for the user's
 //! own words, and Answer/Later. Esc, Later or a click outside closes it;
-//! Answer submits the typed words, AnswerPick::Words, or the picked choice,
-//! the option path the board rows already ride.
+//! Answer submits the picked choice with the typed words as notes, or the
+//! words alone, the option path the board rows already ride.
 
 use gpui::{
     div, prelude::*, px, rgb, rgba, Context, Div, ElementId, FontWeight, MouseButton, Stateful,
