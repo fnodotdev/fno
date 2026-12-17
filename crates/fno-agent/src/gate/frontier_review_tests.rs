@@ -76,7 +76,11 @@ fn a_cheap_lane_is_owed_until_attested_and_a_frontier_lane_never_is() {
     let cheap = || AuthorLane::Cheap(vec!["claude-sonnet-5-5".into()]);
     let owed = decide(cheap(), false, &live(120, Some(5)), "review-seat", "high");
     assert!(owed.owed && owed.lapsed.is_none());
-    assert!(owed.reason.contains("claude-sonnet-5-5"));
+    assert!(owed.reason.contains("high-band"));
+    let ProbeOutcome::Refused(line) = owed.outcome(9) else {
+        panic!("an owed, unlapsed verdict refuses");
+    };
+    assert!(line.contains("claude-sonnet-5-5"), "{line}");
     assert!(!decide(cheap(), true, &live(120, Some(5)), "review-seat", "high").owed);
     assert!(
         !decide(
