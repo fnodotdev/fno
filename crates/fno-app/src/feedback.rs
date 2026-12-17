@@ -41,16 +41,19 @@ impl Queue {
     }
 
     /// The batch as one message: a header line, then one `path:line  text`
-    /// line per comment, in queue order; a deleted line reads
-    /// `path:line (deleted line)`, so the agent never reads its number
-    /// against the new file. None when the queue is empty, so an empty
-    /// send sends nothing.
+    /// line per comment, sorted by file then line, so one file's comments
+    /// read in line order; a deleted line reads `path:line (deleted line)`,
+    /// so the agent never reads its number against the new file. None when
+    /// the queue is empty, so an empty send sends nothing. The queue itself
+    /// keeps queue order; only the batch reads sorted.
     pub fn batch(&self) -> Option<String> {
         if self.rows.is_empty() {
             return None;
         }
+        let mut rows = self.rows.clone();
+        rows.sort_unstable_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
         let mut out = format!("Diff comments ({}):", self.rows.len());
-        for r in &self.rows {
+        for r in &rows {
             out.push('\n');
             let mark = if r.deleted { " (deleted line)" } else { "" };
             out.push_str(&format!("{}:{}{}  {}", r.path, r.line, mark, r.text));
@@ -201,8 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn two_comments_batch_into_one_message_in_queue_order_then_clear() {
+    fn two_comments_batch_into_one_message_in_line_order_then_clear() {
         let mut q = Queue::default();
+        // Queued out of line order: 40 first, 38 second. The batch must
+        // still read the file's comments in line order.
         q.push(comment("src/app.rs", 40, "rename this"));
         // A comment on a deleted line says so, so the agent never reads
         // its old-file number against the new file.
@@ -213,16 +218,16 @@ mod tests {
             text: "delete that".into(),
         });
         let msg = q.batch().expect("a nonempty queue batches");
-        // One header, then one row per comment, in queue order: two lines
-        // plus the header, joined by single newlines.
+        // One header, then one row per comment, line order within the file:
+        // two lines plus the header, joined by single newlines.
         let lines: Vec<&str> = msg.lines().collect();
         assert_eq!(lines.len(), 3, "one header plus one row per comment");
-        let [header, rename_row, delete_row] = lines.as_slice() else {
+        let [header, delete_row, rename_row] = lines.as_slice() else {
             panic!("want 3 lines, got {}", lines.len())
         };
         assert_eq!(*header, "Diff comments (2):");
-        assert_eq!(*rename_row, "src/app.rs:40  rename this");
         assert_eq!(*delete_row, "src/app.rs:38 (deleted line)  delete that");
+        assert_eq!(*rename_row, "src/app.rs:40  rename this");
         q.clear();
         assert_eq!(q.len(), 0);
         assert_eq!(q.batch(), None);
