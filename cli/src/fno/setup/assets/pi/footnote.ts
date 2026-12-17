@@ -243,8 +243,8 @@ function runBounded(
 // and codex use, so the row reads inside-leg state and a verified model
 // instead of the screen scrape. The payload is claude-shaped;
 // hook/adapter/pi.rs reads it. pi exposes no permission-prompt event, so
-// only omp's tool_approval_* pair pushes blocked. Fire-and-forget: a missing binary or a failed run
-// costs the push, never the turn.
+// only omp's tool_approval_* pair pushes blocked. Fire-and-forget: a missing
+// binary or a failed run costs the push, never the turn.
 function pushState(
   event: string,
   ctx: unknown,
@@ -611,19 +611,11 @@ export default function (pi: {
     }
   })
 
-  // PRETOOL HOST: the tool call rides to `fno-agent hook pretool --wire pi`
-  // and the host runs the full claude PreToolUse block guard chain
-  // (hooks/hooks.json filtered by hook-classes.tsv) with the payload cwd and
-  // the harness env, relaying the first deny as `{block: true, reason}`.
-  // Fail-open: no root, no binary, an unreadable answer, or a failed run
-  // returns nothing and the tool proceeds - the never-block contract every
-  // shim ships under (docs/hooks-fail-open.md).
-  // omp-only: the wrapper emits the pair only when a handler is registered,
-  // and pi never emits it. Requested parks the row blocked; resolved (approved
-  // or denied) reads working again.
+  // omp-only: the wrapper emits the approval pair only when a handler is
+  // registered, and pi never emits it. Requested parks the row blocked;
+  // resolved (approved or denied) reads working again.
   if (HARNESS === "omp") {
-    const onApproval = pi.on as (e: string, h: (ev: unknown, ctx: unknown) => void) => void
-    onApproval.call(pi, "tool_approval_requested", (event, ctx) => {
+    pi.on("tool_approval_requested", (event, ctx) => {
       const ev = event as { toolName?: string; reason?: string }
       const tool = ev?.toolName || ""
       pushState("Notification", ctx, {
@@ -631,13 +623,20 @@ export default function (pi: {
         message: ev?.reason || (tool ? `approval requested: ${tool}` : "approval requested"),
       })
     })
-    onApproval.call(pi, "tool_approval_resolved", (event, ctx) => {
+    pi.on("tool_approval_resolved", (event, ctx) => {
       pushState("PostToolUse", ctx, {
         tool_name: (event as { toolName?: string })?.toolName || "",
       })
     })
   }
 
+  // PRETOOL HOST: the tool call rides to `fno-agent hook pretool --wire pi`
+  // and the host runs the full claude PreToolUse block guard chain
+  // (hooks/hooks.json filtered by hook-classes.tsv) with the payload cwd and
+  // the harness env, relaying the first deny as `{block: true, reason}`.
+  // Fail-open: no root, no binary, an unreadable answer, or a failed run
+  // returns nothing and the tool proceeds - the never-block contract every
+  // shim ships under (docs/hooks-fail-open.md).
   pi.on("tool_call", async (event: unknown, ctx: unknown) => {
     pushState("PreToolUse", ctx, {
       tool_name: (event as { toolName?: string })?.toolName || "",
