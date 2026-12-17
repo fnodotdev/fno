@@ -142,6 +142,14 @@ fn env_dir(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A directory the launch's own env injects for the worker.
+fn worker_dir(worker_env: &[(&str, &str)], key: &str) -> Option<PathBuf> {
+    worker_env
+        .iter()
+        .find(|(k, v)| *k == key && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(v))
+}
+
 /// The model the harness picks with no flag, read from its own config. A
 /// config layer this read cannot see answers `None`: a confident wrong
 /// name is worse than `lane-default`.
@@ -157,7 +165,9 @@ fn harness_default(
             if cwd.join(".codex").join("config.toml").exists() {
                 return None;
             }
-            let home = env_dir("CODEX_HOME").or_else(|| home_dir().map(|h| h.join(".codex")))?;
+            let home = worker_dir(worker_env, "CODEX_HOME")
+                .or_else(|| env_dir("CODEX_HOME"))
+                .or_else(|| home_dir().map(|h| h.join(".codex")))?;
             let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
             let profile = passthrough_value(passthrough, "--profile", Some("-p"))
                 .map(str::to_string)
@@ -196,8 +206,17 @@ fn claude_default(
         .iter()
         .find_map(|name| json_model(&std::fs::read_to_string(project.join(name)).ok()?))
         .or_else(|| {
-            let dirs = crate::claude_config_tmp::claude_config_dirs();
-            json_model(&std::fs::read_to_string(dirs.first()?.join("settings.json")).ok()?)
+            let user = match worker_env
+                .iter()
+                .find(|(key, _)| *key == "CLAUDE_CONFIG_DIR")
+            {
+                Some((_, dir)) if !dir.is_empty() => PathBuf::from(dir),
+                Some(_) => home_dir()?.join(".claude"),
+                None => crate::claude_config_tmp::claude_config_dirs()
+                    .into_iter()
+                    .next()?,
+            };
+            json_model(&std::fs::read_to_string(user.join("settings.json")).ok()?)
         })
 }
 
