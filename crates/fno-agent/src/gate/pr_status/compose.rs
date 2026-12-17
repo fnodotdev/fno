@@ -481,8 +481,6 @@ pub(crate) fn apply_expect_head(
     Some(note)
 }
 
-/// One human line for the payload; the fleet greps stderr for
-/// `"settled": true` on this command, so stdout stays the machine contract.
 /// The hold's reason when the red is the pr-hold label alone: every failing
 /// latest row is the ci-required aggregate, the rollup minus that row reads
 /// green, and the receipt carries the `pr_hold` blocker. None otherwise, so a
@@ -505,6 +503,8 @@ fn hold_only_red_reason(generic_rollup: &[Value], receipt: &Value) -> Option<Str
     (verdict_for(&code_rows).0 == "green").then(|| reason.to_string())
 }
 
+/// One human line for the payload; the fleet greps stderr for
+/// `"settled": true` on this command, so stdout stays the machine contract.
 pub(crate) fn verdict_line(payload: &Value) -> String {
     let checks = payload.get("checks").cloned().unwrap_or(json!({}));
     let unsettled = checks.get("unsettled").and_then(Value::as_i64);
