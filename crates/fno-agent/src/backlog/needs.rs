@@ -944,7 +944,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         || !(option || words || args.done || args.delegate)
     {
         eprintln!(
-            "fno-agent: needs --answer needs exactly one of --option <n>, --words <text>, --done, --delegate"
+            "fno-agent: needs --answer takes one pick: --option <n> (notes via --words), --words <text>, --done, or --delegate"
         );
         return 2;
     }

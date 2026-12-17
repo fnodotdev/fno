@@ -37,7 +37,7 @@ pub(crate) fn pick_of(body: AnswerBody) -> Result<AnswerPick, &'static str> {
     if named.iter().all(|n| !*n)
         || (body.done.is_some() && (body.option.is_some() || body.words.is_some()))
     {
-        return Err("name exactly one of option, words or done");
+        return Err("name one pick: option (with optional words), words, or done");
     }
     if let Some(n) = body.option {
         if n == 0 {
