@@ -185,9 +185,13 @@ jobs:
           set -euo pipefail
           for target in macos-arm64 macos-x64; do
             export CACHE_PREFIX="release-cargo-$target-"
-            ids="$(gh api --paginate --slurp \
+            # gh's --slurp refuses to combine with --jq on the runner's gh,
+            # so the pages pipe into standalone jq instead; -r prints ids
+            # bare for the shell loop, where JSON quotes would reach the
+            # DELETE path.
+            ids="$(gh api --paginate \
               "/repos/$REPO/actions/caches?per_page=100" \
-              --jq '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX))] | sort_by(.created_at) | reverse | .[1:] | map(.id) | join(" ")')"
+              | jq -rs '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX))] | sort_by(.created_at) | reverse | .[1:] | map(.id) | join(" ")')"
             if [ -n "$ids" ]; then
               for id in $ids; do
                 echo "deleting cache $id"
