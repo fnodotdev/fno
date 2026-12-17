@@ -199,13 +199,9 @@ pub(crate) fn decide(
     if lane == AuthorLane::Frontier || attested {
         return FrontierVerdict::clear(lane);
     }
-    let built = match &lane {
-        AuthorLane::Cheap(models) => format!("built on {}", models.join(", ")),
-        _ => "built on an unrecorded lane".to_string(),
-    };
     FrontierVerdict {
         owed: true,
-        reason: format!("{built}; no review stamped with a {min_band}-band model at this head"),
+        reason: format!("no review stamped with a {min_band}-band model at this head"),
         lapsed: lapse(lapse_facts, seat),
         lane,
     }
