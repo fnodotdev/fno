@@ -211,3 +211,5 @@ docs/recording/casts/
 
 # Execution-state file a run writes beside its plan; never a repo-root file.
 /SUMMARY.md
+
+# throwaway marker: x-3ee3 merge repro (delete after)
