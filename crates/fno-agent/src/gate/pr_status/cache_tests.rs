@@ -607,7 +607,10 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
     });
     let key_with = |word: &str| {
         let mut payload = base.clone();
-        payload["freeze_store_word"] = json!(word);
+        payload
+            .as_object_mut()
+            .unwrap()
+            .insert("freeze_store_word".into(), json!(word));
         crate::pr_status_facts::run_op("status-cache-key", &payload)
     };
     let host_a = key_with("http://host-a:18080");
@@ -646,7 +649,10 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
     });
     let word = crate::pr_status_facts::freeze_store_word();
     let mut stamped = base_row.clone();
-    stamped["freeze_store"] = json!(word);
+    stamped
+        .as_object_mut()
+        .unwrap()
+        .insert("freeze_store".into(), json!(word));
     write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &stamped);
     let served = |dir: &Path| {
         fresh_serve(
@@ -666,7 +672,10 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
     );
 
     let mut foreign = base_row.clone();
-    foreign["freeze_store"] = json!(format!("{word}-foreign"));
+    foreign
+        .as_object_mut()
+        .unwrap()
+        .insert("freeze_store".into(), json!(format!("{word}-foreign")));
     write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &foreign);
     assert!(
         served(&dir).is_none(),

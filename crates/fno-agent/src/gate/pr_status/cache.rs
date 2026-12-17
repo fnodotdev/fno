@@ -706,7 +706,13 @@ fn follower_serve<P: GhProbe>(
     // The share rides this host's resolved store (`primary` resolves the
     // same configured store the row was published through), so the rebuilt
     // row carries this host's word and the peer's freeze verdict transfers.
-    row["freeze_store"] = json!(crate::pr_status_facts::freeze_store_word());
+    let Some(obj) = row.as_object_mut() else {
+        return None;
+    };
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
