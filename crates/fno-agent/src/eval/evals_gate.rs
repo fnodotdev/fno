@@ -2484,6 +2484,137 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     }
 }
 
+/// The injectable core of `gate-run`: seat the head's own run now instead of
+/// waiting for the arm's pass. The settle lock covers the read-launch-save, so
+/// two callers never both take the one head slot. A busy slot, or a refusing
+/// spawn gate, queues the head for the arm instead.
+fn run_head_with(p: &Paths, d: &Deps, prefix: &str, can_launch: bool) -> Result<String, String> {
+    let daily_usd = config_daily_usd(p.repo);
+    if daily_usd <= 0.0 {
+        return Ok("gate off: evals.gate.daily_usd is 0".into());
+    }
+    let slug = crate::stacked_base_stamp::origin_slug(p.repo, d.run)
+        .ok_or("origin slug unread".to_string())?;
+    let prs = open_prs(p, d, &slug).ok_or("open PR read failed".to_string())?;
+    let pr = prs
+        .iter()
+        .find(|pr| pr.sha.starts_with(prefix))
+        .ok_or_else(|| format!("no open PR has a head starting {prefix}"))?;
+    let mut state = load_state(&p.state_dir);
+    let Some(_lock) = SettleLock::acquire_or_sync(&p.state_dir, &mut state) else {
+        return Err("the gate is settling a run; retry in a minute".into());
+    };
+    if state.head_run.as_ref().is_some_and(|run| run.sha == pr.sha) {
+        return Ok(format!("head {} already running", short(&pr.sha)));
+    }
+    match state.heads.get(&pr.sha).map(String::as_str) {
+        Some(DONE) => {
+            return Ok(format!(
+                "head {} already graded; gate-retry {} runs it again",
+                short(&pr.sha),
+                short(&pr.sha)
+            ))
+        }
+        Some(SKIP) => return Ok(format!("no gate golden applies at head {}", short(&pr.sha))),
+        _ => {}
+    }
+    if !state.heads.contains_key(&pr.sha) {
+        match head_is_gated(p, d, &slug, pr, &main_covers(p)) {
+            Some(true) => {}
+            Some(false) => {
+                state.heads.insert(pr.sha.clone(), SKIP.into());
+                save_state(&p.state_dir, &state);
+                return Ok(format!("no gate golden applies at head {}", short(&pr.sha)));
+            }
+            None => return Err("PR files unread".into()),
+        }
+    }
+    if state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED) {
+        post_status(
+            p,
+            d,
+            &slug,
+            &pr.sha,
+            "pending",
+            "queued for the gate goldens",
+        );
+        queue_head(&mut state, &pr.sha, d.now.timestamp());
+    }
+    let note = if let Some(busy) = &state.head_run {
+        format!(
+            "head {} queued behind {}; the arm launches it next",
+            short(&pr.sha),
+            short(&busy.sha)
+        )
+    } else if !can_launch {
+        format!(
+            "head {} queued; the spawn gate holds launches",
+            short(&pr.sha)
+        )
+    } else {
+        let baseline = state.worker.baseline.clone();
+        let today = d.now.format("%Y-%m-%d").to_string();
+        launch_head(
+            p,
+            d,
+            &mut state,
+            &slug,
+            pr,
+            baseline.as_deref(),
+            daily_usd,
+            &today,
+        )
+    };
+    save_state(&p.state_dir, &state);
+    Ok(note)
+}
+
+/// `fno-agent evals gate-run [<sha>]`: start the change gate's head run for an
+/// open PR head now. The sha defaults to the checkout's HEAD. The daemon still
+/// settles the run and backstops any head nobody started.
+pub(crate) fn run_head(rest: &[String]) -> i32 {
+    let prefix = match rest.first() {
+        Some(sha) => sha.clone(),
+        None => match Command::new("git").args(["rev-parse", "HEAD"]).output() {
+            Ok(out) if out.status.success() => {
+                String::from_utf8_lossy(&out.stdout).trim().to_string()
+            }
+            _ => {
+                eprintln!("usage: fno-agent evals gate-run [<sha, 7 characters or more>]");
+                return 2;
+            }
+        },
+    };
+    if prefix.len() < 7 {
+        eprintln!("usage: fno-agent evals gate-run [<sha, 7 characters or more>]");
+        return 2;
+    }
+    let Some(repo) = crate::evals_arm::any_bank_repo() else {
+        eprintln!("gate-run: no checkout with an evals bank");
+        return 1;
+    };
+    let history = crate::evals::history_path();
+    let fno_bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
+    let paths = Paths {
+        history: &history,
+        fno_bin: &fno_bin,
+        repo: &repo,
+        state_dir: state_dir(&history),
+        graph: None,
+    };
+    let can_launch = crate::evals_arm::launch_admitted();
+    match with_live_deps(|d| run_head_with(&paths, d, &prefix, can_launch)) {
+        Ok(note) => {
+            println!("{note}");
+            0
+        }
+        Err(e) => {
+            eprintln!("gate-run: {e}");
+            1
+        }
+    }
+}
+
 /// The zero-match answer. Heads on this machine but not this sha is a true
 /// the line points at the status that names the owner.
 fn zero_match_line(record_here: bool, prefix: &str, found: usize) -> String {

@@ -1299,6 +1299,21 @@ fn run_run_mode(o: &Opts) -> i32 {
     }
 }
 
+/// Whether a gate run may launch now: no dispatch pause, no runaway brake,
+/// and free RAM at the spawn gate's floor. The arm tick and `gate-run` ask the
+/// same question.
+pub(crate) fn launch_admitted() -> bool {
+    let g = read_gate();
+    let hold = crate::loops_pause::dispatch_pause();
+    // The runaway brake refuses every worker spawn, so a batch
+    // launched under it grades nothing: the work stays queued.
+    let brake = crate::machine_watch::brake_holds();
+    if let Some(line) = &brake {
+        eprintln!("evals-arm: gate launches wait: {line}");
+    }
+    !hold.is_paused() && brake.is_none() && g.ram_gb.map_or(true, |r| r >= g.min_free_gb)
+}
+
 /// `fno-agent evals-arm`: one JSON receipt line, exit 0; usage errors exit 2.
 pub fn run_evals_arm(args: &[String]) -> i32 {
     let o = match parse_args(args) {
@@ -1317,17 +1332,7 @@ pub fn run_evals_arm(args: &[String]) -> i32 {
         run_run_mode(&o)
     } else {
         if let Some(repo) = bank_repo(&o) {
-            let g = read_gate();
-            let hold = crate::loops_pause::dispatch_pause();
-            // The runaway brake refuses every worker spawn, so a batch
-            // launched under it grades nothing: the work stays queued.
-            let brake = crate::machine_watch::brake_holds();
-            if let Some(line) = &brake {
-                eprintln!("evals-arm: gate launches wait: {line}");
-            }
-            let can_launch = !hold.is_paused()
-                && brake.is_none()
-                && g.ram_gb.map_or(true, |r| r >= g.min_free_gb);
+            let can_launch = launch_admitted();
             crate::evals_gate::tick(
                 &o.history,
                 &o.fno_bin,
