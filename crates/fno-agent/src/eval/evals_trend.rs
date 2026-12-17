@@ -1325,11 +1325,11 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
                         parts.join(",")
                     };
                     let (lane, model) = (counts("requested_lanes"), counts("observed_models"));
-                    let suspects = match c.get("shipped") {
-                        None => String::new(),
-                        Some(sh) if sh["unresolved"] == true => " shipped=unresolved".into(),
-                        Some(sh) if sh["first"] == true => " shipped=first".into(),
-                        Some(sh) => format!(
+                    let suspects = match &c["shipped"] {
+                        Value::Null => String::new(),
+                        sh if sh["unresolved"] == true => " shipped=unresolved".into(),
+                        sh if sh["first"] == true => " shipped=first".into(),
+                        sh => format!(
                             " shipped=prs{} nodes{} plans{}",
                             sh["prs"], sh["nodes"], sh["plans"]
                         ),
