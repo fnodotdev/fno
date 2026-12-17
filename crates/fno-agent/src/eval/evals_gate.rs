@@ -2509,6 +2509,7 @@ enum GateRunError {
     NoPr(String),
     Settling,
     FilesUnread,
+    NoSha,
 }
 
 impl std::fmt::Display for GateRunError {
@@ -2519,6 +2520,9 @@ impl std::fmt::Display for GateRunError {
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
             Self::Settling => f.write_str("the gate is settling a run; retry in a minute"),
             Self::FilesUnread => f.write_str("PR files unread"),
+            Self::NoSha => {
+                f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
+            }
         }
     }
 }
@@ -2617,22 +2621,6 @@ fn run_head_with(
 /// open PR head now. The sha defaults to the checkout's HEAD. The daemon still
 /// settles the run and backstops any head nobody started.
 pub(crate) fn run_head(rest: &[String]) -> i32 {
-    let prefix = match rest.first() {
-        Some(sha) => sha.clone(),
-        None => match Command::new("git").args(["rev-parse", "HEAD"]).output() {
-            Ok(out) if out.status.success() => {
-                String::from_utf8_lossy(&out.stdout).trim().to_string()
-            }
-            _ => {
-                eprintln!("usage: fno-agent evals gate-run [<sha, 7 characters or more>]");
-                return 2;
-            }
-        },
-    };
-    if prefix.len() < 7 {
-        eprintln!("usage: fno-agent evals gate-run [<sha, 7 characters or more>]");
-        return 2;
-    }
     let Some(repo) = crate::evals_arm::any_bank_repo() else {
         eprintln!("gate-run: no checkout with an evals bank");
         return 1;
@@ -2647,7 +2635,20 @@ pub(crate) fn run_head(rest: &[String]) -> i32 {
         graph: None,
     };
     let can_launch = crate::evals_arm::launch_admitted();
-    match with_live_deps(|d| run_head_with(&paths, d, &prefix, can_launch)) {
+    let result = with_live_deps(|d| {
+        let prefix = match rest.first() {
+            Some(sha) => sha.clone(),
+            None => (d.run)(&["git", "rev-parse", "HEAD"], Path::new("."))
+                .filter(|r| r.ok)
+                .map(|r| r.stdout.trim().to_string())
+                .ok_or(GateRunError::NoSha)?,
+        };
+        if prefix.len() < 7 {
+            return Err(GateRunError::NoSha);
+        }
+        run_head_with(&paths, d, &prefix, can_launch)
+    });
+    match result {
         Ok(note) => {
             println!("{note}");
             0
