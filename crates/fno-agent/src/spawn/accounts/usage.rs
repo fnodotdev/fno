@@ -1,7 +1,7 @@
 //! `fno config accounts usage`: per-account rate-limit windows, used percent
 //! and reset time. Ported from the `usage` command in
 //! `fno.adapters.providers.cli` and `refresh_usage_detailed` in
-//! `runtime_state.py`; the parity cases live in `tests/accounts_usage_parity.rs`.
+//! `runtime_state.py`.
 //!
 //! A refresh renders the observation the probe just produced, never a second
 //! cache read: a losing write race or a TTL edge would otherwise turn a live

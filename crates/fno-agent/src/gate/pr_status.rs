@@ -1489,6 +1489,7 @@ pub(crate) fn status_payload<P: GhProbe>(
                 slug,
                 &head_sha,
                 Some(&runs),
+                None,
             ))
         }
     } else {

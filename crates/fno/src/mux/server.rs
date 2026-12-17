@@ -145,7 +145,7 @@ use self::agent_actions::{
     run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
     sanitize_mail_text,
 };
-use self::keeper_adopt::{keeper_worker_bin, AdoptedKeeper};
+use self::keeper_adopt::{keeper_worker_launch, AdoptedKeeper};
 use self::resume_argv::{
     declared_resume_form, resume_argv_for, resume_target_from_argv, ResumeReplay,
 };

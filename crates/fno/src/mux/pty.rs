@@ -315,7 +315,8 @@ pub fn shell_candidates(env_shell: Option<&OsStr>) -> Vec<OsString> {
 /// Two ownership forms. `Local` is today's inline master: the mux server
 /// process holds the pty master, and a server death hangs the child up
 /// (SIGHUP through the closing master) - correct for plain shells. `Keeper`
-/// holds only a unix socket to a `fno-agent-worker --pane` process that
+/// holds only a unix socket to a worker-lane keeper process (the fno image
+/// at the nested `agent internal runtime worker --pane` argv) that
 /// owns the master out-of-process; the child survives the server and a
 /// fresh server re-adopts it. No trait: one enum, two variants, and there
 /// will never be a third.
@@ -390,7 +391,7 @@ pub struct LocalPty {
     _shell_rc: Option<ShellRc>,
 }
 
-/// The keeper-hosted form: the master lives in a `fno-agent-worker --pane`
+/// The keeper-hosted form: the master lives in a worker-lane keeper
 /// process; this side holds the single-client unix socket to it.
 pub struct KeeperPty {
     // The socket path, for diagnostics, the keeper list, and the
@@ -708,7 +709,7 @@ impl PtyShell {
     }
 
     /// Spawn `argv` inside a keeper process (the worker-pane path): the
-    /// master is born in `fno-agent-worker --pane`, so the child outlives
+    /// master is born in the worker-lane keeper, so the child outlives
     /// this server. This server holds only the keeper socket. Admission is
     /// recorded against the CHILD's pid (the keeper's Identify answer), so
     /// a fleet count and any later kill aim at the process the user sees.
@@ -718,7 +719,7 @@ impl PtyShell {
     /// feed those bytes into the pane's VT once registered.
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_cmd_keeper_with_permit(
-        keeper_bin: &std::path::Path,
+        keeper_launch: &fno_proto::lane::LaneLaunch,
         argv: &[String],
         rows: u16,
         cols: u16,
@@ -746,7 +747,15 @@ impl PtyShell {
             .map_err(|e| PtyError::Spawn(format!("create keeper directory: {e}")))?;
         let sock_path = dir.join(format!("{session}-{pane_id}.sock"));
         let mut keeper_child = launch_keeper(
-            keeper_bin, &sock_path, session, pane_id, rows, cols, cwd, argv, env,
+            keeper_launch,
+            &sock_path,
+            session,
+            pane_id,
+            rows,
+            cols,
+            cwd,
+            argv,
+            env,
         )?;
         // The failure paths below kill and reap the keeper; a success hands
         // it to a waiter thread that reaps it when it exits.
@@ -1152,7 +1161,7 @@ pub fn adopt_keeper_socket(
 /// out of this process group before anything else.
 #[allow(clippy::too_many_arguments)]
 fn keeper_command(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1162,7 +1171,8 @@ fn keeper_command(
     argv: &[String],
     env: &[(String, String)],
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new(keeper_bin);
+    let mut cmd = std::process::Command::new(&keeper_launch.image);
+    cmd.args(keeper_launch.lane_argv);
     cmd.args([
         "--pane",
         "--sock",
@@ -1210,7 +1220,7 @@ fn keeper_command(
 /// fork guard (never overlap a fork with another spawn's fork window).
 #[allow(clippy::too_many_arguments)]
 fn launch_keeper(
-    keeper_bin: &std::path::Path,
+    keeper_launch: &fno_proto::lane::LaneLaunch,
     sock_path: &std::path::Path,
     session: &str,
     pane_id: u64,
@@ -1221,13 +1231,21 @@ fn launch_keeper(
     env: &[(String, String)],
 ) -> Result<std::process::Child, PtyError> {
     let mut cmd = keeper_command(
-        keeper_bin, sock_path, session, pane_id, rows, cols, cwd, argv, env,
+        keeper_launch,
+        sock_path,
+        session,
+        pane_id,
+        rows,
+        cols,
+        cwd,
+        argv,
+        env,
     );
     let _fork = fork_guard();
     cmd.spawn().map_err(|e| {
         PtyError::Spawn(format!(
             "cannot launch keeper {}: {e}",
-            keeper_bin.display()
+            keeper_launch.image.display()
         ))
     })
 }
@@ -2359,7 +2377,10 @@ mod tests {
         // worker watchdog reads, so the keeper reaps when the test process
         // exits. No keeper binary is needed to assert the command shape.
         let cmd = keeper_command(
-            std::path::Path::new("fno-agent-worker"),
+            &fno_proto::lane::LaneLaunch::for_image(
+                std::path::PathBuf::from("fno"),
+                fno_proto::lane::Lane::Worker,
+            ),
             std::path::Path::new("/tmp/keeper-command-test.sock"),
             "test",
             7,

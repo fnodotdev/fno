@@ -8,6 +8,8 @@ mod app_state;
 mod boxdraw;
 mod chat;
 mod control;
+mod diff_view;
+mod feedback;
 mod find;
 mod first_run;
 mod goto;
@@ -121,6 +123,8 @@ pub struct ShotOptions {
     pub harness: Option<String>,
     /// The first-run state the frame paints.
     pub first_run: Option<FirstRunShot>,
+    /// Seat the diff view's demo state before the frame. Shot-only.
+    pub diff: bool,
     /// The Settings panel state the frame paints.
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
@@ -338,6 +342,7 @@ pub fn run(opts: Options) -> i32 {
             draft: shot.draft,
             harness: shot.harness,
             first_run: shot.first_run,
+            diff: shot.diff,
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,

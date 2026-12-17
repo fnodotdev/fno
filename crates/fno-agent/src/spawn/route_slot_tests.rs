@@ -139,6 +139,53 @@ fn a_refusal_with_no_spent_quota_names_each_lane_and_its_reason() {
     assert!(!text.contains("--refresh"), "{text}");
 }
 
+/// The node's acceptance, pinned at the walk: under the unknown-identity
+/// input (no slot stamp behind it) the codex lane seats on a fresh reading
+/// instead of skipping with account_identity_unknown.
+#[test]
+fn an_unstamped_single_account_codex_lane_seats_on_a_fresh_reading() {
+    let out = resolve_slot_payload(&payload(json!({
+        "rung_base": "agents.profiles.target",
+        "lanes_raw": ["codex-x"],
+        "declared_rows": {
+            "codex-x": {"name": "codex-x", "harness": "codex", "model": "gpt-6-luna",
+                        "band": "low", "account": "codex-main"},
+        },
+        "profile": {"on_exhausted": "refuse", "on_unknown": "skip"},
+        "capacity": {"codex": {"state": "ok", "window": "identity:codex-main",
+                               "accounts": {"codex-main": "ok"},
+                               "sources": {"codex-main": "session-events"},
+                               "observed_at": {}, "evidence": {"codex-main": "proven"},
+                               "resets": {}}},
+        "vendor_counts": {}, "vendor_caps": {},
+    })));
+    assert!(out.get("refusal_terminal").is_none(), "{out}");
+    assert_eq!(out.pointer("/status").and_then(Value::as_str), Some("pick"));
+    assert_eq!(
+        out.pointer("/candidate/lane").and_then(Value::as_str),
+        Some("codex-x")
+    );
+    assert_eq!(
+        out.pointer("/candidate/harness").and_then(Value::as_str),
+        Some("codex")
+    );
+    assert_eq!(
+        out.pointer("/candidate/model").and_then(Value::as_str),
+        Some("gpt-6-luna")
+    );
+    assert_eq!(
+        out.pointer("/candidate/lane_fields/account")
+            .and_then(Value::as_str),
+        Some("codex-main")
+    );
+    assert!(
+        chain_of(&out).iter().any(|l| {
+            l.contains("agents.profiles.target.lanes[0] codex-x capacity=ok window=session-events")
+        }),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_refused_spawn_leaves_one_routing_refusal_row() {
     let _lock = crate::claims::test_env_lock()

@@ -1,12 +1,12 @@
 //! Build script: embed the source git revision into the `fno` mux binary so a
 //! built front door can self-report which commit it came from, the same way
-//! crates/fno-agent does for the triad.
+//! crates/fno-agent does for its client bin.
 //!
 //! `FNO_MUX_CRATES_REV` is the crates/ subtree rev `fno doctor update` compares against
 //! the source's crates/ subtree rev; it surfaces via `fno version --json`, so
 //! `fno doctor update` can detect a present-but-STALE front door (the mux install is
 //! best-effort, so a prior failed build can leave an old `fno` beside a fresh
-//! triad) and reinstall it, not just heal an absent one.
+//! client bin) and reinstall it, not just heal an absent one.
 //!
 //! Always emits all three env vars (falling back to "unknown"/"0") so `env!`
 //! in the crate compiles even when git is unavailable -- e.g. a crates.io

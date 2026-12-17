@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
 struct Fake {
@@ -1500,59 +1501,6 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
     }
 }
 
-#[test]
-fn a_crashed_dispatch_hold_probe_is_not_read_as_a_hold() {
-    // A real hold keeps its code; an unreadable probe fails closed under its
-    // own code, so a reader can tell a crashed probe from a declared hold.
-    let held = Fake {
-        dispatch_hold: Some(ProbeOutcome::Refused(
-            "dispatch_hold: held by tgt-x".to_string(),
-        )),
-        ..clean()
-    };
-    let crashed = Fake {
-        dispatch_hold: Some(ProbeOutcome::Inconclusive(
-            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
-        )),
-        ..clean()
-    };
-    let blockers = |fake: &Fake| preview_blockers(fake, &preview_request(7));
-    let class_of = |fake: &Fake, code: &str| {
-        blockers(fake)
-            .into_iter()
-            .find(|b| b.code == code)
-            .map(|b| b.class)
-    };
-    assert_eq!(class_of(&held, "dispatch_hold"), Some(BlockerClass::Held));
-    assert_eq!(class_of(&held, "dispatch_hold_unreadable"), None);
-    assert_eq!(
-        class_of(&crashed, "dispatch_hold_unreadable"),
-        Some(BlockerClass::Unknown)
-    );
-    assert_eq!(class_of(&crashed, "dispatch_hold"), None);
-}
-
-#[test]
-fn a_crashed_dispatch_hold_probe_answers_unknown_on_the_merge_path() {
-    // The merge path's authority hold read the probe through fail_closed, so a
-    // crash came back as a plain Held. A declared hold stays Held; a crash is
-    // an instrument that could not answer.
-    let held = Fake {
-        dispatch_hold: Some(ProbeOutcome::Refused(
-            "dispatch_hold: held by tgt-x".to_string(),
-        )),
-        ..clean()
-    };
-    let crashed = Fake {
-        dispatch_hold: Some(ProbeOutcome::Inconclusive(
-            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
-        )),
-        ..clean()
-    };
-    assert_eq!(run(&held, &request(Effect::Merge)).word(), "held");
-    assert_eq!(run(&crashed, &request(Effect::Merge)).word(), "unknown");
-}
-
 /// The lead check-in's red token, stubbed: the run name and the sha it
 /// failed on. A stub verdict, never a live merge.
 fn red_main() -> Value {
@@ -2601,4 +2549,132 @@ fn pin_graph_env(tmp: &Path) -> (std::sync::MutexGuard<'static, ()>, GraphEnvRes
     let prior_home = std::env::var_os("FNO_HOME");
     std::env::set_var("FNO_HOME", tmp);
     (lock, GraphEnvRestore(prior_spaces, prior_home))
+}
+
+/// Clears the merge flow's `--gh-read-secs` pin on every exit path, so an
+/// assertion failure cannot leave the pin poisoning later tests in this
+/// binary.
+struct GhReadFlagRestore;
+impl Drop for GhReadFlagRestore {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_gh_read_flag(0);
+    }
+}
+
+/// Counts gh calls without serving a corpus: the deadline contract under
+/// test is "no call starts", so any read that arrives is the failure.
+struct CountingOnly {
+    calls: AtomicUsize,
+}
+
+impl crate::pr_status_facts::GhProbe for CountingOnly {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> crate::pr_status_facts::GhReply {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok((true, r#"{"workflow_runs":[]}"#.to_string(), String::new()))
+    }
+}
+
+/// One contract, three legs (the lead check-in's ruling): the merge path
+/// keeps its total deadline. Leg 1 bounds the rerun probe: a spent deadline
+/// reads Null and starts no gh call, with and without a fan-out pending; the
+/// Null is "the probe could not answer in its bound", never a no-recovery
+/// fact. Leg 2 keeps the path moving when an instrument cannot read: a
+/// crashed dispatch-hold probe answers unknown on both doors (the merge
+/// word, and the preview blocker's own unreadable code), never a Held that
+/// would stall the flow past any bound. Leg 3 bounds the status read: the
+/// request carries the flow's gh-read bound as `deadline_s`, absent or zero
+/// reading unbounded at the door. The payload once carried no bound, so a
+/// stalled cache read held the decide hop past the parent's own kill window
+/// and stalled the whole merge flow silently.
+#[test]
+fn the_merge_path_keeps_its_total_deadline() {
+    // Leg 1: the rerun probe honors the spent deadline at its entry check,
+    // before any run listing is consulted.
+    let probe = CountingOnly {
+        calls: AtomicUsize::new(0),
+    };
+    let spent = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let fact = crate::pr_status::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        None,
+        spent,
+    );
+    assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no gh call starts on a spent deadline"
+    );
+    let failed_run = json!({"id": 7, "conclusion": "failure"});
+    let fact = crate::pr_status::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        Some(&[failed_run]),
+        spent,
+    );
+    assert!(
+        fact.is_null(),
+        "a spent deadline reads Null with a fan-out pending, got {fact}"
+    );
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no attempts or jobs read starts either"
+    );
+
+    // Leg 2: the crashed dispatch-hold probe reads unknown, never a hold.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    assert_eq!(run(&held, &request(Effect::Merge)).word(), "held");
+    assert_eq!(run(&crashed, &request(Effect::Merge)).word(), "unknown");
+    let blockers = |fake: &Fake| preview_blockers(fake, &preview_request(7));
+    let class_of = |fake: &Fake, code: &str| {
+        blockers(fake)
+            .into_iter()
+            .find(|b| b.code == code)
+            .map(|b| b.class)
+    };
+    assert_eq!(class_of(&held, "dispatch_hold"), Some(BlockerClass::Held));
+    assert_eq!(class_of(&held, "dispatch_hold_unreadable"), None);
+    assert_eq!(
+        class_of(&crashed, "dispatch_hold_unreadable"),
+        Some(BlockerClass::Unknown)
+    );
+    assert_eq!(class_of(&crashed, "dispatch_hold"), None);
+
+    // Leg 3: the status read carries the flow's gh-read bound. The flag is
+    // the bound's strongest source and a process atomic, so the assertion
+    // needs no config file or env state a parallel test could flip.
+    let _lock = crate::pr_status::cache_env_lock();
+    let _restore = GhReadFlagRestore;
+    crate::agents_config::set_merge_gh_read_flag(11);
+    let payload = status_read_payload(Path::new("/nonexistent"), 7);
+    let still = crate::agents_config::merge_gh_read_flag();
+    assert_eq!(still, 11, "the gh-read flag raced a parallel test");
+    // Whole-object equality: a missing deadline_s fails the diff directly,
+    // and the clippy ratchet bars new Value indexing.
+    assert_eq!(
+        payload,
+        json!({
+            "cwd": "/nonexistent",
+            "pr": 7,
+            "deadline_s": 11,
+        }),
+        "the status read must carry the flow's gh-read bound, not run unbounded"
+    );
 }

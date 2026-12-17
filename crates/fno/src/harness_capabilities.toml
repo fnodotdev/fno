@@ -310,9 +310,9 @@ launch_flags = [
 ]
 resume = "native-thread"
 # A codex thread lives on the SHARED `codex app-server daemon`, which owns it.
-# So it survives mux death AND `fno-agent-daemon` death: neither process
+# So it survives mux death AND daemon-lane death: neither process
 # holds it. The bit was first flipped for mux survival alone, when the lane
-# forked a private app-server per worker as a child of `fno-agent-daemon`.
+# forked a private app-server per worker as a child of the daemon lane.
 # That child did survive mux death and did not obviously survive its own
 # parent's, so the bit promised more than it delivered; measured 2026-08-27,
 # corrected 2026-08-28 (docs/architecture/codex-thread-driver.md).
@@ -839,8 +839,8 @@ native_verbs = ["/help", "/init", "/redo", "/share", "/undo"]
 # custom override is invisible to this table by construction.
 native_verb_meta = { "/help" = { use_when = "show help and built-in commands", risk = "safe", built_in = true }, "/init" = { use_when = "write the project AGENTS.md guide", risk = "safe", built_in = true }, "/redo" = { use_when = "re-apply the last undone change", risk = "safe", built_in = true }, "/share" = { use_when = "create a share link for this session", risk = "safe", built_in = true }, "/undo" = { use_when = "undo the agent's last file change", risk = "safe", built_in = true } }
 # opencode submits on two lanes. A serve thread takes the turn over HTTP
-# (`opencode_serve::steer_registered_session`, driven by `fno-agent-worker
-# --opencode-turn`) and reads no key. A pane takes a
+# (`opencode_serve::steer_registered_session`, driven by the worker lane's
+# `--opencode-turn`) and reads no key. A pane takes a
 # CR. Measured on a live 1.18.33 TUI, 2026-10-31: a CR after a typed line starts
 # the turn, on the home screen and in a session, and a line typed during a busy
 # turn queues as the next turn. A zero settle worked twice, so the 800 is the
@@ -880,7 +880,7 @@ headless = "unmeasured"
 # 2026-10-05: "zai-coding-plan/glm-5.3-flash": "high"). On 2.x it rides the
 # session's model ref as its variant. On both contracts the state-root grant
 # rides FNO_WORKER_ADD_DIRS -> per-session external_directory rules, and the
-# turn driver (`fno-agent-worker --opencode-turn`) answers each permission
+# turn driver (the worker lane's `--opencode-turn`) answers each permission
 # ask through the fnod ladder after the user's own opencode rules. fno writes
 # no serve permission config on either contract. The operator
 # --add-dir axis refuses on this lane (client.rs fail-closed matrix). Every
@@ -1037,7 +1037,7 @@ resume = "native-session"
 # TRUE, and the seven-step restart journey is the evidence (the retired
 # Python thread keeper journey, first green 2026-09-01 on pi 0.84.2; its
 # Rust successor is crates/fno-agent/tests/keeper_revival.rs): with the mux
-# server AND fno-agent-daemon
+# server AND the daemon lane
 # both SIGKILLed, the keeper-hosted child stayed alive under launchd with cwd
 # and session id unchanged, the restart sweep re-bound the same row (same
 # child pid, same socket, same session id), ~/.pi/agent/sessions gained no
@@ -2169,7 +2169,7 @@ state = "capable"
 #                  subscriber seat, and the daemon's keeper sweep already
 #                  rebinds rows by socket path. Same pid, same session id.
 #                  Basis: the pane and thread keepers are the same binary
-#                  (fno-agent-worker --keeper | --pane) and the daemon sweep
+#                  (the worker lane's --keeper | --pane arms) and the daemon sweep
 #                  keys on the socket path alone (daemon.rs keeper_registry_sweep).
 #   server-resume  the pane TUI owns its rollout in-process and must EXIT
 #                  before the daemon resumes the SAME rollout id through the
@@ -2463,11 +2463,14 @@ blocked = "none"
 state = "supported"
 via = ["cli/src/fno/setup/assets/pi/footnote.ts", "crates/fno-agent/src/runtime/hook/adapter/pi.rs", "crates/fno-agent/src/runtime/hook/session_state.rs"]
 
-# omp has a `tool_approval_requested` event, but the extension does not push
-# it yet, so blocked stays "none" as on pi.
+# omp's wrapper emits `tool_approval_requested` when a tool needs approval and
+# an extension handler is registered; the extension pushes it as Notification.
+# `tool_approval_resolved` pushes PostToolUse, so an answered approval reads
+# working at once rather than at the next tool call. A denial reads working
+# until Stop. No screen backstop: pi's manifest declares no blocked rule.
 [harness.omp.hooks.session_state.wiring]
-events = { UserPromptSubmit = "working", PreToolUse = "working", Stop = "done" }
-blocked = "none"
+events = { UserPromptSubmit = "working", PreToolUse = "working", PostToolUse = "working", Stop = "done" }
+blocked = "Notification"
 
 [harness.gemini.hooks.session_state]
 state = "missing"

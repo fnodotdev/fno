@@ -128,7 +128,7 @@ fn a_requested_graph_operation_without_its_worker_names_component_and_repair() {
     // must name the component and the repair, never an anonymous IO error.
     // Sanitizing PATH too: an installed worker on the test machine's PATH
     // would satisfy the resolver and turn this refusal into a success.
-    std::env::set_var(var, "/nonexistent/fno-agent-worker");
+    std::env::set_var(var, "/nonexistent/fno");
     std::env::set_var("PATH", "/nonexistent");
     let result = fno::store_client::call(&graph, "begin", serde_json::json!({}));
     match saved {
@@ -147,9 +147,6 @@ fn a_requested_graph_operation_without_its_worker_names_component_and_repair() {
         "no lane reached the store: {err:?}"
     );
     let err = err.to_string();
-    assert!(
-        err.contains("fno-agent-worker"),
-        "names the component: {err}"
-    );
+    assert!(err.contains("worker lane"), "names the component: {err}");
     assert!(err.contains("FNO_AGENT_WORKER"), "names the repair: {err}");
 }

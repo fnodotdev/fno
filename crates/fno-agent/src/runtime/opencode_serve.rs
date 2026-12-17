@@ -21,7 +21,8 @@
 //!   `plan_exit` deny (no person answers them), and `external_directory`
 //!   allow for the worktree and every `FNO_WORKER_ADD_DIRS` root (the
 //!   state-root grant: opencode has no additive dir flag, `--dir` SETS cwd).
-//! - Each 1.x turn runs under `fno-agent-worker --opencode-turn`
+//! - Each 1.x turn runs under the worker lane (`fno agent internal runtime
+//!   worker --opencode-turn`)
 //!   (`opencode_turn.rs`): it sends the turn over HTTP and answers each
 //!   permission ask through the fnod ladder (`thread_permission.rs`) until
 //!   the session goes idle. Structured capture is the serve's own message
@@ -781,7 +782,7 @@ fn create_session(
         .ok_or(ServeError::Shape("POST /session minted no ses_ id"))
 }
 
-/// The turn driver binary: `fno-agent-worker`, resolved the way the MCP
+/// The turn driver image: the fno image, resolved the way the MCP
 /// lazy-start resolves it.
 fn driver_binary() -> Result<String, LaneError> {
     crate::mcp::client::worker_executable()
@@ -789,7 +790,8 @@ fn driver_binary() -> Result<String, LaneError> {
         .ok_or(LaneError::NoDriver)
 }
 
-/// Start one detached turn driver (`<driver_bin> --opencode-turn <spec>`)
+/// Start one detached turn driver (the worker lane: the fno image at the
+/// nested `agent internal runtime worker --opencode-turn <spec>` argv)
 /// for an existing serve session. Launch and steering both use this path, so
 /// turn sending, ask answering and logging cannot drift between the two.
 #[allow(clippy::too_many_arguments)]
@@ -830,14 +832,15 @@ fn spawn_turn_driver(
         .open(&spec_path)
         .and_then(|mut f| f.write_all(serde_json::to_string(&spec).unwrap_or_default().as_bytes()))
         .map_err(|e| format!("turn spec {}: {e}", spec_path.display()))?;
-    let argv = crate::spawn_gate::qos_wrap(
-        cwd,
-        vec![
-            driver_bin.to_string(),
-            "--opencode-turn".to_string(),
-            spec_path.to_string_lossy().into_owned(),
-        ],
+    let launch = crate::lane::LaneLaunch::for_image(
+        std::path::PathBuf::from(driver_bin),
+        crate::lane::Lane::Worker,
     );
+    let mut turn_argv = vec![launch.image.to_string_lossy().into_owned()];
+    turn_argv.extend(launch.lane_argv.iter().map(|s| s.to_string()));
+    turn_argv.push("--opencode-turn".to_string());
+    turn_argv.push(spec_path.to_string_lossy().into_owned());
+    let argv = crate::spawn_gate::qos_wrap(cwd, turn_argv);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     cmd.stdin(Stdio::null());

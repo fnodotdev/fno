@@ -39,7 +39,7 @@ Do not re-seed a pane that is already working. That queues a duplicate target. `
 
 agy has no public install, so CI cannot capture its `--help`. Recapture it by hand on a machine that has agy, in the snapshot format the workflow uses.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).
 
 ## Flags from --help
 

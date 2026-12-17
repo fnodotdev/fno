@@ -644,6 +644,11 @@ pub(crate) fn all_rows_for_log() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("all"), &mut None, false).map(|out| out.rows)
 }
 
+/// Every live row this project reads: the pruning pass's source.
+pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
+}
+
 /// One subject's `--state live` listing over injected store rows: the read
 /// the think-inspect receipt grounds its decisions section on.
 pub(crate) fn live_rows_over(

@@ -703,3 +703,24 @@ fn harness_gate_names_the_reason_and_pick_another_reasks() {
         .iter()
         .all(|o| !(o.kind == "select" && o.screen == "harnesses")));
 }
+
+#[test]
+fn harness_checklist_labels_name_found_and_absent_harnesses() {
+    // Detection looked at every known harness, so the checklist names a
+    // missing one "not found" instead of the old "not looked for", and a
+    // found one by how it was found.
+    let state = State::new(None, fresh_detect(), false);
+    let options = harness_options(&state.detect);
+    let claude = options.iter().find(|o| o.name == "claude").unwrap();
+    assert!(
+        claude.label.ends_with("(found on PATH)"),
+        "claude label reads {:?}",
+        claude.label
+    );
+    let gemini = options.iter().find(|o| o.name == "gemini").unwrap();
+    assert!(
+        gemini.label.ends_with("(not found)"),
+        "gemini label reads {:?}",
+        gemini.label
+    );
+}

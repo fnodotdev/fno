@@ -2800,10 +2800,7 @@ refusing to assume no review is running"
         // One owner: the CI verdict answers in process through the status
         // door. A preview ask never re-enters here (supplied facts win), so
         // the decision reads the same payload it would have spawned for.
-        let payload = serde_json::json!({
-            "cwd": cwd.display().to_string(),
-            "pr": pr,
-        });
+        let payload = status_read_payload(cwd, pr);
         let (_code, stdout, _stderr) = crate::pr_status::cache::run_door("status-read", &payload);
         let checks = parse_checks_read(stdout.as_bytes());
         // The green carry: a pending read at a head that only merged main in
@@ -2997,6 +2994,17 @@ fn verdict_word(v: &Value) -> String {
         verdict
     }
     .to_string()
+}
+
+/// The status-read request `checks_read` issues through the status door.
+/// `deadline_s` bounds the door's live read; absent or zero reads unbounded
+/// there, which is why the bound must ride every request the gate sends.
+fn status_read_payload(cwd: &Path, pr: u64) -> Value {
+    serde_json::json!({
+        "cwd": cwd.display().to_string(),
+        "pr": pr,
+        "deadline_s": crate::agents_config::merge_gh_read_secs(cwd),
+    })
 }
 
 /// Parse one `fno do pr status` stdout into both facts the door needs. An
@@ -3852,13 +3860,6 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
         Ok(value) => value,
         Err(message) => return (2, String::new(), message),
     };
-    if payload.get("op").and_then(Value::as_str) == Some("pr-head") {
-        return (
-            0,
-            format!("{}\n", head_probe::receipt(&payload)),
-            String::new(),
-        );
-    }
     // The check-stage door: `{"op": "hold-check", "pr": ..., "cwd": ...}`
     // answers the plan-hold read in process, the transport the status
     // cache-key op and the seams probe ride instead of spawning the Python
@@ -4015,7 +4016,7 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
     (0, format!("{receipt}\n"), notes)
 }
 
-mod head_probe;
+pub(crate) mod head_probe;
 mod preview_receipt;
 pub mod step_timer;
 

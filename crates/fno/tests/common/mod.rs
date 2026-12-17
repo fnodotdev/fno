@@ -117,9 +117,9 @@ impl Scratch {
             // here carries no `fno` - the passthrough is the only channel.
             .env("FNO_BIN", env!("CARGO_BIN_EXE_fno"));
         // A server this command autospawns inherits the env and passes
-        // it to every `fno-agent-worker` keeper it launches, so the keeper's
-        // watchdog reaps it when this test binary exits. Applied after the
-        // FNO_* strip above; a later explicit .env still overrides.
+        // it to every keeper it launches, so the keeper's watchdog reaps
+        // it when this test binary exits. Applied after the FNO_* strip
+        // above; a later explicit .env still overrides.
         cmd.envs(test_owner::self_owner_env());
         // A command that delegates to the Python CLI (claims, events) resolves
         // its native event-store writer through FNO_BIN first. Without this
@@ -308,34 +308,13 @@ pub fn seed_graph(graph: &Path, rows: &[serde_json::Value]) -> Result<(), String
 }
 
 fn store_worker() -> Option<PathBuf> {
-    let worker = std::env::var_os("FNO_AGENT_WORKER")
+    // A caller that pre-pins the lane image wins. Otherwise the harness's
+    // own fno image carries the worker lane: the resolver's rung-1 read of
+    // this pin gives the nested argv shape, and the body runs from there.
+    std::env::var_os("FNO_AGENT_WORKER")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
-        .or_else(|| {
-            std::env::var_os("FNO_AGENT_FRONT").and_then(|front| {
-                let path = PathBuf::from(front).parent()?.join("fno-agent-worker");
-                path.is_file().then_some(path)
-            })
-        })
-        // Test executables live under target/debug/deps; the worker is their
-        // sibling, or under the separately rooted fno-agent crate target.
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| {
-                    exe.parent()?
-                        .parent()
-                        .map(|dir| dir.join("fno-agent-worker"))
-                })
-                .filter(|path| path.is_file())
-        })
-        .or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .map(|root| root.join("fno-agent/target/debug/fno-agent-worker"))
-                .filter(|path| path.is_file())
-        });
-    worker
+        .or_else(|| Some(PathBuf::from(env!("CARGO_BIN_EXE_fno"))))
 }
 
 /// The `fno` client running on a real PTY, plus a human-eye view of it.
@@ -784,54 +763,12 @@ impl Drop for ServerProc {
     }
 }
 
-/// The done-read rides the store keeper, so the spawned servers need a
-/// resolvable worker binary: pin THIS checkout's build (the fno-agent
-/// workspace builds it first in CI), never the installed one.
-fn pin_checkout_worker(cmd: &mut std::process::Command) {
-    for profile in ["debug", "release"] {
-        let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../fno-agent/target/{profile}/fno-agent-worker"));
-        if worker.is_file() {
-            cmd.env("FNO_AGENT_WORKER", worker);
-            return;
-        }
-    }
-}
-
-/// The sibling keeper binary, built on demand. The keeper-path tests
-/// (`FNO_AGENT_WORKER_BIN`) and the owner-reap control both need a real
-/// `fno-agent-worker`; CARGO_TARGET_DIR wins so an out-of-tree target dir
-/// that already has the binary is found without a second build.
+/// The lane image the keeper-path tests pin (`FNO_AGENT_WORKER_BIN`):
+/// this checkout's own fno image, which the test harness builds for
+/// every run. The image carries the worker lane at the resolver's
+/// nested argv shape, wherever the target dir sits.
 pub fn worker_bin() -> PathBuf {
-    static WORKER_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    WORKER_BIN
-        .get_or_init(|| {
-            let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fno-agent/target")
-                });
-            let path = target_dir.join("debug/fno-agent-worker");
-            if !path.is_file() {
-                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-                let manifest =
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fno-agent/Cargo.toml");
-                let status = std::process::Command::new(cargo)
-                    .args(["build", "--manifest-path"])
-                    .arg(manifest)
-                    .args(["--bin", "fno-agent-worker"])
-                    .status()
-                    .expect("cargo builds the keeper worker");
-                assert!(status.success(), "keeper worker build failed: {status}");
-            }
-            assert!(
-                path.is_file(),
-                "keeper worker binary missing: {}",
-                path.display()
-            );
-            path
-        })
-        .clone()
+    PathBuf::from(env!("CARGO_BIN_EXE_fno"))
 }
 
 /// Spawn the real server binary headless on `sock`, with `envs` overriding
@@ -899,7 +836,6 @@ pub fn spawn_server(sock: &Path, envs: &[(&str, &str)]) -> ServerProc {
     // why it reads as a flake, and a clean CI home hides it entirely. The path
     // deliberately does not exist: no graph means an empty lane and no missions.
     cmd.env("FNO_GRAPH_JSON", iso.join("iso-graph.json"));
-    pin_checkout_worker(&mut cmd);
     // Isolated-account rosters are discovered via the provider config
     // (isolated_account_dirs -> $PWD/.fno/config.toml, else this override's
     // sibling config.toml, else ~/.fno/config.toml). Point the override at an
@@ -909,8 +845,8 @@ pub fn spawn_server(sock: &Path, envs: &[(&str, &str)]) -> ServerProc {
         "FNO_GLOBAL_SETTINGS_PATH",
         iso.join("iso-cfg").join("settings.json"),
     );
-    // The server launches `fno-agent-worker` keepers by inheriting
-    // its env (launch_keeper does not filter), so the owner reaches the keeper
+    // The server launches keeper processes by inheriting its env
+    // (launch_keeper does not filter), so the owner reaches the keeper
     // and its watchdog reaps the keeper when this test binary exits. The
     // `envs` slice below still overrides - the owner-death control test pins
     // the owner to a surrogate process it can kill.
@@ -926,7 +862,7 @@ pub fn connect_with_retry(sock: &Path) -> std::os::unix::net::UnixStream {
     connect_with_retry_for(sock, Duration::from_secs(10), "server startup")
 }
 
-/// Wait for a specific server startup phase and include its stderr tail on failure.
+/// Wait for a specific server startup phase and include the boot-log tails on failure.
 pub fn connect_with_retry_for(
     sock: &Path,
     budget: Duration,
@@ -940,23 +876,63 @@ pub fn connect_with_retry_for(
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
-                let server_log = sock
-                    .parent()
-                    .map(|parent| parent.join("server.log"))
-                    .and_then(|path| std::fs::read_to_string(path).ok())
-                    .map(|log| {
-                        log.lines()
-                            .rev()
-                            .take(40)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                let parent = sock.parent();
+                let tail = |name: &str| {
+                    parent
+                        .and_then(|dir| std::fs::read_to_string(dir.join(name)).ok())
+                        .map(|log| {
+                            log.lines()
+                                .rev()
+                                .take(40)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_else(|| format!("(no {name} available)"))
+                };
+                // Boot decisions land in main.log, never stderr: an
+                // AlreadyRunning exit and a refused bind both print there and
+                // leave server.log empty. The scratch listing plus the
+                // `main.start` marker and its pid name the rebind handshake's
+                // view of the world; a live pid under a foreign command in
+                // the ps row is pid reuse.
+                let main_log = tail("main.log");
+                let server_log = tail("server.log");
+                let listing = parent
+                    .and_then(|dir| std::fs::read_dir(dir).ok())
+                    .map(|rows| {
+                        let mut names: Vec<String> = rows
+                            .filter_map(|row| row.ok())
+                            .map(|row| row.file_name().to_string_lossy().into_owned())
+                            .collect();
+                        names.sort();
+                        names.join(", ")
                     })
-                    .unwrap_or_else(|| "(no server log available)".into());
+                    .unwrap_or_else(|| "(no scratch dir)".into());
+                let marker = parent
+                    .and_then(|dir| std::fs::read_to_string(dir.join("main.start")).ok())
+                    .unwrap_or_else(|| "(absent)".into());
+                let ps = marker
+                    .split(':')
+                    .next()
+                    .and_then(|pid| pid.parse::<i32>().ok())
+                    .map(|pid| {
+                        std::process::Command::new("ps")
+                            .args(["-p", &pid.to_string(), "-o", "pid=,stat=,etime=,command="])
+                            .output()
+                            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                            .unwrap_or_else(|_| "(ps failed)".into())
+                    })
+                    .unwrap_or_else(|| "(marker names no pid)".into());
                 panic!(
-                    "server never came up during {phase} within {budget:?} at {}: {e}\nserver stderr (last 40 lines):\n{server_log}",
+                    "server never came up during {phase} within {budget:?} at {}: {e}\n\
+                     scratch dir: {listing}\n\
+                     main.start: {marker}\n\
+                     marker pid ps: {ps}\n\
+                     main log (last 40 lines):\n{main_log}\n\
+                     server stderr (last 40 lines):\n{server_log}",
                     sock.display()
                 );
             }

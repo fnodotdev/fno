@@ -140,6 +140,10 @@ pub fn run(args: &[OsString]) -> i32 {
         // terminal as stdin, so the door's operator proof is the real
         // tty - the one credential a piped lane can never carry.
         "retract" | "restore" | "renew" | "rescope" => law_exec_argv(sub, rest, Attended::Yes),
+        // Retiring approved rulings retracts law, so it needs the operator tty.
+        "upkeep" if rest.first().and_then(|a| a.to_str()) == Some("retire") => {
+            law_exec_argv(sub, rest, Attended::Yes)
+        }
         "history" | "recheck" | "upkeep" | "archive" => law_exec_argv(sub, rest, Attended::No),
         _ => {
             eprintln!(
@@ -255,13 +259,15 @@ pub fn run_decide(args: &[OsString]) -> i32 {
 /// and the exit code; unattended, the request rides a piped stdin. A missing
 /// worker is the door's refused exit (3), never an empty answer.
 fn law_exec(request: &str, attended: Attended) -> i32 {
-    let Some(binary) = crate::store_client::worker_binary() else {
+    let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno inbox decisions: refused: the fno-agent-worker binary is unavailable (set FNO_AGENT_WORKER, or install the worker beside fno)."
+            "fno inbox decisions: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
     };
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(&launch.image);
+    cmd.args(launch.lane_argv);
     let piped = match attended {
         Attended::Yes => {
             cmd.arg("--law-exec-arg").arg(request);

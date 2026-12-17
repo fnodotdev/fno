@@ -2287,7 +2287,7 @@ fn revert_leg(
     }
     // gh unauthed/offline: reconcile auto-fires on SessionStart, so a
     // degraded gh must stay quiet (manual --reverted remains).
-    let merged_prs = super::drift_scan::list_merged_pr_branches(".", 30).unwrap_or_default();
+    let merged_prs = super::drift_scan::list_merged_pr_branches(".", 30, 1).unwrap_or_default();
     let pairs = detect_reverted_nodes(&merged_prs, entries);
     if pairs.is_empty() {
         return Vec::new();

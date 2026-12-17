@@ -24,7 +24,7 @@ fn daemon_request(owner: SpawnOwner) -> SpawnRequest {
     SpawnRequest::new(
         SpawnOrigin::NonSession {
             source: NonSessionSource::Daemon {
-                exe: "fno-agent-daemon".into(),
+                exe: "fno".into(),
                 arm: "active-backlog".into(),
                 cause: "ab".into(),
             },
@@ -68,7 +68,7 @@ fn retired_sob_cause_refuses() {
     let req = SpawnRequest::new(
         SpawnOrigin::NonSession {
             source: NonSessionSource::Daemon {
-                exe: "fno-agent-daemon".into(),
+                exe: "fno".into(),
                 arm: "blueprint".into(),
                 cause: "sob".into(),
             },

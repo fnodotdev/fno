@@ -99,7 +99,7 @@ fn pulls_facts(payload: &Value, pr: u64) -> Result<PrFacts, String> {
     })
 }
 
-pub(super) fn receipt(payload: &Value) -> Value {
+pub(crate) fn receipt(payload: &Value) -> Value {
     let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
         return json!({"head": null, "error": "payload needs cwd"});
     };

@@ -70,7 +70,7 @@ else
 fi
 
 # --- check 2: the four binaries in the install dir, linked into the PATH dir ---
-for b in fno fno-agent fno-agent-daemon fno-agent-worker; do
+for b in fno fno-agent; do
   if [ -x "$BIN/$b" ] && [ -x "$LINKS/$b" ]; then pass "binary:$b" "in $BIN and linked into $LINKS"
   else miss "binary:$b" "absent from $BIN or $LINKS"; fi
 done

@@ -9,7 +9,7 @@
 # installs the release binaries; no Python and no uv are involved:
 #
 #   1. pick this machine's release tarball (fno-agent-<platform>.tar.gz, the
-#      four binaries: fno, fno-agent, fno-agent-daemon, fno-agent-worker),
+#      pair: fno, fno-agent),
 #   2. fetch it and its .sha256 from the GitHub release, and verify the sum
 #      (a mismatch names both digests and touches nothing),
 #   3. unpack it to a staging dir and run the staged `fno update --adopt`:
@@ -243,7 +243,7 @@ install_tarball() {
 # over the old one, then the channel marker reads binary.
 place_binaries() {
 	mkdir -p "$FNO_BIN" "$FNO_LINK_DIR" || return 1
-	for _b in fno fno-agent fno-agent-daemon fno-agent-worker; do
+	for _b in fno fno-agent; do
 		[ -x "$1/$_b" ] || { say "the tarball carries no $_b."; return 1; }
 		cp "$1/$_b" "$FNO_BIN/.$_b.new" && chmod 755 "$FNO_BIN/.$_b.new" && mv -f "$FNO_BIN/.$_b.new" "$FNO_BIN/$_b" || return 1
 		ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_b.new" && mv -f "$FNO_LINK_DIR/.$_b.new" "$FNO_LINK_DIR/$_b" || return 1

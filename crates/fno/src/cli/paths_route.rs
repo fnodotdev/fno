@@ -3,7 +3,7 @@
 //!
 //! One command per PR (law d-450caaeb): all four landed across four PRs; the
 //! Python paths group is gone. The route execs the worker's `--paths-exec`
-//! lane (worker_binary resolution like the law door), argv and exit code
+//! lane (worker_lane resolution like the law door), argv and exit code
 //! pass through unchanged.
 
 use std::ffi::OsString;
@@ -34,11 +34,15 @@ pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
 /// pass through. A missing worker is a refusal (exit 3), never an empty
 /// answer, matching the law door's posture.
 pub fn run(args: &[OsString]) -> i32 {
-    let Some(binary) = crate::store_client::worker_binary() else {
-        eprintln!("fno config paths: refused: the fno-agent-worker binary is unavailable (set FNO_AGENT_WORKER, or install the worker beside fno).");
+    let Some(launch) = crate::store_client::worker_lane() else {
+        eprintln!(
+            "fno config paths: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
+        );
         return 3;
     };
-    match Command::new(&binary)
+    match Command::new(&launch.image)
+        .args(launch.lane_argv)
         .arg("--paths-exec")
         .args(args)
         .status()

@@ -15,8 +15,8 @@ fn route_front_replays_table_and_init_goldens() {
     ))
     .unwrap();
     let front = PathBuf::from(env!("CARGO_BIN_EXE_fno"));
-    // CI builds fno-agent in its own crate and names the worker, not the
-    // agent, so the agent is the worker's sibling there.
+    // CI pins the worker lane at this checkout's fno image, whose sibling
+    // is the agent binary; the sibling derivation rides that pin.
     let agents = std::env::var_os("FNO_AGENT_BIN")
         .map(PathBuf::from)
         .or_else(|| {

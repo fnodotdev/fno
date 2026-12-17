@@ -64,6 +64,7 @@ pub mod sandbox_door;
 pub mod self_identity;
 #[cfg(feature = "app")]
 pub mod store_conn;
+pub mod termination;
 #[cfg(all(test, feature = "app"))]
 mod test_keeper_cleanup;
 #[cfg(all(test, feature = "app"))]

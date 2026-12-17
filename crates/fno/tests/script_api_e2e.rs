@@ -810,10 +810,14 @@ fn sigterm_shutdown_kills_pane_children() {
     // master cannot be what kills it - only the server's explicit teardown
     // can. Pre-fix, the child outlives the server. The child must be a PLAIN
     // one: a keeper-hosted pane survives the shutdown for re-adoption by
-    // design, so the broken FNO_AGENT_WORKER_BIN routes the spawn down the
-    // unkept inline fallback this test is about.
+    // design, so the unspawnable worker pin (a real file with no execute
+    // bit) passes the resolver's existence gate and fails the keeper spawn
+    // at EACCES, routing the spawn down the unkept inline fallback this
+    // test is about.
     let scratch = Scratch::new("sigterm_panes");
     let dir = scratch.0.to_str().unwrap();
+    let stub = scratch.0.join("unspawnable-worker");
+    std::fs::write(&stub, b"").expect("write worker stub");
     let run = pane_with_env(
         &scratch,
         &[
@@ -826,7 +830,7 @@ fn sigterm_shutdown_kills_pane_children() {
             "trap '' HUP; exec sleep 300",
         ],
         "FNO_AGENT_WORKER_BIN",
-        "/nonexistent/fno-agent-worker",
+        stub.to_str().unwrap(),
     );
     assert!(
         run.status.success(),
@@ -871,10 +875,13 @@ fn wedged_sigterm_reaps_plain_pane_children() {
     let scratch = Scratch::new("wedged_sigterm_reaper");
     let dir = scratch.0.to_str().unwrap();
     // The pane must be PLAIN: the emergency SIGTERM path kills plain children
-    // and preserves keeper-hosted ones for re-adoption, so a broken
-    // FNO_AGENT_WORKER_BIN routes the spawn down the unkept inline fallback.
+    // and preserves keeper-hosted ones for re-adoption, so the unspawnable
+    // worker pin (a real file with no execute bit) fails the keeper spawn at
+    // EACCES and routes the spawn down the unkept inline fallback.
     // FNO_E2E_CORE_WEDGE parks the core loop so only that emergency path can
     // answer the SIGTERM.
+    let stub = scratch.0.join("unspawnable-worker");
+    std::fs::write(&stub, b"").expect("write worker stub");
     let run = scratch
         .command()
         .args(["mux", "pane", "run", "--cwd", dir, "--"])
@@ -885,7 +892,7 @@ fn wedged_sigterm_reaps_plain_pane_children() {
         ])
         .env("SHELL", "/bin/sh")
         .env("FNO_E2E_CORE_WEDGE", "1")
-        .env("FNO_AGENT_WORKER_BIN", "/nonexistent/fno-agent-worker")
+        .env("FNO_AGENT_WORKER_BIN", stub.to_str().unwrap())
         .output()
         .expect("fno binary runs");
     assert!(

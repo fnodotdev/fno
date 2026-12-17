@@ -279,7 +279,7 @@ else
 fi
 if [[ $RC -eq 4 ]]; then
   echo "fail: closure trailer: the graph reader is dead (exit 4); nothing downstream is trustworthy" >&2
-  echo "repair: bring the graph store back (probe fno-agent-worker --store-keeper), then re-run this step" >&2
+  echo "repair: bring the graph store back (probe `fno agent internal runtime worker --store-keeper`), then re-run this step" >&2
   exit 1
 elif [[ $RC -ne 0 ]]; then
   echo "warn: closure trailer: current branch resolves to no single real node; the CI annotation carries the remedy" >&2

@@ -112,7 +112,14 @@ fn read_row(home: &crate::paths::AgentsHome) -> RegistryEntry {
 #[test]
 fn revival_launches_the_keeper_on_the_rows_own_form_and_flips_the_row() {
     // AC1-HP
-    let (_dir, home) = home();
+    let (dir, home) = home();
+    // Pin the resolver's first rung at a named image: the ladder's lower
+    // rungs answer whatever binary the machine has, and this test pins
+    // the image under test.
+    let worker_bin = dir.path().join(crate::lane::IMAGE_NAME);
+    std::fs::write(&worker_bin, b"").unwrap();
+    let saved = std::env::var_os("FNO_AGENT_WORKER_BIN");
+    std::env::set_var("FNO_AGENT_WORKER_BIN", &worker_bin);
     let row = agy_row();
     let calls = Harness::new();
     let probe = probe_steps(vec![
@@ -133,13 +140,17 @@ fn revival_launches_the_keeper_on_the_rows_own_form_and_flips_the_row() {
         |spec| calls.launch(spec),
         |pid| calls.kill(pid),
     );
+    match saved {
+        Some(v) => std::env::set_var("FNO_AGENT_WORKER_BIN", v),
+        None => std::env::remove_var("FNO_AGENT_WORKER_BIN"),
+    }
     assert_eq!(code, 0);
     let argv = calls.argv();
-    assert!(argv[0].ends_with("fno-agent-worker"), "{:?}", argv[0]);
+    assert!(argv[0].ends_with("fno"), "{:?}", argv[0]);
     assert_eq!(
         argv[1..].join(" "),
         format!(
-            "--keeper --sock /state/mux/threads/t-revive.sock \
+            "agent internal runtime worker --keeper --sock /state/mux/threads/t-revive.sock \
                  --session t-revive --pane-key {SID} --cwd /tmp -- agy --conversation {SID} \
                  --dangerously-skip-permissions"
         )

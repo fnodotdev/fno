@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use clap::Args;
+use jsonc_parser::cst::CstRootNode;
 use serde_json::Value;
 
 use crate::process_admission::{std_command, std_spawn};
@@ -36,6 +37,8 @@ pub struct Opts {
 }
 
 /// The dev build-dir export `fno-agent plugin-install` writes.
+const HOOKS_KEY: &str = "hooks";
+const ENV_KEY: &str = "env";
 const BUILD_DIR_KEY: &str = "CARGO_BUILD_BUILD_DIR";
 const SCCACHE_DIR_KEY: &str = "SCCACHE_DIR";
 const RC_MARK: &str = "# fno: cargo build-dir";
@@ -51,9 +54,9 @@ const CRON_END: &str = "# END autocorrect-managed";
 /// The plugin name agy knows: the repo plugin.json "name", the same name
 /// `scripts/install/agy-plugin.sh` installs and `agy plugin uninstall` takes.
 const AGY_PLUGIN: &str = "footnote";
-/// The pgrep pattern for the agents daemon; the executable is
-/// `crates/fno-agent/src/bin/daemon.rs`.
-const DAEMON_PATTERN: &str = "(^|/)fno-agent-daemon( |$)";
+/// The pgrep pattern for the agents daemon: the nested lane the `fno`
+/// image runs since the one-binary fold.
+const DAEMON_PATTERN: &str = "(^|/)fno agent internal runtime daemon( |$)";
 /// The public marketplace name, the local dev stage's name, then the name the
 /// public one had before the rename.
 const MARKETPLACE_NAMES: [&str; 3] = ["fno", "fno-dev", "footnote"];
@@ -233,8 +236,9 @@ fn uid() -> u32 {
 }
 
 /// This user's processes whose full command line matches `pattern` (a pgrep
-/// regex), as `(pid, name)`, never this process. `-f` because Linux cuts the
-/// process name to 15 characters, which `fno-agent-daemon` exceeds.
+/// regex), as `(pid, name)`, never this process. `-f` because the pattern
+/// spans the whole command line: the nested daemon's lane argv is several
+/// tokens, and the legacy name exceeds Linux's 15-character process-name cut.
 fn processes(pattern: &str) -> Vec<(u32, String)> {
     let me = std::process::id();
     run(&argv(&[
@@ -266,9 +270,9 @@ fn command_line(pid: u32) -> Option<String> {
 }
 
 /// The `--home <path>` (or `--home=<path>`) value in a daemon command line:
-/// the two spellings `bin/daemon.rs` itself parses, so this read cannot
-/// drift from what the daemon accepted. The daemon client names the home in
-/// argv for exactly this attribution.
+/// the two spellings the daemon's own argv parser accepts, so this read
+/// cannot drift from what the daemon accepted. The daemon client names the
+/// home in argv for exactly this attribution.
 fn daemon_home(command: &str) -> Option<&str> {
     let mut words = command.split_whitespace();
     while let Some(word) = words.next() {
@@ -290,7 +294,7 @@ fn serves_root(home_arg: &str, root: &Path, pinned: Option<&Path>) -> bool {
     arg.starts_with(root) || pinned.is_some_and(|p| arg == p)
 }
 
-/// Which install an fno-agent-daemon serves, read from its command line.
+/// Which install a daemon lane serves, read from its command line.
 #[derive(Debug, PartialEq, Eq)]
 enum Serves {
     /// A `--home` under this HOME's state root, or the `FNO_AGENT_HOME`
@@ -402,6 +406,92 @@ pub(crate) fn strip_json(doc: &mut Value) -> usize {
         }
     }
     removed
+}
+
+fn invalid(msg: String) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, msg)
+}
+
+/// `strip_json` as a text edit: the same entries come out, and every other
+/// byte of the file (indentation, key order, untouched entries) stays. The
+/// result must re-parse to exactly what `strip_json` leaves, or the edit is
+/// refused. `Ok(None)` when nothing matched.
+pub(crate) fn strip_json_text(text: &str) -> std::io::Result<Option<String>> {
+    let mut expected: Value =
+        serde_json::from_str(text).map_err(|e| invalid(format!("is not valid JSON ({e})")))?;
+    if strip_json(&mut expected) == 0 {
+        return Ok(None);
+    }
+    let root = CstRootNode::parse(text, &crate::cli_hooks::strict_json())
+        .map_err(|e| invalid(format!("is not valid JSON ({e})")))?;
+    let object = root
+        .value()
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| invalid("root is not a JSON object".into()))?;
+    if let Some(hooks) = object.get(HOOKS_KEY).and_then(|p| p.object_value()) {
+        for event in hooks.properties() {
+            let Some(groups) = event.array_value() else {
+                continue;
+            };
+            let mut touched = false;
+            for group in groups.elements() {
+                let Some(entries) = group
+                    .as_object()
+                    .and_then(|g| g.get(HOOKS_KEY))
+                    .and_then(|p| p.array_value())
+                else {
+                    continue;
+                };
+                let before = entries.elements().len();
+                for hook in entries.elements() {
+                    if hook.to_serde_value().is_some_and(|v| is_footnote_hook(&v)) {
+                        hook.remove();
+                    }
+                }
+                let after = entries.elements().len();
+                if after < before {
+                    touched = true;
+                    if after == 0 {
+                        group.remove();
+                    }
+                }
+            }
+            if touched && groups.elements().is_empty() {
+                event.remove();
+            }
+        }
+    }
+    if let Some(env) = object.get(ENV_KEY).and_then(|p| p.object_value()) {
+        for key in [BUILD_DIR_KEY, SCCACHE_DIR_KEY] {
+            let Some(prop) = env.get(key) else {
+                continue;
+            };
+            let ours = prop
+                .value()
+                .and_then(|v| v.to_serde_value())
+                .is_some_and(|v| v.as_str().is_some_and(|s| s.contains(".fno")));
+            if ours {
+                prop.remove();
+            }
+        }
+    }
+    let updated = root.to_string();
+    match serde_json::from_str::<Value>(&updated) {
+        Ok(actual) if actual == expected => Ok(Some(updated)),
+        _ => Err(invalid("could not be edited safely".into())),
+    }
+}
+
+/// One `<name>.fno-bak` copy, made before the first edit and never replaced:
+/// a later run must not overwrite the user's original with an edited file.
+fn backup_once(path: &Path) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".fno-bak");
+    let bak = path.with_file_name(name);
+    if bak.exists() {
+        return Ok(());
+    }
+    std::fs::copy(path, &bak).map(|_| ())
 }
 
 fn join_lines(lines: &[&str]) -> String {
@@ -796,19 +886,28 @@ fn execute(action: &Action) -> Result<String, String> {
                 .map_err(|e| format!("{}: {e}", plist.display()))
         }
         Action::StripJson(path) => {
-            let mut doc: Value = serde_json::from_str(&read(path)).map_err(|e| {
-                format!("{} is not valid JSON ({e}); left unchanged", path.display())
-            })?;
-            strip_json(&mut doc);
-            let text = serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n";
-            rewrite(path, text)
+            let edited = strip_json_text(&read(path))
+                .map_err(|e| format!("{} {e}; left unchanged", path.display()))?;
+            match edited {
+                Some(text) => {
+                    backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    rewrite(path, text)
+                }
+                None => Ok("already clean".into()),
+            }
         }
         Action::StripCodexToml(path) => match strip_codex_toml(&read(path)) {
-            Some(text) => rewrite(path, text),
+            Some(text) => {
+                backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                rewrite(path, text)
+            }
             None => Ok("already clean".into()),
         },
         Action::StripRc(path) => match strip_rc(&read(path)) {
-            Some(text) => rewrite(path, text),
+            Some(text) => {
+                backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                rewrite(path, text)
+            }
             None => Ok("already clean".into()),
         },
         Action::StripCrontab => {
@@ -1081,6 +1180,48 @@ pub fn run_uninstall(opts: Opts) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn toml_and_rc_strips_keep_the_first_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("config.toml");
+        let rc = dir.path().join(".zshrc");
+        let toml_text = "model = \"x\"\n[hooks.state.\"fno@fno:hooks/codex-hooks.json:pre_tool_use:0:0\"]\ntrusted_hash = \"def\"\n";
+        let rc_text =
+            "alias ll=ls\n# fno: cargo build-dir\nexport CARGO_BUILD_BUILD_DIR=\"/u/.fno/b\"\n";
+        std::fs::write(&toml, toml_text).unwrap();
+        std::fs::write(&rc, rc_text).unwrap();
+        execute(&Action::StripCodexToml(toml.clone())).unwrap();
+        execute(&Action::StripRc(rc.clone())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.fno-bak")).unwrap(),
+            toml_text
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".zshrc.fno-bak")).unwrap(),
+            rc_text
+        );
+        assert_ne!(std::fs::read_to_string(&toml).unwrap(), toml_text);
+        assert_ne!(std::fs::read_to_string(&rc).unwrap(), rc_text);
+        assert!(backup_once(&toml).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.fno-bak")).unwrap(),
+            toml_text
+        );
+    }
+
+    #[test]
+    fn strip_json_text_keeps_every_untouched_byte() {
+        let text = "{\n    \"zeta\": [1,2],\n    \"env\": {\"KEEP\": \"1\", \"SCCACHE_DIR\": \"/u/.fno/s\"},\n    \"hooks\": {\"WorktreeRemove\": [{\"hooks\": [{\"command\": \"bash /p/hooks/worktree-remove.sh\"}]}]},\n    \"alpha\": true\n}\n";
+        let out = strip_json_text(text).unwrap().unwrap();
+        assert!(out.starts_with("{\n    \"zeta\": [1,2],\n"), "{out}");
+        assert!(out.ends_with("    \"alpha\": true\n}\n"), "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc.pointer("/env"), Some(&json!({"KEEP": "1"})));
+        assert_eq!(doc.pointer("/hooks"), Some(&json!({})));
+        assert_eq!(strip_json_text(&out).unwrap(), None);
+        assert!(strip_json_text("{\"a\": 1,}").is_err());
+    }
 
     #[test]
     fn strippers_remove_only_footnote_entries() {

@@ -339,9 +339,9 @@ fn status_read(payload: &Value) -> (i32, String, String) {
 
 /// The status command's bounded read. A cold read is ~30 sequential gh
 /// subprocesses and runs past a minute under fleet load, so past `deadline`
-/// (zero means unbounded: the in-process merge gate and the warmer) the caller
-/// gets the newest row degraded to `status_slow`, and a detached copy of this
-/// command finishes the read into the cache for the next ask.
+/// (zero means unbounded: a warmer run and any request that omits deadline_s)
+/// the caller gets the newest row degraded to `status_slow`, and a detached
+/// copy of this command finishes the read into the cache for the next ask.
 fn bounded_status(
     cwd_str: &str,
     pr: u64,
@@ -703,6 +703,16 @@ fn follower_serve<P: GhProbe>(
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
+    // The share rides this host's resolved store (`primary` resolves the
+    // same configured store the row was published through), so the rebuilt
+    // row carries this host's word and the peer's freeze verdict transfers.
+    let Some(obj) = row.as_object_mut() else {
+        return None;
+    };
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -771,7 +781,21 @@ fn status_rerun(payload: &Value) -> (i32, String, String) {
     let Some(sha) = sha else {
         return (0, format!("{}\n", no_recovery()), String::new());
     };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None);
+    // Same convention as status_read: absent or zero reads unbounded. The
+    // merge gate always sends its gh-read budget; the reader caller omits
+    // it, so the reader keeps today's unbounded fan-out.
+    let deadline = match payload.get("deadline_s").and_then(Value::as_u64) {
+        Some(0) | None => None,
+        Some(secs) => Some(std::time::Instant::now() + std::time::Duration::from_secs(secs)),
+    };
+    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, deadline);
+    if fact.is_null() {
+        return (
+            1,
+            String::new(),
+            "rerun probe exceeded its gh read bound\n".to_string(),
+        );
+    }
     (0, format!("{fact}\n"), String::new())
 }
 
@@ -805,6 +829,18 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
         None => true,
         Some(head) => row_head(row) == Some(head),
     }
+}
+
+/// A row answers only when it was minted under the freeze store this
+/// process resolves: a row minted under another store's word, or before
+/// rows carried the word, may replay a merge_freeze verdict this store
+/// cannot vouch for (a stale blocker once outlived a restart: the cache
+/// file survived while the resolved store changed). The key-matched serves
+/// need no check - their key digest
+/// already carries the word - and the degraded serves replace blockers.
+fn freeze_store_ok(row: &Value) -> bool {
+    row.pointer("/freeze_store").and_then(Value::as_str)
+        == Some(crate::pr_status_facts::freeze_store_word().as_str())
 }
 
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
@@ -912,10 +948,52 @@ fn fresh_serve<P: GhProbe>(
     if !serve_head_ok(&row, require_head) {
         return None;
     }
+    if !freeze_store_ok(&row) {
+        return None;
+    }
     if !architecture_fresh(cwd, pr, &row) {
         return None;
     }
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
+        return None;
+    }
+    serve(&row, false)
+}
+
+/// The newest row for `pr` when it is under `max_age_s` old, served with no
+/// network; None past that or when nothing resolves, so the caller falls
+/// through to the door. For a daemon reader that runs each sweep pass and
+/// tolerates an answer as old as the beat that refreshes it. Only a row
+/// minted for the checkout's own HEAD serves: a pushed fix misses at once.
+pub(crate) fn serve_within(cwd: &str, pr: u64, max_age_s: u64) -> Option<(i32, String, String)> {
+    let path = Path::new(cwd);
+    let head = super::wait::local_head_sha(path)?;
+    let slug = crate::gate::loopcheck::pr_read::session_node_pr_repo(path, pr)
+        .filter(|s| !s.is_empty())
+        .or_else(|| git_slug(path))?;
+    let dir = cache_dir(path)?;
+    let (slug_key, pr) = (slug.replace('/', "--"), pr.to_string());
+    aged_serve(path, &dir, &slug_key, &pr, now_secs(), max_age_s, &head)
+}
+
+/// The nudge ladder's reuse read, and the stamp guard rides here too: a row
+/// minted under another freeze store (or before rows carried the stamp)
+/// must not answer any status-shaped reader, the ladder's included.
+fn aged_serve(
+    cwd: &Path,
+    dir: &Path,
+    slug_key: &str,
+    pr: &str,
+    now: f64,
+    max_age_s: u64,
+    head: &str,
+) -> Option<(i32, String, String)> {
+    let row = newest_row(dir, slug_key, pr)?;
+    if now - num(&row, "ts") >= max_age_s as f64
+        || !serve_head_ok(&row, Some(head))
+        || !architecture_fresh(cwd, pr, &row)
+        || !freeze_store_ok(&row)
+    {
         return None;
     }
     serve(&row, false)
@@ -1118,7 +1196,13 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
-        let row = json!({"ts": now_secs(), "exit": code, "output": out, "architect": {"repo": repo, "material": material}});
+        let row = json!({
+            "ts": now_secs(),
+            "exit": code,
+            "output": out,
+            "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "architect": {"repo": repo, "material": material},
+        });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
         prune_rows(dir, &slug_key, &pr.to_string(), key);

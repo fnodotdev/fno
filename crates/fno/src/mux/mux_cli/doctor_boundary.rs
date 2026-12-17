@@ -41,7 +41,6 @@ fn verdict_for_digest(s: product_boundary::DigestState) -> Verdict {
 pub(super) fn dependency_rows(cwd: &Path) -> Vec<DependencyRow> {
     let mut rows = vec![
         row(&product_boundary::agent_runtime_observation()),
-        row(&product_boundary::graph_worker_observation()),
         row(&product_boundary::python_cli_observation()),
     ];
     rows.push(digest_row(cwd));
@@ -104,14 +103,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dependency_rows_cover_all_four_observations() {
+    fn dependency_rows_cover_all_three_observations() {
         let rows = dependency_rows(Path::new("."));
-        assert!(rows
-            .iter()
-            .any(|r| r.check.name.contains("fno-agent-worker")));
         assert!(rows.iter().any(|r| {
             let n = r.check.name.as_str();
-            n.contains("fno-agent") && !n.contains("worker") && !n.starts_with("digest")
+            n.contains("fno-agent") && !n.starts_with("digest")
         }));
         assert!(rows.iter().any(|r| r.json["component"]
             .as_str()

@@ -409,6 +409,33 @@ struct SettleLock {
     holder: String,
 }
 
+/// The gate lock: every pass that reads `state.json`, changes it and writes it
+/// back holds this for the whole read-modify-write, so no pass saves a clone
+/// that predates another's write. An `flock`, so a holder that dies, however
+/// slow its fetch or worktree add ran, frees it at once. No wall clock ever
+/// steals it from a live holder. The fd is close-on-exec: a detached gate run
+/// never inherits it.
+struct GateLock {
+    _file: std::fs::File,
+}
+
+impl GateLock {
+    /// `None` when another pass holds the gate. A caller skips instead of
+    /// waiting: a wedged holder must not stall the pass behind it.
+    fn try_acquire(dir: &Path) -> Option<Self> {
+        let _ = std::fs::create_dir_all(dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("gate.lock"))
+            .ok()?;
+        // SAFETY: `file` owns a valid open fd for the whole call.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        (locked == 0).then_some(Self { _file: file })
+    }
+}
+
 /// A grader whose lock outlived its usefulness: dead pid, or two minutes.
 const SETTLE_LOCK_WALL_S: u64 = 120;
 
@@ -2326,6 +2353,9 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     if daily_usd <= 0.0 {
         return "gate off: evals.gate.daily_usd is 0".into();
     }
+    let Some(_gate) = GateLock::try_acquire(&p.state_dir) else {
+        return "gate busy: another pass holds the gate".into();
+    };
     let mut state = load_state(&p.state_dir);
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
@@ -2446,6 +2476,11 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     if state.head_run.is_none() && state.main_run.is_none() {
         return "idle".into();
     }
+    let Some(_gate) = GateLock::try_acquire(&paths.state_dir) else {
+        return "gate busy".into();
+    };
+    // Another pass may have settled or launched while this one waited.
+    state = load_state(&paths.state_dir);
     let mut notes: Vec<String> = Vec::new();
     {
         if state.main_run.is_some() {
@@ -2484,6 +2519,164 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GateRunError {
+    OriginUnread,
+    PrsUnread,
+    NoPr(String),
+    Busy,
+    FilesUnread,
+    NoSha,
+}
+
+impl std::fmt::Display for GateRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OriginUnread => f.write_str("origin slug unread"),
+            Self::PrsUnread => f.write_str("open PR read failed"),
+            Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
+            Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
+            Self::FilesUnread => f.write_str("PR files unread"),
+            Self::NoSha => {
+                f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
+            }
+        }
+    }
+}
+
+/// The injectable core of `gate-run`: seat the head's own run now instead of
+/// waiting for the arm's pass. The gate lock covers the read-launch-save, so
+/// no two passes both take the one head slot. A busy slot, or a refusing
+/// spawn gate, queues the head for the arm instead.
+fn run_head_with(
+    p: &Paths,
+    d: &Deps,
+    prefix: &str,
+    can_launch: bool,
+) -> Result<String, GateRunError> {
+    let daily_usd = config_daily_usd(p.repo);
+    if daily_usd <= 0.0 {
+        return Ok("gate off: evals.gate.daily_usd is 0".into());
+    }
+    let slug =
+        crate::stacked_base_stamp::origin_slug(p.repo, d.run).ok_or(GateRunError::OriginUnread)?;
+    let prs = open_prs(p, d, &slug).ok_or(GateRunError::PrsUnread)?;
+    let pr = prs
+        .iter()
+        .find(|pr| pr.sha.starts_with(prefix))
+        .ok_or_else(|| GateRunError::NoPr(prefix.to_string()))?;
+    let Some(_gate) = GateLock::try_acquire(&p.state_dir) else {
+        return Err(GateRunError::Busy);
+    };
+    let mut state = load_state(&p.state_dir);
+    if state.head_run.as_ref().is_some_and(|run| run.sha == pr.sha) {
+        return Ok(format!("head {} already running", short(&pr.sha)));
+    }
+    match state.heads.get(&pr.sha).map(String::as_str) {
+        Some(DONE) => {
+            return Ok(format!(
+                "head {} already graded; gate-retry {} runs it again",
+                short(&pr.sha),
+                short(&pr.sha)
+            ))
+        }
+        Some(SKIP) => return Ok(format!("no gate golden applies at head {}", short(&pr.sha))),
+        _ => {}
+    }
+    if !state.heads.contains_key(&pr.sha) {
+        match head_is_gated(p, d, &slug, pr, &main_covers(p)) {
+            Some(true) => {}
+            Some(false) => {
+                state.heads.insert(pr.sha.clone(), SKIP.into());
+                save_state(&p.state_dir, &state);
+                return Ok(format!("no gate golden applies at head {}", short(&pr.sha)));
+            }
+            None => return Err(GateRunError::FilesUnread),
+        }
+    }
+    if state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED) {
+        post_status(
+            p,
+            d,
+            &slug,
+            &pr.sha,
+            "pending",
+            "queued for the gate goldens",
+        );
+        queue_head(&mut state, &pr.sha, d.now.timestamp());
+    }
+    let note = if let Some(busy) = &state.head_run {
+        format!(
+            "head {} queued behind {}; the arm launches it next",
+            short(&pr.sha),
+            short(&busy.sha)
+        )
+    } else if !can_launch {
+        format!(
+            "head {} queued; the spawn gate holds launches",
+            short(&pr.sha)
+        )
+    } else {
+        let baseline = state.worker.baseline.clone();
+        let today = d.now.format("%Y-%m-%d").to_string();
+        launch_head(
+            p,
+            d,
+            &mut state,
+            &slug,
+            pr,
+            baseline.as_deref(),
+            daily_usd,
+            &today,
+        )
+    };
+    save_state(&p.state_dir, &state);
+    Ok(note)
+}
+
+/// `fno-agent evals gate-run [<sha>]`: start the change gate's head run for an
+/// open PR head now. The sha defaults to the checkout's HEAD. The daemon still
+/// settles the run and backstops any head nobody started.
+pub(crate) fn run_head(rest: &[String]) -> i32 {
+    let Some(repo) = crate::evals_arm::any_bank_repo() else {
+        eprintln!("gate-run: no checkout with an evals bank");
+        return 1;
+    };
+    let history = crate::evals::history_path();
+    let fno_bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
+    let paths = Paths {
+        history: &history,
+        fno_bin: &fno_bin,
+        repo: &repo,
+        state_dir: state_dir(&history),
+        graph: None,
+    };
+    let can_launch = crate::evals_arm::launch_admitted();
+    let result = with_live_deps(|d| {
+        let prefix = match rest.first() {
+            Some(sha) => sha.clone(),
+            None => (d.run)(&["git", "rev-parse", "HEAD"], Path::new("."))
+                .filter(|r| r.ok)
+                .map(|r| r.stdout.trim().to_string())
+                .ok_or(GateRunError::NoSha)?,
+        };
+        if prefix.len() < 7 {
+            return Err(GateRunError::NoSha);
+        }
+        run_head_with(&paths, d, &prefix, can_launch)
+    });
+    match result {
+        Ok(note) => {
+            println!("{note}");
+            0
+        }
+        Err(e) => {
+            eprintln!("gate-run: {e}");
+            1
+        }
+    }
+}
+
 /// The zero-match answer. Heads on this machine but not this sha is a true
 /// the line points at the status that names the owner.
 fn zero_match_line(record_here: bool, prefix: &str, found: usize) -> String {
@@ -2506,6 +2699,10 @@ pub(crate) fn retry(rest: &[String]) -> i32 {
         return 2;
     };
     let dir = state_dir(&crate::evals::history_path());
+    let Some(_gate) = GateLock::try_acquire(&dir) else {
+        eprintln!("gate-retry: {}", GateRunError::Busy);
+        return 1;
+    };
     let mut state = load_state(&dir);
     let found: Vec<String> = state
         .heads

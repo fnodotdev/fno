@@ -17,7 +17,13 @@ fn row(pid: u32, ppid: u32, elapsed_s: u64, cpu: f64, command: &str) -> ProcRow 
 fn ppid1_fleet_listing_names_fleet_binaries_at_parent_pid_1() {
     let table = vec![
         row(300, 1, 7200, 91.0, "/tmp/fn-47ea-rig/bin/footnote"),
-        row(301, 1, 700, 91.0, "fno-agent-daemon --serve"),
+        row(
+            301,
+            1,
+            700,
+            91.0,
+            "fno agent internal runtime daemon --serve",
+        ),
         row(302, 1, 700, 0.0, "claude --bg"),
         row(303, 1, 700, 0.0, "/bin/sh -c yes"),
     ];
@@ -141,7 +147,13 @@ fn mcp_servers_group_by_parent_and_rig_binaries_name() {
 
 fn ac1_attributes_transitive_build_descendants() {
     let rows = vec![
-        row(100, 1, 3600, 20.0, "fno-agent-worker --run"),
+        row(
+            100,
+            1,
+            3600,
+            20.0,
+            "fno agent internal runtime worker --run",
+        ),
         row(101, 100, 3600, 0.0, "/bin/sh -c cargo test"),
         row(102, 101, 5, 80.0, "cargo test -p fno"),
         row(103, 101, 5, 60.0, "rustc --crate-name fno"),
@@ -180,7 +192,7 @@ fn ac1_attributes_transitive_build_descendants() {
         vec![
             "cargo test -p fno",
             "rustc --crate-name fno",
-            "fno-agent-worker --run"
+            "fno agent internal runtime worker --run"
         ]
     );
 }
@@ -303,7 +315,7 @@ fn spawn_rate_family_splits_the_spare_pool_on_the_claim() {
     assert_eq!(spawn_rate_family(pool, true), "claude_session");
     assert_eq!(spawn_rate_family("claude --bg", true), "claude_session");
     assert_eq!(
-        spawn_rate_family("fno-agent-daemon --serve", true),
+        spawn_rate_family("fno agent internal runtime daemon --serve", true),
         "fno_binary"
     );
     assert_eq!(spawn_rate_family("bash /tmp/x.sh", false), "other");

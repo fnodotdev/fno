@@ -1756,7 +1756,7 @@ fn spawn_provenance_env(cfg: &DrainConfig, arm: &str) -> Vec<(String, String)> {
         "kind": "non_session",
         "source": {
             "kind": "daemon",
-            "exe": "fno-agent-daemon",
+            "exe": "fno",
             "arm": arm,
             "cause": "ab",
         },

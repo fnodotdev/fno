@@ -101,28 +101,26 @@ fn wizard_walkthrough_redraws_one_prompt_and_names_probe_failures() {
     });
 
     // "Pick another" re-asks the checklist. It lists every harness in
-    // HARNESS_LIST order and every found one ticks except the rejected
-    // claude (CI's dump: 8 rows, gemini and the pi family found-not-on-
-    // PATH and ticked). Keep only codex and opencode: walk down
-    // unticking the five others with space, then confirm.
+    // HARNESS_LIST order; the found vec holds only rows on PATH, so
+    // the not-found rows read "(not found)" and default unticked, and the
+    // rejected claude stays unticked. Codex and opencode are already the
+    // only ticks: exercise space on gemini (tick on, tick off), then
+    // confirm the defaults.
     h.type_bytes(DOWN);
     h.type_bytes(ENTER);
     h.wait_screen(15, |s| s.contains("Which harnesses should footnote use?"));
     h.wait_screen(10, |s| {
-        s.contains("[ ] Claude Code") && s.contains("[x] Codex CLI") && s.contains("[x] OpenCode")
+        s.contains("[ ] Claude Code")
+            && s.contains("[ ] Gemini CLI")
+            && s.contains("[x] Codex CLI")
+            && s.contains("[x] OpenCode")
     });
     h.type_bytes(DOWN); // Gemini CLI
-    h.type_bytes(SPACE); // untick
+    h.type_bytes(SPACE); // tick: an unfound row starts unticked
+    h.wait_screen(10, |s| s.contains("[x] Gemini CLI"));
+    h.type_bytes(SPACE); // untick again
     h.type_bytes(DOWN); // Codex CLI, stays ticked
     h.type_bytes(DOWN); // OpenCode, stays ticked
-    h.type_bytes(DOWN); // pi
-    h.type_bytes(SPACE); // untick
-    h.type_bytes(DOWN); // oh-my-pi
-    h.type_bytes(SPACE); // untick
-    h.type_bytes(DOWN); // Antigravity CLI
-    h.type_bytes(SPACE); // untick
-    h.type_bytes(DOWN); // footnote
-    h.type_bytes(SPACE); // untick
     h.wait_screen(10, |s| {
         s.contains("[ ] Gemini CLI") && s.contains("[x] Codex CLI") && s.contains("[x] OpenCode")
     });

@@ -1046,6 +1046,13 @@ fn client_spawn_substrate_bg_opencode_routes_to_serve_lane() {
         .env("FNO_E2E", "1") // test context: the spawn-cap auto-emit must NOT fire
         .env("FNO_AGENT_HOME", &home_dir)
         .env("PATH", "") // no opencode binary anywhere: serve boot fails, not the substrate guard
+        // Wave 4 folded the bins: the serve arm's first gate resolves the
+        // worker lane image (`worker_executable`), and on an empty PATH with
+        // no sibling fno the gate refuses before the serve boot. Pin an
+        // existing file so the gate passes; the arm never execs it, because
+        // the serve boot below fails on the missing opencode binary first,
+        // and that boot failure is the route proof.
+        .env("FNO_AGENT_WORKER", &bin)
         .output()
         .expect("failed to run fno-agent");
 

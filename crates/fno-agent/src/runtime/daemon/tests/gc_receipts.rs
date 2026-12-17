@@ -1596,6 +1596,63 @@ mod retire_removes_session;
 #[path = "gc_receipts/lineage_kind.rs"]
 mod lineage_kind;
 
+/// A stamp pass that planned no stamp hands its rows to the settle pass:
+/// they plan the same settle a fresh read does. A plan from earlier rows
+/// still re-reads each node before it writes: a node the store has reopened
+/// keeps its open do row, and a node still done settles.
+#[test]
+fn settle_plans_over_unchanged_stamp_rows_and_rereads_before_it_writes() {
+    let (dir, home) = staged_graph_home();
+    stage_graph(
+        dir.path(),
+        json!([
+            done_node("x-d0ne", json!("merged"), json!([]), vec![open_do_row("claude", "s-done")]),
+            {"id": "x-0pen", "status": "in_progress", "sessions": [open_do_row("codex", "s-open")]},
+        ]),
+    );
+    let mut read = |_path: &str, _cwd: &str| -> Option<gc_sweep::PrState> { None };
+    let (refused, unchanged) = crate::additional_prs::stamp_pass(&home, &mut read);
+    assert!(refused.is_empty(), "{refused:?}");
+    let reused = unchanged.expect("no stamp planned, so the rows come back");
+    let path = gc_sweep::graph_path(&home);
+    let Ok(fresh) = gc_sweep::settle_rows(&path) else {
+        panic!("the fresh settle read lands");
+    };
+    let plan = |rows: &[Value]| -> Vec<(String, String)> {
+        gc_sweep::stale_open_do_rows(rows)
+            .into_iter()
+            .map(|row| (row.node, row.session_id))
+            .collect()
+    };
+    assert_eq!(plan(&reused), plan(&fresh));
+    assert_eq!(plan(&fresh), [("x-d0ne".to_string(), "s-done".to_string())]);
+
+    // An older read that still calls x-0pen done: the re-read refuses it.
+    let older = vec![
+        done_node(
+            "x-0pen",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("codex", "s-open")],
+        ),
+        done_node(
+            "x-d0ne",
+            json!("merged"),
+            json!([]),
+            vec![open_do_row("claude", "s-done")],
+        ),
+    ];
+    let Ok(settled) = gc_sweep::settle_attempt(&path, Some(older)) else {
+        panic!("the settle attempt lands");
+    };
+    let nodes: Vec<&str> = settled.iter().map(|row| row.node.as_str()).collect();
+    assert_eq!(
+        nodes,
+        ["x-d0ne"],
+        "only the node the store still holds done settles"
+    );
+}
+
 /// The open-PR reap guard families: keep + resume for the driver with no
 /// termination, alert for the reap that goes through on an open-PR node.
 #[path = "gc_receipts/open_pr_guard.rs"]

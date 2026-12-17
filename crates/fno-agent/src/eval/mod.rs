@@ -9,6 +9,7 @@ pub mod correction_detect;
 pub mod correction_fold;
 pub mod correction_meter;
 pub mod correction_outcome;
+pub mod correction_pairs;
 pub mod correction_readings;
 pub mod correction_seat;
 pub mod delivery_eval;
