@@ -74,13 +74,21 @@ fn a_green_settle_mails_once_and_the_second_pass_is_quiet() {
     let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
     let log = Log::new(RefCell::new(Vec::new()));
     let mut mail = mail_log(Rc::clone(&log));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
+    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, NOW);
     assert_eq!(out.mailed, 1);
     assert_eq!(out.reads, 1, "one listing answers every covered PR");
     assert_eq!(log.borrow().len(), 1);
     assert!(log.borrow()[0].contains("s1: PR #7 on x-1 settled green at abcdef123456"));
     assert!(log.borrow()[0].contains("GitHub reads it clean."));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW + 300);
+    let out = evaluate(
+        &payload,
+        &store,
+        &graph,
+        &mut list,
+        &mut mail,
+        None,
+        NOW + 300,
+    );
     assert_eq!(out.mailed, 0);
     assert_eq!(log.borrow().len(), 1);
 }
@@ -105,9 +113,17 @@ fn a_failed_send_retries_the_next_pass() {
         sink.borrow_mut().push(format!("{scope}: {text}"));
         false
     };
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
+    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, NOW);
     assert_eq!(out.mailed, 0);
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW + 300);
+    let out = evaluate(
+        &payload,
+        &store,
+        &graph,
+        &mut list,
+        &mut mail,
+        None,
+        NOW + 300,
+    );
     assert_eq!(out.mailed, 0);
     assert_eq!(
         log.borrow().len(),
@@ -132,7 +148,7 @@ fn a_red_row_mails_nothing() {
     let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
     let log = Log::new(RefCell::new(Vec::new()));
     let mut mail = mail_log(Rc::clone(&log));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
+    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, None, NOW);
     assert_eq!(out.mailed, 0);
     assert!(log.borrow().is_empty());
     assert!(crate::operator_notice::stored_token(&store, &settle_key("s1", "x-1")).is_none());
@@ -170,7 +186,7 @@ fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
                 name: "review-seat",
                 mail: &mut seat_mail,
             };
-            evaluate_with_seat(
+            evaluate(
                 &payload,
                 &store,
                 &graph,
