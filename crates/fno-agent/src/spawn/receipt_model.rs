@@ -147,7 +147,7 @@ fn worker_dir(worker_env: &[(&str, &str)], key: &str) -> Option<PathBuf> {
     worker_env
         .iter()
         .find(|(k, v)| *k == key && !v.is_empty())
-        .map(|(_, v)| PathBuf::from(v))
+        .map(|(_, v)| PathBuf::from(*v))
 }
 
 /// The model the harness picks with no flag, read from its own config. A
@@ -210,7 +210,7 @@ fn claude_default(
                 .iter()
                 .find(|(key, _)| *key == "CLAUDE_CONFIG_DIR")
             {
-                Some((_, dir)) if !dir.is_empty() => PathBuf::from(dir),
+                Some((_, dir)) if !dir.is_empty() => PathBuf::from(*dir),
                 Some(_) => home_dir()?.join(".claude"),
                 None => crate::claude_config_tmp::claude_config_dirs()
                     .into_iter()
