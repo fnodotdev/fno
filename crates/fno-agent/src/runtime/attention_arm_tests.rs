@@ -45,7 +45,8 @@ fn an_answer_mints_the_operator_law_row_once() {
     assert!(!superseded);
     // The in-append mint is silent on failure, so the direct call names
     // any mint error this fixture can hit.
-    mint_answer_law_row(&home, "q-law", &answer, "mux-board", None).expect("direct mint failed");
+    mint_answer_law_row(&home, "q-law", &answer, None, "mux-board", None)
+        .expect("direct mint failed");
     let decisions_path = crate::decision_index::default_state_path("decisions.jsonl");
     // The mirror commits through the store twin, so read the same layer
     // the door's own tests read, never the raw bytes.
