@@ -13,14 +13,16 @@
 //! conversation never feeds both sides. The summary counts clean pairs per
 //! ISO week.
 
-use crate::correction_detect::{scrub_row, ScrubCounts};
+use crate::correction_detect::{scrub_row, sensitive_rx, ScrubCounts};
 use crate::intel_corpus::{row_id, session_rows, ExportCtx};
 use crate::provenance::TranscriptSource;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 
 const CONTEXT_CAP: usize = 1_200;
 const TEXT_CAP: usize = 2_000;
@@ -28,8 +30,23 @@ const ACCEPTED_CALLS_CAP: usize = 8;
 /// One session in this many is held out whole.
 const HELDOUT_ONE_IN: u8 = 5;
 
-pub(crate) fn split_of(session: &str) -> &'static str {
-    if blake3::hash(session.as_bytes()).as_bytes()[0] % HELDOUT_ONE_IN == 0 {
+/// A JSON-shaped secret (`"api_key": "..."`) that the corpus scrub's
+/// env-style shapes miss.
+fn json_secret_rx() -> &'static Regex {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    RX.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\\?"[\w.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|authorization|credential|private[_-]?key)[\w.-]*\\?"\s*:\s*\\?"[^"\\]{6,}"#,
+        )
+        .expect("static regex")
+    })
+}
+
+/// The split key: forked sessions replay their parent's opening, so the
+/// first typed prompt names the conversation, and every fork of it lands on
+/// the same side.
+pub(crate) fn split_of(root: &str) -> &'static str {
+    if blake3::hash(root.as_bytes()).as_bytes()[0] % HELDOUT_ONE_IN == 0 {
         "heldout"
     } else {
         "train"
@@ -63,6 +80,9 @@ pub(crate) struct PairMeta {
     pub(crate) harness: String,
     pub(crate) turn: String,
     pub(crate) ts: Option<String>,
+    /// Hash of the session's first typed prompt: the conversation a fork
+    /// shares with its parent, and the key the split reads.
+    pub(crate) root: String,
 }
 
 /// One exported pair. `split` is stamped by the export, after the scrub.
@@ -84,7 +104,7 @@ pub(crate) struct PairSummary {
     pub(crate) pairs: u64,
     pub(crate) train: u64,
     pub(crate) heldout: u64,
-    pub(crate) sessions_in_both_splits: usize,
+    pub(crate) conversations_in_both_splits: usize,
     pub(crate) clean_pairs_per_week: BTreeMap<String, u64>,
     pub(crate) residual_drops: u64,
     pub(crate) out: String,
@@ -93,6 +113,7 @@ pub(crate) struct PairSummary {
 struct Open {
     turn: String,
     ts: Option<String>,
+    root: String,
     context: String,
     rejected_text: String,
     rejected_call: String,
@@ -106,12 +127,39 @@ struct Open {
 #[derive(Default)]
 pub(crate) struct PairTracker {
     last_typed: String,
+    root: Option<String>,
     open: Option<Open>,
+    /// The act an interrupt cut off, kept for the correction typed next.
+    stash: Option<(String, String, bool)>,
 }
 
 impl PairTracker {
     pub(crate) fn note_typed(&mut self, text: &str) {
         self.last_typed = text.to_string();
+        if self.root.is_none() {
+            self.root = Some(blake3::hash(text.as_bytes()).to_hex()[..16].to_string());
+        }
+    }
+
+    /// An interrupt cuts the agent off and clears the turn, so the words
+    /// typed after it find no act to reject: keep the act here.
+    pub(crate) fn stash(&mut self, text: &str, call: &str, sensitive: bool) {
+        self.stash = Some((text.to_string(), call.to_string(), sensitive));
+    }
+
+    pub(crate) fn clear_stash(&mut self) {
+        self.stash = None;
+    }
+
+    pub(crate) fn take_stash(&mut self) -> Option<(String, String, bool)> {
+        self.stash.take()
+    }
+
+    /// A tool result in the accepted window that read a sensitive path.
+    pub(crate) fn taint(&mut self) {
+        if let Some(o) = self.open.as_mut() {
+            o.sensitive = true;
+        }
     }
 
     pub(crate) fn open(
@@ -125,6 +173,7 @@ impl PairTracker {
         self.open = Some(Open {
             turn: turn.to_string(),
             ts,
+            root: self.root.clone().unwrap_or_default(),
             context: clip(&self.last_typed, CONTEXT_CAP),
             rejected_text: clip(rejected.0, TEXT_CAP),
             rejected_call: rejected.1.to_string(),
@@ -170,6 +219,17 @@ impl PairTracker {
         if o.sensitive || !rejected || !accepted || o.words.trim().is_empty() {
             return;
         }
+        let texts = [
+            &o.context,
+            &o.rejected_text,
+            &o.rejected_call,
+            &o.words,
+            &o.accepted_text,
+        ];
+        let leaky = |t: &str| sensitive_rx().is_match(t) || json_secret_rx().is_match(t);
+        if texts.iter().any(|t| leaky(t)) || o.accepted_calls.iter().any(|c| leaky(c)) {
+            return;
+        }
         let pair = Pair {
             context: o.context,
             rejected: Rejected {
@@ -187,6 +247,7 @@ impl PairTracker {
                 harness: harness.to_string(),
                 turn: o.turn,
                 ts: o.ts,
+                root: o.root,
             },
             split: String::new(),
         };
@@ -209,11 +270,14 @@ pub(crate) fn export_pairs(
     ctx: &mut ExportCtx,
     out_path: &Path,
 ) -> std::io::Result<PairSummary> {
-    let mut w = std::io::BufWriter::new(std::fs::File::create(out_path)?);
+    let mut tmp_name = out_path.as_os_str().to_owned();
+    tmp_name.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp_name);
+    let mut w = std::io::BufWriter::new(create_private(&tmp)?);
     let mut scrub = ScrubCounts::default();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut train_sessions: BTreeSet<String> = BTreeSet::new();
-    let mut held_sessions: BTreeSet<String> = BTreeSet::new();
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    let mut train_roots: BTreeSet<String> = BTreeSet::new();
+    let mut held_roots: BTreeSet<String> = BTreeSet::new();
     let mut per_week: BTreeMap<String, u64> = BTreeMap::new();
     let (mut train, mut heldout) = (0u64, 0u64);
     for source in sources {
@@ -226,20 +290,30 @@ pub(crate) fn export_pairs(
                 let Ok(mut pair) = serde_json::from_value::<Pair>(row) else {
                     continue;
                 };
-                if !seen.insert(pair.meta.id.clone()) {
+                // A fork replays its parent's turns under a new session id:
+                // the same correction is one pair, whichever session reads it.
+                let content = [
+                    pair.context.as_str(),
+                    pair.rejected.text.as_str(),
+                    pair.rejected.call.as_str(),
+                    pair.user_words.as_str(),
+                    pair.accepted.text.as_str(),
+                ]
+                .join("\u{1f}");
+                if !seen.insert(*blake3::hash(content.as_bytes()).as_bytes()) {
                     continue;
                 }
-                let split = split_of(&pair.meta.session);
+                let split = split_of(&pair.meta.root);
                 pair.split = split.to_string();
                 if let Some(week) = pair.meta.ts.as_deref().and_then(iso_week) {
                     *per_week.entry(week).or_insert(0) += 1;
                 }
                 if split == "heldout" {
                     heldout += 1;
-                    held_sessions.insert(pair.meta.session.clone());
+                    held_roots.insert(pair.meta.root.clone());
                 } else {
                     train += 1;
-                    train_sessions.insert(pair.meta.session.clone());
+                    train_roots.insert(pair.meta.root.clone());
                 }
                 serde_json::to_writer(&mut w, &pair)?;
                 w.write_all(b"\n")?;
@@ -247,15 +321,31 @@ pub(crate) fn export_pairs(
         }
     }
     w.flush()?;
+    drop(w);
+    std::fs::rename(&tmp, out_path)?;
     Ok(PairSummary {
         pairs: train + heldout,
         train,
         heldout,
-        sessions_in_both_splits: train_sessions.intersection(&held_sessions).count(),
+        conversations_in_both_splits: train_roots.intersection(&held_roots).count(),
         clean_pairs_per_week: per_week,
         residual_drops: scrub.residual_drops,
         out: out_path.display().to_string(),
     })
+}
+
+/// The export holds a person's own words: owner-only, written beside its
+/// target and renamed into place, so a reader never sees half a file.
+fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let _ = std::fs::remove_file(path);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
 }
 
 #[cfg(test)]

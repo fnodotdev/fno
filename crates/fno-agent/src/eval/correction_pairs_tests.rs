@@ -28,25 +28,61 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("projects/-repo")).unwrap();
     let ts = |s: u32| format!("2026-12-14T10:00:{s:02}Z");
+    let pair_rows = [
+        line("user", "u0", &ts(0), json!("fix the parser")),
+        line(
+            "assistant",
+            "a1",
+            &ts(5),
+            bash("Patching the lexer.", "cargo fmt"),
+        ),
+        line(
+            "user",
+            "u1",
+            &ts(30),
+            json!("no, the bug is in the parser, mail me at a@b.example"),
+        ),
+        line("assistant", "a2", &ts(40), text("Moving to the parser.")),
+        line("user", "u2", &ts(50), json!("thanks")),
+    ];
+    write(&root, "s-pair", &pair_rows);
+    write(&root, "s-fork", &pair_rows);
     write(
         &root,
-        "s-pair",
+        "s-json-secret",
         &[
-            line("user", "u0", &ts(0), json!("fix the parser")),
-            line(
-                "assistant",
-                "a1",
-                &ts(5),
-                bash("Patching the lexer.", "cargo fmt"),
-            ),
+            line("user", "u0", &ts(0), json!("wire the client")),
+            line("assistant", "a1", &ts(5), text("Using the key.")),
             line(
                 "user",
                 "u1",
                 &ts(30),
-                json!("no, the bug is in the parser, mail me at a@b.example"),
+                json!(r#"no, the config is {"api_key": "abcdef123456"}"#),
             ),
-            line("assistant", "a2", &ts(40), text("Moving to the parser.")),
+            line("assistant", "a2", &ts(40), text("Reading the config.")),
             line("user", "u2", &ts(50), json!("thanks")),
+        ],
+    );
+    write(
+        &root,
+        "s-interrupt",
+        &[
+            line("user", "u0", &ts(0), json!("tidy the module")),
+            line(
+                "assistant",
+                "a1",
+                &ts(5),
+                bash("Deleting the helper.", "rm helper.rs"),
+            ),
+            line(
+                "user",
+                "u1",
+                &ts(10),
+                json!("[Request interrupted by user]"),
+            ),
+            line("user", "u2", &ts(30), json!("no, keep the helper")),
+            line("assistant", "a2", &ts(40), text("Restoring it.")),
+            line("user", "u3", &ts(50), json!("thanks")),
         ],
     );
     write(
@@ -99,15 +135,24 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     };
     let out = root.join("pairs.jsonl");
     let summary = export_pairs(&sources, 0, &mut ctx, &out).unwrap();
-    assert_eq!(summary.pairs, 2, "the call-only turn pairs too");
-    assert_eq!(summary.sessions_in_both_splits, 0);
+    assert_eq!(
+        summary.pairs, 3,
+        "pair, call-only and interrupt pair; the fork dedupes, the JSON secret drops"
+    );
+    assert_eq!(summary.conversations_in_both_splits, 0);
     let weeks: Vec<_> = summary.clean_pairs_per_week.iter().collect();
-    assert_eq!(weeks, [(&"2026-W51".to_string(), &2)]);
+    assert_eq!(weeks, [(&"2026-W51".to_string(), &3)]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "owner-only");
+    }
     let text = std::fs::read_to_string(&out).unwrap();
     let pair = text
         .lines()
         .map(|l| serde_json::from_str::<Pair>(l).unwrap())
-        .find(|p| p.meta.session == "s-pair")
+        .find(|p| p.user_words.starts_with("no, the bug"))
         .unwrap();
     assert_eq!(pair.context, "fix the parser");
     assert_eq!(pair.rejected.text, "Patching the lexer.");
@@ -117,5 +162,5 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
         "the email never reaches disk"
     );
     assert_eq!(pair.accepted.text, "Moving to the parser.");
-    assert_eq!(pair.split, split_of("s-pair"));
+    assert_eq!(pair.split, split_of(&pair.meta.root));
 }

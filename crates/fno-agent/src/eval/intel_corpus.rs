@@ -651,6 +651,9 @@ impl<'a> Builder<'a> {
             is_error,
         };
         self.turn_sensitive |= record.sensitive;
+        if record.sensitive {
+            self.pairs.taint();
+        }
         match record.kind() {
             Some(kind) => self.last_of_kind[kind] = Some(record.clone()),
             None => self.last_other = Some(record.clone()),
@@ -800,12 +803,29 @@ impl<'a> Builder<'a> {
             }
         }
         let acted = !self.turn_text.is_empty() || !self.turn_calls.is_empty();
-        if typed && !self.reacted && acted && reaction_rule(text) == Some("correct") {
-            let call = self.turn_calls.last().map(call_line).unwrap_or_default();
+        let call = self.turn_calls.last().map(call_line).unwrap_or_default();
+        let stashed = if typed { self.pairs.take_stash() } else { None };
+        if interrupt {
+            if acted {
+                self.pairs
+                    .stash(&self.turn_text, &call, self.turn_sensitive);
+            }
+        } else if !typed {
+            self.pairs.clear_stash();
+        }
+        if typed && !self.reacted && reaction_rule(text) == Some("correct") {
             let stamp = rfc3339(ts).as_str().map(str::to_string);
-            let rejected = (self.turn_text.as_str(), call.as_str());
-            self.pairs
-                .open(uuid, stamp, rejected, text, self.turn_sensitive);
+            match stashed {
+                Some((t, c, sensitive)) if !acted => {
+                    self.pairs.open(uuid, stamp, (&t, &c), text, sensitive);
+                }
+                _ if acted => {
+                    let rejected = (self.turn_text.as_str(), call.as_str());
+                    self.pairs
+                        .open(uuid, stamp, rejected, text, self.turn_sensitive);
+                }
+                _ => {}
+            }
         }
         if typed {
             self.pairs.note_typed(text);
