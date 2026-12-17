@@ -321,7 +321,10 @@ pub(crate) fn export_pairs(
 /// The export holds a person's own words: owner-only, written beside its
 /// target and renamed into place, so a reader never sees half a file.
 fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
-    let _ = std::fs::remove_file(path);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]

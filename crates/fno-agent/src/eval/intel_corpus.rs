@@ -802,6 +802,26 @@ impl<'a> Builder<'a> {
                 self.pending_negative = Some(self.ask_row(Some(false), ts, "machine_wake"));
             }
         }
+        self.track_pair(typed, interrupt, text, ts, uuid);
+        self.turn_text.clear();
+        self.turn_ts = None;
+        self.turn_calls.clear();
+        self.turn_has_ask_call = false;
+        self.turn_sensitive = false;
+        self.reacted = false;
+    }
+
+    /// Feed the correction-pair tracker at a turn boundary, before the turn
+    /// state clears: open a pair on a typed correction, keep an interrupted
+    /// act for the correction typed next.
+    fn track_pair(
+        &mut self,
+        typed: bool,
+        interrupt: bool,
+        text: &str,
+        ts: Option<f64>,
+        uuid: &str,
+    ) {
         let acted = !self.turn_text.is_empty() || !self.turn_calls.is_empty();
         let call = self.turn_calls.last().map(call_line).unwrap_or_default();
         let stashed = if typed { self.pairs.take_stash() } else { None };
@@ -830,12 +850,6 @@ impl<'a> Builder<'a> {
         if typed {
             self.pairs.note_typed(text);
         }
-        self.turn_text.clear();
-        self.turn_ts = None;
-        self.turn_calls.clear();
-        self.turn_has_ask_call = false;
-        self.turn_sensitive = false;
-        self.reacted = false;
     }
 
     /// One claude row.
