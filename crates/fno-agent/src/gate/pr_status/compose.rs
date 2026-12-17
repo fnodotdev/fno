@@ -486,12 +486,11 @@ pub(crate) fn apply_expect_head(
 /// green, and the receipt carries the `pr_hold` blocker. None otherwise, so a
 /// real failing row beside the hold stays a bare red.
 fn hold_only_red_reason(generic_rollup: &[Value], receipt: &Value) -> Option<String> {
-    let reason = receipt
-        .get("blockers")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|b| b.get("code").and_then(Value::as_str) == Some("pr_hold"))
-        .map(|b| b.get("detail").and_then(Value::as_str).unwrap_or("pr_hold"))?;
+    let reason = crate::lenient_de::parse::<super::de::ReceiptBlockersTail>(receipt)
+        .blockers
+        .into_iter()
+        .find(|b| b.code.as_deref() == Some("pr_hold"))
+        .map(|b| b.detail.unwrap_or_else(|| "pr_hold".to_string()))?;
     let code_rows: Vec<Value> = generic_rollup
         .iter()
         .filter(|c| !is_ci_required_row(c))
@@ -500,7 +499,7 @@ fn hold_only_red_reason(generic_rollup: &[Value], receipt: &Value) -> Option<Str
     if code_rows.len() == generic_rollup.len() {
         return None;
     }
-    (verdict_for(&code_rows).0 == "green").then(|| reason.to_string())
+    (verdict_for(&code_rows).0 == "green").then_some(reason)
 }
 
 /// One human line for the payload; the fleet greps stderr for
@@ -599,7 +598,10 @@ pub(crate) fn verdict_line(payload: &Value) -> String {
         .get("verdict")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let verdict = if payload.get("ci_hold").is_some() {
+    let verdict = if crate::lenient_de::parse::<super::de::CiHoldTail>(payload)
+        .ci_hold
+        .is_some()
+    {
         format!("{verdict}(code green, HELD by pr-hold)")
     } else {
         verdict.to_string()
