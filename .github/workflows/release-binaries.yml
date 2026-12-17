@@ -251,41 +251,7 @@ jobs:
           name: binary-${{ matrix.target.name }}
           path: fno-agent-${{ matrix.target.name }}.tar.gz
 
-  # Per-sha cache keys give each merge its own save (see the cache step in
-  # build), but unbounded per-sha entries would churn the repo's shared 10 GB
-  # cache cap and evict the far larger cli-ci entries PR CI depends on. This
-  # job runs after build's post-job save and keeps exactly one entry per macOS
-  # leg: the newest under the prefix, whichever run saved it last, so two
-  # overlapping runs' trims cannot erase each other's kept entries. The Linux
-  # legs cache nothing, so there is nothing to trim for them. Skipped on the
-  # release path (version set), where no cache step ran. A failed build leg
-  # keeps the old entries, so the next merge still restores warm.
-  trim-cache:
-    name: trim release cargo cache entries
-    needs: build
-    if: always() && inputs.version == '' && needs.build.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete older release cargo entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          for target in macos-arm64 macos-x64; do
-            export CACHE_PREFIX="release-cargo-$target-"
-            ids="$(gh api --paginate --slurp \
-              "/repos/$REPO/actions/caches?per_page=100" \
-              --jq '[.[].actions_caches[] | select(.key | startswith($ENV.CACHE_PREFIX))] | sort_by(.created_at) | reverse | .[1:] | map(.id) | join(" ")')"
-            if [ -n "$ids" ]; then
-              for id in $ids; do
-                echo "deleting cache $id"
-                gh api -X DELETE "/repos/$REPO/actions/caches/$id"
-              done
-            else
-              echo "no older entries under $CACHE_PREFIX"
-            fi
-          done
+  # The cache trim job lives in main-binaries.yml, not here: a reusable
+  # workflow's token is capped by what its callers grant (main-binaries pins
+  # contents: read; release.yml pins contents: write + actions: read), so an
+  # actions: write request in this file would fail both callers at startup.
