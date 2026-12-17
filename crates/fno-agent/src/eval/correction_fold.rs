@@ -302,6 +302,11 @@ struct PassCtx<'a> {
     subagent: bool,
 }
 
+fn seat_of(st: &SessionState, ctx: &PassCtx, now: &str) -> Reading {
+    let roster = &ctx.detect.roster;
+    crate::correction_seat::seat_reading(ctx.session, &st.skills, roster, now, ctx.subagent)
+}
+
 /// The session's readings at this turn, with the provider derived when no row
 /// named one.
 fn readings_now(st: &SessionState, ctx: &PassCtx) -> HarnessReadings {
@@ -379,13 +384,7 @@ fn build_row(
             pr,
         )
     };
-    let seat = crate::correction_seat::seat_reading(
-        ctx.session,
-        &st.skills,
-        &ctx.detect.roster,
-        &now,
-        ctx.subagent,
-    );
+    let seat = seat_of(st, ctx, &now);
     let mut data = json!({
         "correction_id": id,
         "corrected_by": det.corrected_by,
@@ -1039,13 +1038,7 @@ fn scan_user_turn(
         if let Some(key) = tally_key(ts, ctx.harness, &readings_now(st, ctx).model) {
             *out.typed.entry(key).or_default() += 1;
         }
-        let seat = crate::correction_seat::seat_reading(
-            ctx.session,
-            &st.skills,
-            &ctx.detect.roster,
-            "",
-            ctx.subagent,
-        );
+        let seat = seat_of(st, ctx, "");
         if let Some(day) = ts.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)) {
             let seat = seat.value.as_deref().unwrap_or("unmeasured");
             let key = format!("{}|{seat}", day.format("%Y-%m-%d"));
