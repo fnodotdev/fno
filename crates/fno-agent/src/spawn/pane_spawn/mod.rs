@@ -1386,7 +1386,7 @@ struct DeclaredLaneModel {
 /// `None` for an absent route, a `--role` resolution, or an unknown name:
 /// the row stays model-less and consult lane resolution answers from what
 /// the config declares.
-fn requested_model(route: &str, cwd: &Path) -> Option<String> {
+pub(crate) fn requested_model(route: &str, cwd: &Path) -> Option<String> {
     if let Some((_provider, model)) = crate::spawn_route::parse_target(route) {
         return Some(model);
     }
@@ -1654,6 +1654,14 @@ impl PaneReceipt {
             }
             ArmBind::NotApplicable => {}
         }
+        crate::receipt_model::resolve(
+            &ctx.provider,
+            &ctx.passthrough,
+            ctx.route.as_deref(),
+            &ctx.cwd,
+            ctx.model_basis.as_deref(),
+        )
+        .stamp(&mut obj);
         PaneReceipt {
             obj,
             plain: format!(
