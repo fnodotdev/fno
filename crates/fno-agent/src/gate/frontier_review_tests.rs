@@ -29,7 +29,6 @@ fn live(max_wait_minutes: u64, head_age_minutes: Option<u64>) -> LapseFacts {
     }
 }
 
-#[test]
 fn model_band_ranks_opus_high_and_sonnet_medium_and_unknown_none() {
     let rows = json!({
         "opus": {"name": "opus", "model": "claude-opus-5-5", "band": "high"},
@@ -43,7 +42,6 @@ fn model_band_ranks_opus_high_and_sonnet_medium_and_unknown_none() {
     assert_eq!(band("mystery-model"), None);
 }
 
-#[test]
 fn author_lane_reads_execute_sessions_and_fails_closed_without_one() {
     assert_eq!(
         author_lane(&[node("claude-opus-5-5")], &frontier),
@@ -58,7 +56,6 @@ fn author_lane_reads_execute_sessions_and_fails_closed_without_one() {
     assert_eq!(author_lane(&[], &frontier), AuthorLane::Unknown);
 }
 
-#[test]
 fn only_a_frontier_stamped_counted_attestation_discharges_the_review() {
     let counts = |head: &str| head == "a1";
     let opus = [attestation(Some("claude-opus-5-5"), "fail", "a1")];
@@ -71,7 +68,6 @@ fn only_a_frontier_stamped_counted_attestation_discharges_the_review() {
     assert!(!frontier_attested(&stale, &frontier, &counts));
 }
 
-#[test]
 fn a_cheap_lane_is_owed_until_attested_and_a_frontier_lane_never_is() {
     let cheap = || AuthorLane::Cheap(vec!["claude-sonnet-5-5".into()]);
     let owed = decide(cheap(), false, &live(120, Some(5)), "review-seat", "high");
@@ -104,7 +100,6 @@ fn a_cheap_lane_is_owed_until_attested_and_a_frontier_lane_never_is() {
     );
 }
 
-#[test]
 fn an_owed_verdict_lapses_on_a_down_seat_or_a_spent_wait() {
     let down = LapseFacts {
         seat_live: false,
@@ -127,4 +122,12 @@ fn an_owed_verdict_lapses_on_a_down_seat_or_a_spent_wait() {
     assert!(lapse(&idle, "review-seat")
         .unwrap()
         .contains("idle over 30"));
+}
+#[test]
+fn the_frontier_gate_reads_lane_attestation_and_lapse() {
+    model_band_ranks_opus_high_and_sonnet_medium_and_unknown_none();
+    author_lane_reads_execute_sessions_and_fails_closed_without_one();
+    only_a_frontier_stamped_counted_attestation_discharges_the_review();
+    a_cheap_lane_is_owed_until_attested_and_a_frontier_lane_never_is();
+    an_owed_verdict_lapses_on_a_down_seat_or_a_spent_wait();
 }

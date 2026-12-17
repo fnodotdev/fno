@@ -152,6 +152,7 @@ fn with_claims_root<T>(root: &Path, f: impl FnOnce() -> T) -> T {
 /// branch-wide, never silenced by an exact-head miss).
 #[test]
 fn review_posted_gate_covers_its_five_cases() {
+    the_frontier_gate_warns_under_the_advisory_default_and_never_holds();
     let temp = tempfile::TempDir::new().unwrap();
     with_claims_root(temp.path(), || {
         let spaces = temp.path().join("spaces");
@@ -2683,7 +2684,6 @@ fn the_merge_path_keeps_its_total_deadline() {
     );
 }
 
-#[test]
 fn the_frontier_gate_warns_under_the_advisory_default_and_never_holds() {
     let temp = tempfile::TempDir::new().unwrap();
     let facts = PrFacts {

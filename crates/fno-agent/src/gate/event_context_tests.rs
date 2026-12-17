@@ -47,6 +47,7 @@ fn parent_for_routes_a_reowned_worker_to_its_owner_session() {
 
 #[test]
 fn observed_model_distinguishes_valid_torn_and_unobserved_transcripts() {
+    observed_agent_prefers_env_markers_then_the_resolved_harness();
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("session.jsonl");
     std::fs::write(
@@ -83,7 +84,6 @@ fn observed_model_distinguishes_valid_torn_and_unobserved_transcripts() {
     );
 }
 
-#[test]
 fn observed_agent_prefers_env_markers_then_the_resolved_harness() {
     let some = |v: &str| Some(v.to_string());
     assert_eq!(

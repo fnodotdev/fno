@@ -60,6 +60,7 @@ fn covered_node(id: &str, pr: i64, owned: Value) -> Value {
 /// AC1: one green settle mails once; the second pass dedupes.
 #[test]
 fn a_green_settle_mails_once_and_the_second_pass_is_quiet() {
+    a_cheap_lane_settle_mails_the_seat_once_per_head();
     let store = temp_store("ac1");
     let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
     let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
@@ -145,7 +146,6 @@ fn node_row(model: &str) -> Value {
 
 /// A cheaper-lane PR that settles green mails the lead and the review seat
 /// once per head; a frontier-built PR mails only the lead.
-#[test]
 fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
     let run = |model: &'static str, name: &str| {
         let store = temp_store(name);
