@@ -263,7 +263,7 @@ Readers return the count they withheld. The report's JSON rows carry `reach`, th
 - A row whose node subject is done.
 - The older rows of a freeze that a later `lift` row ended.
 
-`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A `merge-grant:` recorded through `fno inbox decide` with no `--expiry` now ends with its PR, as a grant answered through the board already did.
+`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A grant recorded through `fno inbox decide` has no default end. A default PR expiry would read `unscoped` for a PR with no graph binding, and the merge gate would then miss a fresh grant.
 
 ## Start, state and window
 

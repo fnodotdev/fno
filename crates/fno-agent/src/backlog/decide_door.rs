@@ -1047,10 +1047,6 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         if crate::decision_index::expiry_defaults_to_subject(&row) {
             let entries = crate::backlog::decisions_cli::read_graph_entries().unwrap_or_default();
             crate::backlog::decisions_cli::derive_expiry_ref(&row, &entries)
-        } else if subject.starts_with("merge-grant:") {
-            // A grant is one head's permission: it ends with its PR, so a
-            // stale one cannot crowd the live rulings or authorize a later push.
-            crate::decision_index::pr_expiry_ref(Some(subject.as_str()))
         } else {
             None
         }
