@@ -32,7 +32,7 @@ fn spawn_keeper_for_test(
     let mut cmd = std::process::Command::new(bin);
     // The image launches nested: the lane prefix first, then the keeper
     // flags the worker body reads.
-    cmd.args(fno_agent::lane::WORKER_LANE_ARGV);
+    cmd.args(fno_proto::lane::WORKER_LANE_ARGV);
     cmd.args([
         "--pane",
         "--sock",
@@ -305,7 +305,7 @@ fn keeper_handshake_is_bounded_and_names_the_keepers_death() {
     let (tx2, _rx2) = tokio::sync::mpsc::channel(64);
     let (exit_tx2, _exit_rx2) = tokio::sync::mpsc::channel(4);
     let err = crate::pty::PtyShell::spawn_cmd_keeper_with_permit(
-        &fno_agent::lane::LaneLaunch::for_image(fake, fno_agent::lane::Lane::Worker),
+        &fno_proto::lane::LaneLaunch::for_image(fake, fno_proto::lane::Lane::Worker),
         &["sleep".to_string(), "1".to_string()],
         24,
         80,

@@ -6,10 +6,10 @@
 use super::*;
 
 /// Resolve the worker lane the keeper lane execs: the fno image with the
-/// nested argv, through the one lane resolver (`fno_agent::lane`). None
+/// nested argv, through the one lane resolver (`fno_proto::lane`). None
 /// when nothing resolves.
-pub(super) fn keeper_worker_launch() -> Option<fno_agent::lane::LaneLaunch> {
-    fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
+pub(super) fn keeper_worker_launch() -> Option<fno_proto::lane::LaneLaunch> {
+    fno_proto::lane::runtime_lane(fno_proto::lane::Lane::Worker)
 }
 
 /// A pane this server re-adopted from a surviving keeper at startup, before

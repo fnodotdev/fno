@@ -65,7 +65,7 @@ mod git_test_helpers;
 pub mod glob;
 pub mod help_router;
 pub mod json_output;
-pub mod lane;
+pub use fno_proto::lane;
 mod lenient_de;
 #[cfg(test)]
 #[path = "mint_guard_tests.rs"]
