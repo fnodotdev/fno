@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::decision_index;
@@ -49,9 +50,38 @@ pub(crate) struct Proposal {
     pub reason: String,
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ExpiryKind {
+    kind: String,
+}
+
+/// The row fields this pass reads, parsed once. A row of an unexpected
+/// shape reads as empty, so it never classifies.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct RowView {
+    ts: String,
+    decision: String,
+    number: Option<String>,
+    expiry_ref: Option<ExpiryKind>,
+}
+
+fn view(row: &Value) -> RowView {
+    RowView::deserialize(row).unwrap_or_default()
+}
+
+/// The graph fields this pass reads from a node entry.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct NodeView {
+    id: String,
+    status: String,
+}
+
 fn age_days(row: &Value, now: DateTime<Utc>) -> Option<i64> {
-    let ts = row.get("ts").and_then(Value::as_str)?;
-    let at = DateTime::parse_from_rfc3339(ts).ok()?.with_timezone(&Utc);
+    let ts = view(row).ts;
+    let at = DateTime::parse_from_rfc3339(&ts).ok()?.with_timezone(&Utc);
     Some((now - at).num_days())
 }
 
@@ -99,11 +129,11 @@ fn node_tokens(subject: &str) -> Vec<String> {
 /// A row its recorder pinned to outlive its node: `--expiry never`, or one
 /// of the board answers lead ruling D3356 classed as a general rule.
 fn is_standing(row: &Value) -> bool {
-    row.pointer("/expiry_ref/kind").and_then(Value::as_str) == Some("never")
+    let v = view(row);
+    v.expiry_ref.is_some_and(|e| e.kind == "never")
         || decision_index::is_pinned_standing(row_id(row))
-        || row
-            .get("number")
-            .and_then(Value::as_str)
+        || v.number
+            .as_deref()
             .is_some_and(decision_index::is_pinned_standing)
 }
 
@@ -111,12 +141,7 @@ fn is_standing(row: &Value) -> bool {
 pub(crate) fn classify(row: &Value, facts: &Facts) -> Option<Proposal> {
     let id = row_id(row).to_string();
     let subject = row_subject(row).trim().to_string();
-    let text = row
-        .get("decision")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let text = view(row).decision.trim().to_string();
     let lower = text.to_lowercase();
     let mk = |class, mechanical, reason: String| {
         Some(Proposal {
@@ -234,19 +259,8 @@ pub(crate) fn lifted_freeze_rows(rows: &[Value]) -> Vec<Proposal> {
         let s = row_subject(r);
         s.contains("freeze") && !s.starts_with("merge-freeze:")
     };
-    let text = |r: &Value| {
-        r.get("decision")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_lowercase()
-    };
-    let ts = |r: &Value| {
-        r.get("ts")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
+    let text = |r: &Value| view(r).decision.trim().to_lowercase();
+    let ts = |r: &Value| view(r).ts;
     let mut out = Vec::new();
     for lift in rows
         .iter()
@@ -254,10 +268,9 @@ pub(crate) fn lifted_freeze_rows(rows: &[Value]) -> Vec<Proposal> {
     {
         let scope = row_subject(lift).split('-').next().unwrap_or("");
         let lifted_at = ts(lift);
-        let named = lift
-            .get("number")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| row_id(lift));
+        let named = view(lift)
+            .number
+            .unwrap_or_else(|| row_id(lift).to_string());
         for r in rows.iter().filter(|r| {
             freeze(r)
                 && !text(r).starts_with("lift")
@@ -404,19 +417,21 @@ pub(crate) fn run_propose(args: &[String]) -> i32 {
         }
     };
     let entries = crate::backlog::decisions_cli::read_graph_entries().unwrap_or_default();
-    let by_id: HashMap<&str, &Value> = entries
+    let by_id: HashMap<String, (&Value, NodeView)> = entries
         .iter()
-        .filter_map(|e| Some((e.get("id")?.as_str()?, e)))
+        .filter_map(|e| {
+            let n = NodeView::deserialize(e).ok()?;
+            (!n.id.is_empty()).then(|| (n.id.clone(), (e, n)))
+        })
         .collect();
     let node_closed = |id: &str| {
         by_id
             .get(id)
-            .map(|n| decision_index::node_closure(n).is_some())
+            .map(|(entry, _)| decision_index::node_closure(entry).is_some())
     };
     let node_superseded = |id: &str| {
-        by_id.get(id).is_some_and(|n| {
-            n.get("status").and_then(Value::as_str) == Some("superseded")
-                && decision_index::node_closure(n).is_none()
+        by_id.get(id).is_some_and(|(entry, n)| {
+            n.status == "superseded" && decision_index::node_closure(entry).is_none()
         })
     };
     let cache: std::cell::RefCell<HashMap<(String, i64), Option<PrState>>> =
