@@ -142,8 +142,8 @@ pub(crate) const WORKER_LANE_REFUSAL: &str = "the worker lane is unavailable: no
 /// The worker lane the doors exec: the fno image with the nested
 /// `agent internal runtime worker` argv. None when the shared resolver
 /// finds nothing.
-pub(crate) fn worker_lane() -> Option<fno_agent::lane::LaneLaunch> {
-    fno_agent::lane::runtime_lane(fno_agent::lane::Lane::Worker)
+pub(crate) fn worker_lane() -> Option<fno_proto::lane::LaneLaunch> {
+    fno_proto::lane::runtime_lane(fno_proto::lane::Lane::Worker)
 }
 
 fn connect(sock: &Path) -> Result<UnixStream, ConnectError> {

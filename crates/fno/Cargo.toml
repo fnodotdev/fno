@@ -77,6 +77,7 @@ app = [
     "dep:unicode-width",
     "dep:blake3",
     "dep:rusqlite",
+    "dep:fno-agent",
     "dep:thiserror",
     "dep:tempfile",
     "dep:jsonc-parser",
@@ -98,11 +99,13 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # The wire contract plus the homes module (the one class-home resolver):
 # unconditional now, because its base (serde + serde_json) already sits in
 # the light set a contract build carries.
-fno-proto = { path = "../fno-proto", version = "0.0.6" }
+fno-proto = { path = "../fno-proto", version = "0.0.7" }
 # The agent runtime library. The daemon and worker lanes keep their library
 # entries here; the two binaries retire as their callers move onto this edge.
 # Twin pin like fno-mail: the caret range rides one exact 0.0.x release.
-fno-agent = { path = "../fno-agent", version = "0.0.20" }
+# Optional, enabled by `app`: the contract build (--no-default-features)
+# links neither this crate nor rusqlite.
+fno-agent = { path = "../fno-agent", version = "0.0.20", optional = true }
 # `fno mux serve --web`: the read-only web bridge's HTTP + WebSocket
 # surface. axum handles the untrusted-input HTTP parsing and WS handshake so
 # the web-facing bridge does not hand-roll that security-sensitive code.

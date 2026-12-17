@@ -257,10 +257,9 @@ mod tests {
         let plain = dir.join("fno");
         std::fs::write(&plain, b"").unwrap();
         assert!(!runnable(&plain));
-        // The executable arm goes through the sanctioned stub writer: a
-        // direct chmod in a lib test trips the exec-stub audit (ETXTBSY).
-        let exec = crate::write_exec_stub(&dir, "fno", "");
-        assert!(runnable(&exec));
+        // The executable arm reads the running test binary: no chmod of a
+        // fresh file, which would race a sibling fork (ETXTBSY).
+        assert!(runnable(&std::env::current_exe().unwrap()));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
