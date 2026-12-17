@@ -855,7 +855,7 @@ fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
     };
     assert_eq!(
         run("zzzzzzz", true).unwrap_err(),
-        "no open PR has a head starting zzzzzzz"
+        GateRunError::NoPr("zzzzzzz".into())
     );
     assert!(run(&SHA[..7], true).unwrap().ends_with("launched"));
     assert_eq!(w.spawns.borrow().len(), 1);

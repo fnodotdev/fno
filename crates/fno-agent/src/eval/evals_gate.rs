@@ -2502,25 +2502,51 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum GateRunError {
+    OriginUnread,
+    PrsUnread,
+    NoPr(String),
+    Settling,
+    FilesUnread,
+}
+
+impl std::fmt::Display for GateRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OriginUnread => f.write_str("origin slug unread"),
+            Self::PrsUnread => f.write_str("open PR read failed"),
+            Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
+            Self::Settling => f.write_str("the gate is settling a run; retry in a minute"),
+            Self::FilesUnread => f.write_str("PR files unread"),
+        }
+    }
+}
+
 /// The injectable core of `gate-run`: seat the head's own run now instead of
 /// waiting for the arm's pass. The settle lock covers the read-launch-save, so
 /// two callers never both take the one head slot. A busy slot, or a refusing
 /// spawn gate, queues the head for the arm instead.
-fn run_head_with(p: &Paths, d: &Deps, prefix: &str, can_launch: bool) -> Result<String, String> {
+fn run_head_with(
+    p: &Paths,
+    d: &Deps,
+    prefix: &str,
+    can_launch: bool,
+) -> Result<String, GateRunError> {
     let daily_usd = config_daily_usd(p.repo);
     if daily_usd <= 0.0 {
         return Ok("gate off: evals.gate.daily_usd is 0".into());
     }
-    let slug = crate::stacked_base_stamp::origin_slug(p.repo, d.run)
-        .ok_or("origin slug unread".to_string())?;
-    let prs = open_prs(p, d, &slug).ok_or("open PR read failed".to_string())?;
+    let slug =
+        crate::stacked_base_stamp::origin_slug(p.repo, d.run).ok_or(GateRunError::OriginUnread)?;
+    let prs = open_prs(p, d, &slug).ok_or(GateRunError::PrsUnread)?;
     let pr = prs
         .iter()
         .find(|pr| pr.sha.starts_with(prefix))
-        .ok_or_else(|| format!("no open PR has a head starting {prefix}"))?;
+        .ok_or_else(|| GateRunError::NoPr(prefix.to_string()))?;
     let mut state = load_state(&p.state_dir);
     let Some(_lock) = SettleLock::acquire_or_sync(&p.state_dir, &mut state) else {
-        return Err("the gate is settling a run; retry in a minute".into());
+        return Err(GateRunError::Settling);
     };
     if state.head_run.as_ref().is_some_and(|run| run.sha == pr.sha) {
         return Ok(format!("head {} already running", short(&pr.sha)));
@@ -2544,7 +2570,7 @@ fn run_head_with(p: &Paths, d: &Deps, prefix: &str, can_launch: bool) -> Result<
                 save_state(&p.state_dir, &state);
                 return Ok(format!("no gate golden applies at head {}", short(&pr.sha)));
             }
-            None => return Err("PR files unread".into()),
+            None => return Err(GateRunError::FilesUnread),
         }
     }
     if state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED) {
