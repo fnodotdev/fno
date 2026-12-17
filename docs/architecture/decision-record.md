@@ -157,7 +157,7 @@ A plan ruling is coordination between sessions. It is never a standing decision:
 
 ## Why the index is separate from the global journal
 
-The event stays project-local because it is durable there. `cli/src/fno/events/gc.py` refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
+The event stays project-local because it is durable there. The event GC refuses to compact the global journal but does compact project journals, and it deletes rows classified `retention: ephemeral`. `operator_decision` carries an explicit `retention: durable` key, so the GC keeps it.
 
 That key changes no behavior today, and it is not decoration. The schema default is already `durable`, so the record survived by inheriting it. The whole recall promise rested on a default three thousand lines away, one edit from not holding. The key states the guarantee at the entry instead.
 
@@ -263,7 +263,7 @@ Readers return the count they withheld. The report's JSON rows carry `reach`, th
 - A row whose node subject is done.
 - The older rows of a freeze that a later `lift` row ended.
 
-`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A grant recorded through `fno inbox decide` has no default end. A default PR expiry would read `unscoped` for a PR with no graph binding, and the merge gate would then miss a fresh grant.
+`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A grant recorded through `fno inbox decide` has no default end. A default PR expiry reads `unscoped` for a PR with no graph binding, and the merge gate then misses a fresh grant.
 
 ## Start, state and window
 
