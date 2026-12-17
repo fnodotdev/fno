@@ -243,8 +243,8 @@ function runBounded(
 // and codex use, so the row reads inside-leg state and a verified model
 // instead of the screen scrape. The payload is claude-shaped;
 // hook/adapter/pi.rs reads it. pi exposes no permission-prompt event, so
-// there is no blocked push. Fire-and-forget: a missing binary or a failed run
-// costs the push, never the turn.
+// only omp's tool_approval_* pair pushes blocked. Fire-and-forget: a missing
+// binary or a failed run costs the push, never the turn.
 function pushState(
   event: string,
   ctx: unknown,
@@ -610,6 +610,25 @@ export default function (pi: {
       return
     }
   })
+
+  // omp-only: the wrapper emits the approval pair only when a handler is
+  // registered, and pi never emits it. Requested parks the row blocked;
+  // resolved (approved or denied) reads working again.
+  if (HARNESS === "omp") {
+    pi.on("tool_approval_requested", (event, ctx) => {
+      const ev = event as { toolName?: string; reason?: string }
+      const tool = ev?.toolName || ""
+      pushState("Notification", ctx, {
+        tool_name: tool,
+        message: ev?.reason || (tool ? `approval requested: ${tool}` : "approval requested"),
+      })
+    })
+    pi.on("tool_approval_resolved", (event, ctx) => {
+      pushState("PostToolUse", ctx, {
+        tool_name: (event as { toolName?: string })?.toolName || "",
+      })
+    })
+  }
 
   // PRETOOL HOST: the tool call rides to `fno-agent hook pretool --wire pi`
   // and the host runs the full claude PreToolUse block guard chain

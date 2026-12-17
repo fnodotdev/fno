@@ -2463,11 +2463,14 @@ blocked = "none"
 state = "supported"
 via = ["cli/src/fno/setup/assets/pi/footnote.ts", "crates/fno-agent/src/runtime/hook/adapter/pi.rs", "crates/fno-agent/src/runtime/hook/session_state.rs"]
 
-# omp has a `tool_approval_requested` event, but the extension does not push
-# it yet, so blocked stays "none" as on pi.
+# omp's wrapper emits `tool_approval_requested` when a tool needs approval and
+# an extension handler is registered; the extension pushes it as Notification.
+# `tool_approval_resolved` pushes PostToolUse, so an answered approval reads
+# working at once rather than at the next tool call. A denial reads working
+# until Stop. No screen backstop: pi's manifest declares no blocked rule.
 [harness.omp.hooks.session_state.wiring]
-events = { UserPromptSubmit = "working", PreToolUse = "working", Stop = "done" }
-blocked = "none"
+events = { UserPromptSubmit = "working", PreToolUse = "working", PostToolUse = "working", Stop = "done" }
+blocked = "Notification"
 
 [harness.gemini.hooks.session_state]
 state = "missing"
