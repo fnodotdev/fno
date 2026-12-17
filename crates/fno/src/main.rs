@@ -2012,7 +2012,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 
 fn main() {
     fno::chokepoint_events::install();
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let args = apply_isolation_flags(env::args_os().skip(1).collect());
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.
@@ -2048,6 +2048,43 @@ fn main() {
     }
     run_role(role, &args, env_session.as_deref());
     fno::cli_usage::exit(0)
+}
+
+/// The flag twins of the isolation env vars: a leading `--mux-dir <dir>` or
+/// `--agent-home <dir>` (or `=` form) is stripped and exported as
+/// `FNO_MUX_DIR` / `FNO_AGENT_HOME`, so the flag wins over a shell value and
+/// reaches every child. Leading only: later argv belongs to the subcommand.
+fn apply_isolation_flags(args: Vec<OsString>) -> Vec<OsString> {
+    let (pins, rest) = split_isolation_flags(args);
+    for (var, dir) in pins {
+        std::env::set_var(var, dir);
+    }
+    rest
+}
+
+fn split_isolation_flags(args: Vec<OsString>) -> (Vec<(&'static str, OsString)>, Vec<OsString>) {
+    let mut pins = Vec::new();
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.peek().and_then(|a| a.to_str()).map(str::to_owned) {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_owned(), Some(OsString::from(v))),
+            None => (arg, None),
+        };
+        let var = match flag.as_str() {
+            "--mux-dir" => "FNO_MUX_DIR",
+            "--agent-home" => "FNO_AGENT_HOME",
+            _ => break,
+        };
+        it.next();
+        match inline.or_else(|| it.next()) {
+            Some(dir) if !dir.is_empty() => pins.push((var, dir)),
+            _ => {
+                eprintln!("fno: {flag} needs a directory");
+                std::process::exit(2);
+            }
+        }
+    }
+    (pins, it.collect())
 }
 
 /// Runs the fno-agent daemon or worker entry in process when this argv names
@@ -3019,6 +3056,27 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn isolation_flags_strip_from_the_front_only() {
+        let (pins, rest) = split_isolation_flags(os(&[
+            "--mux-dir",
+            "/m",
+            "--agent-home=/h",
+            "mux",
+            "ls",
+            "--mux-dir",
+            "x",
+        ]));
+        assert_eq!(
+            pins,
+            vec![
+                ("FNO_MUX_DIR", OsString::from("/m")),
+                ("FNO_AGENT_HOME", OsString::from("/h"))
+            ]
+        );
+        assert_eq!(rest, os(&["mux", "ls", "--mux-dir", "x"]));
     }
 
     #[test]
