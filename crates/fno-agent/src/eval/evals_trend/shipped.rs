@@ -155,17 +155,17 @@ mod tests {
             "-m",
             "feat: x (#2)",
             "-m",
-            "node x-3bba, not re-export or x-3bbaa",
+            "node fno-a3f9, not re-export or fno-a3f9a",
         ]);
         let b = g(&["rev-parse", "HEAD"]);
         let rows = [row("c-a", &a), row("c-b", &b), row("c-off", "deadbeef")];
         let plans = tempfile::TempDir::new().unwrap();
-        std::fs::write(plans.path().join("20261217-evals-x-3bba.md"), "").unwrap();
+        std::fs::write(plans.path().join("20261217-evals-fno-a3f9.md"), "").unwrap();
         let out = fold(&rows, dir.path(), Some(plans.path()));
         assert_eq!(out["c-a"], json!({"first": true}));
         assert_eq!(out["c-b"]["prs"], json!([2]));
-        assert_eq!(out["c-b"]["nodes"], json!(["x-3bba"]));
-        assert_eq!(out["c-b"]["plans"], json!(["20261217-evals-x-3bba.md"]));
+        assert_eq!(out["c-b"]["nodes"], json!(["fno-a3f9"]));
+        assert_eq!(out["c-b"]["plans"], json!(["20261217-evals-fno-a3f9.md"]));
         assert_eq!(out["c-off"], json!({"unresolved": true}));
     }
 }
