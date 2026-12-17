@@ -1699,8 +1699,10 @@ mod found_harnesses_tests {
             serde_json::json!({"name": "not-a-harness", "on_path": true}),
         ];
         let found = found_harnesses(&rows);
-        assert_eq!(found.len(), 1, "got {:?}", found);
-        assert_eq!(found[0].name, "claude");
-        assert_eq!(found[0].by, "on PATH");
+        let [only] = found.as_slice() else {
+            panic!("expected one found harness, got {:?}", found);
+        };
+        assert_eq!(only.name, "claude");
+        assert_eq!(only.by, "on PATH");
     }
 }
