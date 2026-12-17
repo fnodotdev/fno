@@ -148,9 +148,8 @@ fn harness_default(harness: &str) -> Option<String> {
             {
                 return Some(m);
             }
-            let dir =
-                env_dir("CLAUDE_CONFIG_DIR").or_else(|| home_dir().map(|h| h.join(".claude")))?;
-            json_model(&std::fs::read_to_string(dir.join("settings.json")).ok()?)
+            let dirs = crate::claude_config_tmp::claude_config_dirs();
+            json_model(&std::fs::read_to_string(dirs.first()?.join("settings.json")).ok()?)
         }
         // Every opencode lane launches on this pinned model when none is typed.
         "opencode" => Some(crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
