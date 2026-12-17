@@ -39,9 +39,10 @@ name = "chat_events"
 required-features = ["full"]
 
 [features]
-# The contract build is `--no-default-features`: only the nine modules an
+# The contract build is `--no-default-features`: only the ten modules an
 # external harness links (footnote_transcript, effect_map, version,
-# provider_key, rules, glob, store_client, node_row, product_boundary) plus their six
+# provider_key, rules, glob, store_client, node_row, product_boundary,
+# termination) plus their six
 # light dependencies (serde, serde_json, sha2, chrono, libc, toml; the last
 # three are pins fnh already carries). `full` is everything the `fno` binary
 # needs: `app` plus the web bridge, the transcript transfer and the PDF
