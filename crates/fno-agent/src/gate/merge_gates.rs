@@ -198,6 +198,43 @@ pub(crate) fn coverage_gate<P: Probes>(
     }
 }
 
+/// The frontier-review gate. `None` when the mode is `off` or no review is
+/// owed. An owed review is `frontier_review_owed`; one the seat cannot serve
+/// in time is `frontier_review_lapsed`, which never holds.
+pub(crate) fn frontier_gate<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) -> Option<Blocker> {
+    if crate::frontier_review::mode(cwd) == crate::frontier_review::Mode::Off {
+        return None;
+    }
+    match probes.frontier_verdict(cwd, facts) {
+        ProbeOutcome::Clear => None,
+        ProbeOutcome::Refused(reason) => Some(Blocker::held("frontier_review_owed", reason)),
+        ProbeOutcome::Inconclusive(reason) => {
+            Some(Blocker::unknown("frontier_review_lapsed", reason))
+        }
+    }
+}
+
+/// Fold the frontier verdict into the door: a warning under `advisory`, the
+/// hold under `hold` when no other hold is already named.
+pub(crate) fn frontier_fold<P: Probes>(
+    probes: &P,
+    cwd: &Path,
+    facts: &PrFacts,
+    warnings: &mut Vec<crate::authorized_merge::Warning>,
+    hold: &mut Option<Blocker>,
+) {
+    let Some(blocker) = frontier_gate(probes, cwd, facts) else {
+        return;
+    };
+    let holds = blocker.code == "frontier_review_owed"
+        && crate::frontier_review::mode(cwd) == crate::frontier_review::Mode::Hold;
+    if holds && hold.is_none() {
+        *hold = Some(blocker);
+    } else {
+        warnings.push(blocker.into());
+    }
+}
+
 /// The posted-review gate. Fires only when an attestation already exists on
 /// `facts.head_ref` (the no-attestation gap is `coverage_gate`'s job, via
 /// `review_coverage_uncovered` - the two blockers never name the same gap)

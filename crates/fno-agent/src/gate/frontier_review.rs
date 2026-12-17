@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::authorized_merge::ProbeOutcome;
 use crate::route_slot::band_rank;
 
 const DEFAULT_MIN_BAND: &str = "high";
@@ -126,6 +127,25 @@ impl FrontierVerdict {
             lane,
             reason: String::new(),
             lapsed: None,
+        }
+    }
+}
+
+impl FrontierVerdict {
+    /// The probe answer the merge door folds: owed and live is `Refused`,
+    /// owed and lapsed is `Inconclusive`, not owed is `Clear`.
+    pub(crate) fn outcome(&self, pr: u64) -> ProbeOutcome {
+        if !self.owed {
+            return ProbeOutcome::Clear;
+        }
+        match &self.lapsed {
+            None => {
+                ProbeOutcome::Refused(format!("PR {pr} owes a frontier review: {}", self.reason))
+            }
+            Some(why) => ProbeOutcome::Inconclusive(format!(
+                "PR {pr} owes a frontier review and it lapsed ({why}): {}",
+                self.reason
+            )),
         }
     }
 }

@@ -667,6 +667,12 @@ pub trait Probes {
     fn review_posted(&self, _cwd: &Path, _facts: &PrFacts, _reviewed_head: &str) -> ProbeOutcome {
         ProbeOutcome::Clear
     }
+    /// Is a frontier-model review owed at this head? `Refused` owed,
+    /// `Inconclusive` owed but lapsed (the seat is down or the wait is spent),
+    /// `Clear` not owed. Default `Clear` keeps an impl that reads no lanes inert.
+    fn frontier_verdict(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        ProbeOutcome::Clear
+    }
     /// Queue this head in place of the merge. `None`: no queue owns this
     /// base (`merge_queue.enabled` off), so the effect merges. `Some(Ok(None))`
     /// queued; `Some(Ok(Some(reason)))` the queue ejected this head. Default
@@ -1479,6 +1485,9 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(blocker) = coverage_blocker {
         warnings.push(Warning::from(blocker));
     }
+    let mut frontier_hold = None;
+    crate::merge_gates::frontier_fold(probes, cwd, facts, &mut warnings, &mut frontier_hold);
+    blockers.extend(frontier_hold);
     if let Some(blocker) = probes.architect_evidence(cwd, facts, false, &warnings) {
         if crate::merge_architect::holds(&blocker) {
             blockers.push(blocker);
@@ -1841,10 +1850,11 @@ fn decision_warnings<P: Probes>(
     facts: &PrFacts,
     checks: &ChecksRead,
 ) -> (Vec<Warning>, Option<Blocker>) {
-    let (mut warnings, hold) = process_warnings(probes, request, facts, checks);
+    let (mut warnings, mut hold) = process_warnings(probes, request, facts, checks);
     if let Some(blocker) = crate::merge_gates::coverage_gate(probes, &request.cwd, facts.number).0 {
         warnings.push(Warning::from(blocker));
     }
+    crate::merge_gates::frontier_fold(probes, &request.cwd, facts, &mut warnings, &mut hold);
     (warnings, hold)
 }
 
@@ -2464,6 +2474,19 @@ impl Probes for RealProbes {
     ) -> crate::loopcheck::coverage_gate::GateVerdict {
         let _step = step_timer::step("coverage_verdict");
         crate::loopcheck::coverage_gate::verdict(self, cwd, pr, true)
+    }
+
+    fn frontier_verdict(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        let _step = step_timer::step("frontier_verdict");
+        crate::frontier_review::verdict(
+            cwd,
+            facts.number,
+            &facts.head_ref,
+            &facts.head_sha,
+            &facts.base_ref,
+            &|args| self.run_gh(cwd, args),
+        )
+        .outcome(facts.number)
     }
 
     fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {

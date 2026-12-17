@@ -27,6 +27,7 @@ struct Fake {
     /// Per-PR rules answer, so a test can hold one PR and clear the next.
     other_rules: RefCell<HashMap<u64, ProbeOutcome>>,
     review_posted: Option<ProbeOutcome>,
+    frontier: Option<ProbeOutcome>,
     /// The `reviewed_head` argument review_posted_gate last passed in, so a
     /// test can prove it threaded the attestation's own head, not a guess.
     review_posted_head_seen: RefCell<Option<String>>,
@@ -305,6 +306,9 @@ impl Probes for Fake {
     fn review_posted(&self, _cwd: &Path, _facts: &PrFacts, reviewed_head: &str) -> ProbeOutcome {
         *self.review_posted_head_seen.borrow_mut() = Some(reviewed_head.to_string());
         self.review_posted.clone().unwrap_or(ProbeOutcome::Clear)
+    }
+    fn frontier_verdict(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        self.frontier.clone().unwrap_or(ProbeOutcome::Clear)
     }
     fn review_hold(&self, _cwd: &Path, _pr: u64) -> ProbeOutcome {
         self.review_hold.clone().unwrap_or(ProbeOutcome::Clear)
@@ -2677,4 +2681,35 @@ fn the_merge_path_keeps_its_total_deadline() {
         }),
         "the status read must carry the flow's gh-read bound, not run unbounded"
     );
+}
+
+#[test]
+fn the_frontier_gate_warns_under_the_advisory_default_and_never_holds() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let facts = PrFacts {
+        number: 931,
+        head_sha: "h1sha".to_string(),
+        head_ref: "feature/x".to_string(),
+        base_ref: "main".to_string(),
+        url: "https://github.com/o/r/pull/931".to_string(),
+        body: None,
+        state: "OPEN".to_string(),
+        armed: false,
+    };
+    let fold = |outcome: Option<ProbeOutcome>| {
+        let fake = Fake {
+            frontier: outcome,
+            ..Default::default()
+        };
+        let (mut warnings, mut hold) = (Vec::new(), None);
+        crate::merge_gates::frontier_fold(&fake, temp.path(), &facts, &mut warnings, &mut hold);
+        (warnings, hold)
+    };
+    assert_eq!(fold(None), (Vec::new(), None));
+    let (warnings, hold) = fold(Some(ProbeOutcome::Refused("owed".into())));
+    assert_eq!(warnings[0].code, "frontier_review_owed");
+    assert!(hold.is_none());
+    let (warnings, hold) = fold(Some(ProbeOutcome::Inconclusive("seat down".into())));
+    assert_eq!(warnings[0].code, "frontier_review_lapsed");
+    assert!(hold.is_none());
 }
