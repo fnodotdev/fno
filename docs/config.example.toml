@@ -1083,6 +1083,8 @@ fleet_interval_s = 300
 [bounds]
 # Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.
 merge_gh_read_secs = 30
+# Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.
+merge_flow_ceiling_secs = 120
 
 [burn_watch]
 # Run the daemon's burn-watch sweep (idle workers that still spend).

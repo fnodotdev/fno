@@ -438,6 +438,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `buddy.model` | str | `haiku` | never | The model alias every buddy line asks for through the session's API client (default haiku). |
 | `buddy.fleet_interval_s` | int | `300` | never | Seconds between fleet reads; one read serves every session on the machine (default 300). |
 | `bounds.merge_gh_read_secs` | int | `30` | never | Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it. |
+| `bounds.merge_flow_ceiling_secs` | int | `120` | never | Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling. |
 | `burn_watch.enabled` | bool | `true` | never | Run the daemon's burn-watch sweep (idle workers that still spend). |
 | `burn_watch.idle_threshold_s` | int | `7200` | never | Seconds of idleness after which a spending worker is flagged. |
 | `burn_watch.spend_threshold_usd` | float | `0.01` | never | Spend that makes an idle worker count as burning. |

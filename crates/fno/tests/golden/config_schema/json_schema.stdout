@@ -828,6 +828,11 @@
     "BoundsBlock": {
       "description": "Wait bounds (nested under 'config.bounds').",
       "properties": {
+        "merge_flow_ceiling_secs": {
+          "default": 120,
+          "title": "Merge Flow Ceiling Secs",
+          "type": "integer"
+        },
         "merge_gh_read_secs": {
           "default": 30,
           "title": "Merge Gh Read Secs",
