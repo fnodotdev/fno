@@ -48,7 +48,7 @@ fn now_ms() -> i64 {
 /// The local HEAD sha, free: the cache tick's head guard. The wait
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
-fn local_head_sha(cwd: &Path) -> Option<String> {
+pub(super) fn local_head_sha(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)

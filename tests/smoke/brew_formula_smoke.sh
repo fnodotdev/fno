@@ -127,7 +127,7 @@ need_grep "symlink"       'bin\.install_symlink +libexec/"fno-agent"' \
   "symlinks the agent binaries onto the keg bin (Locked Decision 4)"
 need_grep "frontdoor"     'bin\.install_symlink +libexec/"fno"' \
   "symlinks the Rust fno front door onto the keg bin"
-need_grep "test-binaries" '%w\\[fno fno-agent\\]' \
+need_grep "test-binaries" '%w\[fno fno-agent\]' \
   "test block asserts both binaries"
 need_grep "test-frontdoor" 'fno mux ls' \
   "test block proves the front door runs (mux ls)"
