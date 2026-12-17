@@ -112,11 +112,26 @@ fn the_quiet_line_names_the_real_state_and_never_a_quoted_help() {
         aged("t-unknown", Value::Null),
     ];
     let scope: BTreeSet<String> = ["x-9".to_string()].into();
-    let listed: Vec<String> = quiet_scope_workers(&rows, &scope, 1800.0)
+    let listed: Vec<String> = quiet_scope_workers(&rows, Some(&scope), 1800.0)
         .into_iter()
         .map(|(name, _, _)| name)
         .collect();
     assert_eq!(listed, ["t-stale", "t-unknown"]);
+    // A rung-0 portfolio lead lists every quiet worker with a node, on-scope or
+    // not, and a provider-refused worker leads.
+    let foreign = vec![
+        aged("t-foreign", json!(2900.0)),
+        json!({"name": "t-nonode", "status": "quiet", "status_age_s": 2900.0}),
+    ];
+    let other: BTreeSet<String> = ["x-1".to_string()].into();
+    assert!(quiet_scope_workers(&foreign, Some(&other), 1800.0).is_empty());
+    assert_eq!(quiet_scope_workers(&foreign, None, 1800.0).len(), 1);
+    let mixed = vec![
+        aged("t-a", json!(2900.0)),
+        json!({"name": "t-refused", "node": "x-9", "status": "quiet", "status_age_s": 2900.0, "progress": "refused"}),
+    ];
+    let first = quiet_scope_workers(&mixed, None, 1800.0);
+    assert_eq!(first.first().map(|row| row.0.as_str()), Some("t-refused"));
 }
 
 fn open_page(question_id: &str, team: &str) -> (String, String) {
