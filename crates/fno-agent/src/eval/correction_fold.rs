@@ -297,6 +297,9 @@ struct PassCtx<'a> {
     detect: &'a DetectFacts,
     /// A store-backed source's readings, read once per session.
     fixed_readings: Option<&'a HarnessReadings>,
+    /// The transcript sits in a subagent directory: its rows are all sidechain,
+    /// and a user never types to it.
+    subagent: bool,
 }
 
 /// The session's readings at this turn, with the provider derived when no row
@@ -376,8 +379,13 @@ fn build_row(
             pr,
         )
     };
-    let seat =
-        crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, &now);
+    let seat = crate::correction_seat::seat_reading(
+        ctx.session,
+        &st.skills,
+        &ctx.detect.roster,
+        &now,
+        ctx.subagent,
+    );
     let mut data = json!({
         "correction_id": id,
         "corrected_by": det.corrected_by,
@@ -977,6 +985,10 @@ fn scan_user_turn(
         return;
     }
     let mut p = classify_turn(obj, bus, ctx.session);
+    if ctx.subagent && p == Provenance::Unknown {
+        // The dispatch prompt reads as typed; nobody typed it.
+        return;
+    }
     if p == Provenance::Unknown {
         let bound = ts
             .and_then(|t| witness.bind(ctx.session, (t * 1000.0) as i64))
@@ -1027,8 +1039,13 @@ fn scan_user_turn(
         if let Some(key) = tally_key(ts, ctx.harness, &readings_now(st, ctx).model) {
             *out.typed.entry(key).or_default() += 1;
         }
-        let seat =
-            crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, "");
+        let seat = crate::correction_seat::seat_reading(
+            ctx.session,
+            &st.skills,
+            &ctx.detect.roster,
+            "",
+            ctx.subagent,
+        );
         if let Some(day) = ts.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)) {
             let seat = seat.value.as_deref().unwrap_or("unmeasured");
             let key = format!("{}|{seat}", day.format("%Y-%m-%d"));
@@ -1106,7 +1123,7 @@ fn scan_row(
     out: &mut ScanOut,
 ) {
     st.line += 1;
-    if crate::provenance::json_truthy(obj.get("isSidechain")) {
+    if !ctx.subagent && crate::provenance::json_truthy(obj.get("isSidechain")) {
         return;
     }
     st.readings.observe(obj);
@@ -1366,7 +1383,17 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
     }
     listed.sort_by(|a, b| b.1.mtime.cmp(&a.1.mtime));
     receipt.listed_files = listed.len() as u64;
-    let mut changed = receipt.cache_reset.is_some();
+    // A subagent file that left the listing is finished; its cursor would
+    // only grow the cache file.
+    let live: std::collections::HashSet<String> = listed
+        .iter()
+        .map(|(_, f)| f.path.display().to_string())
+        .collect();
+    let before = cache.cursors.len();
+    cache
+        .cursors
+        .retain(|k, _| !crate::provenance::is_subagent_path(k) || live.contains(k));
+    let mut changed = receipt.cache_reset.is_some() || cache.cursors.len() != before;
     let mut bytes = 0u64;
     for (i, file) in &listed {
         let source = inputs.sources[*i].as_ref();
@@ -1448,6 +1475,7 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
             now_epoch: inputs.now_epoch,
             detect: &inputs.detect,
             fixed_readings: fixed.as_ref(),
+            subagent: crate::provenance::is_subagent_path(&key),
         };
         let mut state = cur
             .state
@@ -1532,6 +1560,10 @@ fn all_sources() -> Vec<Box<dyn TranscriptSource>> {
         Box::new(ClaudeSource {
             projects_dir: crate::claude_drive::claude_projects_dir(),
             roots: None,
+        }),
+        Box::new(crate::provenance::ClaudeSubagentSource {
+            projects_dir: crate::claude_drive::claude_projects_dir(),
+            max_age_days: QUIET_STATE_DROP_S / 86_400,
         }),
         Box::new(CodexSource {
             sessions_dir: None,

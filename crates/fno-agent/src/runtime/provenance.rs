@@ -809,6 +809,97 @@ impl TranscriptSource for ClaudeSource {
     }
 }
 
+pub(crate) const SUBAGENT_DIR: &str = "subagents";
+
+/// The claude subagent transcripts: `<projects>/<slug>/<session>/subagents/*.jsonl`.
+/// Thousands pile up and finish within a day, so the listing keeps only files
+/// touched inside `max_age_days`; the fold drops the cursor of a file that left it.
+pub(crate) struct ClaudeSubagentSource {
+    pub(crate) projects_dir: PathBuf,
+    pub(crate) max_age_days: u64,
+}
+
+impl TranscriptSource for ClaudeSubagentSource {
+    fn harness(&self) -> &'static str {
+        "claude"
+    }
+
+    fn sessions(&self, days: u64) -> Vec<SessionFile> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let window = if days == 0 {
+            self.max_age_days
+        } else {
+            days.min(self.max_age_days)
+        };
+        let subdirs = |dir: &Path| -> Vec<PathBuf> {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect()
+        };
+        let mut out = Vec::new();
+        for slug in subdirs(&self.projects_dir) {
+            for session in subdirs(&slug) {
+                let Ok(read) = std::fs::read_dir(session.join(SUBAGENT_DIR)) else {
+                    continue;
+                };
+                for entry in read.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                        continue;
+                    }
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let mtime = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if !within_window(mtime, window, now) {
+                        continue;
+                    }
+                    out.push(SessionFile {
+                        session_id: name.to_string(),
+                        path: path.clone(),
+                        mtime,
+                        size: meta.len(),
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        out
+    }
+
+    fn turns(&self, raw: &str) -> Vec<Turn> {
+        record_turns(crate::claude_records::records(
+            raw.lines().filter(|l| l.contains("\"user\"")),
+        ))
+    }
+
+    fn tool_uses(&self, raw: &str) -> usize {
+        record_tool_uses(crate::claude_records::records(
+            raw.lines().filter(|l| l.contains("\"tool_use\"")),
+        ))
+    }
+}
+
+/// True for a transcript path the fold read from a subagent directory.
+pub(crate) fn is_subagent_path(path: &str) -> bool {
+    path.contains(&format!("/{SUBAGENT_DIR}/"))
+}
+
 /// The user-shaped turns of session records: every `user_input`, the row
 /// the classifier reads as typed, relayed or meta by its origin.
 pub(crate) fn record_turns(records: impl IntoIterator<Item = Value>) -> Vec<Turn> {
