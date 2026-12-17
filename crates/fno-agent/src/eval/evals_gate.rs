@@ -409,6 +409,33 @@ struct SettleLock {
     holder: String,
 }
 
+/// The gate lock: every pass that reads `state.json`, changes it and writes it
+/// back holds this for the whole read-modify-write, so no pass saves a clone
+/// that predates another's write. An `flock`, so a holder that dies, however
+/// slow its fetch or worktree add ran, frees it at once. No wall clock ever
+/// steals it from a live holder. The fd is close-on-exec: a detached gate run
+/// never inherits it.
+struct GateLock {
+    _file: std::fs::File,
+}
+
+impl GateLock {
+    /// `None` when another pass holds the gate. A caller skips instead of
+    /// waiting: a wedged holder must not stall the pass behind it.
+    fn try_acquire(dir: &Path) -> Option<Self> {
+        let _ = std::fs::create_dir_all(dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("gate.lock"))
+            .ok()?;
+        // SAFETY: `file` owns a valid open fd for the whole call.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        (locked == 0).then_some(Self { _file: file })
+    }
+}
+
 /// A grader whose lock outlived its usefulness: dead pid, or two minutes.
 const SETTLE_LOCK_WALL_S: u64 = 120;
 
@@ -2326,8 +2353,10 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     if daily_usd <= 0.0 {
         return "gate off: evals.gate.daily_usd is 0".into();
     }
+    let Some(_gate) = GateLock::try_acquire(&p.state_dir) else {
+        return "gate busy: another pass holds the gate".into();
+    };
     let mut state = load_state(&p.state_dir);
-    let seated_at_load = state.head_run.is_some();
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
@@ -2351,26 +2380,9 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     } else if cleared {
         close_drought(p.repo);
     }
-    adopt_midpass_launch(&p.state_dir, &mut state, seated_at_load);
     state.last_note = note.clone();
     save_state(&p.state_dir, &state);
     note
-}
-
-/// `gate-run` can seat the head slot while a pass is mid-flight on state it
-/// loaded earlier. The pass keeps that run instead of saving it away, so the
-/// run still settles. A pass that seated a run itself keeps its own.
-fn adopt_midpass_launch(dir: &Path, state: &mut State, seated_at_load: bool) {
-    if seated_at_load || state.head_run.is_some() {
-        return;
-    }
-    let disk = load_state(dir);
-    if let Some(run) = disk.head_run {
-        if let Some(disposition) = disk.heads.get(&run.sha) {
-            state.heads.insert(run.sha.clone(), disposition.clone());
-        }
-        state.head_run = Some(run);
-    }
 }
 
 /// The log is replaced at each launch, so one file per leg bounds its size.
@@ -2464,6 +2476,11 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     if state.head_run.is_none() && state.main_run.is_none() {
         return "idle".into();
     }
+    let Some(_gate) = GateLock::try_acquire(&paths.state_dir) else {
+        return "gate busy".into();
+    };
+    // Another pass may have settled or launched while this one waited.
+    state = load_state(&paths.state_dir);
     let mut notes: Vec<String> = Vec::new();
     {
         if state.main_run.is_some() {
@@ -2507,7 +2524,7 @@ enum GateRunError {
     OriginUnread,
     PrsUnread,
     NoPr(String),
-    Settling,
+    Busy,
     FilesUnread,
     NoSha,
 }
@@ -2518,7 +2535,7 @@ impl std::fmt::Display for GateRunError {
             Self::OriginUnread => f.write_str("origin slug unread"),
             Self::PrsUnread => f.write_str("open PR read failed"),
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
-            Self::Settling => f.write_str("the gate is settling a run; retry in a minute"),
+            Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
             Self::FilesUnread => f.write_str("PR files unread"),
             Self::NoSha => {
                 f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
@@ -2528,8 +2545,8 @@ impl std::fmt::Display for GateRunError {
 }
 
 /// The injectable core of `gate-run`: seat the head's own run now instead of
-/// waiting for the arm's pass. The settle lock covers the read-launch-save, so
-/// two callers never both take the one head slot. A busy slot, or a refusing
+/// waiting for the arm's pass. The gate lock covers the read-launch-save, so
+/// no two passes both take the one head slot. A busy slot, or a refusing
 /// spawn gate, queues the head for the arm instead.
 fn run_head_with(
     p: &Paths,
@@ -2548,10 +2565,10 @@ fn run_head_with(
         .iter()
         .find(|pr| pr.sha.starts_with(prefix))
         .ok_or_else(|| GateRunError::NoPr(prefix.to_string()))?;
-    let mut state = load_state(&p.state_dir);
-    let Some(_lock) = SettleLock::acquire_or_sync(&p.state_dir, &mut state) else {
-        return Err(GateRunError::Settling);
+    let Some(_gate) = GateLock::try_acquire(&p.state_dir) else {
+        return Err(GateRunError::Busy);
     };
+    let mut state = load_state(&p.state_dir);
     if state.head_run.as_ref().is_some_and(|run| run.sha == pr.sha) {
         return Ok(format!("head {} already running", short(&pr.sha)));
     }
