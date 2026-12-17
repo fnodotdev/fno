@@ -834,19 +834,37 @@ impl TranscriptSource for ClaudeSubagentSource {
         } else {
             days.min(self.max_age_days)
         };
+        // `file_type` reads the directory entry itself, with no stat per child.
         let subdirs = |dir: &Path| -> Vec<PathBuf> {
             std::fs::read_dir(dir)
                 .into_iter()
                 .flatten()
                 .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
                 .map(|e| e.path())
-                .filter(|p| p.is_dir())
                 .collect()
+        };
+        let mtime_of = |meta: &std::fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
         };
         let mut out = Vec::new();
         for slug in subdirs(&self.projects_dir) {
             for session in subdirs(&slug) {
-                let Ok(read) = std::fs::read_dir(session.join(SUBAGENT_DIR)) else {
+                let dir = session.join(SUBAGENT_DIR);
+                // A file's creation bumps its directory's mtime, so a quiet
+                // directory holds no new file. The fold stats the files that
+                // still hold a cursor, which an append reaches without it.
+                let Ok(dir_meta) = std::fs::metadata(&dir) else {
+                    continue;
+                };
+                if !within_window(mtime_of(&dir_meta), window, now) {
+                    continue;
+                }
+                let Ok(read) = std::fs::read_dir(&dir) else {
                     continue;
                 };
                 for entry in read.flatten() {
@@ -857,12 +875,7 @@ impl TranscriptSource for ClaudeSubagentSource {
                     let Ok(meta) = std::fs::metadata(&path) else {
                         continue;
                     };
-                    let mtime = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
+                    let mtime = mtime_of(&meta);
                     let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
                         continue;
                     };

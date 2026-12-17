@@ -322,7 +322,7 @@ fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted(
         projects: projects.clone(),
         _dir: dir,
     };
-    let run = |max_age_days: u64| {
+    let run = |max_age_days: u64, now: u64| {
         fold_once(FoldInputs {
             cache: fx.cache.clone(),
             journal: fx.journal.clone(),
@@ -333,7 +333,7 @@ fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted(
             bus: BusIndex::empty(),
             witness: SubmitIndex::load(&fx.journal),
             detect: DetectFacts::default(),
-            now_epoch: NOW,
+            now_epoch: now,
             budget: TICK_READ_BUDGET,
             row_cap: MAX_ROWS_PER_TICK,
         })
@@ -341,7 +341,7 @@ fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted(
     let cache = |fx: &Fx| -> CacheFile {
         serde_json::from_str(&std::fs::read_to_string(&fx.cache).unwrap()).unwrap()
     };
-    let receipt = run(2);
+    let receipt = run(2, NOW);
     assert_eq!(receipt.rows_appended, 1, "{receipt:?}");
     let got = rows(&fx);
     assert_eq!(got[0]["seat"]["value"], "subagent");
@@ -352,13 +352,23 @@ fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted(
         0,
         "nobody typed to a subagent"
     );
-    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
-    std::fs::File::options()
-        .write(true)
-        .open(&file)
+    // The listing reads the real clock, so the later passes run on it too.
+    let real_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .set_modified(past)
-        .unwrap();
-    run(2);
+        .as_secs();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    let age = |path: &Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    };
+    // A quiet directory is skipped, yet a file still growing keeps its cursor.
+    age(&subdir);
+    run(2, real_now);
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    age(&file);
+    run(2, real_now);
     assert_eq!(cache(&fx).cursors.len(), 0);
 }

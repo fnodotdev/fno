@@ -616,7 +616,9 @@ fn refusal_report(args: &Args, journal: &Path, graph: Option<&Path>) -> Result<V
             continue;
         };
         let data = &envelope["data"];
-        if data.get("corrected_by").and_then(Value::as_str) != Some("machine") {
+        if data.get("corrected_by").and_then(Value::as_str) != Some("machine")
+            || data.pointer("/seat/value").and_then(Value::as_str) == Some("subagent")
+        {
             continue;
         }
         if data.get("kind").and_then(Value::as_str) != Some("refused") {

@@ -1357,6 +1357,53 @@ fn fold_rendered(
     }
 }
 
+/// A subagent file the listing skipped still holds its cursor while it keeps
+/// growing: an append bumps the file's mtime, never its directory's. Such a
+/// file joins the pass, and a cursor whose file has gone quiet is dropped so
+/// the cache file stays small. True when a cursor was dropped.
+fn settle_subagent_cursors(
+    cache: &mut CacheFile,
+    sources: &[Box<dyn TranscriptSource>],
+    listed: &mut Vec<(usize, SessionFile)>,
+    now: u64,
+) -> bool {
+    let seen: std::collections::HashSet<String> = listed
+        .iter()
+        .map(|(_, f)| f.path.display().to_string())
+        .collect();
+    let claude = sources.iter().position(|s| s.harness() == "claude");
+    let mut quiet = Vec::new();
+    for key in cache.cursors.keys() {
+        if !crate::provenance::is_subagent_path(key) || seen.contains(key) {
+            continue;
+        }
+        let file = (|| {
+            let meta = std::fs::metadata(key).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            let stem = Path::new(key).file_stem()?.to_str()?;
+            (now.saturating_sub(mtime) <= QUIET_STATE_DROP_S).then(|| SessionFile {
+                session_id: stem.to_string(),
+                path: PathBuf::from(key),
+                mtime,
+                size: meta.len(),
+            })
+        })();
+        match (file, claude) {
+            (Some(file), Some(i)) => listed.push((i, file)),
+            _ => quiet.push(key.clone()),
+        }
+    }
+    for key in &quiet {
+        cache.cursors.remove(key);
+    }
+    !quiet.is_empty()
+}
+
 /// One pass. Holds the cursor lock for the whole read-modify-write: a held
 /// lock skips the tick at once and writes nothing.
 pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
@@ -1374,19 +1421,11 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
     for (i, source) in inputs.sources.iter().enumerate() {
         listed.extend(source.sessions(0).into_iter().map(|f| (i, f)));
     }
+    let pruned =
+        settle_subagent_cursors(&mut cache, &inputs.sources, &mut listed, inputs.now_epoch);
     listed.sort_by(|a, b| b.1.mtime.cmp(&a.1.mtime));
     receipt.listed_files = listed.len() as u64;
-    // A subagent file that left the listing is finished; its cursor would
-    // only grow the cache file.
-    let live: std::collections::HashSet<String> = listed
-        .iter()
-        .map(|(_, f)| f.path.display().to_string())
-        .collect();
-    let before = cache.cursors.len();
-    cache
-        .cursors
-        .retain(|k, _| !crate::provenance::is_subagent_path(k) || live.contains(k));
-    let mut changed = receipt.cache_reset.is_some() || cache.cursors.len() != before;
+    let mut changed = receipt.cache_reset.is_some() || pruned;
     let mut bytes = 0u64;
     for (i, file) in &listed {
         let source = inputs.sources[*i].as_ref();
