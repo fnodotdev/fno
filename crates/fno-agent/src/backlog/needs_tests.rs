@@ -586,14 +586,41 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(rows.len(), 3, "one pick and two markers: {raw}");
-    assert_eq!(rows[0]["data"]["option"], 2);
-    assert_eq!(rows[0]["data"]["words"], "check legal first");
-    assert_eq!(rows[0]["data"]["superseded"], false);
-    assert_eq!(rows[1]["data"]["option"], 1);
-    assert_eq!(rows[1]["data"]["words"], "");
-    assert_eq!(rows[1]["data"]["superseded"], true);
-    assert_eq!(rows[2]["data"]["words"], "--x=y");
-    assert_eq!(rows[2]["data"]["superseded"], true);
+    let [first, second, third] = rows.as_slice() else {
+        panic!("three answer rows expected: {raw}");
+    };
+    assert_eq!(
+        first.pointer("/data/option").and_then(Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        first.pointer("/data/words").and_then(Value::as_str),
+        Some("check legal first")
+    );
+    assert_eq!(
+        first.pointer("/data/superseded").and_then(Value::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        second.pointer("/data/option").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        second.pointer("/data/words").and_then(Value::as_str),
+        Some("")
+    );
+    assert_eq!(
+        second.pointer("/data/superseded").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        third.pointer("/data/words").and_then(Value::as_str),
+        Some("--x=y")
+    );
+    assert_eq!(
+        third.pointer("/data/superseded").and_then(Value::as_bool),
+        Some(true)
+    );
 }
 
 #[test]

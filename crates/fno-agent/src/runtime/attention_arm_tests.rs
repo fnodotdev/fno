@@ -112,11 +112,11 @@ fn an_answer_mints_the_operator_law_row_once() {
     let notes_law = with_notes
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|r| r["data"]["question_id"] == "q-law-notes")
+        .find(|r| r.pointer("/data/question_id").and_then(Value::as_str) == Some("q-law-notes"))
         .unwrap_or_else(|| panic!("no notes law row: {with_notes}"));
     assert_eq!(
-        notes_law["data"]["decision"],
-        "Hold for changes - notes: keep the paint"
+        notes_law.pointer("/data/decision").and_then(Value::as_str),
+        Some("Hold for changes - notes: keep the paint")
     );
     match saved_home {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),

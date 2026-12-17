@@ -152,6 +152,9 @@ fn an_applied_peer_answer_keeps_the_notes_its_record_carried() {
         .find(|l| l.contains("attention_answer"))
         .unwrap_or_else(|| panic!("no answer row: {raw}"));
     let v: Value = serde_json::from_str(row).unwrap();
-    assert_eq!(v["data"]["option"], 2);
-    assert_eq!(v["data"]["words"], "check legal first");
+    assert_eq!(v.pointer("/data/option").and_then(Value::as_u64), Some(2));
+    assert_eq!(
+        v.pointer("/data/words").and_then(Value::as_str),
+        Some("check legal first")
+    );
 }

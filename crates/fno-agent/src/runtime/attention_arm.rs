@@ -2124,8 +2124,10 @@ fn mint_answer_law_row(
         .ok_or("no operator_question row names this id")?;
     let text = match answer {
         crate::attention_file::FileAnswer::Option(n) => {
-            let text = question["data"]["options"]
-                .as_array()
+            let text = question
+                .get("data")
+                .and_then(|d| d.get("options"))
+                .and_then(Value::as_array)
                 .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
                 .and_then(|o| o.get("text"))
                 .and_then(Value::as_str)

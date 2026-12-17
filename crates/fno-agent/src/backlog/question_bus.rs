@@ -543,8 +543,10 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
     // Notes ride beside an option pick: the record's words field carries
     // them, so the re-recorded row holds both.
     let notes = match answer {
-        crate::attention_file::FileAnswer::Option(_) => record["data"]["words"]
-            .as_str()
+        crate::attention_file::FileAnswer::Option(_) => record
+            .get("data")
+            .and_then(|d| d.get("words"))
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|w| !w.is_empty()),
         _ => None,

@@ -202,7 +202,10 @@ fn an_answer_row_flips_the_item_state_to_answered() {
     let now = at("2026-09-26T05:00:00Z") as u64 + 60;
     let panel = answered(&journals3, now);
     assert_eq!(panel.len(), 1);
-    assert_eq!(panel[0].answer, "a - notes: check legal");
+    assert_eq!(
+        panel.first().expect("one answered row").answer,
+        "a - notes: check legal"
+    );
 }
 
 // The user_answered fold: a plain or attested answer counts as the
