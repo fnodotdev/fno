@@ -768,9 +768,9 @@ fn a_hold_only_red_reports_code_green_and_the_hold() {
 
     let (_, payload, _) = compose(json!([code_bad, aggregate]), hold);
     assert!(
-        payload.get("ci_hold").is_none(),
+        payload["ci_hold"].is_null(),
         "a real failure stays a bare red"
     );
     let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
-    assert!(payload.get("ci_hold").is_none(), "no hold, no hold fact");
+    assert!(payload["ci_hold"].is_null(), "no hold, no hold fact");
 }
