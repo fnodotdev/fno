@@ -142,6 +142,26 @@ pub(crate) fn send_to_name(sender: &str, to: &str, text: &str) -> Result<(), Str
     )
 }
 
+/// Why a send to a named live row did not land.
+#[derive(Debug)]
+pub enum LiveSendError {
+    NoHome,
+    Registry(String),
+    NoLiveRow(String),
+    Append(String),
+}
+
+impl std::fmt::Display for LiveSendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LiveSendError::NoHome => write!(f, "lead mail: no agents home; nothing is addressable"),
+            LiveSendError::Registry(e) => write!(f, "lead mail: {e}"),
+            LiveSendError::NoLiveRow(name) => write!(f, "lead mail: no live row named {name}"),
+            LiveSendError::Append(e) => write!(f, "lead mail: {e}"),
+        }
+    }
+}
+
 /// [`send_to_name`] for a row that must be live: the named row exists in the
 /// registry and has not finished, else the send refuses and names it.
 pub fn send_to_live_name_at(
@@ -151,23 +171,23 @@ pub fn send_to_live_name_at(
     sender: &str,
     name: &str,
     text: &str,
-) -> Result<(), String> {
-    let rows = crate::client_commands::load_registry_entries(registry)
-        .map_err(|e| format!("lead mail: {e}"))?;
+) -> Result<(), LiveSendError> {
+    let rows =
+        crate::client_commands::load_registry_entries(registry).map_err(LiveSendError::Registry)?;
     let live = rows.iter().any(|row| {
         crate::announce::row_str(row, "name") == Some(name)
             && !crate::row_verdict::finished_json(row)
     });
     if !live {
-        return Err(format!("lead mail: no live row named {name}"));
+        return Err(LiveSendError::NoLiveRow(name.to_string()));
     }
-    append_mail(bus_live, chats_dir, sender, name, text)
+    append_mail(bus_live, chats_dir, sender, name, text).map_err(LiveSendError::Append)
 }
 
 /// [`send_to_live_name_at`] with the ambient agents home.
-pub fn send_to_live_name(sender: &str, name: &str, text: &str) -> Result<(), String> {
+pub fn send_to_live_name(sender: &str, name: &str, text: &str) -> Result<(), LiveSendError> {
     let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
-        return Err("lead mail: no agents home; nothing is addressable".to_string());
+        return Err(LiveSendError::NoHome);
     };
     let dot_fno = home
         .root()

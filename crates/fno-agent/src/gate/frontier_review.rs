@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::authorized_merge::ProbeOutcome;
@@ -70,16 +71,55 @@ pub(crate) enum AuthorLane {
     Unknown,
 }
 
+#[derive(Deserialize, Default)]
+struct NodeSessions {
+    #[serde(default)]
+    sessions: Vec<Value>,
+}
+
+#[derive(Deserialize, Default)]
+struct SessionPhase {
+    phase: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct AttestationRow {
+    #[serde(default)]
+    data: AttestationData,
+}
+
+#[derive(Deserialize, Default)]
+struct AttestationData {
+    model: Option<String>,
+    verdict: Option<String>,
+    head_sha: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct SeatActivity {
+    last_activity_age_s: Option<f64>,
+}
+
 /// The build lane of a PR, read from its node rows' `execute` sessions. No
 /// observed build session is `Unknown`, which is owed (fail closed).
 pub(crate) fn author_lane(rows: &[Value], frontier: &dyn Fn(&str) -> bool) -> AuthorLane {
     let mut models: Vec<String> = rows
         .iter()
-        .filter_map(|row| row.get("sessions").and_then(Value::as_array))
-        .flatten()
-        .filter(|session| session.get("phase").and_then(Value::as_str) == Some("execute"))
-        .filter_map(|session| crate::backlog::scorecard::observed_model(session))
-        .map(str::to_string)
+        .flat_map(|row| {
+            serde_json::from_value::<NodeSessions>(row.clone())
+                .unwrap_or_default()
+                .sessions
+        })
+        .filter(|session| {
+            serde_json::from_value::<SessionPhase>(session.clone())
+                .unwrap_or_default()
+                .phase
+                .as_deref()
+                == Some("execute")
+        })
+        .filter_map(|session| {
+            crate::backlog::scorecard::observed_model(&session).map(str::to_string)
+        })
         .collect();
     models.sort();
     models.dedup();
@@ -114,11 +154,14 @@ pub(crate) fn frontier_attested(
     counts: &dyn Fn(&str) -> bool,
 ) -> bool {
     chain.iter().any(|row| {
-        let data = row.get("data");
-        let field = |key: &str| data.and_then(|d| d.get(key)).and_then(Value::as_str);
-        field("model").is_some_and(|m| !m.is_empty() && frontier(m))
-            && matches!(field("verdict"), Some("pass" | "fail"))
-            && field("head_sha").is_some_and(counts)
+        let data = serde_json::from_value::<AttestationRow>(row.clone())
+            .unwrap_or_default()
+            .data;
+        data.model
+            .as_deref()
+            .is_some_and(|m| !m.is_empty() && frontier(m))
+            && matches!(data.verdict.as_deref(), Some("pass" | "fail"))
+            && data.head_sha.as_deref().is_some_and(counts)
     })
 }
 
@@ -232,8 +275,9 @@ fn seat_row(seat: &str) -> (bool, Option<u64>) {
             && !crate::row_verdict::finished_json(row)
     });
     let idle = row
-        .and_then(|row| row.get("last_activity_age_s"))
-        .and_then(Value::as_u64);
+        .and_then(|row| serde_json::from_value::<SeatActivity>(row.clone()).ok())
+        .and_then(|row| row.last_activity_age_s)
+        .map(|age| age.max(0.0) as u64);
     (row.is_some(), idle)
 }
 
@@ -242,7 +286,7 @@ fn head_age_minutes(
     cwd: &Path,
     head: &str,
     now_unix: u64,
-    gh: &dyn Fn(&[String]) -> Result<(bool, String), String>,
+    gh: &dyn Fn(&[String]) -> Option<String>,
 ) -> Option<u64> {
     let local = std::process::Command::new("git")
         .args(["show", "-s", "--format=%ct", head])
@@ -259,10 +303,7 @@ fn head_age_minutes(
             "--jq".to_string(),
             ".commit.committer.date|fromdateiso8601".to_string(),
         ];
-        match gh(&args) {
-            Ok((true, out)) => out.trim().parse::<u64>().ok(),
-            _ => None,
-        }
+        gh(&args).and_then(|out| out.trim().parse::<u64>().ok())
     })?;
     Some(now_unix.saturating_sub(committed) / 60)
 }
@@ -274,7 +315,7 @@ pub(crate) fn verdict(
     head_ref: &str,
     head_sha: &str,
     base_ref: &str,
-    gh: &dyn Fn(&[String]) -> Result<(bool, String), String>,
+    gh: &dyn Fn(&[String]) -> Option<String>,
 ) -> FrontierVerdict {
     let frontier = |model: &str| is_frontier(cwd, model);
     let graph = crate::org_board::scope::graph_json_path(cwd);

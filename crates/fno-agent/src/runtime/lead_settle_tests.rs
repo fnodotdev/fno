@@ -150,7 +150,7 @@ fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
     let run = |model: &'static str, name: &str| {
         let store = temp_store(name);
         let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
-        let graph = move |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![node_row(model)]) };
+        let graph = move |_pr: i64| Ok::<Vec<Value>, String>(vec![node_row(model)]);
         let rows = vec![listed_row(
             7,
             "abcdef1234567890",
@@ -158,7 +158,7 @@ fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
             "CLEAN",
             green_rollup(),
         )];
-        let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
+        let mut list = move |_cwd: &Path| Ok::<Vec<Value>, String>(rows.clone());
         let lead = Log::new(RefCell::new(Vec::new()));
         let mut mail = mail_log(Rc::clone(&lead));
         let seat_log = Log::new(RefCell::new(Vec::new()));

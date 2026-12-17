@@ -2484,7 +2484,10 @@ impl Probes for RealProbes {
             &facts.head_ref,
             &facts.head_sha,
             &facts.base_ref,
-            &|args| self.run_gh(cwd, args),
+            &|args| match self.run_gh(cwd, args) {
+                Ok((true, out)) => Some(out),
+                _ => None,
+            },
         )
         .outcome(facts.number)
     }
