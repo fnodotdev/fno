@@ -1,51 +1,46 @@
 ---
 status: ready
-node: x-eaa8
+node: x-956d
 size: S
-title: serve the internal gh adapter in-process for the stop-gate gh reads
+title: setup wizard reports unsupported harnesses as found
 ---
 
-# x-eaa8: cut the adapter child launch out of the stop-gate gh reads
+# x-956d: count only harnesses the wizard actually found
 
-The node: fno-agent internal GitHub reads time out at 30s (`pr_info_rest` in review-coverage). Review-coverage's gh reads route through the internal adapter, and the adapter is a spawned child of the same binary. One read pays two process launches on a host whose launch toll is seconds. The read bound is 30s. The fix runs the adapter's own routing in-process so a read pays exactly one launch, the real gh exec.
+The node: the Look screen says "It found 8 harness(es)" on a machine where one harness binary is on PATH and seven are not. The capture showed one harness found on PATH and seven listed not on PATH, followed by the claim that eight were found. Source cited: crates/fno/src/setup/wizard.rs:666. Reproduce on a machine with one supported harness on PATH. Done reads as: the Look screen counts only harnesses detected on PATH, or its copy describes the list; verified on a machine with one supported harness on PATH.
 
 ## Premises
 
-- P1: Standalone review-coverage gh reads are bounded at a flat 30s with no caller-settable override. CONFIRMED. `STOPGATE_READ_TIMEOUT` is 30s, and `stopgate_read_timeout()` returns it absent a fire deadline (crates/fno-agent/src/gate/loopcheck/read_bounds.rs:12, :98-116). The review-coverage arg loop accepts no timeout flag (crates/fno-agent/src/gate/loopcheck/review_coverage_command.rs:158-193). It passes `stopgate_pr_meta_timeout()` and `stopgate_read_timeout()` to its two reads.
-- P2: review-coverage's default gh bin is the bare internal adapter name. CONFIRMED. Default is `FNO_LOOPCHECK_GH_BIN` else `"fno-gh-coverage"` (review_coverage_command.rs:152-153). `internal_gh_adapter` matches the bare names `fno-gh-loopcheck`/`fno-gh-coverage` (gh_read.rs:579-584). It names the read `pr_info_rest` (gh_read.rs:331-341). Its reads route through the adapter.
-- P3: The production path execs the PATH-resolved orphan binaries (`~/.cargo/bin/fno-gh-coverage`). REFUTED. Every bounded spawn routes through `quota::helper_command` (crates/fno-agent/src/spawn/bounded_spawn.rs:96). A bare helper name maps to `client_exe()` plus the `gh-adapter` subcommand (quota.rs:130-141). A path form is spawned as given (quota.rs:162-171). The Oct-23 orphans are dead weight. The 2026-12-15 orphan shell timings measured the same two-launch shape, not the production chain.
-- P4: One `pr_info_rest` read costs two child-process launches: the `gh-adapter coverage` helper child, then real gh inside it. CONFIRMED. A metadata-set `pr view` routes to `metadata()`, then `fetch_info()`, then `pr_info::run_op`, then `fetch_rest` (adapter.rs:218, :201-214, :483-502). `fetch_rest` execs gh via `RealGhProbe` (pr_info.rs:185-192, :155). Auth injects per-Command there (pr_status_facts.rs:142-160). Timings on this host 2026-12-15: 16.92s, 21.02s, 24.78s wall for that argv (fnodotdev/fno, pr view 1284, metadata fields). user+sys was about 0.1s, pure launch toll.
-- P5: A read served without the adapter child lands at one gh launch. CONFIRMED. Measured on the identical shape 2026-12-15: real gh on the same argv = 5.593s. `gh --version`, launch only and no network, = 7.0-7.4s. One launch answers well under the 30s bound. The adapter's inner gh execs go through `gh_run::run` and `RealGhProbe::bounded_gh` (gh_run.rs:49-91, pr_status_facts.rs:142-160). Both place auth per-Command via `github_app::inject` with their own retry chains. Auth posture, budget admission, read naming and the earned GraphQL fallback are all unchanged.
-- P6: The 30s ceiling exists for the stop hook's 60s kill. Raising it is not the fix. CONFIRMED. The bound's own doc names the 60s harness kill and the 50s fire budget (read_bounds.rs:12-22). done-means demands the read answer well under 30s. A bigger bound moves the cliff and leaves fires paying the same launch toll against 50s.
+- P1: The Look screen reports a harness count to the user. CONFIRMED. wizard.rs:666-667 formats "Setup already looked at this machine. It found {} harness(es)." from `state.detect.harnesses.len()` inside `screen_look` (wizard.rs:660); `pr.note` renders it through `TermPrompter::note` (wizard_term.rs:370-375) and `term_line` (wizard_term.rs:162-169). The literal "Setup already looked at this machine" matches wizard.rs:666 only, across crates/fno/src (669 .rs files searched).
+- P2: The count includes harnesses not detected. CONFIRMED. The only production population site is `real_detect` (wizard_term.rs:878, :884) calling `detect_harnesses` (wizard_term.rs:891-913), which pushes a `Found` for every detection row; `on_path` selects only the `by` string, "on PATH" vs "not on PATH" (wizard_term.rs:908). Upstream `detect_harnesses` in setup_detect.rs:120-142 emits one row per `HARNESS_LIST` entry (setup_detect.rs:122), so `len()` is 8 on every machine that runs detection, regardless of PATH.
+- P3: The list has 8 entries and marks found/not-found per harness. PARTIAL. `HARNESS_LIST` is `[Harness; 8]` (setup_autowire.rs:673-706), matching the capture arithmetic 1 + 7 = 8. The found/not-found markers render in the harnesses checklist labels, "{} (found {})" (wizard.rs:710-719), not on the Look screen; the node's count citation (wizard.rs:666) is correct, its placement of the per-harness list on the Look screen is not.
+- P4: The message runs on a normal wizard invocation. CONFIRMED. Chain: `main` (main.rs:2013) -> `decide_role` (main.rs:1507; `do wizard` -> `Role::Wizard` at main.rs:1838-1841) -> `run_role` (main.rs:2233; dispatch at main.rs:2334) -> `wizard_term::run` (wizard_term.rs:1248) -> `run_inner` builds `State::new(preset, real_detect(), ..)` (wizard_term.rs:1385) -> `wizard::step` (wizard.rs:513) -> `"look" => screen_look` (wizard.rs:537). The look screen stops only under the user-reviewed preset (wizard.rs:146), so the balanced default prints the count on every run.
+- P5: The same population misleads two more consumers. CONFIRMED by read. `harness_defaults`' found predicate (wizard.rs:739) is true for every option today, so the aggressive preset pre-ticks all 8 entries including uninstalled ones (wizard.rs:741-745), and the auth/timeout keep-grace (wizard.rs:808-827) applies to uninstalled harnesses for the same reason.
 
 ## Routes
 
-Chosen: an in-process arm in the bounded transport for bare internal-adapter names. On a bare helper name, `bounded_read_env` (crates/fno-agent/src/gate/loopcheck/bounded_run.rs:555) keeps its budget admission and diverts to `quota::helper_subcommand(bin)`. The thread runs `adapter::execute` (or the proxy door for `fno-gh-proxy`) with the same argv under `recv_timeout(timeout)`. It maps `RunResult` back to `BoundedOutput`, so every consumer's status/parse/error vocabulary is byte-identical. This fixes every loopcheck gh read at one seam, not just review-coverage. pr_read, awaiting_merge, coverage_status, bot_nudge and self_review_floor all call `bounded_read` with the same bin.
+Chosen: fix the population at the seam so `Detect::harnesses` honors `Found`'s own contract, "One harness found on this machine, and how" (wizard.rs:47): a pure `found_harnesses` mapping keeps only rows with `on_path == true`, and `detect_harnesses` feeds it the detection rows. One change repairs all three readers: the Look count (wizard.rs:667), the checklist default ticks (wizard.rs:739), and the installed grace (wizard.rs:808). The checklist label fallback becomes "(not found)" (wizard.rs:710-719) because every known harness is looked for on every run; "not looked for" is never the true state.
 
-Rejected: raising the standalone bound (fails P6). Defaulting `gh_bin` to real gh loses the REST routing, purpose labeling and quota-broker fallback the adapter exists for, and it breaks the `pr_info_rest` ledger classification. Translating to `gh api` in the parent by hand is a second implementation of routing the adapter already owns, against the one-leg rule. Diverting `bounded_read_forced`/`bounded_read_without` loses their user-bucket stamping contracts (bounded_run.rs:131-136). Those contracts are posture-specific, and the probe path keeps its spawn.
+Rejected: a copy-only fix on the Look note ("1 of 8 on PATH") leaves the aggressive preset pre-ticking uninstalled harnesses and the auth grace applying to them; the node names either remedy, and the population fix subsumes the copy one. Filtering in `screen_look` with a `by == "on PATH"` string match spreads the contract across readers instead of the one population site. Touching setup_detect.rs is out: its only harness consumer already filters (`any on_path == true`, setup_run.rs:2559-2561), as do the auto-wire printer (setup_autowire.rs:718-730) and `found_labels` (wizard_term.rs:1191-1198).
 
-Trades accepted: the timeout arm cannot kill a thread, so a timed-out read finishes in the background under its own per-leg bounds. Each inner gh exec is a bounded, killed spawn. The timeout error row carries an empty stderr tail where the child path carried the pre-kill tail. The in-process arm carries no environment override. A `bounded_read_env` caller that needs extra env keeps the spawn path, and no caller passes one today. All are noted in code comments.
+Trades accepted: the checklist labels for not-installed harnesses change from "(found not on PATH)" to "(not found)", which says the same thing shorter. A binary on PATH whose `--version` probe fails still counts as found, exactly as the JSON host counts it today; unchanged.
 
 ## Tasks
 
-### Task 1: the in-process arm
+### Task 1: failing tests first
 
-- Expose `helper_subcommand` as `pub(crate)` (quota.rs:134).
-- New fn in bounded_run.rs: a bare-helper-name check by exact string, mirroring `helper_subcommand`. A path form still spawns as given, so a staged fake wins.
-- The worker thread runs the `gh_transport_door` arms in-process: `adapter::execute(purpose, args, Some(cwd), None)` and `proxy::run_proxy_main` for the `fno-gh-proxy` mapping.
-- `recv_timeout(timeout)` bounds it. `RunResult` maps to `BoundedOutput` via `ExitStatusExt::from_raw(rc << 8)` (precedent gh_budget.rs:1069).
-- Call it from `bounded_read_env` right after the existing admission (bounded_run.rs:568). `bounded_read_forced`/`bounded_read_without` untouched.
+- New `#[cfg(test)] mod found_harnesses_tests` in wizard_term.rs: feed the mapping the capture shape, eight rows with one `on_path: true`, and assert one `Found` named after that row. This is the red test for P2.
+- New test in wizard_tests.rs: `harness_options` renders "(found on PATH)" for a row in `Detect::harnesses` and "(not found)" for one absent, against the `fresh_detect()` fixture plus one known-absent harness.
 
-### Task 2: tests
+### Task 2: the fix
 
-- Route proof: gh_bin `"fno-gh-coverage"` bare against a fake gh staged on PATH. The inner REST probe spawns the bare `gh` over PATH, and `FNO_REAL_GH` never reaches that spawn. It serves `api repos/<slug>/pulls/<n>`. The read answers with the REST payload mapped onto the gh metadata keys. The fake's PPID row proves the exec's parent is the test process, not a spawned `fno-agent` child.
-- Timeout arm: a fake gh sleeping past the bound yields `GhReadError` timed_out with an empty tail.
-- Staged-fake-wins: covered by existing path-form fallback tests staging a path-form `fno-gh-loopcheck` the exact-string match leaves on the spawn path.
-- Existing tests that pin child-spawn behavior for adapter-named bins get a sweep before editing. Prove test counts with `rg -c '#\[test\]'` before and after.
+- wizard_term.rs: extract `fn found_harnesses(rows: &[serde_json::Value]) -> Vec<Found>` with the `on_path` gate and the constant `by: "on PATH"`; `detect_harnesses()` keeps the detection read and delegates the mapping.
+- wizard.rs: `harness_options` switches the absent-row arm to `format!("{} (not found)", h.label)`.
 
 ### Task 3: validate, docs, review, ship
 
-- `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, `fno doctor lint style` on changed markdown. No local build or test (D3323). CI builds and tests.
-- `fno do docs surface --diff-base origin/main`. When the list is non-empty, run the docs step.
-- `/fno:review --comment` on local HEAD in this session. Fix any findings.
-- `/fno:ship pr create` opens the PR ready, not draft. The body carries the measured before/after figures and names the slow hop: the adapter child launch. When the PR is green and reviewed, promise. Watch CI with `fno do pr wait --until settled --expect-head HEAD --timeout 15m`.
+- `cargo fmt --check`, `bash scripts/ci/check-file-budget.sh`, `fno doctor lint style` on changed markdown. No local build or test pre-push (D3323); CI builds and tests.
+- `fno do docs surface --diff-base origin/main`; a non-empty list runs the docs step.
+- `/fno:review --comment` on local HEAD in this session; fix findings.
+- `/fno:ship pr create` opens the PR ready. Watch CI with one watcher: `fno do pr wait <N> --until settled --expect-head HEAD --timeout 15m`.
+- When CI is green, mail the lead the PR number and hold the merge for the lead's Opus review (D3955). Merge only after that review lands and the merge gate clears.

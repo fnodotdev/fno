@@ -895,17 +895,28 @@ fn detect_harnesses() -> Vec<Found> {
         .and_then(|h| h.as_array())
         .cloned()
         .unwrap_or_default();
+    found_harnesses(&rows)
+}
+
+/// The wizard's harness vec models found machines (`Found`'s contract), so
+/// the look screen's count, the checklist's default ticks and the harness
+/// gate's installed grace all read it as "found". Detection looks at every
+/// known harness; a row whose binary is not on PATH is left out here.
+fn found_harnesses(rows: &[serde_json::Value]) -> Vec<Found> {
     let mut found = Vec::new();
     for row in rows {
-        let name = row.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let on_path = row
             .get("on_path")
             .and_then(|p| p.as_bool())
             .unwrap_or(false);
+        if !on_path {
+            continue;
+        }
+        let name = row.get("name").and_then(|n| n.as_str()).unwrap_or("");
         if let Some(h) = HARNESS_LIST.iter().find(|h| h.name == name) {
             found.push(Found {
                 name: h.name,
-                by: if on_path { "on PATH" } else { "not on PATH" },
+                by: "on PATH",
             });
         }
     }
@@ -1671,5 +1682,25 @@ mod physical_rows_tests {
         assert_eq!(physical_rows(&"b".repeat(80), 80), 1);
         // Degenerate width answers 1.
         assert_eq!(physical_rows("c", 0), 1);
+    }
+}
+
+#[cfg(test)]
+mod found_harnesses_tests {
+    use super::found_harnesses;
+
+    /// The wizard's harness vec models found machines: a row whose binary
+    /// is not on PATH never enters it, and neither does an unknown name.
+    #[test]
+    fn keeps_only_rows_with_the_binary_on_path() {
+        let rows = vec![
+            serde_json::json!({"name": "claude", "on_path": true}),
+            serde_json::json!({"name": "gemini", "on_path": false}),
+            serde_json::json!({"name": "not-a-harness", "on_path": true}),
+        ];
+        let found = found_harnesses(&rows);
+        assert_eq!(found.len(), 1, "got {:?}", found);
+        assert_eq!(found[0].name, "claude");
+        assert_eq!(found[0].by, "on PATH");
     }
 }
