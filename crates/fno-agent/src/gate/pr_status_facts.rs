@@ -281,6 +281,22 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     material.push_str(&hold_word);
     material.push('|');
 
+    // The resolved freeze store's word. The status read supplies the word
+    // its own process resolved (`freeze_store_word`); the op door runs the
+    // same flow in process for callers that did not. A changed store
+    // resolution rekeys every row of the repo, so a merge_freeze verdict
+    // minted under another store never serves inside the TTL (the PR 4730
+    // specimen).
+    let freeze_word = match payload
+        .pointer("/freeze_store_word")
+        .and_then(Value::as_str)
+    {
+        Some(word) => word.to_string(),
+        None => freeze_store_word(),
+    };
+    material.push_str(&freeze_word);
+    material.push('|');
+
     // Every live merge-slot row in this repo's space: a take or a move rekeys
     // the status fact used by every queued PR.
     let slot_prefix = crate::authorized_merge::slot_prefix(&cwd);
@@ -310,6 +326,19 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     hasher.update(material.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
     json!({"key": format!("{slug}-{pr}-{}", &digest[..12])})
+}
+
+/// The word for the freeze store this process resolves: the store URL when
+/// one is configured, a stable local word when the repo keeps no remote
+/// store, or the resolution fault's detail. The key material and the row
+/// stamp share it, so within one process they agree by construction (the
+/// `configured()` OnceLock).
+pub(crate) fn freeze_store_word() -> String {
+    match crate::store_remote::configured() {
+        Ok(None) => "local".to_string(),
+        Ok(Some(remote)) => remote.url().to_string(),
+        Err(detail) => detail,
+    }
 }
 
 // ---------------------------------------------------------------------------

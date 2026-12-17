@@ -703,6 +703,10 @@ fn follower_serve<P: GhProbe>(
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
+    // The share rides this host's resolved store (`primary` resolves the
+    // same configured store the row was published through), so the rebuilt
+    // row carries this host's word and the peer's freeze verdict transfers.
+    row["freeze_store"] = json!(crate::pr_status_facts::freeze_store_word());
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -821,6 +825,17 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
     }
 }
 
+/// A row answers only when it was minted under the freeze store this
+/// process resolves: a row minted under another store's word, or before
+/// rows carried the word, may replay a merge_freeze verdict this store
+/// cannot vouch for (the PR 4730 specimen: the stale blocker outlived the
+/// restart). The key-matched serves need no check - their key digest
+/// already carries the word - and the degraded serves replace blockers.
+fn freeze_store_ok(row: &Value) -> bool {
+    row.pointer("/freeze_store").and_then(Value::as_str)
+        == Some(crate::pr_status_facts::freeze_store_word().as_str())
+}
+
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
     pulls
         .and_then(|p| p.get("html_url"))
@@ -924,6 +939,9 @@ fn fresh_serve<P: GhProbe>(
         return None;
     }
     if !serve_head_ok(&row, require_head) {
+        return None;
+    }
+    if !freeze_store_ok(&row) {
         return None;
     }
     if !architecture_fresh(cwd, pr, &row) {
@@ -1132,7 +1150,13 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
-        let row = json!({"ts": now_secs(), "exit": code, "output": out, "architect": {"repo": repo, "material": material}});
+        let row = json!({
+            "ts": now_secs(),
+            "exit": code,
+            "output": out,
+            "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "architect": {"repo": repo, "material": material},
+        });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
         prune_rows(dir, &slug_key, &pr.to_string(), key);

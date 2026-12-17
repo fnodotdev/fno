@@ -587,3 +587,96 @@ fn the_fingerprint_table_busts_a_refire_and_serves_the_plateau() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The freeze-store word closes the PR 4730 specimen on both arms: the key
+/// material carries the word, so a row minted under one resolved store
+/// misses the key-matched serves after `store.remote_url` changes, and the
+/// pre-key serve refuses a row minted under another word or before rows
+/// carried it. One declaration for the G3 cap; each arm names itself.
+#[test]
+fn the_freeze_store_word_keys_and_guards_the_cache() {
+    // --- key arm: the door mints from the payload's word ---
+    let base = json!({
+        "cwd": "/repo",
+        "pr": 4730u64,
+        "head_sha": "aaaaaaaa1111",
+        "pr_state": "OPEN",
+        "slug": "o--r",
+        "repo_slug": "o/r",
+        "hold_probe_word": "Some(0):",
+    });
+    let key_with = |word: &str| {
+        let mut payload = base.clone();
+        payload["freeze_store_word"] = json!(word);
+        crate::pr_status_facts::run_op("status-cache-key", &payload)
+    };
+    let host_a = key_with("http://host-a:18080");
+    assert_ne!(
+        host_a,
+        key_with("http://host-b:18080"),
+        "a changed store.remote_url must mint a different key"
+    );
+    assert_eq!(
+        host_a,
+        key_with("http://host-a:18080"),
+        "the same store word mints the same key"
+    );
+
+    // Production omits the field; the fallback computes the word, and under
+    // test the store resolves to the local file, so the omitted-field key
+    // equals the "local" word's key.
+    let omitted = crate::pr_status_facts::run_op("status-cache-key", &base);
+    assert_eq!(
+        omitted,
+        key_with("local"),
+        "the computed local word mints the omitted-field key"
+    );
+    assert_eq!(
+        omitted,
+        crate::pr_status_facts::run_op("status-cache-key", &base),
+        "the fallback is stable across calls"
+    );
+
+    // --- serve arm: the pre-key serve guards on the row's stamp ---
+    let dir = temp_cache_dir("freeze-word");
+    let base_row = json!({
+        "ts": now_secs(),
+        "exit": 0,
+        "output": {"head": "aaaaaaaa1111", "verdict": "pending"},
+    });
+    let word = crate::pr_status_facts::freeze_store_word();
+    let mut stamped = base_row.clone();
+    stamped["freeze_store"] = json!(word);
+    write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &stamped);
+    let served = |dir: &Path| {
+        fresh_serve(
+            &CaseProbe::zero_call("freeze store word"),
+            dir,
+            dir,
+            "Owner/Repo",
+            "Owner--Repo",
+            "42",
+            now_secs(),
+            None,
+        )
+    };
+    assert!(
+        served(&dir).is_some(),
+        "a row minted under the resolved freeze store serves"
+    );
+
+    let mut foreign = base_row.clone();
+    foreign["freeze_store"] = json!(format!("{word}-foreign"));
+    write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &foreign);
+    assert!(
+        served(&dir).is_none(),
+        "a row minted under another store must not answer"
+    );
+
+    write_row(&dir, "Owner--Repo-42-aaaaaaaa1111", &base_row);
+    assert!(
+        served(&dir).is_none(),
+        "a pre-upgrade row carries no word and must not answer"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
