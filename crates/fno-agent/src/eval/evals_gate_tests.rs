@@ -863,14 +863,19 @@ fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
     let behind = run(&SHA2[..7], true).unwrap();
     assert!(behind.contains("queued behind"), "{behind}");
     assert_eq!(w.spawns.borrow().len(), 1, "one head run at a time");
-    // A tick pass that loaded state before the launch keeps the seated run.
-    let dir = dir_of(&w);
-    let mut stale = State::default();
-    adopt_midpass_launch(&dir, &mut stale, true);
-    assert!(
-        stale.head_run.is_none(),
-        "a run seated at load is the pass's own"
+    // One pass owns the state at a time: while a holder has the gate, every
+    // other pass skips instead of saving a clone that predates its write.
+    let held = GateLock::try_acquire(&dir_of(&w)).expect("the gate is free");
+    assert_eq!(
+        run(&SHA[..7], true).unwrap_err(),
+        GateRunError::Busy,
+        "gate-run waits for the holder"
     );
-    adopt_midpass_launch(&dir, &mut stale, false);
-    assert_eq!(stale.head_run.map(|r| r.sha), Some(SHA.to_string()));
+    assert!(w.tick(true, now).starts_with("gate busy"));
+    assert_eq!(
+        w.drive(true, now, |p, d| daemon_settle_with(p, d)),
+        "gate busy"
+    );
+    drop(held);
+    assert!(GateLock::try_acquire(&dir_of(&w)).is_some());
 }
