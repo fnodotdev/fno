@@ -252,6 +252,19 @@ Readers return the count they withheld. The report's JSON rows carry `reach`, th
 
 `fno inbox decisions archive` copies every non-live decision row into `decisions-archive.jsonl` beside the journal at the state root, dry run by default and `--apply` doing the move. The move is a projection, not a delete. The store's append-only contract stands, and the default reads skip the archive's row keys, so listings stop carrying retired, expired and superseded rows. The citation gate joins the archive back in (`read_store_rows_everything`), keeping the predicate no-row, not no-LIVE-row: a moved row's id stays resolvable. A missing or unreadable archive reads as empty, the fail-open posture of every reader. The archive lines hold ts, type and data, and the db's `source` column is not carried. `fno inbox decisions rescope --proposal` prints every live law with its effective and proposed reach, and the evidence cited, for one-pass approval. The approved rows go back through the same door one rescope at a time.
 
+## The pruning pass
+
+`fno inbox decisions upkeep propose` reads every live row and writes `decision-retire-proposal.md` beside the decision log, or the file `--output` names. It proposes only what a measurement proves dead. A `merge-freeze:` row is never proposed, because its lift row overrides a freeze record that outlives it. Every line is an unticked box with its reason, and nothing retires on the write.
+
+- A `merge-grant:` or `pr-hold:` whose PR GitHub reports merged or closed.
+- A grant or hold on a PR that no longer resolves, once it is 14 or 30 days old.
+- A release cut whose `v<version>` tag exists.
+- A row whose text opens `WITHDRAWN`.
+- A row whose node subject is done.
+- The older rows of a freeze that a later `lift` row ended.
+
+`fno inbox decisions upkeep retire --from <file>` retracts the ticked lines through the attended retract door, so the operator tty and the undo receipt are that door's. `--all` ticks every line. A `merge-grant:` recorded through `fno inbox decide` with no `--expiry` now ends with its PR, as a grant answered through the board already did.
+
 ## Start, state and window
 
 A decision can carry a start, a state and a window beside its scope. `--from date:<when>` or `--from event:<node>` keeps the decision off until that time or until the node closes. `--while <cmd>` keeps it on only while the command exits 0, and a decision takes the flag more than once. `--between HH:MM-HH:MM` keeps it on inside a daily window in the machine's local time, and the window can wrap midnight. All of them must pass. The row stores them under `when`. `--until YYYY-MM-DD` names the last day the decision binds, and the rule fires a heads-up in that last day. `fno inbox decisions renew <subject-or-id> --until YYYY-MM-DD` moves the end by recording a copy that supersedes the old row.

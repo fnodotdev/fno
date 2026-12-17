@@ -793,6 +793,11 @@ const STANDING_ANSWERS: &[&str] = &[
     "D2809",
 ];
 
+/// Whether the id names one of the pinned general-rule board answers.
+pub fn is_pinned_standing(id: &str) -> bool {
+    STANDING_ANSWERS.contains(&id)
+}
+
 /// Whether a row with no stated expiry ends with its subject: a
 /// coordination row, or any answer to a question. A standing decision
 /// carries neither and stays live until it is retracted or superseded.

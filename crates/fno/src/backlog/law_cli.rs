@@ -140,6 +140,10 @@ pub fn run(args: &[OsString]) -> i32 {
         // terminal as stdin, so the door's operator proof is the real
         // tty - the one credential a piped lane can never carry.
         "retract" | "restore" | "renew" | "rescope" => law_exec_argv(sub, rest, Attended::Yes),
+        // Retiring approved rulings retracts law, so it needs the operator tty.
+        "upkeep" if rest.first().and_then(|a| a.to_str()) == Some("retire") => {
+            law_exec_argv(sub, rest, Attended::Yes)
+        }
         "history" | "recheck" | "upkeep" | "archive" => law_exec_argv(sub, rest, Attended::No),
         _ => {
             eprintln!(
