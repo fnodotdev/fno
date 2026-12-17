@@ -464,7 +464,7 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
             name: &seat_name,
             mail: &mut seat_mail,
         });
-    evaluate_with_seat(
+    evaluate(
         payload, &store, &graph, &mut list, &mut mail, seat, now_unix,
     )
 }
