@@ -78,6 +78,7 @@ app = [
     "dep:rusqlite",
     "dep:thiserror",
     "dep:tempfile",
+    "dep:jsonc-parser",
     "dep:tokio",
 ]
 # `fno mux serve --web` and the attention API: the read-only HTTP + WebSocket bridge.
@@ -190,6 +191,9 @@ rusqlite = { version = "0.41.1", features = ["bundled", "backup", "fallible_uint
 chrono = { version = "0.4", default-features = false, features = ["std", "alloc", "clock"] }
 thiserror = { version = "2", optional = true }
 tempfile = { version = "3", optional = true }
+# Uninstall edits the user's settings.json as a concrete syntax tree, so
+# its indentation, key order and untouched entries survive byte for byte.
+jsonc-parser = { version = "0.33.1", default-features = false, features = ["cst", "serde_json"], optional = true }
 tokio = { optional = true, version = "1", features = [
     "rt-multi-thread",
     "net",

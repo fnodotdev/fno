@@ -321,7 +321,59 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
-    Some(render(&query))
+    let graph = crate::graph_get::default_graph_path();
+    let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
+    let key = store_key(&graph, &jsonl);
+    if let Some(bytes) = rendered_hit(&key, args) {
+        return Some(Answer::Bytes(bytes));
+    }
+    let answer = render(&query);
+    if let Answer::Bytes(bytes) = &answer {
+        remember_rendered(key, args, bytes);
+    }
+    Some(answer)
+}
+
+/// How long one rendered answer serves the same argv over the same store
+/// version. One gate pass asks the identical law listing several times per
+/// PR; the bound keeps the clock-read expiry lifecycle current.
+const RENDER_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const RENDERED_CAP: usize = 16;
+
+struct Rendered {
+    key: StoreKey,
+    args: Vec<String>,
+    at: std::time::Instant,
+    bytes: Vec<u8>,
+}
+
+fn rendered() -> &'static Mutex<Vec<Rendered>> {
+    static RENDERED: OnceLock<Mutex<Vec<Rendered>>> = OnceLock::new();
+    RENDERED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn rendered_hit(key: &StoreKey, args: &[String]) -> Option<Vec<u8>> {
+    let guard = rendered().lock().ok()?;
+    guard
+        .iter()
+        .find(|r| r.key == *key && r.args == args && r.at.elapsed() < RENDER_REUSE)
+        .map(|r| r.bytes.clone())
+}
+
+fn remember_rendered(key: StoreKey, args: &[String], bytes: &[u8]) {
+    let Ok(mut guard) = rendered().lock() else {
+        return;
+    };
+    guard.retain(|r| r.key == key && r.args != args && r.at.elapsed() < RENDER_REUSE);
+    if guard.len() >= RENDERED_CAP {
+        guard.clear();
+    }
+    guard.push(Rendered {
+        key,
+        args: args.to_vec(),
+        at: std::time::Instant::now(),
+        bytes: bytes.to_vec(),
+    });
 }
 
 /// The cached answer shaped as a spawned CLI's `(exit code, stdout,

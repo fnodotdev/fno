@@ -355,7 +355,7 @@ pub(crate) fn gh_pr_state_reader() -> impl FnMut(&str, &str) -> Option<PrState> 
 pub(crate) fn stamp_pass(
     home: &crate::paths::AgentsHome,
     read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, Option<Vec<Value>>) {
     let mut refusals = Vec::new();
     let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
     let Ok(entries) = crate::graph_store::read_rows_where(
@@ -385,9 +385,13 @@ pub(crate) fn stamp_pass(
         },
     )
     .map_err(|error| crate::backlog::api::ApiError(error.to_string())) else {
-        return refusals;
+        return (refusals, None);
     };
-    for stamp in plan_stamps(&entries, read) {
+    let stamps = plan_stamps(&entries, read);
+    // With no stamp planned this pass wrote nothing, so its rows still
+    // describe the store and the settle pass may read them instead.
+    let unchanged = stamps.is_empty().then_some(entries);
+    for stamp in stamps {
         let kind = if stamp.primary {
             "primary stamp"
         } else {
@@ -443,7 +447,7 @@ pub(crate) fn stamp_pass(
             Err(err) => refusals.push((stamp.node.clone(), format!("{kind} refused: {}", err.0))),
         }
     }
-    refusals
+    (refusals, unchanged)
 }
 
 /// The dry-run settle plan with its stamp plan: reads the store, plans

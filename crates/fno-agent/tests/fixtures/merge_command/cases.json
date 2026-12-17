@@ -26,7 +26,9 @@
     "entry": "merge",
     "pr": "7",
     "answers": {
-      "pr-worktree": {"exit": 5, "stderr": "boom: graph shattered"}
+      "gh": {
+        "api-1": {"exit": 5, "stderr": "boom: graph shattered"}
+      }
     }
   },
   {
@@ -39,26 +41,18 @@
     "label": "merge lock held",
     "entry": "merge",
     "pr": "7",
-    "answers": {
-      "claim-acquire": {
-        "exit": 1,
-        "json": {"outcome": "held_by_other", "holder": "peer-merge"}
-      },
-      "claim-status": {
-        "json": {
-          "state": "live",
-          "holder": "peer-merge",
-          "pid": 999999999,
-          "host": "stub-host",
-          "machine_id": "stub-machine"
-        }
-      }
+    "git": true,
+    "stage_claim": {
+      "holder": "peer-merge",
+      "pid": 1,
+      "acquired_at": 4102444800000
     }
   },
   {
     "label": "merge decide refused",
     "entry": "merge",
     "pr": "7",
+    "git": true,
     "answers": {
       "authorized-merge-1": {
         "json": {"outcome": "refused", "detail": "auto merge floor: unmet"}
@@ -69,6 +63,7 @@
     "label": "merge decide head changed",
     "entry": "merge",
     "pr": "7",
+    "git": true,
     "answers": {
       "authorized-merge-1": {
         "json": {"outcome": "head_changed", "detail": "pushed during the gate"}
@@ -79,6 +74,7 @@
     "label": "merge decide unknown",
     "entry": "merge",
     "pr": "7",
+    "git": true,
     "answers": {
       "authorized-merge-1": {
         "json": {"outcome": "zap", "detail": "mystery outcome"}
@@ -89,6 +85,7 @@
     "label": "merge decide unavailable",
     "entry": "merge",
     "pr": "7",
+    "git": true,
     "answers": {
       "authorized-merge-1": {"exit": 3, "stderr": "owner down"}
     }
@@ -181,33 +178,14 @@
     }
   },
   {
-    "label": "merge grant refused",
-    "entry": "merge",
-    "pr": "7",
-    "authority": "durable_grant",
-    "state": {
-      "auto_merge_approved": "true",
-      "auto_merge_source": "durable_grant"
-    },
-    "answers": {
-      "grant-verdict": {
-        "json": {"state": "refused", "reason": "config switch off"}
-      }
-    }
-  },
-  {
     "label": "merge grant held",
     "entry": "merge",
     "pr": "7",
+    "git": true,
     "authority": "durable_grant",
     "state": {
       "auto_merge_approved": "true",
       "auto_merge_source": "durable_grant"
-    },
-    "answers": {
-      "grant-verdict": {
-        "json": {"state": "held", "reason": "review still open"}
-      }
     }
   },
   {

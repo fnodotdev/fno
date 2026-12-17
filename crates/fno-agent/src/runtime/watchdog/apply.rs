@@ -1,7 +1,9 @@
 //! Apply lanes: the watchdog owns the decision, never the mechanism.
 
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
-use super::{branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, SILENCE, WAKE};
+use super::{
+    branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, SILENCE, STRANDED, WAKE,
+};
 use crate::harness::{AsHarness, Harness};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -9,6 +11,9 @@ use std::time::Duration;
 
 /// The bare resume word: a wake is an attach and a neutral resume, not a paste.
 pub(crate) const WAKE_MESSAGE: &str = "continue";
+
+/// Where a stranded row moves: the native target lane, off the capped provider.
+pub(crate) const STRANDED_ROUTE: &str = "anthropic/claude-sonnet-5-5";
 
 /// Resume returns when the live state reads working, which is before the
 /// injected turn is flushed to the transcript, so a one-shot read reports a
@@ -74,8 +79,13 @@ pub(crate) fn apply_verdict(
     node: Option<&str>,
 ) -> (String, String) {
     let in_lane = match lanes {
-        "wake" => v.verdict == WAKE || v.verdict == SILENCE,
-        "all" => v.verdict == WAKE || v.verdict == SILENCE || v.verdict == SANDBOX_BLOCKED,
+        "wake" => v.verdict == WAKE || v.verdict == SILENCE || v.verdict == STRANDED,
+        "all" => {
+            v.verdict == WAKE
+                || v.verdict == SILENCE
+                || v.verdict == STRANDED
+                || v.verdict == SANDBOX_BLOCKED
+        }
         _ => false,
     };
     if !in_lane {
@@ -87,7 +97,45 @@ pub(crate) fn apply_verdict(
     if v.verdict == SANDBOX_BLOCKED {
         return apply_sandbox_blocked(v, cwd, node);
     }
-    apply_wake(v, cwd, agent.unwrap_or(&v.agent))
+    let agent = agent.unwrap_or(&v.agent);
+    if v.verdict == STRANDED {
+        return apply_stranded(v, cwd, agent);
+    }
+    apply_wake(v, cwd, agent, None)
+}
+
+/// Move a stranded row off the capped provider. A row found after the window
+/// already reset goes straight back to its own route instead: moving it to the
+/// native lane and returning it on the next tick would stop the session that
+/// just started. Otherwise the route it left is journalled for the tick to
+/// restore, and the spawning lead is told.
+fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
+    let (current, lead) = super::stranded::current_view(&v.row_id, cwd);
+    let origin = current.filter(|r| r != STRANDED_ROUTE);
+    let capped_epoch =
+        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]).and_then(|f| f.last_event_epoch);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    if let (Some(origin), Some(epoch)) = (&origin, capped_epoch) {
+        if super::stranded::window_passed(epoch, now) {
+            return apply_wake(v, cwd, agent, Some(origin.as_str()));
+        }
+    }
+    let result = apply_wake(v, cwd, agent, Some(STRANDED_ROUTE));
+    if result.0 == "applied" {
+        if let (Some(origin), Some(epoch)) = (origin, capped_epoch) {
+            super::stranded::record(&v.row_id, origin.clone(), epoch);
+            if let Some(lead) = lead {
+                let body = format!(
+                    "{} hit a provider 429 and sat silent. Moved it to {STRANDED_ROUTE}; it returns to {origin} after the window.",
+                    v.name
+                );
+                super::stranded::mail_lead(&lead, cwd, &body);
+            }
+        }
+    }
+    result
 }
 
 fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String, String) {
@@ -170,21 +218,22 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
     }
 }
 
-fn apply_wake(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
+fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
     let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
-    let output = run_fno(
-        &[
-            "agents",
-            "resume",
-            &v.row_id,
-            "--message",
-            WAKE_MESSAGE,
-            "--from-name",
-            "fno/watchdog",
-        ],
-        cwd,
-    );
+    let mut args = vec![
+        "agents",
+        "resume",
+        &v.row_id,
+        "--message",
+        WAKE_MESSAGE,
+        "--from-name",
+        "fno/watchdog",
+    ];
+    if let Some(route) = route {
+        args.extend(["--route", route]);
+    }
+    let output = run_fno(&args, cwd);
     let out = match output {
         Ok(out) => out,
         Err(exc) => {

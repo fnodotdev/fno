@@ -98,12 +98,14 @@ fn holds_build_slot(holder: &str, root: Option<&Path>) -> bool {
 }
 
 /// The program cargo asked the run door to start, from the wrapper. A test
-/// harness lives under `deps/`; a doctest runs from a `rustdoctest` temp dir.
-/// A `cargo run` program or an example is neither.
+/// harness lives under `deps/` or, in cargo's newer build-dir layout, at
+/// `build/<package>/<hash>/out/<name>-<hash>`; a doctest runs from a
+/// `rustdoctest` temp dir. A `cargo run` program or an example is neither.
 fn is_test_program(program: &str) -> bool {
     Path::new(program)
         .components()
         .any(|c| c.as_os_str() == "deps")
+        || crate::orphan_reap::is_build_dir_test_harness(program)
         || program.contains("rustdoctest")
 }
 
@@ -113,7 +115,7 @@ fn is_test_program(program: &str) -> bool {
 /// `test:priority` grant does too. An eval grader does as well: its refusal
 /// would record a grade for a suite that never ran. A fleet test-hold
 /// all-clear lifts only the incident hold, never this refusal.
-fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
+fn refuses_agent_tests(program: &str, worktree: &Path, cargo_pid: u32) -> bool {
     if program.is_empty()
         || !is_test_program(program)
         || install_build()
@@ -122,21 +124,57 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     {
         return false;
     }
-    !holds_test_priority(worktree)
+    !holds_test_priority(worktree, cargo_pid)
 }
 
-/// Whether `worktree` holds the live `build:repro` grant a lead gives one
-/// checkout for a repro build.
-fn holds_repro_grant(worktree: &Path) -> bool {
-    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    granted_lane(REPRO_KEY, None).is_some_and(|p| p.worktree == worktree)
+/// Whether `worktree` holds the `build:repro` grant a lead gives one
+/// checkout for a repro build, for this cargo.
+fn holds_repro_grant(worktree: &Path, cargo_pid: u32) -> bool {
+    holds_grant_window(REPRO_KEY, worktree, cargo_pid)
 }
 
-/// Whether `worktree` holds the live `test:priority` grant a lead gives one
-/// checkout for local tests.
-fn holds_test_priority(worktree: &Path) -> bool {
-    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    priority_lane(None).is_some_and(|p| p.worktree == worktree)
+/// Whether `worktree` holds the grant on `key` for this cargo. The doors ask
+/// once per crate or test binary, and a release build or a long suite under
+/// load outlives a 30m grant: the lapsed grant then refused the cargo's last
+/// crates or binaries. So a cargo that started inside the grant window keeps
+/// it to the end. A released grant has no row and refuses.
+fn holds_grant_window(key: &str, worktree: &Path, cargo_pid: u32) -> bool {
+    let rec = match crate::claim_store::read(key, None) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return false,
+        Err(e) => {
+            eprintln!("cargo admission: the {key} grant is unreadable ({e})");
+            return false;
+        }
+    };
+    let (Some(raw), Some(expires_at)) = (rec.holder.strip_prefix("worktree:"), rec.expires_at)
+    else {
+        return false;
+    };
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canonical(Path::new(raw)) != canonical(worktree) {
+        return false;
+    }
+    let started = i32::try_from(cargo_pid)
+        .ok()
+        .and_then(crate::claims::process_create_time_ms);
+    grant_window_admits(crate::claims::now_ms(), started, expires_at)
+}
+
+/// The grant window rule: a live grant admits, and so does a lapsed one for
+/// a cargo that started before it lapsed. No lower bound: Linux reads a
+/// create time up to a second early, and a cargo started before the grant
+/// was refused at its first crate.
+fn grant_window_admits(now: i64, cargo_started: Option<i64>, expires_at: i64) -> bool {
+    now < expires_at || cargo_started.is_some_and(|s| s < expires_at)
+}
+
+/// Whether `worktree` holds the `test:priority` grant a lead gives one
+/// checkout for local tests: live, or lapsed after this cargo started.
+fn holds_test_priority(worktree: &Path, cargo_pid: u32) -> bool {
+    let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    priority_lane(None).is_some_and(|p| p.worktree == canonical)
+        || holds_grant_window(PRIORITY_KEY, worktree, cargo_pid)
 }
 
 const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; only a lead or the user can grant one checkout local tests for a while, and a worker's own acquire is refused, so ask your lead. The lead runs: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
@@ -360,12 +398,12 @@ fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     // A test compile is part of a test run: a checkout holding the lead's
     // test:priority grant compiles its tests, every other agent refuses
     // before rustc starts.
-    if matches!(sub, "test" | "t") && holds_test_priority(worktree) {
+    if matches!(sub, "test" | "t") && holds_test_priority(worktree, cargo_pid) {
         return CompileVerdict::Admit;
     }
     // A lead's repro grant admits the build alone, journalled like a
     // declared one: test, check and clippy keep refusing.
-    if matches!(sub, "build" | "b") && holds_repro_grant(worktree) {
+    if matches!(sub, "build" | "b") && holds_repro_grant(worktree, cargo_pid) {
         return CompileVerdict::Declared {
             subcommand: sub,
             why: "lead-granted repro build (build:repro)".to_string(),
@@ -2184,7 +2222,7 @@ fn run_run_admit(args: &[String]) -> i32 {
         eprintln!("{AGENT_FREEZE_LINE}");
         return SLOT_BUSY;
     }
-    if refuses_agent_tests(&program, &worktree) {
+    if refuses_agent_tests(&program, &worktree, cargo_pid) {
         eprintln!("{TESTS_REFUSED_LINE}");
         return SLOT_BUSY;
     }

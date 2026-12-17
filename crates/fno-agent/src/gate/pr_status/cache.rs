@@ -339,9 +339,9 @@ fn status_read(payload: &Value) -> (i32, String, String) {
 
 /// The status command's bounded read. A cold read is ~30 sequential gh
 /// subprocesses and runs past a minute under fleet load, so past `deadline`
-/// (zero means unbounded: the in-process merge gate and the warmer) the caller
-/// gets the newest row degraded to `status_slow`, and a detached copy of this
-/// command finishes the read into the cache for the next ask.
+/// (zero means unbounded: a warmer run and any request that omits deadline_s)
+/// the caller gets the newest row degraded to `status_slow`, and a detached
+/// copy of this command finishes the read into the cache for the next ask.
 fn bounded_status(
     cwd_str: &str,
     pr: u64,
@@ -771,7 +771,21 @@ fn status_rerun(payload: &Value) -> (i32, String, String) {
     let Some(sha) = sha else {
         return (0, format!("{}\n", no_recovery()), String::new());
     };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None);
+    // Same convention as status_read: absent or zero reads unbounded. The
+    // merge gate always sends its gh-read budget; the reader caller omits
+    // it, so the reader keeps today's unbounded fan-out.
+    let deadline = match payload.get("deadline_s").and_then(Value::as_u64) {
+        Some(0) | None => None,
+        Some(secs) => Some(std::time::Instant::now() + std::time::Duration::from_secs(secs)),
+    };
+    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, deadline);
+    if fact.is_null() {
+        return (
+            1,
+            String::new(),
+            "rerun probe exceeded its gh read bound\n".to_string(),
+        );
+    }
     (0, format!("{fact}\n"), String::new())
 }
 

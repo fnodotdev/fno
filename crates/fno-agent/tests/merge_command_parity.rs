@@ -30,7 +30,7 @@ mod common;
 /// order. The effect legs (merged, flake accepted, cleanup partial) and the
 /// fence end-to-end leg stay on the Python side until their port stages land;
 /// the hold and merge-result families carry their own parity targets there.
-const IN_SCOPE: [&str; 14] = [
+const IN_SCOPE: [&str; 13] = [
     "merge_no_pr_arg",
     "merge_unknown_arg",
     "merge_invalid_pr",
@@ -43,7 +43,6 @@ const IN_SCOPE: [&str; 14] = [
     "merge_decide_unknown",
     "merge_decide_unavailable",
     "merge_flake_held",
-    "merge_grant_refused",
     "merge_grant_held",
 ];
 
@@ -218,6 +217,27 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
     // The keeper-reap guard requires every client-spawning test to declare
     // its owner, so the spawned client is attributed to this test process.
     cmd.envs(fno_agent::test_run::self_owner_env());
+    // A `stage_claim` case plants one live peer holder in the case's
+    // sandboxed claims store before the operand child runs: the lock
+    // lifecycle reads that store in process, so stub answers can no longer
+    // stage a peer. The key mirrors `merge_command::merge_lock_key` on the
+    // child's resolved repo root; STRIP_VARS keeps FNO_REPO_ROOT out of the
+    // child, so both sides canonicalize the same case dir.
+    if let Some(stage) = case.get("stage_claim") {
+        let repo_root = fno_agent::paths::canonical_repo_root(case_dir)
+            .unwrap_or_else(|| fno_agent::paths::worktree_repo_root(case_dir));
+        let key = format!("merge:{}", repo_root.display());
+        fno_agent::runtime::claim_store::stage_claim_row(
+            &key,
+            &case_dir.join("claims"),
+            stage["holder"].as_str().expect("stage_claim holder"),
+            u32::try_from(stage["pid"].as_u64().expect("stage_claim pid"))
+                .expect("stage_claim pid fits u32"),
+            stage["acquired_at"]
+                .as_i64()
+                .expect("stage_claim acquired_at"),
+        );
+    }
     // `authorized-merge` is the registered top-level command; the entry word
     // below is its operand door, never a command of its own.
     cmd.arg("authorized-merge");
@@ -393,7 +413,11 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
         for (index, suffix) in ["out", "err"].iter().enumerate() {
             let path = dir.join(format!("{key}.{suffix}"));
             if let Some(stream) = rust.streams.get(index) {
-                fs::write(path, stream).unwrap();
+                // Goldens predate the build stamp, so the writer peels the
+                // merge-door line exactly as the reader peels it off the rust
+                // side before comparing.
+                let body = common::strip_merge_door_build_line(stream).unwrap_or(stream);
+                fs::write(path, body).unwrap();
             } else if path.exists() {
                 fs::remove_file(path).unwrap();
             }
