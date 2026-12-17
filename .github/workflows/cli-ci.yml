@@ -926,6 +926,7 @@ jobs:
           --test node_vocabulary_twin --test door_argv_twin --test pi_session_identity
           --test codex_shared_daemon_attach --test live_thread_retention
           --test wizard_term_e2e
+          --test termination_contract
 
       - name: fno test binaries are run or excluded
         run: bash scripts/ci/check-fno-test-binaries.sh
