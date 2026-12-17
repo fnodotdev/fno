@@ -4,7 +4,7 @@ const NOW: &str = "2026-11-02T00:00:00Z";
 
 fn seat(session: &str, skills: &[&str], roster: &Roster) -> (Option<String>, String) {
     let skills: Vec<String> = skills.iter().map(|s| s.to_string()).collect();
-    let reading = seat_reading(session, &skills, roster, NOW);
+    let reading = seat_reading(session, &skills, roster, NOW, false);
     (reading.value, reading.basis)
 }
 
@@ -62,4 +62,10 @@ fn a_lead_fact_outranks_a_worker_fact_and_a_bare_session_reads_unmeasured() {
     );
     assert_eq!(seat("filer", &[], &roster).0, None, "think is not work");
     assert_eq!(seat("no-role", &[], &roster).0, None);
+    let sub = seat_reading("holds", &[], &roster, NOW, true);
+    assert_eq!(
+        (sub.value.as_deref(), sub.basis.as_str()),
+        (Some("subagent"), "path"),
+        "a subagent path outranks every roster fact"
+    );
 }
