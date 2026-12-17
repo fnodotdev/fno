@@ -769,6 +769,30 @@ fn cohort_setup(rest: &[String], bank_dir: &std::path::Path) -> Result<Vec<Strin
     ])
 }
 
+/// `export --pairs`: correction pairs from this machine's transcripts.
+fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
+    let days = match flag_lookup(rest, "--days").map(|v| v.parse::<u64>()) {
+        None => 0,
+        Some(Ok(d)) => d,
+        Some(Err(_)) => {
+            eprintln!("Error: --days needs a non-negative integer");
+            return 2;
+        }
+    };
+    let (sources, mut ctx) = crate::intel_corpus::local_export(&["claude", "codex"]);
+    let out = std::path::Path::new(out_path);
+    match crate::correction_pairs::export_pairs(&sources, days, &mut ctx, out) {
+        Ok(summary) => {
+            println!("{}", py_compact(&summary));
+            0
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            2
+        }
+    }
+}
+
 /// The export command: train-cohort history for prompt tuning. ONLY train
 /// rows, so held-out trajectories never enter a tuning view. Exit 0
 /// exported / 1 no declared split / 2 refused or setup error.
@@ -783,6 +807,9 @@ fn export_command(rest: &[String]) -> i32 {
         eprintln!("Error: export requires --out FILE");
         return 2;
     };
+    if rest.iter().any(|a| a == "--pairs") {
+        return export_pairs_command(rest, &out_path);
+    }
     let bank_dir = resolve_bank_dir(flag_lookup(rest, "--bank"));
     if !bank_dir.join("cohorts.yaml").exists() {
         eprintln!(

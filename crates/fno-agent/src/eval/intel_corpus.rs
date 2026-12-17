@@ -384,8 +384,9 @@ impl Record {
 /// What the builder hands back per session: rows plus the counters the
 /// manifest needs.
 #[derive(Default)]
-struct SessionOut {
+pub(crate) struct SessionOut {
     rows: Vec<Value>,
+    pub(crate) pairs: Vec<Value>,
     sensitive_drops: u64,
     seeds: u64,
     typed: u64,
@@ -414,6 +415,7 @@ struct Builder<'a> {
     turn_sensitive: bool,
     reacted: bool,
     pending_negative: Option<Value>,
+    pairs: crate::correction_pairs::PairTracker,
     line: usize,
     out: SessionOut,
 }
@@ -463,6 +465,7 @@ impl<'a> Builder<'a> {
             turn_sensitive: false,
             reacted: false,
             pending_negative: None,
+            pairs: Default::default(),
             line: 0,
             out: SessionOut::default(),
         }
@@ -516,6 +519,7 @@ impl<'a> Builder<'a> {
             self.turn_text.push('\n');
         }
         self.turn_text.push_str(text);
+        self.pairs.assistant(text);
         self.turn_ts = ts.or(self.turn_ts);
         self.turn_uuid = uuid.to_string();
     }
@@ -630,6 +634,7 @@ impl<'a> Builder<'a> {
         }
         self.turn_sensitive |= call.sensitive;
         self.turn_calls.push(call.clone());
+        self.pairs.call(call_line(&call), call.sensitive);
         if !id.is_empty() {
             self.calls.insert(id.to_string(), call);
         }
@@ -759,6 +764,8 @@ impl<'a> Builder<'a> {
         if !boundary {
             return;
         }
+        self.pairs
+            .close(&self.session, self.harness, &mut self.out.pairs);
         if p == Provenance::Relay(RelayKind::FnoMail) {
             self.mail_row(text, ts, uuid);
         }
@@ -778,6 +785,17 @@ impl<'a> Builder<'a> {
             } else if typed && !self.reacted {
                 let row = self.reaction_row(reaction_rule(text), &call, ts, uuid);
                 self.push(row, call.sensitive);
+                if reaction_rule(text) == Some("correct") {
+                    let stamp = rfc3339(ts).as_str().map(str::to_string);
+                    let rejected = (self.turn_text.as_str(), call_line(&call));
+                    self.pairs.open(
+                        uuid,
+                        stamp,
+                        (rejected.0, rejected.1.as_str()),
+                        text,
+                        self.turn_sensitive || call.sensitive,
+                    );
+                }
             }
             let gap = ts.zip(self.turn_ts).map(|(u, a)| u - a);
             if self.turn_has_ask_call {
@@ -791,6 +809,9 @@ impl<'a> Builder<'a> {
             } else if wake {
                 self.pending_negative = Some(self.ask_row(Some(false), ts, "machine_wake"));
             }
+        }
+        if typed {
+            self.pairs.note_typed(text);
         }
         self.turn_text.clear();
         self.turn_ts = None;
@@ -961,7 +982,7 @@ fn codex_command(raw: &str) -> String {
 
 /// Every row of one transcript, read line by line so a large file never
 /// sits in memory whole.
-fn session_rows(
+pub(crate) fn session_rows(
     harness: &'static str,
     file: &crate::provenance::SessionFile,
     bus: &BusIndex,
@@ -984,6 +1005,7 @@ fn session_rows(
             b.claude_row(&obj);
         }
     }
+    b.pairs.close(&b.session, b.harness, &mut b.out.pairs);
     b.out
 }
 
@@ -1096,6 +1118,40 @@ pub(crate) struct ExportCtx {
     pub(crate) witness: crate::operator_witness::SubmitIndex,
     pub(crate) now: u64,
     pub(crate) eval_target: usize,
+}
+
+/// This machine's transcript sources and the export context the corpus and
+/// the correction pairs both read through.
+pub(crate) fn local_export(harnesses: &[&str]) -> (Vec<Box<dyn TranscriptSource>>, ExportCtx) {
+    let mut sources: Vec<Box<dyn TranscriptSource>> = Vec::new();
+    if harnesses.contains(&"claude") {
+        sources.push(Box::new(ClaudeSource {
+            projects_dir: crate::claude_drive::claude_projects_dir(),
+            roots: None,
+        }));
+    }
+    if harnesses.contains(&"codex") {
+        sources.push(Box::new(CodexSource {
+            sessions_dir: None,
+            roots: None,
+        }));
+    }
+    let home = crate::paths::AgentsHome::from_env();
+    let fno_dir = home
+        .root()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(".fno"));
+    let ctx = ExportCtx {
+        bus: BusIndex::load(&crate::mail_paths::bus_log_path(&fno_dir)),
+        witness: crate::operator_witness::SubmitIndex::load(&home.events_jsonl()),
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        eval_target: EVAL_TARGET,
+    };
+    (sources, ctx)
 }
 
 fn open_out(dir: &Path, name: &str) -> Result<BufWriter<std::fs::File>, String> {
@@ -1612,34 +1668,7 @@ pub fn run(args: &[String]) -> i32 {
             if harnesses.is_empty() {
                 harnesses = vec!["claude", "codex"];
             }
-            let mut sources: Vec<Box<dyn TranscriptSource>> = Vec::new();
-            if harnesses.contains(&"claude") {
-                sources.push(Box::new(ClaudeSource {
-                    projects_dir: crate::claude_drive::claude_projects_dir(),
-                    roots: None,
-                }));
-            }
-            if harnesses.contains(&"codex") {
-                sources.push(Box::new(CodexSource {
-                    sessions_dir: None,
-                    roots: None,
-                }));
-            }
-            let home = crate::paths::AgentsHome::from_env();
-            let fno_dir = home
-                .root()
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from(".fno"));
-            let mut ctx = ExportCtx {
-                bus: BusIndex::load(&crate::mail_paths::bus_log_path(&fno_dir)),
-                witness: crate::operator_witness::SubmitIndex::load(&home.events_jsonl()),
-                now: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-                eval_target: EVAL_TARGET,
-            };
+            let (sources, mut ctx) = local_export(&harnesses);
             export(&sources, days, &mut ctx, &d)
         }
         (None, None) => {
