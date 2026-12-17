@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn web_answer_pure_checks() {
-        web_answer_pick_names_exactly_one();
+        web_answer_pick_names_one_pick_notes_ride_with_option();
         web_answer_origin_must_match_host_when_sent();
         web_answer_ids_and_scope_chain();
     }
