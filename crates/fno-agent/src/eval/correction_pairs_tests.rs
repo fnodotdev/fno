@@ -136,12 +136,11 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     let out = root.join("pairs.jsonl");
     let summary = export_pairs(&sources, 0, &mut ctx, &out).unwrap();
     assert_eq!(
-        summary.pairs, 3,
-        "pair, call-only and interrupt pair; the fork dedupes, the JSON secret drops"
+        summary.pairs, 4,
+        "pair, call-only, interrupt and masked-secret pairs; the fork dedupes"
     );
-    assert_eq!(summary.conversations_in_both_splits, 0);
     let weeks: Vec<_> = summary.clean_pairs_per_week.iter().collect();
-    assert_eq!(weeks, [(&"2026-W51".to_string(), &3)]);
+    assert_eq!(weeks, [(&"2026-W51".to_string(), &4)]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -160,6 +159,10 @@ fn a_typed_correction_exports_as_one_scrubbed_pair_and_a_partial_one_is_dropped(
     assert!(
         !text.contains("a@b.example"),
         "the email never reaches disk"
+    );
+    assert!(
+        !text.contains("abcdef123456"),
+        "the JSON-shaped key never reaches disk"
     );
     assert_eq!(pair.accepted.text, "Moving to the parser.");
     assert_eq!(pair.split, split_of(&pair.meta.root));

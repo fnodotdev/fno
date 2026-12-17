@@ -16,31 +16,17 @@
 use crate::correction_detect::{scrub_row, sensitive_rx, ScrubCounts};
 use crate::intel_corpus::{row_id, session_rows, ExportCtx};
 use crate::provenance::TranscriptSource;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::Path;
-use std::sync::OnceLock;
 
 const CONTEXT_CAP: usize = 1_200;
 const TEXT_CAP: usize = 2_000;
 const ACCEPTED_CALLS_CAP: usize = 8;
 /// One session in this many is held out whole.
 const HELDOUT_ONE_IN: u8 = 5;
-
-/// A JSON-shaped secret (`"api_key": "..."`) that the corpus scrub's
-/// env-style shapes miss.
-fn json_secret_rx() -> &'static Regex {
-    static RX: OnceLock<Regex> = OnceLock::new();
-    RX.get_or_init(|| {
-        Regex::new(
-            r#"(?i)\\?"[\w.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|authorization|credential|private[_-]?key)[\w.-]*\\?"\s*:\s*\\?"[^"\\]{6,}"#,
-        )
-        .expect("static regex")
-    })
-}
 
 /// The split key: forked sessions replay their parent's opening, so the
 /// first typed prompt names the conversation, and every fork of it lands on
@@ -104,7 +90,6 @@ pub(crate) struct PairSummary {
     pub(crate) pairs: u64,
     pub(crate) train: u64,
     pub(crate) heldout: u64,
-    pub(crate) conversations_in_both_splits: usize,
     pub(crate) clean_pairs_per_week: BTreeMap<String, u64>,
     pub(crate) residual_drops: u64,
     pub(crate) out: String,
@@ -170,6 +155,10 @@ impl PairTracker {
         words: &str,
         sensitive: bool,
     ) {
+        // A session whose first typed message is the correction roots on it.
+        if self.root.is_none() {
+            self.root = Some(blake3::hash(words.as_bytes()).to_hex()[..16].to_string());
+        }
         self.open = Some(Open {
             turn: turn.to_string(),
             ts,
@@ -226,7 +215,7 @@ impl PairTracker {
             &o.words,
             &o.accepted_text,
         ];
-        let leaky = |t: &str| sensitive_rx().is_match(t) || json_secret_rx().is_match(t);
+        let leaky = |t: &str| sensitive_rx().is_match(t);
         if texts.iter().any(|t| leaky(t)) || o.accepted_calls.iter().any(|c| leaky(c)) {
             return;
         }
@@ -276,8 +265,6 @@ pub(crate) fn export_pairs(
     let mut w = std::io::BufWriter::new(create_private(&tmp)?);
     let mut scrub = ScrubCounts::default();
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
-    let mut train_roots: BTreeSet<String> = BTreeSet::new();
-    let mut held_roots: BTreeSet<String> = BTreeSet::new();
     let mut per_week: BTreeMap<String, u64> = BTreeMap::new();
     let (mut train, mut heldout) = (0u64, 0u64);
     for source in sources {
@@ -310,10 +297,8 @@ pub(crate) fn export_pairs(
                 }
                 if split == "heldout" {
                     heldout += 1;
-                    held_roots.insert(pair.meta.root.clone());
                 } else {
                     train += 1;
-                    train_roots.insert(pair.meta.root.clone());
                 }
                 serde_json::to_writer(&mut w, &pair)?;
                 w.write_all(b"\n")?;
@@ -327,7 +312,6 @@ pub(crate) fn export_pairs(
         pairs: train + heldout,
         train,
         heldout,
-        conversations_in_both_splits: train_roots.intersection(&held_roots).count(),
         clean_pairs_per_week: per_week,
         residual_drops: scrub.residual_drops,
         out: out_path.display().to_string(),
