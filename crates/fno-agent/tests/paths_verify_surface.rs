@@ -31,8 +31,13 @@ fn repo_paths_sh() -> PathBuf {
 }
 
 fn run_verify(args: &[&str]) -> (i32, String, String) {
-    let out = common::lane_child_command("worker", &["--paths-exec", "verify"])
-        .args(args)
+    // The dispatch reads the lane argv from the gate env, so the verify
+    // path must ride inside it; args appended to the harness command line
+    // never reach the worker body, which then falls back to the repo's own
+    // paths.sh and reports a false in-sync.
+    let mut child_argv: Vec<&str> = vec!["--paths-exec", "verify"];
+    child_argv.extend_from_slice(args);
+    let out = common::lane_child_command("worker", &child_argv)
         .output()
         .expect("worker lane runs");
     (

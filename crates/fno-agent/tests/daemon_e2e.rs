@@ -701,20 +701,33 @@ exit 2
     // Wave 4 deleted the legacy bin the sibling probe used to find beside
     // the test binary, so hand the client the same shim the daemon runs
     // under: a working daemon launcher, and the drift leg stays quiet
-    // because the running daemon reports this same build.
+    // because the running daemon reports this same build. The client also
+    // carries the daemon's env: whichever daemon answers the RPC (the one
+    // the test started, or the lazy start through that same shim) must see
+    // the shim PATH and the state files, or its `claude rm` leg is ENOENT.
     let daemon_shim = common::write_lane_shim(home.root(), "daemon");
     let out = Command::new(CLIENT_BIN)
         .args(["rm", "three-surface-worker"])
         .envs(fno_agent::test_run::self_owner_env())
         .env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
+        .env("PATH", &path)
+        .env("CLAUDE_STATE", &claude_state_env)
+        .env("MUX_STATE", &mux_state_env)
         .env("FNO_AGENT_DAEMON_BIN", &daemon_shim)
         .output()
         .expect("rm client runs");
     assert!(
         out.status.success(),
-        "rm failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        "rm failed: {}\n--- daemon.stderr tail: {}",
+        String::from_utf8_lossy(&out.stderr),
+        std::fs::read_to_string(home.root().join("daemon.stderr"))
+            .map(|text| {
+                let mut tail: Vec<&str> = text.lines().rev().take(20).collect();
+                tail.reverse();
+                tail.join("\n")
+            })
+            .unwrap_or_else(|_| "none".to_string())
     );
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("fno + claude + mux"),

@@ -477,9 +477,14 @@ fn a_2x_dispatch_launches_over_http_and_names_the_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let launched = std::fs::read_to_string(&argv_path).unwrap();
-    let spec_path = launched.lines().nth(1).unwrap();
+    let lines: Vec<&str> = launched.lines().collect();
+    assert_eq!(
+        &lines[..5],
+        ["agent", "internal", "runtime", "worker", "--opencode-turn"],
+        "the driver lane: {launched}"
+    );
     let spec: crate::opencode_turn::TurnSpec =
-        serde_json::from_str(&std::fs::read_to_string(spec_path).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(lines[5]).unwrap()).unwrap();
     assert!(spec.v2, "the 2.x driver answers only");
 }
 
