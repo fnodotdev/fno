@@ -129,8 +129,8 @@ mod tests {
     fn fold_names_commits_between_trees_and_flags_unresolved() {
         let dir = tempfile::TempDir::new().unwrap();
         let g = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .arg("-C")
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C")
                 .arg(dir.path())
                 .args([
                     "-c",
@@ -140,10 +140,9 @@ mod tests {
                     "-c",
                     "commit.gpgsign=false",
                 ])
-                .args(args)
-                .output()
-                .unwrap();
-            String::from_utf8(ok.stdout).unwrap().trim().to_string()
+                .args(args);
+            let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30).unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
         g(&["init", "-q", "-b", "main"]);
         g(&["commit", "-q", "--allow-empty", "-m", "base (#1)"]);
@@ -162,10 +161,14 @@ mod tests {
         let plans = tempfile::TempDir::new().unwrap();
         std::fs::write(plans.path().join("20261217-evals-fno-a3f9.md"), "").unwrap();
         let out = fold(&rows, dir.path(), Some(plans.path()));
-        assert_eq!(out["c-a"], json!({"first": true}));
-        assert_eq!(out["c-b"]["prs"], json!([2]));
-        assert_eq!(out["c-b"]["nodes"], json!(["fno-a3f9"]));
-        assert_eq!(out["c-b"]["plans"], json!(["20261217-evals-fno-a3f9.md"]));
-        assert_eq!(out["c-off"], json!({"unresolved": true}));
+        let want = BTreeMap::from([
+            ("c-a".to_string(), json!({"first": true})),
+            (
+                "c-b".to_string(),
+                json!({"since": a, "prs": [2], "nodes": ["fno-a3f9"], "plans": ["20261217-evals-fno-a3f9.md"]}),
+            ),
+            ("c-off".to_string(), json!({"unresolved": true})),
+        ]);
+        assert_eq!(out, want);
     }
 }

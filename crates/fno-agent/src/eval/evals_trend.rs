@@ -1266,10 +1266,10 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
             let repo = std::env::current_dir().unwrap_or_default();
             let plans = crate::paths_cli::plans_dir_for(&repo);
             let landed = shipped::fold(&rows, &repo, plans.as_deref());
-            if let Some(cohorts) = fold["cohorts"].as_object_mut() {
+            if let Some(cohorts) = fold.pointer_mut("/cohorts").and_then(Value::as_object_mut) {
                 for (id, c) in cohorts {
-                    if let Some(v) = landed.get(id) {
-                        c["shipped"] = v.clone();
+                    if let (Some(v), Some(cell)) = (landed.get(id), c.as_object_mut()) {
+                        cell.insert("shipped".into(), v.clone());
                     }
                 }
             }
