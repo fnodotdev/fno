@@ -1031,8 +1031,8 @@ fn map_json_as(
             row["age_s"] = json!(age);
             row["local"] = json!(m.machine_id == local_id);
             if m.machine_id == local_id {
-                if let Some(demo) = &demo {
-                    row["host"] = json!(demo);
+                if let (Some(demo), Some(obj)) = (&demo, row.as_object_mut()) {
+                    obj.insert("host".into(), json!(demo));
                 }
             }
             row["sessions"] = sessions

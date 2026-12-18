@@ -199,9 +199,15 @@ fn fleet_beacon_demo_host_renames_only_the_local_machine_row() {
         DEFAULT_FRESH_S,
         Some("demo-host".into()),
     );
-    let rows = map["machines"].as_array().unwrap();
-    assert_eq!(rows[0]["host"], json!("demo-host"));
-    assert_eq!(rows[1]["host"], json!("laptop-b"));
+    let hosts = |map: &Value| -> Vec<String> {
+        map.get("machines")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("host").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(hosts(&map), ["demo-host", "laptop-b"]);
     let plain = map_json_as(&machines, &[], "mac-a", 1010, DEFAULT_FRESH_S, None);
-    assert_eq!(plain["machines"][0]["host"], json!("studio-a"));
+    assert_eq!(hosts(&plain), ["studio-a", "laptop-b"]);
 }
