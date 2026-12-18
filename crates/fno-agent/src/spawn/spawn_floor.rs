@@ -49,17 +49,20 @@ pub(crate) fn check(ask: &Ask) -> Option<String> {
         (Some(route), model, _) => {
             let rows = rows_where(ask.rows, |r| row_value(r, "route") == route);
             let tail = route.split_once('/').map(|(_, m)| m).or(model);
-            (route, band_of(ask, rows, tail))
+            (route, band_of(ask.tiers, ask.reach, rows, tail))
         }
         (None, Some(model), _) => {
             let rows = rows_where(ask.rows, |r| row_value(r, "model") == model);
             let by_name = rows_where(ask.rows, |r| row_value(r, "name") == model);
-            (model, band_of(ask, [rows, by_name].concat(), Some(model)))
+            (
+                model,
+                band_of(ask.tiers, ask.reach, [rows, by_name].concat(), Some(model)),
+            )
         }
         (None, None, Some(vendor)) => {
             let prefix = format!("{vendor}/");
             let rows = rows_where(ask.rows, |r| row_value(r, "route").starts_with(&prefix));
-            (vendor, band_of(ask, rows, None))
+            (vendor, band_of(ask.tiers, ask.reach, rows, None))
         }
         (None, None, None) => {
             return Some(refuse(format!(
@@ -83,6 +86,19 @@ pub(crate) fn check(ask: &Ask) -> Option<String> {
     }
 }
 
+/// The band a bare model id runs in: the weakest declared row naming it,
+/// else the weakest built-in tier. `None` when neither knows the model.
+pub(crate) fn model_band(
+    rows: &Value,
+    tiers: &[(String, Vec<String>)],
+    reach: &Map<String, Value>,
+    model: &str,
+) -> Option<String> {
+    let by_model = rows_where(rows, |r| row_value(r, "model") == model);
+    let by_name = rows_where(rows, |r| row_value(r, "name") == model);
+    band_of(tiers, reach, [by_model, by_name].concat(), Some(model)).map(|(band, _)| band)
+}
+
 fn rows_where(rows: &Value, keep: impl Fn(&Value) -> bool) -> Vec<(String, String)> {
     rows.as_object()
         .map(|all| {
@@ -97,7 +113,8 @@ fn rows_where(rows: &Value, keep: impl Fn(&Value) -> bool) -> Vec<(String, Strin
 /// The weakest band among the matched rows, else among the built-in tiers
 /// naming the model. An unbanded row ranks below every band.
 fn band_of(
-    ask: &Ask,
+    tiers: &[(String, Vec<String>)],
+    reach: &Map<String, Value>,
     rows: Vec<(String, String)>,
     model: Option<&str>,
 ) -> Option<(String, String)> {
@@ -120,16 +137,14 @@ fn band_of(
         return weakest(rows);
     }
     let model = model?;
-    let tiered = ask
-        .tiers
+    let tiered = tiers
         .iter()
         .flat_map(|(band, names)| names.iter().map(move |n| (band, n)))
         .filter(|(_, name)| {
             model == name.as_str()
                 || model.starts_with(name.as_str())
                 || name.contains(model)
-                || ask
-                    .reach
+                || reach
                     .get(name.as_str())
                     .and_then(|pair| pair.get(1))
                     .and_then(Value::as_str)

@@ -31,6 +31,9 @@ fn row(name: &str, harness: &str, model: &str, vendor: &str) -> RowKey {
         model_norm: crate::context_window::normalize_model(model),
         model_raw: model.to_string(),
         vendor: vendor.to_string(),
+        frontier: ["opus", "fable", "gpt-5.6-sol", "gpt-6-astra"]
+            .iter()
+            .any(|p| model.starts_with(p)),
     }
 }
 

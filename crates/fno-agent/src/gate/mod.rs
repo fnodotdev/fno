@@ -31,6 +31,7 @@ pub mod finalize;
 pub mod finalize_run_summary;
 pub mod fleet_incident;
 pub mod flight_gate;
+pub(crate) mod frontier_review;
 pub mod gate_probes;
 pub mod gh_budget;
 pub mod gh_cache;

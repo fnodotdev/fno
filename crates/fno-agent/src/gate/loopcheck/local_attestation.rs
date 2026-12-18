@@ -41,7 +41,7 @@ pub(super) struct LocalPass {
 /// only. ONE parse serves every consumer (disposition blockers, tiling
 /// ranges, the answered-fail predicates); a second hand-copy of this loop is
 /// how the gates drift.
-pub(super) fn in_scope_chain(events_text: &str, head_branch: &str, head_sha: &str) -> Vec<Value> {
+pub(crate) fn in_scope_chain(events_text: &str, head_branch: &str, head_sha: &str) -> Vec<Value> {
     let mut chain: Vec<Value> = Vec::new();
     for line in events_text.lines() {
         let Ok(val) = serde_json::from_str::<Value>(line) else {

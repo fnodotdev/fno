@@ -667,6 +667,12 @@ pub trait Probes {
     fn review_posted(&self, _cwd: &Path, _facts: &PrFacts, _reviewed_head: &str) -> ProbeOutcome {
         ProbeOutcome::Clear
     }
+    /// Is a frontier-model review owed at this head? `Refused` owed,
+    /// `Inconclusive` owed but lapsed (the seat is down or the wait is spent),
+    /// `Clear` not owed. Default `Clear` keeps an impl that reads no lanes inert.
+    fn frontier_verdict(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        ProbeOutcome::Clear
+    }
     /// Queue this head in place of the merge. `None`: no queue owns this
     /// base (`merge_queue.enabled` off), so the effect merges. `Some(Ok(None))`
     /// queued; `Some(Ok(Some(reason)))` the queue ejected this head. Default
@@ -1479,6 +1485,7 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(blocker) = coverage_blocker {
         warnings.push(Warning::from(blocker));
     }
+    crate::merge_gates::frontier_fold(probes, cwd, facts, &mut warnings);
     if let Some(blocker) = probes.architect_evidence(cwd, facts, false, &warnings) {
         if crate::merge_architect::holds(&blocker) {
             blockers.push(blocker);
@@ -1845,6 +1852,7 @@ fn decision_warnings<P: Probes>(
     if let Some(blocker) = crate::merge_gates::coverage_gate(probes, &request.cwd, facts.number).0 {
         warnings.push(Warning::from(blocker));
     }
+    crate::merge_gates::frontier_fold(probes, &request.cwd, facts, &mut warnings);
     (warnings, hold)
 }
 
@@ -2464,6 +2472,25 @@ impl Probes for RealProbes {
     ) -> crate::loopcheck::coverage_gate::GateVerdict {
         let _step = step_timer::step("coverage_verdict");
         crate::loopcheck::coverage_gate::verdict(self, cwd, pr, true)
+    }
+
+    fn frontier_verdict(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        let _step = step_timer::step("frontier_verdict");
+        let gh = |args: &[String]| match self.run_gh(cwd, args) {
+            Ok((true, out)) => Some(out),
+            _ => None,
+        };
+        let fno = |args: &[String]| match self.fno_shell(cwd, args) {
+            Ok((Some(0), out, _)) => String::from_utf8(out).ok(),
+            _ => None,
+        };
+        match crate::frontier_review::verdict(cwd, facts, &gh, &fno) {
+            Ok(verdict) => verdict.outcome(facts.number),
+            Err(error) => ProbeOutcome::Inconclusive(format!(
+                "PR {} frontier review unread: {error}",
+                facts.number
+            )),
+        }
     }
 
     fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {

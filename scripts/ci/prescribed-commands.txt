@@ -464,6 +464,7 @@ panel
 persona-review
 pr
 review
+review-seat
 setup
 ship
 ship-docs

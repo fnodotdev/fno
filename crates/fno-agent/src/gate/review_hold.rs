@@ -69,7 +69,7 @@ pub(crate) fn configured_ttl_ms(cwd: &Path) -> i64 {
 
 /// The carried interdiff budget: `review.carry_interdiff_lines`, default
 /// 100, read with the same global-then-local overlay.
-fn configured_carry_interdiff(cwd: &Path) -> i64 {
+pub(crate) fn configured_carry_interdiff(cwd: &Path) -> i64 {
     config_leaf(cwd, |s| s.carry_interdiff_opt()).unwrap_or(100)
 }
 

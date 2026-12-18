@@ -86,6 +86,14 @@ fn settle_view(row: &Value) -> Option<SettleView> {
     })
 }
 
+/// The review seat's half of the green pass: who counts as frontier, which
+/// named row to mail, and how.
+pub(crate) struct Seat<'a> {
+    pub is_frontier: &'a dyn Fn(&str) -> bool,
+    pub name: &'a str,
+    pub mail: &'a mut dyn FnMut(&str, &str) -> bool,
+}
+
 /// The pure pass. `graph` reads one PR's node rows, `list` reads one repo's
 /// open-PR listing from a covered node's cwd, and `mail` sends one team
 /// mail; all handed in so a test drives the whole pass.
@@ -95,8 +103,10 @@ pub(crate) fn evaluate(
     graph: &dyn Fn(i64) -> Result<Vec<Value>, String>,
     list: &mut dyn FnMut(&Path) -> Result<Vec<Value>, String>,
     mail: &mut dyn FnMut(&str, &str) -> bool,
+    mut seat: Option<Seat>,
     now_unix: u64,
 ) -> SettleOutcome {
+    let mut seat_unreachable = false;
     let mut notes: Vec<String> = Vec::new();
     let mut mailed: u64 = 0;
     let mut reads: u64 = 0;
@@ -242,6 +252,49 @@ pub(crate) fn evaluate(
             crate::operator_notice::Verdict::SendFailed => notes.push(format!(
                 "PR #{pr} on {node} mail failed; the next beat retries"
             )),
+            _ => {}
+        }
+        let Some(seat) = seat.as_mut() else { continue };
+        let lane = match graph(*pr) {
+            Ok(rows) => {
+                let own: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+                    .collect();
+                crate::frontier_review::author_lane(&own, seat.is_frontier)
+            }
+            Err(_) => continue,
+        };
+        if lane == crate::frontier_review::AuthorLane::Frontier {
+            continue;
+        }
+        let seat_text = format!(
+            "frontier review owed: PR #{pr} on {node} in {} settled green at {} ({}); run /fno:review {pr} --comment from that directory",
+            cwd.display(),
+            head12(&view.head),
+            lane.label()
+        );
+        let seat_key = format!("review_seat:{scope}:{node}");
+        let seat_token = format!("{pr}@{}", view.head);
+        match crate::operator_notice::notify_signal_via(
+            store,
+            now_unix,
+            0,
+            &seat_key,
+            &seat_token,
+            "review seat",
+            &seat_text,
+            None,
+            || (seat.mail)(seat.name, &seat_text),
+        ) {
+            crate::operator_notice::Verdict::Sent => mailed += 1,
+            crate::operator_notice::Verdict::SendFailed if !seat_unreachable => {
+                seat_unreachable = true;
+                notes.push(format!(
+                    "review seat {} unreachable; owed reviews wait for its backstop beat",
+                    seat.name
+                ));
+            }
             _ => {}
         }
     }
@@ -407,7 +460,20 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
     let mut mail = |scope: &str, text: &str| -> bool {
         crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
     };
-    evaluate(payload, &store, &graph, &mut list, &mut mail, now_unix)
+    let seat_name = crate::frontier_review::seat_name(config_cwd);
+    let is_frontier = |model: &str| crate::frontier_review::is_frontier(config_cwd, model);
+    let mut seat_mail = |name: &str, text: &str| -> bool {
+        crate::lead_mail::send_to_live_name(crate::lead_mail::SETTLE_SENDER, name, text).is_ok()
+    };
+    let seat = (crate::frontier_review::mode(config_cwd) != crate::frontier_review::Mode::Off)
+        .then_some(Seat {
+            is_frontier: &is_frontier,
+            name: &seat_name,
+            mail: &mut seat_mail,
+        });
+    evaluate(
+        payload, &store, &graph, &mut list, &mut mail, seat, now_unix,
+    )
 }
 
 #[cfg(test)]

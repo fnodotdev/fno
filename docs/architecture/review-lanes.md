@@ -611,3 +611,19 @@ Verify live before you rely on it. Run `fno do pr publish-review --pr-number <n>
 ### Sequencing: after, never with
 
 Branch protection with required approving reviews goes on AFTER this feature lands and is verified live on a real PR. Never turn both on in the same change. If the identity is misconfigured, turning both on at once wedges the repository. No merge path is left to fix it. Required status checks are independent of this and must not wait for it.
+
+## Frontier review
+
+D3906 says work built on a low or medium lane gets a frontier review. The frontier gate enforces it as a conjunct on `fno do pr merge`, beside coverage and never inside it, so the round count of D1061 is untouched.
+
+"Frontier" is config, not code. `review.frontier.min_band` (default `high`) names the lowest band of `[[routing.models]].band` that counts, on the same ladder `agents.profiles.<command>.min_band` uses. One predicate answers it for the merge architect, the blueprint seat law and this gate. A model with no routing row and no built-in tier is not frontier.
+
+The author's lane is read from recorded facts. Every `execute` row in the PR node's `sessions[]` that carries an observed model is a build session. If all build sessions are frontier, the lane is frontier. If any is not, the lane is cheaper. With no build session the lane is unknown. Unknown is owed: the gate fails closed. A frontier review is an in-scope attestation whose `data.model` is frontier, at the head or inside the carry interdiff of D1050. Every verdict counts, pass or fail (D1059).
+
+`review.frontier.mode` has two values. `off` skips the gate. `advisory` is the default: an owed review is a `frontier_review_owed` warning on the receipt and the merge proceeds. A hold mode does not ship. D3173 says process conditions never stop a merge. D1061 caps review rounds. So D3982 asks the user one question. Can a missing frontier review hold a merge and spend a third round? A config that sets `hold` reads as advisory and adds the warning `frontier_review_mode_unavailable`, which names the node that owns the hold arm.
+
+An owed review lapses to the warning `frontier_review_lapsed` and never holds. It lapses in two cases. First, the seat is down. That means no live registry row named `review.frontier.seat` (default `review-seat`). It also means no activity inside 30 minutes, or an activity age that cannot be read. Second, more than `review.frontier.max_wait_minutes` (default 120) have passed since the head was committed. A dead seat cannot deadlock a merge.
+
+The seat is the thread session `review-seat` on the claude opus route. [skills/review-seat/SKILL.md](../../skills/review-seat/SKILL.md) owns it. If the author's lane is not frontier, the daemon's settle pass mails it once per PR head. It runs one fresh subagent per PR through `/fno:review <pr> --comment`, so the findings post to the PR and the attestation stamps the seat's own model. A 20-minute backstop beat reviews any owed PR the mail missed. Headless is one-shot, so the seat is a thread.
+
+An attestation records the model of the session that emits it. A review a Sonnet worker runs through an Opus subagent stamps the parent's Sonnet. It does not count as frontier.

@@ -156,7 +156,10 @@ pub use gate::{
     test_smoke_discovery, test_smoke_registry, verify_advise, verify_evidence,
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
-use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
+use gate::{
+    cancel_sentinel, completion_output, frontier_review, merge_architect, test_run_journal,
+    test_run_pins,
+};
 pub use runtime::{
     acp_stdio, agent_ref, agents_seam, agents_top, agy_hooks, agy_transcript, arm_repair,
     arm_watch, attach, attention, attention_arm, attention_chat, attention_file, attention_http,
