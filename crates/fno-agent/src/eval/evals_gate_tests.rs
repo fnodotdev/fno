@@ -472,8 +472,10 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
         .expect("git runs");
     assert_ne!(String::from_utf8_lossy(&seated.stdout).trim(), absent);
     assert!(
-        !w.posts.borrow()[posted..]
+        !w.posts
+            .borrow()
             .iter()
+            .skip(posted)
             .any(|p| p.starts_with("success")),
         "{:?}",
         w.posts.borrow()
