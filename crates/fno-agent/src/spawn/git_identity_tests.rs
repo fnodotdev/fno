@@ -95,3 +95,25 @@ fn the_pane_wrapper_carries_the_overlay_identity() {
     assert!(pairs.contains(&"GIT_AUTHOR_EMAIL=pane@example.com".to_string()));
     assert!(pairs.contains(&"GIT_COMMITTER_NAME=Local Op".to_string()));
 }
+
+#[test]
+fn a_key_the_launch_already_carries_is_not_overwritten() {
+    let worker = repo_with_local_identity("lane@example.com");
+    let mut cmd = Command::new("true");
+    cmd.current_dir(worker.path());
+    cmd.env("GIT_AUTHOR_EMAIL", "explicit@example.com");
+    stamp(&mut cmd);
+    let env = |key: &str| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(key))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    };
+    assert_eq!(
+        env("GIT_AUTHOR_EMAIL").as_deref(),
+        Some("explicit@example.com")
+    );
+    assert_eq!(
+        env("GIT_COMMITTER_EMAIL").as_deref(),
+        Some("lane@example.com")
+    );
+}

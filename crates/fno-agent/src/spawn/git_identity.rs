@@ -26,39 +26,73 @@ pub(crate) fn pairs_from(read: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static
     ]
 }
 
-/// The identity git resolves inside `cwd`, or the spawner's own exported pair
-/// when it is itself a carried worker with no readable config.
+/// The operator's global identity, carried under its own keys so a worker
+/// with no readable config still knows it. The `GIT_AUTHOR_*` pairs hold the
+/// per-checkout answer, which would leak one repo's identity into another's
+/// worker if a nested spawn read them back.
+const MARK_NAME: &str = "FNO_GIT_USER_NAME";
+const MARK_EMAIL: &str = "FNO_GIT_USER_EMAIL";
+
+/// One `git config --get` answer: in `dir`'s checkout, or the global scope.
+fn git_read(dir: Option<&Path>, key: &str) -> Option<String> {
+    let mut cmd = Command::new("git");
+    if let Some(dir) = dir {
+        cmd.arg("-C").arg(dir);
+    }
+    cmd.arg("config");
+    if dir.is_none() {
+        cmd.arg("--global");
+    }
+    let out = cmd.args(["--get", key]).output_bounded(LOCAL_SECS).ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn marker(key: &str) -> &'static str {
+    if key == "user.name" {
+        MARK_NAME
+    } else {
+        MARK_EMAIL
+    }
+}
+
+/// The identity git resolves inside `cwd` (checkout config first), plus the
+/// global pair under its markers. A spawner with an unreadable global config
+/// falls back to the markers it inherited, never to a stamped `GIT_AUTHOR_*`.
 pub(crate) fn pairs_for(cwd: &Path) -> Vec<(&'static str, String)> {
-    pairs_from(&|key| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["config", "--get", key])
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
-        let read = out
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .filter(|v| !v.is_empty());
-        read.or_else(|| {
-            let env_key = match key {
-                "user.name" => "GIT_AUTHOR_NAME",
-                _ => "GIT_AUTHOR_EMAIL",
-            };
-            std::env::var(env_key).ok()
-        })
-    })
+    let global = |key: &str| {
+        git_read(None, key).or_else(|| std::env::var(marker(key)).ok().filter(|v| !v.is_empty()))
+    };
+    let local = |key: &str| git_read(Some(cwd), key).or_else(|| global(key));
+    let mut pairs = pairs_from(&local);
+    if let (false, Some(name), Some(email)) =
+        (pairs.is_empty(), global("user.name"), global("user.email"))
+    {
+        pairs.push((MARK_NAME, name));
+        pairs.push((MARK_EMAIL, email));
+    }
+    pairs
 }
 
 /// Stamp the identity onto a worker launch, read in the command's own working
-/// directory (the process cwd when none is set).
+/// directory (the process cwd when none is set). A key the launch already
+/// carries stays, and so does an identity the operator exported: only a
+/// worker stamped here (it carries the markers) is overridden per checkout.
 pub(crate) fn stamp(command: &mut Command) {
     let cwd = command
         .get_current_dir()
         .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
+    let stamped_parent = std::env::var_os(MARK_EMAIL).is_some();
     for (key, value) in pairs_for(&cwd) {
-        command.env(key, value);
+        let on_command = command
+            .get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_some());
+        let exported = !stamped_parent && std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        if !on_command && !exported {
+            command.env(key, value);
+        }
     }
 }
 
