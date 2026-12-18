@@ -504,7 +504,7 @@ fn sealed_template(
             Ok((dir, head))
         }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(std::fs::remove_dir_all(&dir));
             Err(std::io::Error::other(e))
         }
     }
