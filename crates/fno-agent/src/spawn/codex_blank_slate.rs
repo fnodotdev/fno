@@ -14,11 +14,10 @@ struct UserCodexConfig {
 /// entries (`fno@fno` and `fno@footnote`) list the same skills twice, so
 /// `fno@fno` is kept when present, else the first `fno@*`.
 fn plugins_to_disable(user_config: &str) -> Vec<String> {
-    let ids: Vec<String> = toml::from_str::<UserCodexConfig>(user_config)
+    let plugins = toml::from_str::<UserCodexConfig>(user_config)
         .unwrap_or_default()
-        .plugins
-        .into_keys()
-        .collect();
+        .plugins;
+    let ids: Vec<String> = plugins.keys().cloned().collect();
     let kept = ids
         .iter()
         .find(|id| id.as_str() == "fno@fno")
