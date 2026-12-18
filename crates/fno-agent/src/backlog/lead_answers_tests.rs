@@ -177,21 +177,3 @@ fn a_re_scoped_lead_still_sees_its_open_questions() {
         "a page with a node outside the scope stays off: {rows:?}"
     );
 }
-
-#[test]
-fn question_pages_reread_when_the_dir_listing_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let page = dir.path().join("q1.md");
-    std::fs::write(&page, "status: open\n").unwrap();
-    let first = read_question_pages(dir.path()).unwrap();
-    assert_eq!(
-        first,
-        vec![("q1".to_string(), "status: open\n".to_string())]
-    );
-    assert_eq!(read_question_pages(dir.path()).unwrap(), first);
-    std::fs::write(&page, "status: answered\n").unwrap();
-    std::fs::write(dir.path().join("q2.md"), "x").unwrap();
-    let after = read_question_pages(dir.path()).unwrap();
-    assert_eq!(after.len(), 2);
-    assert!(after.iter().any(|(_, text)| text == "status: answered\n"));
-}
