@@ -857,6 +857,7 @@ fn spawn_turn_driver(
     cmd.current_dir(cwd);
     cmd.env("PWD", cwd);
     crate::claims::stamp_command_env(&mut cmd, name, "opencode", Some(session_id));
+    crate::spawn::git_identity::stamp(&mut cmd);
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();

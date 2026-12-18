@@ -638,6 +638,7 @@ where
         "claude",
         Some(&plan.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(node) = plan.node.as_deref().filter(|n| !n.is_empty()) {
         command.env("FNO_NODE", node);
     }
@@ -891,6 +892,7 @@ fn relaunch_command(plan: &crate::reentry::ReentryPlan) -> std::process::Command
         "claude",
         Some(&plan.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(node) = plan.node.as_deref().filter(|n| !n.is_empty()) {
         command.env("FNO_NODE", node);
     }
@@ -1669,6 +1671,7 @@ pub(crate) fn relaunch_exited_claude_with(
         command.current_dir(cwd);
     }
     crate::claims::stamp_command_env(&mut command, Some(&spawn_name), "claude", Some(&uuid));
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(message) = message {
         command.arg(message);
     }

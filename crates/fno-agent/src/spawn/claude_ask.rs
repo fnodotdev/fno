@@ -18,7 +18,6 @@
 //! helpers). `bg_create` / `wait_for_reply` / `ask_followup` orchestration is
 //! layered on top in later waves within this module.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use std::borrow::Cow;
@@ -1817,7 +1816,7 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
 /// session reads from its settings `env`. The daemon fork drops the spawning
 /// process env, so `claim_names_current_session` can only see these two
 /// carriers when the settings file hands them over.
-pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn worker_identity_env(name: &str, cwd: &Path) -> Vec<(&'static str, String)> {
     let mut pairs = Vec::new();
     if !name.trim().is_empty() {
         pairs.push(("FNO_WORKER_NAME", name.trim().to_string()));
@@ -1827,43 +1826,15 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
             pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
         }
     }
-    pairs.extend(git_identity_pairs(&|key| {
-        let out = std::process::Command::new("git")
-            .args(["config", "--get", key])
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }));
+    pairs.extend(super::git_identity::pairs_for(cwd));
     pairs
-}
-
-/// The operator's configured git identity as the four env keys git reads
-/// before any config file. A worker whose `GIT_CONFIG_GLOBAL` points at
-/// `/dev/null` has no `user.*`, so git builds `login@hostname` and the
-/// commit fails the PR author allowlist. Env outranks config, so these
-/// survive that isolation. Empty unless both name and email resolve.
-pub(crate) fn git_identity_pairs(
-    read: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(&'static str, String)> {
-    let get = |key| read(key).filter(|v| !v.is_empty());
-    let (Some(name), Some(email)) = (get("user.name"), get("user.email")) else {
-        return Vec::new();
-    };
-    vec![
-        ("GIT_AUTHOR_NAME", name.clone()),
-        ("GIT_AUTHOR_EMAIL", email.clone()),
-        ("GIT_COMMITTER_NAME", name),
-        ("GIT_COMMITTER_EMAIL", email),
-    ]
 }
 
 /// Fold the identity pairs into the argv's one `--settings` file. A write
 /// failure warns and the spawn goes on:
 /// the worker then falls back to the registry rungs, as before.
 fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
-    let pairs = worker_identity_env(name);
+    let pairs = worker_identity_env(name, cwd);
     if pairs.is_empty() {
         return;
     }
@@ -3446,6 +3417,7 @@ pub fn dispatch_claude_headless(
         cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     cmd.env("FNO_AGENT_FROM", from_name);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
