@@ -385,8 +385,11 @@ fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
         None,
     ))
     .unwrap();
-    assert_eq!(frame["params"]["config"]["features.memories"], false);
+    assert_eq!(
+        frame.pointer("/params/config/features.memories"),
+        Some(&json!(false))
+    );
     let caller = serde_json::Map::from_iter([("features.memories".to_string(), json!(true))]);
     let kept = config_with_memories_off(Some(caller)).unwrap();
-    assert_eq!(kept["features.memories"], true);
+    assert_eq!(kept.get("features.memories"), Some(&json!(true)));
 }
