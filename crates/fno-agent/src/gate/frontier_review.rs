@@ -130,9 +130,13 @@ pub(crate) fn rows_for_pr(rows: Vec<Value>, pr: u64, pr_url: &str) -> Vec<Value>
     let here = repo_of(pr_url);
     rows.into_iter()
         .filter(|row| {
-            crate::merge_gates::pr_refs_of(row)
-                .iter()
-                .any(|r| r.number == pr && r.url.as_deref().is_none_or(|url| repo_of(url) == here))
+            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
+                r.number == pr
+                    && match r.url.as_deref() {
+                        Some(url) => repo_of(url) == here,
+                        None => r.primary,
+                    }
+            })
         })
         .collect()
 }
@@ -242,8 +246,8 @@ impl FrontierVerdict {
     }
 }
 
-/// The facts the lapse reads. `seat_idle_s` is `None` when the seat row
-/// carries no activity age, which reads as live-by-row.
+/// The facts the lapse reads. `seat_idle_s` is `None` when the served list
+/// gave no activity age, which reads as stale, as `ensure-seat.sh` reads it.
 pub(crate) struct LapseFacts {
     pub seat_live: bool,
     pub seat_idle_s: Option<u64>,
@@ -255,9 +259,9 @@ pub(crate) fn lapse(facts: &LapseFacts, seat: &str) -> Option<String> {
     if !facts.seat_live {
         return Some("review seat down".to_string());
     }
-    if facts.seat_idle_s.is_some_and(|idle| idle > SEAT_STALE_SECS) {
+    if facts.seat_idle_s.is_none_or(|idle| idle > SEAT_STALE_SECS) {
         return Some(format!(
-            "review seat {seat} idle over {} minutes",
+            "review seat {seat} idle over {} minutes or unmeasured",
             SEAT_STALE_SECS / 60
         ));
     }

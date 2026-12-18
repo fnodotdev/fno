@@ -118,6 +118,13 @@ fn an_owed_verdict_lapses_on_a_down_seat_or_a_spent_wait() {
     assert!(lapse(&idle, "review-seat")
         .unwrap()
         .contains("idle over 30"));
+    let unmeasured = LapseFacts {
+        seat_idle_s: None,
+        ..live(120, Some(1))
+    };
+    assert!(lapse(&unmeasured, "review-seat")
+        .unwrap()
+        .contains("unmeasured"));
 }
 fn rows_of_another_repo_and_a_missing_seat_age_read_as_not_ours() {
     let here = "https://github.com/o/fno/pull/7";
@@ -126,7 +133,8 @@ fn rows_of_another_repo_and_a_missing_seat_age_read_as_not_ours() {
     let foreign =
         json!({"id": "c", "pr_number": 7, "pr_url": "https://github.com/o/fno-web/pull/7"});
     let other_number = json!({"id": "d", "pr_number": 8, "pr_url": here});
-    let kept = rows_for_pr(vec![ours, bare, foreign, other_number], 7, here);
+    let extra_bare = json!({"id": "e", "pr_number": 3, "additional_prs": [7]});
+    let kept = rows_for_pr(vec![ours, bare, foreign, other_number, extra_bare], 7, here);
     let ids: Vec<&str> = kept
         .iter()
         .filter_map(|r| crate::announce::row_str(r, "id"))
