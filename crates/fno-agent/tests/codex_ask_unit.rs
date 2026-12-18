@@ -321,12 +321,13 @@ fn build_argv_resume_repins_the_bounded_posture_in_a_repo() {
         roots.contains(want.to_str().unwrap()),
         "{roots} should grant {want:?}"
     );
-    // Each override rides its own -c token: mode, network, roots.
-    assert_eq!(argv.iter().filter(|a| *a == "-c").count(), 3);
+    // Each override rides its own -c token: memory off, mode, network, roots.
+    assert_eq!(argv.iter().filter(|a| *a == "-c").count(), 4);
 
     // Full yolo is already unsandboxed: there is no posture to re-pin.
     let yolo = build_argv_resume(dir.path(), "s123", "p", true, None);
-    assert!(!yolo.iter().any(|a| a == "-c"));
+    assert_eq!(yolo.iter().filter(|a| *a == "-c").count(), 1);
+    assert!(!yolo.iter().any(|a| a.starts_with("sandbox_")));
 }
 
 #[test]
