@@ -75,7 +75,7 @@ pub(crate) fn disk_writes_family(command: &str) -> &'static str {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn disk_writes_program(command: &str) -> String {
     crate::footprint_cause::basename(command.split_whitespace().next().unwrap_or("")).to_string()
 }
