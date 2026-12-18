@@ -61,6 +61,10 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// above cut a healthy first push off. A bound hit kills the push, and the
 /// remote tip then decides whether it had already landed.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+/// The hook's rustc read costs about one second per commit the push introduces
+/// over main (315s measured on 300 commits), so a fold that carries the whole
+/// main delta outlives the flat bound. Budget three seconds a commit.
+const PUSH_SECS_PER_COMMIT: u64 = 3;
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -819,6 +823,28 @@ fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
     }
 }
 
+/// The push bound: the flat floor, raised by the commits the hook will judge
+/// (`origin/main..HEAD`), never past the full-preflight ceiling. A bound-source
+/// push runs hooks off and keeps the floor, as does an unreadable count.
+fn push_timeout(ctx: &PushCtx) -> Duration {
+    if ctx.source.is_some() {
+        return PUSH_TIMEOUT;
+    }
+    let commits = run_labeled(
+        "pr-push",
+        &ctx.git_bin,
+        &["rev-list", "--count", "origin/main..HEAD"],
+        &ctx.cwd,
+        READ_TIMEOUT,
+    )
+    .ok()
+    .filter(|(ok, _, _)| *ok)
+    .and_then(|(_, out, _)| out.trim().parse::<u64>().ok())
+    .unwrap_or(0);
+    Duration::from_secs(commits.saturating_mul(PUSH_SECS_PER_COMMIT))
+        .clamp(PUSH_TIMEOUT, PREFLIGHT_TIMEOUT)
+}
+
 /// One push of HEAD, or of the bound source, to `target`.
 fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
     // Push exactly once, to the resolved remote branch, upstream or not.
@@ -850,7 +876,8 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT) {
+    let timeout = push_timeout(ctx);
+    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, timeout) {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
         // The read died (timeout, spawn failure, budget refusal) with no exit
