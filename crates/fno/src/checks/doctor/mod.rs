@@ -151,8 +151,9 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         // The diag-family leaves: pure transports onto the census op
         // (shrink law d-fe66560a: no new fno-agent client action).
         Some("footprint") => {
-            if args[2..]
+            if args
                 .iter()
+                .skip(2)
                 .any(|a| matches!(a.to_str(), Some("-h") | Some("--help")))
             {
                 return Some(Claim::Help(FOOTPRINT_HELP));
