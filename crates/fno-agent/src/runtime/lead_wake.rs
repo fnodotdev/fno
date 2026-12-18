@@ -615,7 +615,6 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             unread.len(),
             mins(beat_secs)
         ));
-        notes.extend(unread.iter().cloned());
     } else {
         // holder -> repo root (project_root, else the row's workspace entry,
         // else cwd): where the lead manifest and the provider thread's cwd
@@ -661,6 +660,9 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     }
+    // Named in both branches: a pass that wakes one lead still reports
+    // the lead it could not read.
+    notes.extend(unread.iter().cloned());
     let swept = withdraw_stale_rows(home);
     let reconciled = !swept.is_empty();
     notes.extend(swept);
