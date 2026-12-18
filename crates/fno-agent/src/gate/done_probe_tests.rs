@@ -114,6 +114,17 @@ fn probe_run_pipefail_closes_the_tail_trap() {
     );
 }
 
+#[test]
+fn probe_runs_with_the_bare_id_when_given_the_display_form() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outcome = run_probe(
+        "test \"$(echo x-5757 (x-e294))\" = x-e294 && echo ok",
+        tmp.path(),
+        Duration::from_secs(10),
+    );
+    assert_eq!(outcome.verdict(), "PASS");
+}
+
 /// `probe-run` exit contract: 0 passes, 1 fails a probe, 2 is undeterminable
 /// (unparseable / unreadable). stdout is always JSON.
 #[test]
