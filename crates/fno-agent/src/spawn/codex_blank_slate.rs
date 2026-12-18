@@ -4,16 +4,21 @@
 //! `-c mcp_servers.<name>.enabled=false` override fails config load with
 //! "invalid transport" on codex 0.166.0.
 
+#[derive(Default, serde::Deserialize)]
+struct UserCodexConfig {
+    #[serde(default)]
+    plugins: toml::Table,
+}
+
 /// The plugin ids the user's codex config names, less one fno plugin. Two fno
 /// entries (`fno@fno` and `fno@footnote`) list the same skills twice, so
 /// `fno@fno` is kept when present, else the first `fno@*`.
 fn plugins_to_disable(user_config: &str) -> Vec<String> {
-    let doc: toml::Table = user_config.parse().unwrap_or_default();
-    let ids: Vec<String> = doc
-        .get("plugins")
-        .and_then(toml::Value::as_table)
-        .map(|t| t.keys().cloned().collect())
-        .unwrap_or_default();
+    let ids: Vec<String> = toml::from_str::<UserCodexConfig>(user_config)
+        .unwrap_or_default()
+        .plugins
+        .into_keys()
+        .collect();
     let kept = ids
         .iter()
         .find(|id| id.as_str() == "fno@fno")
