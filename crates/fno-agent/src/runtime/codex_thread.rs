@@ -2800,8 +2800,8 @@ fn config_with_hook_trust_bypass(
     Some(merged)
 }
 
-/// A worker thread starts with codex memory off; a caller-supplied
-/// `features.memories` wins.
+/// A worker thread starts with codex memory off and every plugin but one fno
+/// off; a caller-supplied key wins.
 fn config_with_memories_off(
     config: Option<serde_json::Map<String, Value>>,
 ) -> Option<serde_json::Map<String, Value>> {
@@ -2809,6 +2809,9 @@ fn config_with_memories_off(
     merged
         .entry(crate::codex_ask::WORKER_MEMORIES_KEY.to_string())
         .or_insert(Value::Bool(false));
+    if let Some(plugins) = crate::spawn::codex_blank_slate::plugin_off_object_for_user() {
+        merged.entry("plugins".to_string()).or_insert(plugins);
+    }
     Some(merged)
 }
 
