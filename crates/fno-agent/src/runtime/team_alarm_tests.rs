@@ -90,8 +90,9 @@ fn a_sweep_that_did_not_run_reads_unreadable_never_clear() {
 fn a_payload_keyed_teams_is_unreadable_not_empty() {
     let store = temp_store("teams-key");
     let mut p = payload(json!([]));
-    let roles = p.as_object_mut().unwrap().remove("roles").unwrap();
-    p["teams"] = roles;
+    let map = p.as_object_mut().unwrap();
+    let roles = map.remove("roles").unwrap();
+    map.insert("teams".to_string(), roles);
     let err = evaluate(&p, &store, NOW).unwrap_err();
     assert!(err.contains("no roles list"), "{err}");
     std::fs::remove_file(&store).ok();
