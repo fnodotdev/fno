@@ -130,9 +130,9 @@ pub(crate) fn rows_for_pr(rows: Vec<Value>, pr: u64, pr_url: &str) -> Vec<Value>
     let here = repo_of(pr_url);
     rows.into_iter()
         .filter(|row| {
-            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
-                r.number == pr && r.url.as_deref().map_or(true, |url| repo_of(url) == here)
-            })
+            crate::merge_gates::pr_refs_of(row)
+                .iter()
+                .any(|r| r.number == pr && r.url.as_deref().is_none_or(|url| repo_of(url) == here))
         })
         .collect()
 }
