@@ -217,17 +217,64 @@ pub(crate) fn compute_plan_fidelity(plan_path: &str, cwd: &Path, since_days: i64
     }
     let runs_journal = crate::paths_cli::global_events_json(cwd);
     let graph = crate::org_board::scope::graph_json_path(cwd);
-    let read_body = |pr: u64| read_pr_body_rest(pr, cwd);
-    compute_plan_fidelity_from(&GateInputs {
-        plan_path,
-        cwd,
-        runs_journal: &runs_journal,
-        graph_path: &graph,
+    let key = FidelityKey {
+        plan_path: plan_path.to_string(),
+        cwd: cwd.to_path_buf(),
         since_days,
-        now: chrono::Local::now(),
-        read_body: &read_body,
-        oos_script: None,
+        journal: std::fs::metadata(&runs_journal)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok())),
+    };
+    memoized_fidelity(key, std::time::Instant::now(), || {
+        let read_body = |pr: u64| read_pr_body_rest(pr, cwd);
+        compute_plan_fidelity_from(&GateInputs {
+            plan_path,
+            cwd,
+            runs_journal: &runs_journal,
+            graph_path: &graph,
+            since_days,
+            now: chrono::Local::now(),
+            read_body: &read_body,
+            oos_script: None,
+        })
     })
+}
+
+/// How long the long-lived daemon reuses one plan's decision. Every status
+/// read of an open PR folds the whole run ledger and every graph row; the
+/// daemon's PR arms repeat that per PR per pass.
+const FIDELITY_MEMO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, PartialEq, Eq)]
+struct FidelityKey {
+    plan_path: String,
+    cwd: PathBuf,
+    since_days: i64,
+    /// A new run row moves the journal's size or mtime and busts the entry.
+    journal: Option<(u64, Option<std::time::SystemTime>)>,
+}
+
+type FidelityMemo = Vec<(FidelityKey, std::time::Instant, Value)>;
+
+fn memoized_fidelity(
+    key: FidelityKey,
+    now: std::time::Instant,
+    compute: impl FnOnce() -> Value,
+) -> Value {
+    static MEMO: std::sync::Mutex<FidelityMemo> = std::sync::Mutex::new(Vec::new());
+    {
+        let memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, at, value)) = memo.iter().find(|(k, ..)| *k == key) {
+            if now.saturating_duration_since(*at) < FIDELITY_MEMO_TTL {
+                return value.clone();
+            }
+        }
+    }
+    let value = compute();
+    let mut memo = MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    memo.retain(|(k, at, _)| *k != key && now.saturating_duration_since(*at) < FIDELITY_MEMO_TTL);
+    memo.push((key, now, value.clone()));
+    value
 }
 
 pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
