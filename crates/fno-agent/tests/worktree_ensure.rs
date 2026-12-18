@@ -214,3 +214,26 @@ fn never_hands_back_a_missing_or_canonical_checkout() {
         "handed back the canonical checkout"
     );
 }
+
+#[test]
+fn completes_a_half_checked_out_tree_on_reuse() {
+    let fx = fixture();
+    fx.origin();
+    let (code, wt, err) = fx.ensure(&["--name", "lane-h"]);
+    assert_eq!(code, 0, "{err}");
+    let wt = PathBuf::from(wt);
+    // The shape an interrupted checkout leaves: empty index, files gone.
+    git(&wt, &["rm", "-rq", "--cached", "."]);
+    for e in std::fs::read_dir(&wt).expect("dir reads").flatten() {
+        if e.file_name() != ".git" {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    assert!(!git(&wt, &["status", "--porcelain"]).is_empty());
+
+    let (code, again, err) = fx.ensure(&["--name", "lane-h"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(PathBuf::from(again), wt);
+    assert!(err.contains("interrupted checkout"), "{err}");
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+}

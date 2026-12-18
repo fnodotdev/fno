@@ -423,7 +423,32 @@ fn ensure_reuse_arm(
     0
 }
 
+/// A `git worktree add` that timed out mid-checkout leaves the branch
+/// registered with an empty index, so every file reads as a staged deletion
+/// and a later `git add -A` ships a nuked tree. An empty index under a
+/// non-empty HEAD tree holds no local work, so a hard reset finishes the
+/// checkout; anything else is left alone.
+fn heal_half_checkout(wt: &Path, err: &mut String) {
+    let nonempty = |args: &[&str]| {
+        git_out(wt, args)
+            .map(|o| o.status.success() && !o.stdout.is_empty())
+            .unwrap_or(false)
+    };
+    if nonempty(&["ls-files"]) || !nonempty(&["ls-tree", "HEAD"]) {
+        return;
+    }
+    let fixed = git_out(wt, &["reset", "--hard", "HEAD"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    err.push_str(&format!(
+        "worktree ensure: {} had an empty index under HEAD (interrupted checkout); {}\n",
+        wt.to_string_lossy(),
+        if fixed { "completed it with reset --hard" } else { "reset --hard failed" }
+    ));
+}
+
 fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) {
+    heal_half_checkout(wt, err);
     err.push_str(&format!(
         "worktree ensure: {}; reusing worktree at {} created=false\n",
         policy_receipt(pol),
@@ -491,6 +516,7 @@ fn ensure_create_arm(
         let wt_r = resolve_lenient(wt);
         let top_r = resolve_lenient(top);
         if existing_r != wt_r && existing_r != top_r && existing.exists() {
+            heal_half_checkout(&existing, err);
             err.push_str(&format!(
                 "worktree ensure: {}; reusing {br} at {} (policy resolves {}; \
                  a branch has one checkout) created=false\n",
