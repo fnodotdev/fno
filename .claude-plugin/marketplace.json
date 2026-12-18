@@ -17,8 +17,8 @@
       "source": {
         "source": "github",
         "repo": "fnodotdev/fno",
-        "ref": "v0.0.19",
-        "sha": "69454180855dfdfc64da0ac2b3fe38eb07fd352b"
+        "ref": "v0.0.20",
+        "sha": "8697d56b9ca651b5e1b5b0651f31ac88eaf1687e"
       },
       "description": "Set the targets. Your agents do the rest. Say F[no] to mostly done.",
       "category": "workflow",
