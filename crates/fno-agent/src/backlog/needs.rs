@@ -1001,7 +1001,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         return 2;
     }
     let answer = if let Some(n) = args.option {
-        if n as usize > item.options.len() {
+        if n == 0 || n as usize > item.options.len() {
             eprintln!(
                 "fno-agent: option {n} is outside 1..={} for {item_id}",
                 item.options.len()

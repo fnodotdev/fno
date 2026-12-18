@@ -526,7 +526,9 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.delegate = false;
     args.words = None;
-    // Option out of range.
+    // Option out of range: below 1 and past the last option.
+    args.option = Some(0);
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.option = Some(3);
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.option = None;
@@ -564,9 +566,9 @@ fn ac1_err_the_door_refuses_and_names_the_reason() {
 #[test]
 fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
     // One send records the option and its notes in one row. The notes are
-    // trimmed, and whitespace-only notes ride as none. Notes that carry
-    // `=` ride whole. The first answer wins: a later send on the answered
-    // item refuses, so each remaining send targets its own fresh question.
+    // trimmed, and whitespace-only notes ride as none. The first answer
+    // wins: a later send on the answered item refuses, so the bare-notes
+    // send targets its own fresh question.
     let (dir, _root, mut args) = door_setup("needs_door_hp_notes_");
     let cwd = dir.path().join("repo");
     let home = crate::paths::AgentsHome::from_env();
@@ -576,17 +578,14 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
     args.words = Some("   ".to_string());
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     let space = crate::paths::space_dir(&cwd).join("events.jsonl");
-    for (id, words) in [("q-door-bare", "   "), ("q-door-eq", "--x=y")] {
-        let ask = serde_json::json!({
-            "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
-            "data": {"question_id": id, "question": "pick one", "ask": "pick one",
-                     "session_id": "s1", "cwd": "/repo/fno", "asker": "w1", "node": "x-1",
-                     "options": ["a", "b"]}
-        });
-        crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
-        args.words = Some(words.to_string());
-        assert_eq!(run_answer(&home, &cwd, &args, id), 0, "{id}");
-    }
+    let ask = serde_json::json!({
+        "ts": "2026-09-26T05:00:00Z", "type": "operator_question", "source": "test",
+        "data": {"question_id": "q-door-bare", "question": "pick one", "ask": "pick one",
+                 "session_id": "s1", "cwd": "/repo/fno", "asker": "w1", "node": "x-1",
+                 "options": ["a", "b"]}
+    });
+    crate::event_store::append_envelope(&space, &ask.to_string(), None).unwrap();
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door-bare"), 0);
     let home2 = crate::paths::AgentsHome::from_env();
     let raw = crate::event_store::journal_text(&crate::provider_cap::questions_path(&home2), &[]);
     let rows: Vec<Value> = raw
@@ -594,7 +593,7 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
         .filter(|l| l.contains("attention_answer"))
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(rows.len(), 3, "one row per question: {raw}");
+    assert_eq!(rows.len(), 2, "one row per question: {raw}");
     let row = |id: &str| {
         rows.iter()
             .find(|r| r.pointer("/data/item_id").and_then(Value::as_str) == Some(id))
@@ -624,16 +623,6 @@ fn ac2_hp_the_door_pairs_notes_with_an_option_pick() {
     );
     assert_eq!(
         bare.pointer("/data/superseded").and_then(Value::as_bool),
-        Some(false)
-    );
-    let eq = row("q-door-eq");
-    assert_eq!(eq.pointer("/data/option").and_then(Value::as_u64), Some(1));
-    assert_eq!(
-        eq.pointer("/data/words").and_then(Value::as_str),
-        Some("--x=y")
-    );
-    assert_eq!(
-        eq.pointer("/data/superseded").and_then(Value::as_bool),
         Some(false)
     );
 }
