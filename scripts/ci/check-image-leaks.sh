@@ -11,7 +11,7 @@
 #   home path prefixes        /Users/<name>, /home/<name>
 # Machine names stay a capture-time check: `fno mux pane run --shot` scans
 # them with scutil, which only the captured machine can read. A runner that
-# holds the operator's machine list (a private repo's CI) passes it with
+# holds the user's machine list (a private repo's CI) passes it with
 # --hosts, and any image whose OCR names a listed host fails too. Existing
 # images are grandfathered; only changed files are scanned.
 #
