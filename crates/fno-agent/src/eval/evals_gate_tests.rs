@@ -415,6 +415,42 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     assert_eq!(w.adds.borrow().len(), 1, "one worktree add");
 }
 
+/// The slot a killed worktree add left locked: only a real repo shows the
+/// double-force remove clearing it, so the next head still gets its checkout.
+#[test]
+fn a_head_whose_slot_was_left_locked_still_gets_its_checkout() {
+    let w = World::new_git("skills/x/SKILL.md\n");
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(w.dir.path())
+            .output()
+            .expect("git runs in the test repo");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    w.with_baseline();
+    w.tick(true, Utc::now());
+    assert_eq!(w.adds.borrow().len(), 1, "the first head seats the slot");
+    let slot = dir_of(&w).join("ref-head");
+    git(&["worktree", "lock", &slot.to_string_lossy()]);
+    git(&["commit", "--allow-empty", "-m", "z"]);
+    let z = git(&["rev-parse", "main"]);
+    w.state(|s| {
+        s.head_run = None;
+        s.heads.clear();
+    });
+    w.tick(true, Utc::now());
+    assert_eq!(w.adds.borrow().len(), 2, "the locked slot was rebuilt");
+    assert_eq!(w.spawns.borrow().len(), 2, "the new head launched");
+    let seated = git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]);
+    assert_eq!(seated, z);
+}
+
 #[test]
 fn a_main_run_with_no_grade_keeps_its_cause_and_retries_up_to_the_cap() {
     let w = World::new("crates/x.rs\n");
@@ -878,4 +914,62 @@ fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
     );
     drop(held);
     assert!(GateLock::try_acquire(&dir_of(&w)).is_some());
+}
+
+// ── the alarms ─────────────────────────────────────────────────────────
+
+fn open_keys(store: &Path) -> Vec<String> {
+    crate::fleet_task::open_tasks(store)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.key)
+        .collect()
+}
+
+/// Three terminal no-result posts in a row page; a pending post between
+/// them is neither, and a graded head clears the page.
+#[test]
+fn three_no_result_heads_in_a_row_page_and_a_graded_head_clears_it() {
+    let w = World::new("skills/x/SKILL.md\n");
+    let store = w.dir.path().join("questions.jsonl");
+    let now = Utc::now().timestamp();
+    let mut st = State::default();
+    let nores = no_result(SHA, "no grade: g1");
+    w.drive(true, Utc::now(), |p, _| {
+        st.note_terminal("failure", &nores);
+        st.note_terminal("pending", "queued for the gate goldens");
+        st.note_terminal("failure", &nores);
+        alarms(&store, p, &mut st, now);
+        assert!(open_keys(&store).is_empty(), "two is not a streak");
+        st.note_terminal("failure", &nores);
+        alarms(&store, p, &mut st, now);
+        assert_eq!(open_keys(&store), [STREAK_KEY]);
+        st.note_terminal("failure", "regressed over 3 runs: g1");
+        alarms(&store, p, &mut st, now);
+        assert!(open_keys(&store).is_empty(), "a graded red resets it");
+    });
+}
+
+/// A head leg holding one shape with a head still owed a verdict pages at
+/// 30 minutes, and moves clear it.
+#[test]
+fn a_head_leg_that_does_not_change_for_30_minutes_pages_and_a_move_clears_it() {
+    let w = World::new("skills/x/SKILL.md\n");
+    let store = w.dir.path().join("questions.jsonl");
+    let t0 = Utc::now().timestamp();
+    let mut st = State::default();
+    st.heads.insert(SHA.into(), QUEUED.into());
+    w.drive(true, Utc::now(), |p, _| {
+        alarms(&store, p, &mut st, t0);
+        alarms(&store, p, &mut st, t0 + 29 * 60);
+        assert!(open_keys(&store).is_empty());
+        alarms(&store, p, &mut st, t0 + 31 * 60);
+        assert_eq!(open_keys(&store), [STALL_KEY]);
+        st.heads.insert(SHA.into(), DONE.into());
+        alarms(&store, p, &mut st, t0 + 32 * 60);
+        assert!(open_keys(&store).is_empty());
+        // An idle gate owes nothing, however long it sits.
+        alarms(&store, p, &mut st, t0 + 5 * 3600);
+        assert!(open_keys(&store).is_empty());
+    });
 }

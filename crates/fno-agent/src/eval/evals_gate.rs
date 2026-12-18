@@ -326,9 +326,36 @@ struct State {
     /// older queued head.
     #[serde(default)]
     queued_at: BTreeMap<String, i64>,
+    /// Terminal head posts in a row that read "no result". A graded verdict
+    /// of either color clears it.
+    #[serde(default)]
+    no_result_streak: u32,
+    /// The head-leg shape last seen and the epoch second it began holding.
+    #[serde(default)]
+    stall_shape: String,
+    #[serde(default)]
+    stall_since: i64,
+    /// Which pages are filed, so a tick closes one only on the tick it clears.
+    #[serde(default)]
+    streak_paged: bool,
+    #[serde(default)]
+    stall_paged: bool,
 }
 
 impl State {
+    /// Counts a terminal head post toward the no-result streak. A pending
+    /// post is neither: the head re-runs.
+    fn note_terminal(&mut self, status: &str, text: &str) {
+        if status == "pending" {
+            return;
+        }
+        if status == "failure" && text.starts_with(NO_RESULT_LEAD) {
+            self.no_result_streak += 1;
+        } else {
+            self.no_result_streak = 0;
+        }
+    }
+
     fn seat(&mut self, seat: &Seat) -> &mut SeatState {
         if seat.name == LEAD.name {
             &mut self.lead
@@ -738,6 +765,8 @@ fn verdict(view: &Value, rows: &[Row], baseline: &str, sha: &str) -> (&'static s
 /// prefix is the contract a_head_run_with_no_rows_and_a_seated_baseline_
 /// reads_red_not_pending pins, and "no result" was prose the state field
 /// already carried.
+const NO_RESULT_LEAD: &str = "Clear on ";
+
 fn no_result(sha: &str, cause: &str) -> String {
     let host: String = crate::name_ledger::host_label().chars().take(12).collect();
     format!(
@@ -2099,6 +2128,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             state.heads.insert(run.sha.clone(), disposition.to_string());
         }
         state.head_run = None;
+        state.note_terminal(status, &text);
         // The settle persists itself: the minute arm has no trailing save,
         // and an unpersisted settle would re-grade and re-post each minute.
         save_state(&p.state_dir, state);
@@ -2138,6 +2168,7 @@ fn launch_head(
             let text = no_result(&pr.sha, &format!("bank unread at the head: {}", e.0));
             if post_status(p, d, slug, &pr.sha, "failure", &text) {
                 state.heads.insert(pr.sha.clone(), DONE.into());
+                state.note_terminal("failure", &text);
             }
             return format!("head {} bank unread", short(&pr.sha));
         }
@@ -2146,6 +2177,7 @@ fn launch_head(
         let text = format!("{text}{}", skip_suffix(&skipped));
         if post_status(p, d, slug, &pr.sha, status, &text) {
             state.heads.insert(pr.sha.clone(), disposition);
+            state.note_terminal(status, &text);
         }
     };
     let probe = DepsProbe { run: d.run };
@@ -2276,6 +2308,13 @@ fn launch_head(
 const DROUGHT_S: i64 = 2 * 3600;
 const DROUGHT_LANE: &str = "evals";
 const DROUGHT_KEY: &str = "gate-grade-drought";
+const STREAK_KEY: &str = "gate-no-result-streak";
+const STALL_KEY: &str = "gate-state-stall";
+/// Heads in a row that post no result before the gate pages.
+const NO_RESULT_PAGE: u32 = 3;
+/// A head leg holding the same shape this long, with a head still owed a
+/// verdict, is stuck whatever the cause.
+const STALL_S: i64 = 30 * 60;
 
 /// Epoch seconds of the newest graded gate row.
 fn last_gate_grade(rows: &[Value]) -> Option<i64> {
@@ -2318,34 +2357,102 @@ fn page_drought(repo: &Path, since: i64, now: i64) {
         return;
     };
     let hours = (now - since) / 3600;
-    let text = format!(
-        "evals gate: no grade has landed for {hours}h while a gate run was launched. Read evals-gate/state.json last_note and the run log under the history dir."
-    );
-    if let Err(e) = crate::fleet_task::file_once(
+    page(
         &store,
-        DROUGHT_LANE,
+        repo,
         DROUGHT_KEY,
-        &repo.to_string_lossy(),
-        &text,
-        None,
-        None,
-    ) {
-        eprintln!("evals-gate: drought page refused: {e}");
-    }
+        &format!(
+            "evals gate: no grade has landed for {hours}h while a gate run was launched. Read evals-gate/state.json last_note and the run log under the history dir."
+        ),
+    );
 }
 
 fn close_drought(repo: &Path) {
-    let Some(store) = drought_store() else {
-        return;
-    };
+    if let Some(store) = drought_store() {
+        close_page(&store, repo, DROUGHT_KEY, "a gate grade landed");
+    }
+}
+
+fn close_page(store: &Path, repo: &Path, key: &str, why: &str) {
     let _ = crate::fleet_task::close(
-        &store,
+        store,
         DROUGHT_LANE,
-        DROUGHT_KEY,
+        key,
         &repo.to_string_lossy(),
-        "a gate grade landed",
+        why,
         "evals-gate",
     );
+}
+
+fn page(store: &Path, repo: &Path, key: &str, text: &str) {
+    if let Err(e) = crate::fleet_task::file_once(
+        store,
+        DROUGHT_LANE,
+        key,
+        &repo.to_string_lossy(),
+        text,
+        None,
+        None,
+    ) {
+        eprintln!("evals-gate: {key} page refused: {e}");
+    }
+}
+
+/// What the head leg is holding: the run in flight and every head's
+/// disposition. A tick that changes none of it moved nothing.
+fn head_shape(state: &State) -> String {
+    let run = state
+        .head_run
+        .as_ref()
+        .map(|r| format!("{}@{}", r.sha, r.pid))
+        .unwrap_or_default();
+    let heads: Vec<String> = state
+        .heads
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    format!("{run}|{}", heads.join(","))
+}
+
+/// Pages a streak of no-result heads, and a head leg that owes a verdict
+/// but has held one shape for `STALL_S`. Each clears when the cause does.
+fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
+    let streak = state.no_result_streak >= NO_RESULT_PAGE;
+    if streak {
+        page(
+            store,
+            p.repo,
+            STREAK_KEY,
+            &format!(
+                "evals gate: {} heads in a row posted no result. Read evals-gate/state.json last_note and {HEAD_LOG} under the state dir.",
+                state.no_result_streak
+            ),
+        );
+    } else if state.streak_paged {
+        close_page(store, p.repo, STREAK_KEY, "a head graded");
+    }
+    state.streak_paged = streak;
+    let shape = head_shape(state);
+    if shape != state.stall_shape {
+        state.stall_shape = shape;
+        state.stall_since = now;
+    }
+    let owes = state.head_run.is_some() || state.heads.values().any(|h| h == QUEUED);
+    let stalled = owes && now - state.stall_since >= STALL_S;
+    if stalled {
+        page(
+            store,
+            p.repo,
+            STALL_KEY,
+            &format!(
+                "evals gate: the head leg has not changed for {} min with a head still owed a verdict. Read evals-gate/state.json last_note.",
+                (now - state.stall_since) / 60
+            ),
+        );
+    } else if state.stall_paged {
+        close_page(store, p.repo, STALL_KEY, "the head leg moved");
+    }
+    state.stall_paged = stalled;
 }
 
 fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
@@ -2379,6 +2486,9 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {
         close_drought(p.repo);
+    }
+    if let Some(store) = drought_store() {
+        alarms(&store, p, &mut state, d.now.timestamp());
     }
     state.last_note = note.clone();
     save_state(&p.state_dir, &state);
