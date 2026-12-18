@@ -23,6 +23,11 @@ const SHOT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// budget sits above it: a frame is never captured while a section still
 /// reads "reading…".
 const SETTLE_BUDGET: Duration = Duration::from_secs(45);
+/// The demo repo's branch name. Long on purpose: the session panel's
+/// environment card reads the pane repo's real branch, so an overlong name
+/// is what makes the baseline shot show a card line clipped without an
+/// ellipsis. demo_seat pins the same name into the header.
+pub(super) const DEMO_BRANCH: &str = "feat/session-panel-overlong-branch-name-clip-demo";
 
 /// The poll cadence while the feeds settle.
 const SETTLE_POLL: Duration = Duration::from_millis(150);
@@ -290,16 +295,32 @@ fn seed_repo(dir: &std::path::Path) {
         .is_ok_and(|o| o.status.success())
     };
     let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).is_ok();
-    let seeded = git(&["init", "-q", "-b", "feat/session-panel"])
+    let seeded = git(&["init", "-q", "-b", DEMO_BRANCH])
         && write("panel.rs", "fn panel() {}\n")
         && write("README.md", "# demo\n")
-        && git(&["add", "panel.rs", "README.md"])
+        && write(
+            // Long on purpose, like DEMO_BRANCH: the Changes card renders
+            // real numstat paths, so the overlong name exercises the path
+            // line's clamp.
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {}\n",
+        )
+        && git(&[
+            "add",
+            "panel.rs",
+            "README.md",
+            "session-panel-environment-card-overlong-filename-demo.rs",
+        ])
         && git(&["commit", "-q", "-m", "demo"])
         && write(
             "panel.rs",
             "fn panel() {\n    cards();\n}\n\nfn cards() {}\n",
         )
-        && write("README.md", "# demo\n\nThe session panel.\n");
+        && write("README.md", "# demo\n\nThe session panel.\n")
+        && write(
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {\n    cards();\n}\n",
+        );
     if !seeded {
         eprintln!("fno-app --shot: the demo repo seed failed; Changes reads no repo");
     }
