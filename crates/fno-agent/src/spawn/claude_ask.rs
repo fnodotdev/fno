@@ -18,6 +18,7 @@
 //! helpers). `bg_create` / `wait_for_reply` / `ask_followup` orchestration is
 //! layered on top in later waves within this module.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use std::borrow::Cow;
@@ -1829,7 +1830,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
     pairs.extend(git_identity_pairs(&|key| {
         let out = std::process::Command::new("git")
             .args(["config", "--get", key])
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         out.status
             .success()

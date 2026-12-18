@@ -767,14 +767,20 @@ fn git_identity_env_survives_an_isolated_global_config() {
         for (k, v) in &pairs {
             cmd.env(k, v);
         }
-        assert!(cmd.output().unwrap().status.success(), "{args:?}");
+        assert!(
+            cmd.output_bounded(crate::bounded_cmd::LOCAL_SECS)
+                .unwrap()
+                .status
+                .success(),
+            "{args:?}"
+        );
     };
     git(&["init", "-q"]);
     git(&["commit", "-q", "--allow-empty", "-m", "x"]);
     let out = std::process::Command::new("git")
         .current_dir(dir.path())
         .args(["log", "-1", "--format=%an <%ae>|%cn <%ce>"])
-        .output()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
