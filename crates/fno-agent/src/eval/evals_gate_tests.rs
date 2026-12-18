@@ -413,13 +413,10 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     assert!(argv.contains("--bank"), "{argv}");
     assert!(argv.contains(&format!("--ref {y}")), "{argv}");
     assert_eq!(w.adds.borrow().len(), 1, "one worktree add");
-}
-
-/// The slot a killed worktree add left locked: only a real repo shows the
-/// double-force remove clearing it, so the next head still gets its checkout.
-#[test]
-fn a_head_whose_slot_was_left_locked_still_gets_its_checkout() {
-    let w = World::new_git("skills/x/SKILL.md\n");
+    drop(spawns);
+    // A killed add leaves the slot locked: only a real repo shows the
+    // double-force remove clearing it, so the next head still gets its
+    // checkout.
     let git = |args: &[&str]| -> String {
         let out = std::process::Command::new("git")
             .args(args)
@@ -433,9 +430,6 @@ fn a_head_whose_slot_was_left_locked_still_gets_its_checkout() {
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
-    w.with_baseline();
-    w.tick(true, Utc::now());
-    assert_eq!(w.adds.borrow().len(), 1, "the first head seats the slot");
     let slot = dir_of(&w).join("ref-head");
     git(&["worktree", "lock", &slot.to_string_lossy()]);
     git(&["commit", "--allow-empty", "-m", "z"]);
@@ -448,8 +442,10 @@ fn a_head_whose_slot_was_left_locked_still_gets_its_checkout() {
     w.tick(true, Utc::now());
     assert_eq!(w.adds.borrow().len(), 2, "the locked slot was rebuilt");
     assert_eq!(w.spawns.borrow().len(), 2, "the new head launched");
-    let seated = git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]);
-    assert_eq!(seated, z);
+    assert_eq!(
+        git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]),
+        z
+    );
 }
 
 #[test]
@@ -928,9 +924,15 @@ fn open_keys(store: &Path) -> Vec<String> {
 }
 
 /// Three terminal no-result posts in a row page; a pending post between
-/// them is neither, and a graded head clears the page.
+/// them is neither, and a graded head clears the page. A head leg that holds
+/// one shape for 30 minutes pages too.
 #[test]
-fn three_no_result_heads_in_a_row_page_and_a_graded_head_clears_it() {
+fn the_gate_pages_on_a_no_result_streak_and_on_a_stalled_head_leg() {
+    no_result_streak_pages_and_a_graded_head_clears_it();
+    stall_pages_at_30_minutes_and_a_move_clears_it();
+}
+
+fn no_result_streak_pages_and_a_graded_head_clears_it() {
     let w = World::new("skills/x/SKILL.md\n");
     let store = w.dir.path().join("questions.jsonl");
     let now = Utc::now().timestamp();
@@ -953,8 +955,7 @@ fn three_no_result_heads_in_a_row_page_and_a_graded_head_clears_it() {
 
 /// A head leg holding one shape with a head still owed a verdict pages at
 /// 30 minutes, and moves clear it.
-#[test]
-fn a_head_leg_that_does_not_change_for_30_minutes_pages_and_a_move_clears_it() {
+fn stall_pages_at_30_minutes_and_a_move_clears_it() {
     let w = World::new("skills/x/SKILL.md\n");
     let store = w.dir.path().join("questions.jsonl");
     let t0 = Utc::now().timestamp();
