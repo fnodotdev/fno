@@ -213,6 +213,21 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
     assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+
+    // A second tree for the same key clones the template: same head, and the
+    // edit above does not reach it.
+    let (second, second_head) = make_sealed_tree(
+        &repo,
+        &old,
+        Some(new.as_str()),
+        None,
+        "golden-y",
+        base.path(),
+    )
+    .unwrap();
+    assert_ne!(second, tree);
+    assert_eq!(second_head, head);
+    assert!(untouched_tree(&second, &head), "the clone is pristine");
     std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
     std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
     std::fs::write(tree.join("junk"), "x").unwrap();

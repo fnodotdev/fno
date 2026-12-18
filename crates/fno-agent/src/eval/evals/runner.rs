@@ -452,17 +452,79 @@ pub(crate) fn make_sealed_tree(
     tag: &str,
     base: &std::path::Path,
 ) -> Result<(std::path::PathBuf, String), String> {
+    let key = format!(
+        "{}|{ref_name}|{overlay_ref:?}|{rules_ref:?}",
+        repo_root.display()
+    );
+    let template = sealed_template(repo_root, ref_name, overlay_ref, rules_ref, base, &key)?;
+    let path = new_sealed_path(base, tag);
+    if let Err(e) = clone_tree(&template.0, &path) {
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(e);
+    }
+    Ok((path, template.1))
+}
+
+fn new_sealed_path(base: &std::path::Path, tag: &str) -> std::path::PathBuf {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = base.join(format!("{tag}-{}-{millis}", std::process::id()));
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let built = fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &path);
-    if built.is_err() {
-        let _ = std::fs::remove_dir_all(&path);
+    base.join(format!("{tag}-{}-{millis}", std::process::id()))
+}
+
+/// The pristine tree each trial clones: built once per run for a key, never
+/// handed to a worker. Every trial used to re-extract the whole repo and
+/// `git add` it again, which is where the golden gate's disk writes went.
+static SEALED_TEMPLATES: std::sync::Mutex<Vec<(String, std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn sealed_template(
+    repo_root: &std::path::Path,
+    ref_name: &str,
+    overlay_ref: Option<&str>,
+    rules_ref: Option<&str>,
+    base: &std::path::Path,
+    key: &str,
+) -> Result<(std::path::PathBuf, String), String> {
+    let mut templates = SEALED_TEMPLATES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, dir, head)) = templates
+        .iter()
+        .find(|(k, dir, _)| k == key && dir.starts_with(base) && dir.is_dir())
+    {
+        return Ok((dir.clone(), head.clone()));
     }
-    built.map(|head| (path, head))
+    let dir = new_sealed_path(base, "template");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    match fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &dir) {
+        Ok(head) => {
+            templates.retain(|(k, _, _)| k != key);
+            templates.push((key.to_string(), dir.clone(), head.clone()));
+            Ok((dir, head))
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(e)
+        }
+    }
+}
+
+/// Copy `from` to the new directory `to`. APFS and reflink filesystems clone
+/// the blocks, so a trial's tree costs no data writes.
+fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let mut cp = std::process::Command::new("cp");
+    if cfg!(target_os = "macos") {
+        cp.arg("-cR");
+    } else {
+        cp.args(["-R", "--reflink=auto"]);
+    }
+    cp.arg(from).arg(to);
+    let out = cp.output_bounded(LOCAL_SECS).map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 fn fill_sealed_tree(
