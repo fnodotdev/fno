@@ -130,8 +130,8 @@ fi
 
 # --- check 10: uninstall removes the binaries, links and marker, then install is fresh ---
 run_capture "$LINKS/fno" uninstall --yes
-if [ ! -e "$BIN/fno" ] && [ ! -e "$BIN/fno-agent" ] && [ ! -e "$LINKS/fno" ] \
-   && [ ! -e "$LINKS/fno-agent" ] && [ ! -e "$HOME/.fno/install/channel" ]; then
+if [ -z "$(ls -A "$BIN" 2>/dev/null)" ] && [ ! -e "$LINKS/fno" ] && [ ! -L "$LINKS/fno" ] \
+   && [ -z "$(find "$LINKS" -type l 2>/dev/null)" ] && [ ! -e "$HOME/.fno/install/channel" ]; then
   pass "uninstall-binaries" "uninstall removed the binaries, the PATH links and the channel marker"
 else
   miss "uninstall-binaries" "rc=$RC left: $(ls "$BIN" "$LINKS" 2>&1 | tr '\n' ' ')"

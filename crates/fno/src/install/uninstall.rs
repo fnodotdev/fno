@@ -817,23 +817,31 @@ fn link_dir() -> PathBuf {
     env_dir("FNO_INSTALL_DIR", ".local/bin")
 }
 
-/// The release install's own files: each binary under `<state>/install/bin`,
-/// each PATH link that resolves into that dir (a link or file the user placed
-/// elsewhere is theirs), and the channel marker. The marker goes with the
-/// binaries so a reinstall never reads a stale "binary" as an install.
+/// The release install's own files: every entry under `<state>/install/bin`
+/// (the release ships more than two binaries), each PATH link that resolves
+/// into that dir (a link or file the user placed elsewhere is theirs), and
+/// the channel marker. The marker goes with the binaries so a reinstall never
+/// reads a stale "binary" as an install.
 fn installed_binary_paths(state: &Path, links: &Path) -> Vec<(String, PathBuf)> {
     let bin = state.join("install").join("bin");
+    let sorted = |dir: &Path| {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        paths.sort();
+        paths
+    };
     let mut out = Vec::new();
-    for name in ["fno", "fno-agent"] {
-        let link = links.join(name);
-        let ours = std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&bin));
-        if ours {
+    for link in sorted(links) {
+        if std::fs::read_link(&link).is_ok_and(|t| t.starts_with(&bin)) {
             out.push((format!("PATH link {}", link.display()), link));
         }
-        let file = bin.join(name);
-        if file.symlink_metadata().is_ok() {
-            out.push((format!("installed binary {}", file.display()), file));
-        }
+    }
+    for file in sorted(&bin) {
+        out.push((format!("installed binary {}", file.display()), file));
     }
     let marker = state.join("install").join("channel");
     if marker.is_file() {
@@ -1422,8 +1430,10 @@ mod tests {
         std::fs::create_dir_all(&links).unwrap();
         std::fs::write(bin.join("fno"), "").unwrap();
         std::fs::write(bin.join("fno-agent"), "").unwrap();
+        std::fs::write(bin.join("fno-worker"), "").unwrap();
         std::fs::write(state.join("install/channel"), "binary\n").unwrap();
         std::os::unix::fs::symlink(bin.join("fno"), links.join("fno")).unwrap();
+        std::os::unix::fs::symlink(bin.join("fno-worker"), links.join("fno-worker")).unwrap();
         std::fs::write(links.join("fno-agent"), "user copy").unwrap();
         let got: Vec<PathBuf> = installed_binary_paths(&state, &links)
             .into_iter()
@@ -1433,8 +1443,10 @@ mod tests {
             got,
             vec![
                 links.join("fno"),
+                links.join("fno-worker"),
                 bin.join("fno"),
                 bin.join("fno-agent"),
+                bin.join("fno-worker"),
                 state.join("install/channel"),
             ]
         );
