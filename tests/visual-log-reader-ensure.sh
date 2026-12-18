@@ -160,6 +160,21 @@ else
     echo "ok: unreadable spawn mode spawned nothing"
 fi
 
+# A registry read that never returns must be bounded and read as unreadable.
+HANG_BIN="$TMP/hang-bin"
+mkdir -p "$HANG_BIN"
+printf '#!/bin/bash\nexec sleep 30\n' > "$HANG_BIN/fno"
+chmod +x "$HANG_BIN/fno"
+hang_start=$SECONDS
+rc=0
+HANG_OUT="$(env PATH="$HANG_BIN:$PATH" bash "$SCRIPT" check --read-timeout 2)" || rc=$?
+if [[ "$rc" != 1 || "$HANG_OUT" != *"registry unreadable"* || $((SECONDS - hang_start)) -gt 10 ]]; then
+    echo "FAIL: hung registry read rc=$rc in $((SECONDS - hang_start))s: $HANG_OUT"
+    fail_count=$((fail_count + 1))
+else
+    echo "ok: a hung registry read is bounded and unreadable"
+fi
+
 # A roster past 100 KB must not stall the probe (bash 3.2 pattern
 # substitution on a large string is quadratic).
 BIG_FIXTURE="$TMP/big.json"
