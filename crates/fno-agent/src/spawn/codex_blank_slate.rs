@@ -5,8 +5,8 @@
 //! "invalid transport" on codex 0.166.0.
 
 #[derive(Default, serde::Deserialize)]
+#[serde(default)]
 struct UserCodexConfig {
-    #[serde(default)]
     plugins: toml::Table,
 }
 
