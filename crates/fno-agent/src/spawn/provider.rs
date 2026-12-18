@@ -910,6 +910,7 @@ impl Provider for CodexProvider {
         ]);
         argv.extend(crate::codex_ask::sandbox_flag(ctx.yolo));
         argv.extend(crate::codex_ask::hook_trust_flag());
+        argv.extend(crate::codex_ask::lean_worker_flags());
         if !ctx.yolo {
             argv.extend(codex_git_writable_args(&ctx.cwd));
             argv.extend(codex_plan_writable_args(&ctx.cwd));
@@ -936,6 +937,7 @@ impl Provider for CodexProvider {
         argv.extend(["--json".into(), "--skip-git-repo-check".into()]);
         argv.extend(crate::codex_ask::sandbox_flag_resume(ctx.yolo));
         argv.extend(crate::codex_ask::hook_trust_flag());
+        argv.extend(crate::codex_ask::lean_worker_flags());
         if !ctx.yolo {
             argv.extend(codex_sandbox_config_args_resume(&ctx.cwd));
         }

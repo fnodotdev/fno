@@ -383,3 +383,13 @@ fn fenced_tokens_ride_before_the_prompt_fence() {
         "the fenced tokens land before the prompt fence: {argv:?}"
     );
 }
+
+#[test]
+fn worker_launch_argv_turns_codex_memory_off() {
+    let tokens = ["-c".to_string(), "features.memories=false".to_string()];
+    assert_eq!(fno_agent::codex_ask::lean_worker_flags(), tokens);
+    let create = build_argv_create(&PathBuf::from("/x"), "m", false, None, None, None, &[]);
+    assert!(create.windows(2).any(|pair| pair == tokens));
+    let resume = build_argv_resume(&PathBuf::from("/x"), "s1", "p", false, None);
+    assert!(resume.windows(2).any(|pair| pair == tokens));
+}

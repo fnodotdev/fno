@@ -373,3 +373,20 @@ fn linked_worktree_grant_uses_the_repository_common_dir() {
         "a main checkout grants only the common dir"
     );
 }
+
+#[test]
+fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
+    let frame: Value = serde_json::from_str(&thread_start_request_with_options(
+        1,
+        std::path::Path::new("/tmp/w"),
+        None,
+        &CodexPosture::bounded(),
+        None,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(frame["params"]["config"]["features.memories"], false);
+    let caller = serde_json::Map::from_iter([("features.memories".to_string(), json!(true))]);
+    let kept = config_with_memories_off(Some(caller)).unwrap();
+    assert_eq!(kept["features.memories"], true);
+}
