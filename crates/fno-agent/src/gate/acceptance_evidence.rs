@@ -354,8 +354,9 @@ fn keep_last_on_char_boundary(s: &mut String, cap: usize) -> Option<usize> {
 /// network with a host credential.
 const HOST_PROBE_WORDS: [&str; 5] = ["gh", "fno", "fno-agent", "curl", "ssh"];
 
-/// A probe copied from the board can carry a node's display form, `x-15 (x-a3f9)`,
-/// whose parentheses are a shell syntax error. Probes run with the bare id.
+/// A probe copied from the board can carry a node's display form, the number
+/// then the hex id in parentheses, which is a shell syntax error. Probes run
+/// with the bare id.
 fn bare_node_ids(cmd: &str) -> std::borrow::Cow<'_, str> {
     static DISPLAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     DISPLAY
