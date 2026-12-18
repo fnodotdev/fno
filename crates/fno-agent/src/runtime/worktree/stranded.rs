@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
-/// Matches `pr_push::PUSH_TIMEOUT`: the push runs the repo pre-push hook.
-const PUSH_TIMEOUT_SECS: u64 = 300;
 const QUIET_TERMINAL_STATUSES: [&str; 2] = ["superseded", "deferred"];
 
 /// The class vocabulary. CLEAN and the quiet classes are informational;
@@ -394,7 +392,7 @@ pub fn act_on_stranded(row: &Row) -> Value {
             git_bounded(
                 Path::new(path),
                 &["push", "-u", "origin", br],
-                PUSH_TIMEOUT_SECS,
+                crate::pr_push::hook_push_timeout("git", Path::new(path)).as_secs(),
             ),
         ),
         None => {
@@ -404,7 +402,7 @@ pub fn act_on_stranded(row: &Row) -> Value {
                 git_bounded(
                     Path::new(path),
                     &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
-                    PUSH_TIMEOUT_SECS,
+                    crate::pr_push::hook_push_timeout("git", Path::new(path)).as_secs(),
                 ),
             )
         }

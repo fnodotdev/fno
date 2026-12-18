@@ -830,11 +830,17 @@ fn push_timeout(ctx: &PushCtx) -> Duration {
     if ctx.source.is_some() {
         return PUSH_TIMEOUT;
     }
+    hook_push_timeout(&ctx.git_bin, &ctx.cwd)
+}
+
+/// The hook-aware bound for a push of `cwd`'s HEAD, shared with the stranded
+/// worktree rescue push, which runs the same hook.
+pub(crate) fn hook_push_timeout(git_bin: &str, cwd: &Path) -> Duration {
     let commits = run_labeled(
         "pr-push",
-        &ctx.git_bin,
+        git_bin,
         &["rev-list", "--count", "origin/main..HEAD"],
-        &ctx.cwd,
+        cwd,
         READ_TIMEOUT,
     )
     .ok()
