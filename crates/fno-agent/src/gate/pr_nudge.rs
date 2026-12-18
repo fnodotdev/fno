@@ -696,7 +696,7 @@ pub fn apply(
                 state.undelivered += 1;
             }
             state.last_nudge_at = Some(now);
-            if green_open {
+            if green_open && landed {
                 state.green_nudged = true;
             }
             save_state(home, &row.session_id, &state);
