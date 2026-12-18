@@ -56,12 +56,12 @@ pub(crate) fn disk_writes_window_clamp(secs: u64) -> u64 {
     secs.clamp(DISK_WRITES_WINDOW_MIN_S, DISK_WRITES_WINDOW_MAX_S)
 }
 
-/// The family bucket for a write meter row. Wider than the spawn-rate
-/// buckets: cargo and Obsidian are write-heavy fleets the spawn meter
-/// never counts.
+/// The family bucket for a write meter row, from argv[0]. Wider than the
+/// spawn-rate buckets: cargo and Obsidian are write-heavy fleets the spawn
+/// meter never counts.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn disk_writes_family(command: &str) -> &'static str {
-    let program = crate::footprint_cause::basename(command.split_whitespace().next().unwrap_or(""));
+pub(crate) fn disk_writes_family(argv0: &str) -> &'static str {
+    let program = crate::footprint_cause::basename(argv0);
     if crate::footprint_cause::FNO_BINARIES.contains(&program) {
         "fno"
     } else if program == "claude" {
@@ -75,9 +75,17 @@ pub(crate) fn disk_writes_family(command: &str) -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn disk_writes_program(command: &str) -> String {
-    crate::footprint_cause::basename(command.split_whitespace().next().unwrap_or("")).to_string()
+/// argv[0] as its own field: `command` is argv joined by spaces, so a path
+/// such as `/Applications/Google Chrome.app/...` cannot be cut back out of
+/// it. Falls back to the first token when argv is unreadable.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn disk_writes_argv0(argv: Option<&[String]>, command: &str) -> String {
+    argv.and_then(|a| a.first())
+        .filter(|a| !a.is_empty())
+        .map_or_else(
+            || command.split_whitespace().next().unwrap_or("").to_string(),
+            Clone::clone,
+        )
 }
 
 /// One per-tick sighting of one pid. `readable: false` marks a rusage read
@@ -152,6 +160,7 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
     for s in ticks.iter().flat_map(|t| t.iter()).filter(|s| s.readable) {
         first_seen.entry(s.pid).or_insert(s);
     }
+    let at_start: BTreeSet<u32> = ticks[0].iter().map(|s| s.pid).collect();
     let mut out = DiskWritesAggregation {
         unreadable_pids: seen_pids
             .iter()
@@ -198,7 +207,8 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
             .entry(first.map_or_else(String::new, |s| s.program.clone()))
             .or_default();
         prog.0 += fb.total();
-        prog.1 += 1 + reuses;
+        // A pid already running at tick 0 is not a launch in this window.
+        prog.1 += u64::from(!at_start.contains(pid)) + reuses;
     }
     out
 }
@@ -231,23 +241,28 @@ fn sample_tick() -> (Vec<DiskSighting>, usize) {
     let (table, unreadable) = process_table();
     let sightings = table
         .into_iter()
-        .map(|row: ProcRow| match read_pid_disk_writes(row.pid) {
-            Some((bytes, token)) => DiskSighting {
-                pid: row.pid,
-                start_token: token,
-                bytes_written: bytes,
-                family: disk_writes_family(&row.command),
-                program: disk_writes_program(&row.command),
-                readable: true,
-            },
-            None => DiskSighting {
-                pid: row.pid,
-                start_token: 0,
-                bytes_written: 0,
-                family: disk_writes_family(&row.command),
-                program: disk_writes_program(&row.command),
-                readable: false,
-            },
+        .map(|row: ProcRow| {
+            let argv0 = disk_writes_argv0(crate::census::argv_of(row.pid).as_deref(), &row.command);
+            let family = disk_writes_family(&argv0);
+            let program = crate::footprint_cause::basename(&argv0).to_string();
+            match read_pid_disk_writes(row.pid) {
+                Some((bytes, token)) => DiskSighting {
+                    pid: row.pid,
+                    start_token: token,
+                    bytes_written: bytes,
+                    family,
+                    program,
+                    readable: true,
+                },
+                None => DiskSighting {
+                    pid: row.pid,
+                    start_token: 0,
+                    bytes_written: 0,
+                    family,
+                    program,
+                    readable: false,
+                },
+            }
         })
         .collect();
     (sightings, unreadable)
