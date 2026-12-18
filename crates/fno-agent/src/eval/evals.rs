@@ -719,20 +719,23 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
 
 /// The first `work.workspaces` project whose checkout holds `evals/bank`.
 fn workspace_bank_root() -> Option<std::path::PathBuf> {
-    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
-    for ws in workspaces.as_table()?.values() {
-        let Some(projects) = ws.get("projects").and_then(toml::Value::as_array) else {
-            continue;
-        };
-        for project in projects {
-            let path = project.get("path").and_then(toml::Value::as_str);
-            let root = path.map(|p| crate::github_app::expand_tilde(std::path::Path::new(p)));
-            if let Some(root) = root.filter(|r| r.join("evals").join("bank").is_dir()) {
-                return Some(root);
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Project>,
     }
-    None
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: Option<String>,
+    }
+    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
+    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.try_into().ok()?;
+    workspaces
+        .into_values()
+        .flat_map(|ws| ws.projects)
+        .filter_map(|project| project.path)
+        .map(|path| crate::github_app::expand_tilde(std::path::Path::new(&path)))
+        .find(|root| root.join("evals").join("bank").is_dir())
 }
 
 /// One attempt-door call: (returncode, last-line JSON). An unreachable
