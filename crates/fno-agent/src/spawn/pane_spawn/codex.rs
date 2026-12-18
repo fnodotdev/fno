@@ -309,6 +309,7 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     argv.extend(posture);
     argv.extend(crate::codex_ask::hook_trust_flag());
     argv.extend(crate::codex_ask::lean_worker_flags());
+    argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
     // Provider passthrough appends after fno's own tokens (`mux_spawn.py:970`),
     // then the whole argv is add-dir-stripped (`strip_remote_add_dirs`,
     // writable_dirs.py:95): codex >= 0.156.1 refuses --add-dir on a --remote

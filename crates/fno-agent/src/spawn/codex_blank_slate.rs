@@ -4,33 +4,55 @@
 //! `-c mcp_servers.<name>.enabled=false` override fails config load with
 //! "invalid transport" on codex 0.166.0.
 
-/// `-c` pairs that switch off every plugin the user's codex config names
-/// except the fno plugin, and the memories feature. A key the
-/// passthrough already sets keeps the operator's value.
-pub(crate) fn blank_slate_tokens(user_config: &str, passthrough: &[String]) -> Vec<String> {
-    let set_by_operator = |key: &str| {
-        passthrough
-            .windows(2)
-            .any(|w| matches!(w, [flag, value] if matches!(flag.as_str(), "-c" | "--config") && value.starts_with(key)))
-    };
+/// The plugin ids the user's codex config names, less one fno plugin. Two fno
+/// entries (`fno@fno` and `fno@footnote`) list the same skills twice, so
+/// `fno@fno` is kept when present, else the first `fno@*`.
+fn plugins_to_disable(user_config: &str) -> Vec<String> {
     let doc: toml::Table = user_config.parse().unwrap_or_default();
-    let names = |table: &str| -> Vec<String> {
-        doc.get(table)
-            .and_then(toml::Value::as_table)
-            .map(|t| t.keys().cloned().collect())
-            .unwrap_or_default()
-    };
-    let mut out = Vec::new();
-    for id in names("plugins")
-        .into_iter()
-        .filter(|id| !id.starts_with("fno@"))
-    {
-        let key = format!("plugins.\"{id}\".enabled");
-        if !set_by_operator(&key) {
-            out.extend(["-c".to_string(), format!("{key}=false")]);
-        }
+    let ids: Vec<String> = doc
+        .get("plugins")
+        .and_then(toml::Value::as_table)
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default();
+    let kept = ids
+        .iter()
+        .find(|id| id.as_str() == "fno@fno")
+        .or_else(|| ids.iter().find(|id| id.starts_with("fno@")))
+        .cloned();
+    ids.into_iter()
+        .filter(|id| Some(id) != kept.as_ref())
+        .collect()
+}
+
+/// One `-c plugins={"<id>"={enabled=false},...}` pair switching those plugins
+/// off. The inline-table form is required: codex ignores the dotted
+/// `plugins."<id>".enabled=false` spelling, so the plugin's hooks and skills
+/// still load. A passthrough that sets `plugins` keeps the operator's value.
+pub(crate) fn plugin_off_tokens(user_config: &str, passthrough: &[String]) -> Vec<String> {
+    let ids = plugins_to_disable(user_config);
+    if ids.is_empty() || set_by_operator(passthrough, "plugins") {
+        return Vec::new();
     }
-    if !set_by_operator("features.memories") {
+    let entries: Vec<String> = ids
+        .iter()
+        .map(|id| format!("\"{id}\"={{enabled=false}}"))
+        .collect();
+    vec![
+        "-c".to_string(),
+        format!("plugins={{{}}}", entries.join(",")),
+    ]
+}
+
+fn set_by_operator(passthrough: &[String], key: &str) -> bool {
+    passthrough.windows(2).any(|w| {
+        matches!(w, [flag, value] if matches!(flag.as_str(), "-c" | "--config") && value.starts_with(key))
+    })
+}
+
+/// [`plugin_off_tokens`] plus the memories feature off.
+pub(crate) fn blank_slate_tokens(user_config: &str, passthrough: &[String]) -> Vec<String> {
+    let mut out = plugin_off_tokens(user_config, passthrough);
+    if !set_by_operator(passthrough, "features.memories") {
         out.extend(["-c".to_string(), "features.memories=false".to_string()]);
     }
     out
@@ -53,13 +75,36 @@ pub(crate) fn local_route_tokens(
     }
 }
 
+fn user_config_text() -> String {
+    crate::codex_store::codex_home()
+        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .unwrap_or_default()
+}
+
 /// [`blank_slate_tokens`] over the user's `$CODEX_HOME/config.toml`; a missing
 /// file reads as no plugins, so only the memories pair remains.
 pub(crate) fn blank_slate_for_user(passthrough: &[String]) -> Vec<String> {
-    let text = crate::codex_store::codex_home()
-        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
-        .unwrap_or_default();
-    blank_slate_tokens(&text, passthrough)
+    blank_slate_tokens(&user_config_text(), passthrough)
+}
+
+/// [`plugin_off_tokens`] over the user's `$CODEX_HOME/config.toml`, for the
+/// launch paths that already carry the memories pair through
+/// `lean_worker_flags`.
+pub(crate) fn plugin_off_for_user() -> Vec<String> {
+    plugin_off_tokens(&user_config_text(), &[])
+}
+
+/// The `plugins` value a thread config map carries: the same switches
+/// [`plugin_off_for_user`] passes as a `-c` pair, as a JSON object.
+pub(crate) fn plugin_off_object_for_user() -> Option<serde_json::Value> {
+    let ids = plugins_to_disable(&user_config_text());
+    (!ids.is_empty()).then(|| {
+        serde_json::Value::Object(
+            ids.into_iter()
+                .map(|id| (id, serde_json::json!({"enabled": false})))
+                .collect(),
+        )
+    })
 }
 
 #[cfg(test)]
