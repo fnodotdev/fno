@@ -271,14 +271,14 @@ fn chats_store_contracts() {
     record_at(&chats, &db, &bus, &other).unwrap();
     let other2 = bus_line("fmail-111111111133", "sess-a", "sess-d", "send");
     record_at(&chats, &db, &bus, &other2).unwrap();
-    let err = resolve_prefix_at(&db, &chats, "fmail-11111111").unwrap_err();
+    let err = resolve_prefix_at(&db, &chats, "fmail-11111111", &|t| t.into()).unwrap_err();
     assert!(err.contains("ambiguous"), "{err}");
     let dd = bus_line("fmail-dddddddddddd", "sess-a", "sess-e", "send");
     record_at(&chats, &db, &bus, &dd).unwrap();
-    let ok = resolve_prefix_at(&db, &chats, "fmail-dddddddddddd").unwrap();
+    let ok = resolve_prefix_at(&db, &chats, "fmail-dddddddddddd", &|t| t.into()).unwrap();
     assert_eq!(ok.id, "fmail-dddddddddddd");
     assert_eq!(ok.from_key, "sess-a", "the reply adapter reads from_key");
-    let none = resolve_prefix_at(&db, &chats, "fmail-99999999");
+    let none = resolve_prefix_at(&db, &chats, "fmail-99999999", &|t| t.into());
     assert!(none.is_err());
 
     // --- hosted and typed sends: one row records message + delivery
@@ -313,7 +313,7 @@ fn chats_store_contracts() {
     assert_eq!(second["type"], "delivery");
     assert_eq!(second["how"], "hosted");
     assert_eq!(
-        resolve_prefix_at(&db, &chats, "fmail-111111111111")
+        resolve_prefix_at(&db, &chats, "fmail-111111111111", &|t| t.into())
             .unwrap()
             .id,
         "fmail-111111111111",
@@ -413,7 +413,7 @@ fn chats_store_contracts() {
     assert!(amb.unwrap_err().contains("ambiguous"));
     // A typed short number names its hash before the prefix match, so it never
     // reads as an ambiguous hex prefix.
-    let by_number = resolve_prefix_with(&db, &chats, "fmail-4", &|t| {
+    let by_number = resolve_prefix_at(&db, &chats, "fmail-4", &|t| {
         if t == "fmail-4" {
             "fmail-444444444444".into()
         } else {
@@ -553,7 +553,9 @@ fn chats_store_contracts() {
     assert!(migrated_at(&conn).unwrap().is_some(), "cutover stamped");
     drop(conn);
     std::fs::remove_file(&db).unwrap();
-    let full = resolve_prefix_at(&db, &chats, "msg-abcdef").unwrap().id;
+    let full = resolve_prefix_at(&db, &chats, "msg-abcdef", &|t| t.into())
+        .unwrap()
+        .id;
     assert_eq!(full, "msg-abcdef", "old 6-hex ids keep resolving");
     let rebuilt = rebuild_index_at(&db, &chats).unwrap();
     assert!(rebuilt.contains("1 chat"), "{rebuilt}");
@@ -562,7 +564,9 @@ fn chats_store_contracts() {
         .execute("UPDATE chats SET msg_count = 999", [])
         .unwrap();
     drop(hand_edited);
-    let full2 = resolve_prefix_at(&db, &chats, "msg-abc").unwrap().id;
+    let full2 = resolve_prefix_at(&db, &chats, "msg-abc", &|t| t.into())
+        .unwrap()
+        .id;
     assert_eq!(full2, "msg-abcdef", "the index is never authoritative");
     let _ = std::fs::remove_dir_all(&root);
 
