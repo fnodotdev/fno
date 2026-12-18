@@ -566,7 +566,6 @@ fn run_codex(
     }
 
     crate::claims::stamp_command_env(&mut cmd, agent_self, "codex", bound_session_id);
-
     crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
