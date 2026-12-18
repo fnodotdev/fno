@@ -393,3 +393,20 @@ fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
     let kept = config_with_memories_off(Some(caller)).unwrap();
     assert_eq!(kept.get("features.memories"), Some(&json!(true)));
 }
+
+#[test]
+fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
+    let frame: Value = serde_json::from_str(&thread_resume_request_with_options(
+        1,
+        "thread-m",
+        std::path::Path::new("/tmp/w"),
+        None,
+        &CodexPosture::bounded(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(
+        frame.pointer("/params/config/features.memories"),
+        Some(&json!(false))
+    );
+}

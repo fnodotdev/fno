@@ -2851,6 +2851,7 @@ fn thread_resume_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,

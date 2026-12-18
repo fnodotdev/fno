@@ -51,6 +51,8 @@ fn session_id_field_and_resume_argv_contract() {
         build_resume_argv("codex", "uuid-1", Some("/path/that/does/not/exist")),
         Some(composed(&[
             "codex",
+            "-c",
+            "features.memories=false",
             "--cd",
             "/path/that/does/not/exist",
             "resume",
@@ -80,7 +82,13 @@ fn session_id_field_and_resume_argv_contract() {
     assert_eq!(
         build_resume_argv("codex", "uuid-2", None),
         Some(composed(&[
-            "codex", "resume", "uuid-2", "--remote", "unix://"
+            "codex",
+            "-c",
+            "features.memories=false",
+            "resume",
+            "uuid-2",
+            "--remote",
+            "unix://"
         ]))
     );
     // An EMPTY cwd is absent too, which is what Python's `if cwd` does.
@@ -90,7 +98,13 @@ fn session_id_field_and_resume_argv_contract() {
     assert_eq!(
         build_resume_argv("codex", "uuid-3", Some("")),
         Some(composed(&[
-            "codex", "resume", "uuid-3", "--remote", "unix://"
+            "codex",
+            "-c",
+            "features.memories=false",
+            "resume",
+            "uuid-3",
+            "--remote",
+            "unix://"
         ])),
         "empty cwd must be treated as absent, matching the Python twin"
     );
