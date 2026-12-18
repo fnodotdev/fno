@@ -1047,6 +1047,36 @@ pub(crate) fn plan_fidelity_op(params: &Value) -> Result<Value, String> {
         .get("unmeasurable")
         .and_then(Value::as_str)
         .unwrap_or("refuse");
+    plan_fidelity_over(
+        rows,
+        std::sync::Arc::new(graph_nodes),
+        since_days,
+        now,
+        unmeasurable,
+    )
+    .map_err(|e| e.0)
+}
+
+/// The fold's refusal, typed apart from the string the door callers read.
+#[derive(Debug)]
+pub(crate) struct FoldError(pub String);
+
+impl From<String> for FoldError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+/// `plan_fidelity_op` over rows in hand. The merge gate holds the graph rows
+/// across calls, so it passes them by reference count instead of serializing
+/// and copying every node per PR.
+pub(crate) fn plan_fidelity_over(
+    rows: Vec<Value>,
+    graph_nodes: std::sync::Arc<Vec<Value>>,
+    since_days: i64,
+    now: chrono::DateTime<chrono::Local>,
+    unmeasurable: &str,
+) -> Result<Value, FoldError> {
     let classified = super::views::classify_deliveries(&graph_nodes, &rows, None, None, None)?;
     let inputs = super::views::RunInputs {
         events_paths: Vec::new(),
@@ -1058,5 +1088,5 @@ pub(crate) fn plan_fidelity_op(params: &Value) -> Result<Value, String> {
         graph_nodes,
         classified,
     };
-    build_plan_fidelity(&inputs, since_days, now, &[], &[], None, unmeasurable)
+    build_plan_fidelity(&inputs, since_days, now, &[], &[], None, unmeasurable).map_err(FoldError)
 }

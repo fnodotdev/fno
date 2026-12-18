@@ -573,18 +573,18 @@ pub fn default_store_live() -> Result<Index, String> {
 /// nodes instead of every node a decision names. A per-tick caller (the PR
 /// wait's cache key) would otherwise hold a few hundred MB per read.
 pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
-    live_where(|s| s == subject).ok()
+    live_where(|s| s == subject)
 }
 
 /// `default_store_live_for_subject` matching the subject case-insensitively,
-/// the comparison the merge-freeze lift reads with, and naming a read failure.
-pub fn default_store_live_for_subject_ci(subject: &str) -> Result<Index, String> {
+/// the comparison the merge-freeze lift reads with.
+pub fn default_store_live_for_subject_ci(subject: &str) -> Option<Index> {
     live_where(|s| s.eq_ignore_ascii_case(subject))
 }
 
-fn live_where(keep: impl Fn(&str) -> bool) -> Result<Index, String> {
+fn live_where(keep: impl Fn(&str) -> bool) -> Option<Index> {
     let graph = crate::graph_get::default_graph_path();
-    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl"))?;
+    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl")).ok()?;
     let mut index = derive_rows(rows, damaged);
     index.rows.retain(|row| {
         row.get("subject")
@@ -592,7 +592,7 @@ fn live_where(keep: impl Fn(&str) -> bool) -> Result<Index, String> {
             .is_some_and(&keep)
     });
     drop_expired(&mut index, &graph);
-    Ok(index)
+    Some(index)
 }
 
 /// The newest `law_trigger` row per law from the decision store's journal,

@@ -326,14 +326,13 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     };
     let node_id = scalar_word("node").or_else(|| scalar_word("claims"));
 
-    let now_iso = inputs.now.to_rfc3339();
-    let join = crate::scoreboard::plan_join::plan_fidelity_op(&json!({
-        "rows": filtered,
-        "entries": graph_nodes.as_slice(),
-        "since_days": inputs.since_days,
-        "now": now_iso,
-        "unmeasurable": "refuse",
-    }));
+    let join = crate::scoreboard::plan_join::plan_fidelity_over(
+        filtered,
+        std::sync::Arc::clone(&graph_nodes),
+        inputs.since_days,
+        inputs.now,
+        "refuse",
+    );
     let mut decision = match join {
         Ok(pf) if pf.get("state").and_then(Value::as_str) == Some("ok") => {
             let plan_rows = pf

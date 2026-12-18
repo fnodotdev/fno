@@ -384,7 +384,8 @@ pub(crate) fn probe(facts: &PrFacts) -> ProbeOutcome {
                 .flatten()
                 .map(|record| record.lift_subject());
             let laws = || match subject.as_deref() {
-                Some(subject) => decision_index::default_store_live_for_subject_ci(subject),
+                Some(subject) => decision_index::default_store_live_for_subject_ci(subject)
+                    .ok_or_else(|| "the decision store is unreadable".to_string()),
                 None => decision_index::default_store_live(),
             };
             verdict_for_in(&store, Some(facts.number), repo.as_deref(), &laws)

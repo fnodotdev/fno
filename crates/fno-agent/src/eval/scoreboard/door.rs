@@ -72,7 +72,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // The folds saw the scoped entries too (out-of-project nodes never
         // joined an outcome on the Python leg).
         if let Some(entries) = scoped.get("entries").and_then(Value::as_array) {
-            inputs.graph_nodes = entries.clone();
+            inputs.graph_nodes = std::sync::Arc::new(entries.clone());
         }
         scope = inputs
             .classified
@@ -169,7 +169,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // In-process here: the keeper op and the door share one fold, so the
         // Python leg's "keeper predates the op" downgrade path cannot fire.
         let params = json!({
-            "entries": inputs.graph_nodes,
+            "entries": inputs.graph_nodes.as_slice(),
             "rows": inputs.rows,
             "since_days": parsed.since_days,
             "now": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),

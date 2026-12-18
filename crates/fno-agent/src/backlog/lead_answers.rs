@@ -57,13 +57,41 @@ pub(crate) fn scope_node_ids(
 /// markers excluded: the shape both question folds read. `pub(crate)` so the
 /// merge gates read the same pages the lead check-in reads.
 pub(crate) fn read_question_pages(dir: &std::path::Path) -> Result<Vec<(String, String)>, String> {
+    type Listing = Vec<(std::ffi::OsString, Option<std::time::SystemTime>, u64)>;
+    type Held = (std::path::PathBuf, Listing, Vec<(String, String)>);
+    // The merge gates ask for every question dir once per PR per pass, and each
+    // ask re-read every page. One held read per dir, reused while the dir's
+    // page listing (name, mtime, size) is unchanged.
+    static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("questions folder {} unreadable: {e}", dir.display()))?;
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .collect();
+    paths.sort();
+    let listing: Listing = paths
+        .iter()
+        .filter_map(|path| {
+            let meta = std::fs::metadata(path).ok()?;
+            Some((
+                path.file_name()?.to_owned(),
+                meta.modified().ok(),
+                meta.len(),
+            ))
+        })
+        .collect();
+    if let Some((_, _, pages)) = HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(held_dir, held_listing, _)| held_dir == dir && *held_listing == listing)
+    {
+        return Ok(pages.clone());
+    }
     let mut pages: Vec<(String, String)> = Vec::new();
-    for path in entries.flatten().map(|e| e.path()) {
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
-        }
+    for path in paths {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -75,6 +103,9 @@ pub(crate) fn read_question_pages(dir: &std::path::Path) -> Result<Vec<(String, 
         };
         pages.push((stem.to_string(), text));
     }
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.retain(|(held_dir, _, _)| held_dir != dir);
+    held.push((dir.to_path_buf(), listing, pages.clone()));
     Ok(pages)
 }
 

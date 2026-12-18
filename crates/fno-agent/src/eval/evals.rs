@@ -690,7 +690,9 @@ pub(crate) fn resolve_bank_dir(explicit: Option<String>) -> std::path::PathBuf {
 }
 
 /// The canonical repo root the bank resolves against: FNO_REPO_ROOT, then
-/// the first git worktree-list row, then cwd (the Python resolver's walk).
+/// the first git worktree-list row, then the work-map project that carries
+/// the bank (a daemon anchored outside any repo has no worktree list), then
+/// cwd (the Python resolver's walk).
 pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
     if let Some(root) = std::env::var_os("FNO_REPO_ROOT") {
         if !root.is_empty() {
@@ -709,9 +711,28 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
                 .lines()
                 .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
         })
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| cwd.clone());
+        .map(std::path::PathBuf::from);
     main_root
+        .or_else(workspace_bank_root)
+        .unwrap_or_else(|| cwd.clone())
+}
+
+/// The first `work.workspaces` project whose checkout holds `evals/bank`.
+fn workspace_bank_root() -> Option<std::path::PathBuf> {
+    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
+    for ws in workspaces.as_table()?.values() {
+        let Some(projects) = ws.get("projects").and_then(toml::Value::as_array) else {
+            continue;
+        };
+        for project in projects {
+            let path = project.get("path").and_then(toml::Value::as_str);
+            let root = path.map(|p| crate::github_app::expand_tilde(std::path::Path::new(p)));
+            if let Some(root) = root.filter(|r| r.join("evals").join("bank").is_dir()) {
+                return Some(root);
+            }
+        }
+    }
+    None
 }
 
 /// One attempt-door call: (returncode, last-line JSON). An unreachable
