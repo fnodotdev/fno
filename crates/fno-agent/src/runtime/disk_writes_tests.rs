@@ -184,6 +184,6 @@ fn disk_writes_aggregation_attributes_bytes_and_launches_per_program() {
     let mut c = s(20, 2, 50, "other");
     c.program = "git".into();
     let agg = disk_writes_aggregation(&[vec![a, c], vec![b]]);
-    assert_eq!(agg.programs["git"], (350, 2));
+    assert_eq!(agg.programs.get("git"), Some(&(350, 2)));
     assert_eq!(agg.sampled_bytes_total, 350);
 }
