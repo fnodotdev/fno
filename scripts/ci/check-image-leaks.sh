@@ -19,7 +19,7 @@
 #   --base <ref>    diff base; env BASE_REF wins over the origin/main default
 #   --hosts <file>  one real host name per line; blank lines and # comments skipped
 #   file...         scan exactly these files (local test mode, no diff)
-# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse.
+# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included).
 
 set -euo pipefail
 
@@ -83,6 +83,7 @@ if [[ -n "$HOSTS_FILE" ]]; then
     h="$(printf '%s' "$h" | tr -d '[:space:]')"
     [[ -n "$h" ]] && HOSTS+=("$h")
   done < "$HOSTS_FILE"
+  [[ ${#HOSTS[@]} -gt 0 ]] || { echo "check-image-leaks: --hosts file $HOSTS_FILE names no host; an empty list would pass every image" >&2; exit 2; }
 fi
 
 TMP="$(mktemp -d)"

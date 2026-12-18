@@ -33,12 +33,17 @@ printf 'm2-mbp\nimac2d2' > "$TMP/h-nonl.txt"
 printf '# real hosts\n\nimac2d2\n# end\n\n' > "$TMP/h-comments.txt"
 printf 'm2-mbp\n' > "$TMP/h-other.txt"
 
+printf '# only a comment\n\n' > "$TMP/h-empty.txt"
+: > "$TMP/h-zero.txt"
+
 run 1 'listed host, trailing newline'      --hosts "$TMP/h-nl.txt" "$TMP/real.png"
 run 1 'listed host on a last line, no newline' --hosts "$TMP/h-nonl.txt" "$TMP/real.png"
 run 1 'comments and blanks skipped'        --hosts "$TMP/h-comments.txt" "$TMP/real.png"
 run 0 'demo image clean'                   --hosts "$TMP/h-nonl.txt" "$TMP/demo.png"
 run 0 'unlisted host passes'               --hosts "$TMP/h-other.txt" "$TMP/real.png"
 run 2 'unreadable hosts file refuses'      --hosts "$TMP/missing.txt" "$TMP/real.png"
+run 2 'comments-only hosts file refuses'    --hosts "$TMP/h-empty.txt" "$TMP/demo.png"
+run 2 'zero-byte hosts file refuses'        --hosts "$TMP/h-zero.txt" "$TMP/demo.png"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
