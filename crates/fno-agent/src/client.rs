@@ -362,11 +362,9 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     // bin/daemon.rs refuses that start (exit 3) and `fno restart` fails
     // with it.
     crate::process_owner::strip_owner_lease(cmd.as_std_mut());
-    // A daemon lazy-started by a sealed eval worker would otherwise serve the
-    // whole machine from the eval sandbox's Claude config dir: every session
-    // born after it resolves no transcript and reads `unknown`.
-    strip_sealed_eval_env(
+    scrub_daemon_launch(
         cmd.as_std_mut(),
+        home.root(),
         std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).is_some_and(|v| v == "1"),
     );
     // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
@@ -416,26 +414,23 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     Err(ClientError::DaemonStartTimeout(budget))
 }
 
-/// The env keys a sealed eval worker pins to its sandbox. The daemon is a
-/// machine-level host, so when the lazy-starting caller is sealed the child
-/// must not carry the sandbox's marker or its Claude config root.
-const SEALED_EVAL_ENV_KEYS: &[&str] = &[
-    "FNO_EVALS_SEALED",
-    "CLAUDE_CONFIG_DIR",
-    "FNO_CLAUDE_PROJECTS_DIR",
-];
-
-fn strip_sealed_eval_env(cmd: &mut std::process::Command, sealed: bool) {
+/// The daemon is a machine-level host. Started from a sealed eval worker it
+/// would otherwise serve the whole machine from the eval sandbox: its Claude
+/// config root hides every real transcript, its spaces root is a temp dir, and
+/// its cwd is the eval's throwaway repo. Drop every pin the eval runner sets,
+/// and always start in the agents home.
+fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, sealed: bool) {
     if sealed {
-        for key in SEALED_EVAL_ENV_KEYS {
+        for key in crate::evals::runner::pinned_env_keys() {
             cmd.env_remove(key);
         }
     }
+    cmd.current_dir(home);
 }
 
 #[cfg(test)]
 mod sealed_env_tests {
-    use super::strip_sealed_eval_env;
+    use super::scrub_daemon_launch;
 
     fn removed(cmd: &std::process::Command, key: &str) -> bool {
         cmd.get_envs()
@@ -443,24 +438,26 @@ mod sealed_env_tests {
     }
 
     #[test]
-    fn a_daemon_started_from_a_sealed_worker_drops_the_sandbox_env() {
+    fn a_daemon_started_from_a_sealed_worker_sheds_the_sandbox() {
+        let home = std::path::Path::new("/agents-home");
         let mut sealed = std::process::Command::new("sh");
-        strip_sealed_eval_env(&mut sealed, true);
-        for key in [
-            "FNO_EVALS_SEALED",
-            "CLAUDE_CONFIG_DIR",
-            "FNO_CLAUDE_PROJECTS_DIR",
-        ] {
+        scrub_daemon_launch(&mut sealed, home, true);
+        for key in crate::evals::runner::pinned_env_keys() {
             assert!(removed(&sealed, key), "{key} must not reach the daemon");
         }
+        for key in ["FNO_SPACES_DIR", "CLAUDE_CONFIG_DIR", "FNO_EVALS_SEALED"] {
+            assert!(removed(&sealed, key), "{key} is part of the pin list");
+        }
+        assert_eq!(sealed.get_current_dir(), Some(home));
 
         let mut open = std::process::Command::new("sh");
-        strip_sealed_eval_env(&mut open, false);
+        scrub_daemon_launch(&mut open, home, false);
         assert_eq!(
             open.get_envs().count(),
             0,
             "an unsealed caller's env rides through"
         );
+        assert_eq!(open.get_current_dir(), Some(home));
     }
 }
 
