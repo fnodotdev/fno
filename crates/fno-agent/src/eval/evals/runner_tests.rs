@@ -89,7 +89,7 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     // this table test. A claude seat's cleanup must aim at the sandbox
     // root the worker's CLAUDE_CONFIG_DIR pin creates, every other
     // harness's at the ambient root; a pass forgets the dir the worker
-    // actually wrote.
+    // actually wrote; the archive lands beside the sandbox root.
     let state = tempfile::tempdir().unwrap();
     let ambient = tempfile::tempdir().unwrap();
     // SAFETY: single-key writes, restored before the test returns; the
@@ -115,18 +115,29 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         crate::claude_drive::claude_projects_dir().join(&slug)
     );
 
-    // A pass forgets the dir the worker actually wrote: the claude seat's
-    // forget removes the sandbox dir and never touches the ambient tree.
+    // Every attempt archives the transcript the worker actually wrote and
+    // drops its projects dir: the claude seat's archive empties the sandbox
+    // dir and never touches the ambient tree.
     std::fs::create_dir_all(&sandbox_dir).unwrap();
     std::fs::create_dir_all(&ambient_dir).unwrap();
-    forget_trial_transcript(&workdir, true);
+    std::fs::write(sandbox_dir.join("sess-1.jsonl"), "{}\n").unwrap();
+    std::fs::write(ambient_dir.join("sess-2.jsonl"), "{}\n").unwrap();
+    let (path, session) = archive_trial_transcript(&workdir, true, "run-1", "att-1").unwrap();
+    assert_eq!(
+        path,
+        state.path().join("evals/transcripts/run-1/att-1.jsonl")
+    );
+    assert_eq!(session, "sess-1");
+    assert!(path.is_file());
     assert!(!sandbox_dir.exists());
     assert!(
         ambient_dir.exists(),
         "the ambient root is not a claude seat's cleanup target"
     );
-    forget_trial_transcript(&workdir, false);
+    let (_, session) = archive_trial_transcript(&workdir, false, "run-1", "att-2").unwrap();
+    assert_eq!(session, "sess-2");
     assert!(!ambient_dir.exists());
+    assert!(archive_trial_transcript(&workdir, false, "run-1", "att-3").is_none());
     match state_previous {
         Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
         None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
