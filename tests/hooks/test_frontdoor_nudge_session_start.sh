@@ -229,6 +229,10 @@ fake_fno_at 9.9.0
 out=$(drift_hook)
 grep -q "Update the fno CLI to match the plugin" <<<"$out" || fail "an older binary needs the consent notice, got: $out"
 grep -q "postinstall.sh" <<<"$out" || fail "the notice must name the installer, got: $out"
+STAGED="$WORK/install/plugin-stage/fno"
+mkdir -p "$(dirname "$STAGED")"
+cp -R "$PLUG" "$STAGED"
+[[ -z "$(PATH="$FAKEBIN:$BASE_PATH" HOME="$EMPTY_HOME" FNO_STATE_DIR="$STATE9" bash "$STAGED/hooks/frontdoor-nudge-session-start.sh" 2>/dev/null)" ]] || fail "a staged source tree newer than the binary must stay silent"
 fake_fno_at 10.0.0
 [[ -z "$(drift_hook)" ]] || fail "a staged (non-cache) plugin tree must stay silent when older"
 CACHED="$WORK/plugins/cache/fno/fno/9.9.9"
