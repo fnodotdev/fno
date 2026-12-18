@@ -131,6 +131,17 @@ pub fn sandbox_flag_resume(yolo: bool) -> Vec<String> {
     }
 }
 
+/// The config key that switches codex's memory digest off.
+pub const WORKER_MEMORIES_KEY: &str = "features.memories";
+
+/// Lean-worker launch tokens: a worker starts without the codex memory
+/// digest, which loads unrelated worktrees' history into every first turn
+/// and is project knowledge living outside the repo. The user's own codex
+/// sessions never pass through fno's launch argv, so they keep memory.
+pub fn lean_worker_flags() -> Vec<String> {
+    vec!["-c".to_string(), format!("{WORKER_MEMORIES_KEY}=false")]
+}
+
 /// First codex that ships `--dangerously-bypass-hook-trust`; an older clap
 /// parser rejects the unknown flag and aborts the spawn.
 const HOOK_TRUST_FLAG_MIN_VERSION: &str = "0.148.0";
@@ -253,6 +264,7 @@ pub fn build_argv_create(
     }
     argv.extend(sandbox_flag(yolo));
     argv.extend(hook_trust_flag());
+    argv.extend(lean_worker_flags());
     // Fenced `--` tokens the operator typed (codex maps -c/--config and
     // --add-dir here), before the prompt fence like every other flag.
     argv.extend(harness_args.iter().cloned());
@@ -289,6 +301,7 @@ pub fn build_argv_resume(
     ]);
     argv.extend(sandbox_flag_resume(yolo));
     argv.extend(hook_trust_flag());
+    argv.extend(lean_worker_flags());
     if !yolo {
         argv.extend(crate::provider::codex_sandbox_config_args_resume(cwd));
     }
@@ -553,6 +566,7 @@ fn run_codex(
     }
 
     crate::claims::stamp_command_env(&mut cmd, agent_self, "codex", bound_session_id);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.

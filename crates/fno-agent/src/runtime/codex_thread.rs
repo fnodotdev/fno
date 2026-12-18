@@ -2800,6 +2800,21 @@ fn config_with_hook_trust_bypass(
     Some(merged)
 }
 
+/// A worker thread starts with codex memory off and every plugin but one fno
+/// off; a caller-supplied key wins.
+fn config_with_memories_off(
+    config: Option<serde_json::Map<String, Value>>,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut merged = config.unwrap_or_default();
+    merged
+        .entry(crate::codex_ask::WORKER_MEMORIES_KEY.to_string())
+        .or_insert(Value::Bool(false));
+    if let Some(plugins) = crate::spawn::codex_blank_slate::plugin_off_object_for_user() {
+        merged.entry("plugins".to_string()).or_insert(plugins);
+    }
+    Some(merged)
+}
+
 fn thread_start_request_with_options(
     id: u64,
     cwd: &Path,
@@ -2809,6 +2824,7 @@ fn thread_start_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
     let mut params = json!({
         "cwd": cwd,
         "sandbox": posture.sandbox.as_scalar(),
@@ -2838,6 +2854,7 @@ fn thread_resume_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
 ) -> String {
     let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,

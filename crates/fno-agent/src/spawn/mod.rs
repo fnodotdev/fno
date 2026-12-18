@@ -37,6 +37,7 @@ pub mod executor_route;
 pub mod fallback_chain;
 pub mod fleet_lanes;
 pub mod gemini_ask;
+pub mod git_identity;
 pub mod grok_ask;
 pub mod harness;
 pub mod harness_capabilities;

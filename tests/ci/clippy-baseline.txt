@@ -15360,6 +15360,7 @@ crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	as
 crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	body["click"],
 crates/fno-agent/src/runtime/attention_http_tests.rs	clippy::indexing_slicing	let actions = body["actions"].as_array().unwrap();
 crates/fno-app/src/window.rs	clippy::too_many_lines	fn new_with_link(
+crates/fno-app/src/window.rs	clippy::too_many_lines	pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
 crates/fno-agent/src/backlog/epic_issue_tests.rs	clippy::indexing_slicing	json!({"title": "t", "state": "OPEN", "url": "u", "body": hub.bodies[n - 1]});
 crates/fno-agent/src/backlog/question_clear_tests.rs	clippy::indexing_slicing	assert!(result.lines[0].contains("already has decision d-existing1 with a different answer"));
 crates/fno-agent/src/backlog/rules_source_tests.rs	clippy::indexing_slicing	assert!(bodies[0].starts_with("id = \\"a\\""), "{}", bodies[0]);

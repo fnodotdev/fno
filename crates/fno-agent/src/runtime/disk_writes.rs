@@ -45,6 +45,8 @@ const OBSIDIAN_ALARM_MB_PER_MIN: f64 = 10.0;
 #[cfg(target_os = "macos")]
 const VAULT_TOP_PATHS: usize = 5;
 #[cfg(target_os = "macos")]
+const PROGRAM_TOP: usize = 10;
+#[cfg(target_os = "macos")]
 const MB: f64 = 1_048_576.0;
 #[cfg(target_os = "macos")]
 const GB: f64 = 1_073_741_824.0;
@@ -54,12 +56,12 @@ pub(crate) fn disk_writes_window_clamp(secs: u64) -> u64 {
     secs.clamp(DISK_WRITES_WINDOW_MIN_S, DISK_WRITES_WINDOW_MAX_S)
 }
 
-/// The family bucket for a write meter row. Wider than the spawn-rate
-/// buckets: cargo and Obsidian are write-heavy fleets the spawn meter
-/// never counts.
+/// The family bucket for a write meter row, from argv[0]. Wider than the
+/// spawn-rate buckets: cargo and Obsidian are write-heavy fleets the spawn
+/// meter never counts.
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn disk_writes_family(command: &str) -> &'static str {
-    let program = crate::footprint_cause::basename(command.split_whitespace().next().unwrap_or(""));
+pub(crate) fn disk_writes_family(argv0: &str) -> &'static str {
+    let program = crate::footprint_cause::basename(argv0);
     if crate::footprint_cause::FNO_BINARIES.contains(&program) {
         "fno"
     } else if program == "claude" {
@@ -73,6 +75,19 @@ pub(crate) fn disk_writes_family(command: &str) -> &'static str {
     }
 }
 
+/// argv[0] as its own field: `command` is argv joined by spaces, so a path
+/// such as `/Applications/Google Chrome.app/...` cannot be cut back out of
+/// it. Falls back to the first token when argv is unreadable.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn disk_writes_argv0(argv: Option<&[String]>, command: &str) -> String {
+    argv.and_then(|a| a.first())
+        .filter(|a| !a.is_empty())
+        .map_or_else(
+            || command.split_whitespace().next().unwrap_or("").to_string(),
+            Clone::clone,
+        )
+}
+
 /// One per-tick sighting of one pid. `readable: false` marks a rusage read
 /// that failed (a pid this caller cannot read), which no family may count.
 #[cfg(any(target_os = "macos", test))]
@@ -83,6 +98,8 @@ pub(crate) struct DiskSighting {
     /// Cumulative `ri_diskio_byteswritten`.
     pub(crate) bytes_written: u64,
     pub(crate) family: &'static str,
+    /// argv[0] basename: names the writer inside a family.
+    pub(crate) program: String,
     pub(crate) readable: bool,
 }
 
@@ -106,6 +123,9 @@ impl FamilyBytes {
 #[derive(Default)]
 pub(crate) struct DiskWritesAggregation {
     pub(crate) families: BTreeMap<&'static str, FamilyBytes>,
+    /// Bytes and distinct pids per program, so launch counts times bytes
+    /// shows where short-lived `sh`/`git` writers sit inside `other`.
+    pub(crate) programs: BTreeMap<String, (u64, u64)>,
     pub(crate) unreadable_pids: u64,
     pub(crate) sampled_bytes_total: u64,
 }
@@ -136,14 +156,11 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
             }
         }
     }
-    let family_of = |pid: u32| -> &'static str {
-        ticks
-            .iter()
-            .flat_map(|t| t.iter())
-            .find(|s| s.pid == pid && s.readable)
-            .map(|s| s.family)
-            .unwrap_or("other")
-    };
+    let mut first_seen: BTreeMap<u32, &DiskSighting> = BTreeMap::new();
+    for s in ticks.iter().flat_map(|t| t.iter()).filter(|s| s.readable) {
+        first_seen.entry(s.pid).or_insert(s);
+    }
+    let at_start: BTreeSet<u32> = ticks.first().into_iter().flatten().map(|s| s.pid).collect();
     let mut out = DiskWritesAggregation {
         unreadable_pids: seen_pids
             .iter()
@@ -153,6 +170,7 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
     };
     for (pid, sightings) in &by_pid {
         let mut exited_banks = 0u64;
+        let mut reuses = 0u64;
         let mut cur_delta = 0u64;
         let mut iter = sightings.iter();
         let mut prev = *iter.next().expect("a readable pid has one sighting");
@@ -162,6 +180,7 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
                 // fallback where the counter fell: the old occupant banks
                 // its lifetime reading, the new one starts fresh.
                 exited_banks += prev.1;
+                reuses += 1;
                 cur_delta = 0;
             } else {
                 cur_delta += bytes - prev.1;
@@ -176,9 +195,20 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
             fb.exited = exited_banks + prev.1;
         }
         out.sampled_bytes_total += fb.total();
-        let slot = out.families.entry(family_of(*pid)).or_default();
+        let first = first_seen.get(pid).copied();
+        let slot = out
+            .families
+            .entry(first.map_or("other", |s| s.family))
+            .or_default();
         slot.survivors += fb.survivors;
         slot.exited += fb.exited;
+        let prog = out
+            .programs
+            .entry(first.map_or_else(String::new, |s| s.program.clone()))
+            .or_default();
+        prog.0 += fb.total();
+        // A pid already running at tick 0 is not a launch in this window.
+        prog.1 += u64::from(!at_start.contains(pid)) + reuses;
     }
     out
 }
@@ -211,21 +241,28 @@ fn sample_tick() -> (Vec<DiskSighting>, usize) {
     let (table, unreadable) = process_table();
     let sightings = table
         .into_iter()
-        .map(|row: ProcRow| match read_pid_disk_writes(row.pid) {
-            Some((bytes, token)) => DiskSighting {
-                pid: row.pid,
-                start_token: token,
-                bytes_written: bytes,
-                family: disk_writes_family(&row.command),
-                readable: true,
-            },
-            None => DiskSighting {
-                pid: row.pid,
-                start_token: 0,
-                bytes_written: 0,
-                family: disk_writes_family(&row.command),
-                readable: false,
-            },
+        .map(|row: ProcRow| {
+            let argv0 = disk_writes_argv0(crate::census::argv_of(row.pid).as_deref(), &row.command);
+            let family = disk_writes_family(&argv0);
+            let program = crate::footprint_cause::basename(&argv0).to_string();
+            match read_pid_disk_writes(row.pid) {
+                Some((bytes, token)) => DiskSighting {
+                    pid: row.pid,
+                    start_token: token,
+                    bytes_written: bytes,
+                    family,
+                    program,
+                    readable: true,
+                },
+                None => DiskSighting {
+                    pid: row.pid,
+                    start_token: 0,
+                    bytes_written: 0,
+                    family,
+                    program,
+                    readable: false,
+                },
+            }
         })
         .collect();
     (sightings, unreadable)
@@ -285,6 +322,15 @@ pub(crate) struct FamilyRate {
 
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct ProgramRate {
+    pub program: String,
+    pub total: u64,
+    pub launches: u64,
+    pub mb_per_min: f64,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct VaultPath {
     pub path: String,
     pub hits: u64,
@@ -305,6 +351,9 @@ pub(crate) struct DiskWritesReading {
     pub sampled_bytes_total: u64,
     pub unreadable_pids: u64,
     pub families: BTreeMap<String, FamilyRate>,
+    /// Top writers by program basename. A process that lives under one
+    /// 250 ms tick is never sighted, so this is a floor, not the total.
+    pub programs: Vec<ProgramRate>,
     /// `Some` when a vault root resolved; otherwise the skip or miss reason.
     pub vault_skipped: Option<String>,
     pub vault: Option<VaultChurn>,
@@ -414,6 +463,18 @@ fn disk_writes_reading(
             },
         );
     }
+    let mut programs: Vec<ProgramRate> = agg
+        .programs
+        .iter()
+        .map(|(program, (total, launches))| ProgramRate {
+            program: program.clone(),
+            total: *total,
+            launches: *launches,
+            mb_per_min: *total as f64 / window_s * 60.0 / MB,
+        })
+        .collect();
+    programs.sort_by(|a, b| b.total.cmp(&a.total).then(a.program.cmp(&b.program)));
+    programs.truncate(PROGRAM_TOP);
     let vault_churn = vault_root.filter(|_| vault_miss.is_none()).map(|root| {
         let mut top: Vec<VaultPath> = vault_hits
             .iter()
@@ -445,6 +506,7 @@ fn disk_writes_reading(
         sampled_bytes_total: agg.sampled_bytes_total,
         unreadable_pids: agg.unreadable_pids,
         families,
+        programs,
         vault_skipped,
         vault: vault_churn,
     }
@@ -474,6 +536,13 @@ fn disk_writes_print(reading: &DiskWritesReading, json_output: bool) {
             rate.gb_per_day,
             rate.survivors as f64 / MB,
             rate.exited as f64 / MB,
+        );
+    }
+    println!("top writers by program:");
+    for p in &reading.programs {
+        println!(
+            "  {}: {:.1} MB/min ({} launches)",
+            p.program, p.mb_per_min, p.launches
         );
     }
     println!("unreadable pids: {}", reading.unreadable_pids);

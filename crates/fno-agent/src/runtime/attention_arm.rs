@@ -1955,6 +1955,7 @@ pub(crate) fn append_answer_row(
         item_id,
         sink,
         answer,
+        None,
         authority,
         mapped_by,
         attested_by,
@@ -1966,11 +1967,14 @@ pub(crate) fn append_answer_row(
 /// [`append_answer_row`] with the answering login. A row from the command
 /// page carries `email`, and `person` is that login, since an invite has no
 /// other name. Without a login the row keeps the machine's own person.
+/// `notes` is free text that rides beside a `FileAnswer::Option` pick and
+/// lands in the row's `words`; the other arms ignore it.
 pub(crate) fn append_answer_row_stamped(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     sink: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     authority: &str,
     mapped_by: &str,
     attested_by: &str,
@@ -1978,7 +1982,13 @@ pub(crate) fn append_answer_row_stamped(
     mint_law_row: bool,
 ) -> Result<(String, bool), String> {
     let (option, words, done) = match answer {
-        crate::attention_file::FileAnswer::Option(n) => (Some(*n as i64), String::new(), false),
+        // Notes ride only with FileAnswer::Option; every other arm ignores
+        // the parameter.
+        crate::attention_file::FileAnswer::Option(n) => (
+            Some(*n as i64),
+            notes.unwrap_or_default().to_string(),
+            false,
+        ),
         crate::attention_file::FileAnswer::Words(w) => (None, w.clone(), false),
         crate::attention_file::FileAnswer::Done => (None, String::new(), true),
         crate::attention_file::FileAnswer::Delegate => (
@@ -2081,7 +2091,7 @@ pub(crate) fn append_answer_row_stamped(
                 | crate::attention_file::FileAnswer::Words(_)
         )
     {
-        if let Err(e) = mint_answer_law_row(home, item_id, answer, attested_by, email) {
+        if let Err(e) = mint_answer_law_row(home, item_id, answer, notes, attested_by, email) {
             eprintln!("fno-agent attention: decision row for {item_id}: {e}");
         }
     }
@@ -2094,11 +2104,13 @@ pub(crate) fn append_answer_row_stamped(
 /// `fno backlog decisions --lane user` to recover. Best effort: the answer
 /// row above is the durable half; the door's live_decision read never mints
 /// a second row for the same question, so the file lane's later clear is a
-/// no-op resume.
+/// no-op resume. `notes` rides beside an option pick and renders after the
+/// option text in the ruling.
 fn mint_answer_law_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     attested_by: &str,
     email: Option<&str>,
 ) -> Result<(), String> {
@@ -2111,13 +2123,20 @@ fn mint_answer_law_row(
         .remove(item_id)
         .ok_or("no operator_question row names this id")?;
     let text = match answer {
-        crate::attention_file::FileAnswer::Option(n) => question["data"]["options"]
-            .as_array()
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("option {n}")),
+        crate::attention_file::FileAnswer::Option(n) => {
+            let text = question
+                .pointer("/data/options")
+                .and_then(Value::as_array)
+                .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
+                .and_then(|o| o.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("option {n}"));
+            match notes.filter(|w| !w.is_empty()) {
+                Some(w) => format!("{text} - notes: {w}"),
+                None => text,
+            }
+        }
         crate::attention_file::FileAnswer::Words(w) => w.clone(),
         _ => return Ok(()),
     };

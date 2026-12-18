@@ -452,17 +452,82 @@ pub(crate) fn make_sealed_tree(
     tag: &str,
     base: &std::path::Path,
 ) -> Result<(std::path::PathBuf, String), String> {
+    let key = format!(
+        "{}|{ref_name}|{overlay_ref:?}|{rules_ref:?}",
+        repo_root.display()
+    );
+    let template = sealed_template(repo_root, ref_name, overlay_ref, rules_ref, base, &key)
+        .map_err(|e| e.to_string())?;
+    let path = new_sealed_path(base, tag);
+    if let Err(e) = clone_tree(&template.0, &path) {
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(e.to_string());
+    }
+    Ok((path, template.1))
+}
+
+fn new_sealed_path(base: &std::path::Path, tag: &str) -> std::path::PathBuf {
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = base.join(format!("{tag}-{}-{millis}", std::process::id()));
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let built = fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &path);
-    if built.is_err() {
-        let _ = std::fs::remove_dir_all(&path);
+    base.join(format!("{tag}-{}-{millis}", std::process::id()))
+}
+
+/// The pristine tree each trial clones: built once per run for a key, never
+/// handed to a worker. Every trial used to re-extract the whole repo and
+/// `git add` it again, which is where the golden gate's disk writes went.
+static SEALED_TEMPLATES: std::sync::Mutex<Vec<(String, std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn sealed_template(
+    repo_root: &std::path::Path,
+    ref_name: &str,
+    overlay_ref: Option<&str>,
+    rules_ref: Option<&str>,
+    base: &std::path::Path,
+    key: &str,
+) -> std::io::Result<(std::path::PathBuf, String)> {
+    let mut templates = SEALED_TEMPLATES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, dir, head)) = templates
+        .iter()
+        .find(|(k, dir, _)| k == key && dir.starts_with(base) && dir.is_dir())
+    {
+        return Ok((dir.clone(), head.clone()));
     }
-    built.map(|head| (path, head))
+    let dir = new_sealed_path(base, "template");
+    std::fs::create_dir_all(&dir)?;
+    match fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &dir) {
+        Ok(head) => {
+            templates.retain(|(k, _, _)| k != key);
+            templates.push((key.to_string(), dir.clone(), head.clone()));
+            Ok((dir, head))
+        }
+        Err(e) => {
+            drop(std::fs::remove_dir_all(&dir));
+            Err(std::io::Error::other(e))
+        }
+    }
+}
+
+/// Copy `from` to the new directory `to`. APFS and reflink filesystems clone
+/// the blocks, so a trial's tree costs no data writes.
+fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    let mut cp = std::process::Command::new("cp");
+    if cfg!(target_os = "macos") {
+        cp.arg("-cR");
+    } else {
+        cp.args(["-R", "--reflink=auto"]);
+    }
+    cp.arg(from).arg(to);
+    let out = cp.output_bounded(LOCAL_SECS)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
 }
 
 fn fill_sealed_tree(
@@ -536,11 +601,66 @@ fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
         .output_bounded(LOCAL_SECS);
 }
 
+/// Where archived attempt transcripts live, beside the sandbox config root.
+fn archived_transcripts_root() -> Option<std::path::PathBuf> {
+    let config = crate::spawn_seam::evals_claude_config_dir()?;
+    Some(config.parent()?.join("transcripts"))
+}
+
 /// Every trial worktree is a fresh cwd, so claude keeps one projects dir
-/// per trial and they pile up in its session list; the history row is the
-/// record. Best-effort: the cleanup never masks the run's verdict.
-fn forget_trial_transcript(workdir: &std::path::Path, is_claude: bool) {
-    std::fs::remove_dir_all(trial_transcript_dir(workdir, is_claude)).ok();
+/// per trial and they pile up in its session list. The attempt's transcript
+/// moves to `<root>/<run_id>/<attempt_id>.jsonl` so any attempt is one
+/// `/resume` away, and the projects dir is removed whether or not the move
+/// landed. Returns the archived path and the worker's session id.
+/// Best-effort: the move never masks the run's verdict.
+fn archive_trial_transcript(
+    workdir: &std::path::Path,
+    is_claude: bool,
+    run_id: &str,
+    attempt_id: &str,
+) -> Option<(std::path::PathBuf, String)> {
+    let dir = trial_transcript_dir(workdir, is_claude);
+    let newest = std::fs::read_dir(&dir).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .max()
+            .map(|(_, p)| p)
+    });
+    let archived = newest.and_then(|src| {
+        let session = src.file_stem()?.to_string_lossy().into_owned();
+        let dest_dir = archived_transcripts_root()?.join(run_id);
+        std::fs::create_dir_all(&dest_dir).ok()?;
+        let dest = dest_dir.join(format!("{attempt_id}.jsonl"));
+        let moved = std::fs::rename(&src, &dest).is_ok()
+            || (std::fs::copy(&src, &dest).is_ok() && std::fs::remove_file(&src).is_ok());
+        moved.then_some((dest, session))
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    archived
+}
+
+/// Drop archived run dirs past their age.
+fn prune_archived_transcripts(max_age_days: u64) {
+    let Some(root) = archived_transcripts_root() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(max_age_days * 86_400);
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The projects dir a trial's transcript lands in: the sandbox root for a
@@ -555,7 +675,7 @@ fn trial_transcript_dir(workdir: &std::path::Path, is_claude: bool) -> std::path
     crate::claude_drive::claude_projects_dir().join(crate::claude_ask::claude_cwd_slug(workdir))
 }
 
-/// A failed trial keeps its transcript, the only record of why it failed.
+/// An attempt keeps its archived transcript this long, pass or fail.
 const KEPT_TRANSCRIPT_DAYS: u64 = 14;
 
 /// Drop kept trial transcripts past their age. The evals base slug prefixes a
@@ -584,6 +704,7 @@ fn prune_kept_transcripts(projects: &std::path::Path, base_slug: &str, max_age_d
 /// roots: the ambient one every harness writes, and the sandbox one the
 /// claude pin writes.
 pub fn sweep_orphans(repo_root: &std::path::Path) -> usize {
+    prune_archived_transcripts(KEPT_TRANSCRIPT_DAYS);
     let base_slug = crate::claude_ask::claude_cwd_slug(&evals_worktree_base());
     for projects in crate::claude_drive::claude_projects_dirs() {
         prune_kept_transcripts(&projects, &base_slug, KEPT_TRANSCRIPT_DAYS);
@@ -1364,7 +1485,8 @@ pub fn run_task(
         let mut worker_name: Option<String> = None;
         let mut tree: Option<String> = None;
         let mut worker_sealed = false;
-        let mut kept_transcript: Option<std::path::PathBuf> = None;
+        let attempt_id = uuid_v4();
+        let mut archived: Option<(std::path::PathBuf, String)> = None;
         let mut lane_fields: Option<serde_json::Value> = None;
         let mut grade_base = checkout_ref.clone();
         let golden = task.golden.is_some();
@@ -1513,11 +1635,7 @@ pub fn run_task(
             } else {
                 drop_trial_tree(repo_root, dir, golden, persisted);
             }
-            if outcome.as_ref().is_some_and(|o| o.passed) {
-                forget_trial_transcript(dir, is_claude);
-            } else {
-                kept_transcript = Some(trial_transcript_dir(dir, is_claude));
-            }
+            archived = archive_trial_transcript(dir, is_claude, &run_id, &attempt_id);
         }
         let duration = started.elapsed().as_secs_f64().round_ties_even();
         let passed = outcome.as_ref().map(|o| o.passed).unwrap_or(false);
@@ -1533,8 +1651,9 @@ pub fn run_task(
         if task.prompt.is_some() {
             obs.insert("worker_sealed".into(), json!(worker_sealed));
         }
-        if let Some(dir) = kept_transcript.as_ref().filter(|d| d.is_dir()) {
-            obs.insert("kept_transcript".into(), json!(dir.display().to_string()));
+        if let Some((path, session)) = &archived {
+            obs.insert("kept_transcript".into(), json!(path.display().to_string()));
+            obs.insert("worker_session_id".into(), json!(session));
         }
         if gate_blocked {
             obs.insert("gate_blocked".into(), json!(true));
@@ -1546,7 +1665,6 @@ pub fn run_task(
         if let Some(name) = &worker_name {
             obs.insert("worker".into(), json!(name));
         }
-        let attempt_id = uuid_v4();
         let row_payload = json!({"obs": obs.clone(), "bank_rev": bank_rev});
         let verdict = crate::eval_attempt::classify(&row_payload, bank_rev.as_deref());
         let status = verdict.status.to_string();

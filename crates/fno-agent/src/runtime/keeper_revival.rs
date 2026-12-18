@@ -550,6 +550,7 @@ pub(crate) fn launch_keeper(spec: &LaunchSpec) -> Result<u32, String> {
         &spec.harness,
         Some(&spec.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     command.env("FNO_AGENT_SESSION_ID", &spec.session_id);
     command
         .spawn()
