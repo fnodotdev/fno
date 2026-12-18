@@ -246,7 +246,7 @@ pub(crate) fn present_mail_ids(
 fn rendered_id(seg: &str) -> Option<String> {
     let inner = seg.trim().strip_prefix("--- from ")?.strip_suffix(" ---")?;
     let (_, id) = inner.rsplit_once("  id:")?;
-    (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_string())
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| crate::numbers::mail_hash(id))
 }
 
 /// The defang `mail.landed._defang_reminder` applies: a body cannot close

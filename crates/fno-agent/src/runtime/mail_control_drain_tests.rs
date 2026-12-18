@@ -216,6 +216,21 @@ fn ordinary_lane_contract() {
         .unwrap();
         assert_eq!(run(&bus, true), "");
         assert!(cursor(&bus).contains(&dup));
+
+        // The header prints the short number; the transcript read maps it
+        // back to the hash, so a delivered mail never shows twice.
+        let (_d, bus) = bus_fixture("ordinary-dup-short");
+        let short = msg_id("lead", session, "seen by number");
+        append(&bus, "lead", session, "seen by number");
+        let token = crate::numbers::mail_token(&short);
+        let record = json!({"attachment": {"type": "hook_additional_context",
+                "content": [format!("<system-reminder>\n--- from lead (t)  id:{token} ---\nseen by number")]}});
+        std::fs::write(
+            projects.join("p").join(format!("{session}.jsonl")),
+            format!("{record}\n"),
+        )
+        .unwrap();
+        assert_eq!(run(&bus, true), "");
     });
 }
 
