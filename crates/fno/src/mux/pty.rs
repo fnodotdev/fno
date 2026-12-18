@@ -776,7 +776,10 @@ impl PtyShell {
                     )));
                 }
                 Err(e) => {
-                    let note = keeper_exit_note(&mut keeper_child, !handshake_expired(&e));
+                    let note = keeper_exit_note(
+                        &mut keeper_child,
+                        matches!(e, HandshakeError::SocketEnded(_)),
+                    );
                     cleanup(keeper_child);
                     return Err(PtyError::Spawn(format!("keeper handshake: {e}; {note}")));
                 }
@@ -1086,8 +1089,8 @@ fn reply_holds_seat(reply: &serde_json::Value) -> bool {
 /// `await_exit` is true when the handshake saw the socket end (EOF, reset,
 /// Exited frame): the keeper is dying, so wait for the reap up to
 /// `KEEPER_EXIT_WAIT`, since a loaded host can be slow to deliver a SIGKILL.
-/// After a spent deadline the keeper is wedged, not dying: read `try_wait`
-/// once, and a keeper still running reads `keeper still running`.
+/// After a spent deadline or a protocol error the keeper may be alive: read
+/// `try_wait` once, and a keeper still running reads `keeper still running`.
 fn keeper_exit_note(child: &mut std::process::Child, await_exit: bool) -> String {
     use std::os::unix::process::ExitStatusExt;
     let give_up = std::time::Instant::now() + KEEPER_EXIT_WAIT;
@@ -1112,11 +1115,6 @@ fn keeper_exit_note(child: &mut std::process::Child, await_exit: bool) -> String
 /// How long a failed handshake waits for a dying keeper to be reaped.
 const KEEPER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// True when the handshake error is the spent deadline, not a dead socket.
-fn handshake_expired(err: &str) -> bool {
-    err.ends_with("did not finish the handshake within 3s")
-}
-
 /// Adopt a live keeper through its socket: handshake synchronously (ring
 /// drained, child pid learned), then wire the reader/writer threads. A held
 /// subscriber seat is retried briefly before giving up as SeatHeld - the
@@ -1131,7 +1129,7 @@ pub fn adopt_keeper_socket(
 ) -> Result<KeeperAdopt, String> {
     let mut held = 0u32;
     let (stream, reply, ring, seed_buf) = loop {
-        match keeper_handshake(sock, keeper_handshake_quiet(), true)? {
+        match keeper_handshake(sock, keeper_handshake_quiet(), true).map_err(|e| e.to_string())? {
             None => return Ok(KeeperAdopt::NoListener),
             Some((stream, reply, ring, seed_buf)) => {
                 if reply_holds_seat(&reply) {
@@ -1287,6 +1285,35 @@ fn stale_connect(e: &std::io::Error) -> bool {
     }
 }
 
+/// Why a keeper handshake failed. `SocketEnded` means the keeper's end
+/// closed or reset (it is dying or dead), so the caller may wait for its
+/// reap. `Other` is a spent deadline, a protocol error or a bad reply: the
+/// keeper may still be alive, and the caller must not wait on it.
+enum HandshakeError {
+    SocketEnded(String),
+    Other(String),
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SocketEnded(m) | Self::Other(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<String> for HandshakeError {
+    fn from(m: String) -> Self {
+        Self::Other(m)
+    }
+}
+
+impl From<&str> for HandshakeError {
+    fn from(m: &str) -> Self {
+        Self::Other(m.to_string())
+    }
+}
+
 /// Connect to a keeper and run the Identify handshake synchronously.
 /// Returns (stream, IdentifyReply json, ring bytes). The stream is returned
 /// with blocking reads restored. `None`-valued Ok means the socket never
@@ -1307,14 +1334,14 @@ fn keeper_handshake(
         Vec<u8>,
         Vec<u8>,
     )>,
-    String,
+    HandshakeError,
 > {
     let hand_deadline = std::time::Instant::now() + KEEPER_HANDSHAKE_DEADLINE;
     let expired = || {
-        format!(
+        HandshakeError::Other(format!(
             "keeper at {} did not finish the handshake within 3s",
             sock_path.display()
-        )
+        ))
     };
     let time_left = || hand_deadline.checked_duration_since(std::time::Instant::now());
     let mut stream = loop {
@@ -1335,7 +1362,7 @@ fn keeper_handshake(
         .map_err(|e| e.to_string())?;
     stream
         .write_all(&keeper_frame_identify())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| HandshakeError::SocketEnded(e.to_string()))?;
 
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut ring = Vec::new();
@@ -1361,7 +1388,8 @@ fn keeper_handshake(
                                     return Err(format!(
                                         "keeper speaks protocol v{v}; this client speaks \
                                          v{KEEPER_PROTOCOL_VERSION} - update fno"
-                                    ));
+                                    )
+                                    .into());
                                 }
                                 None => return Err("identify reply carries no version".into()),
                             }
@@ -1369,7 +1397,9 @@ fn keeper_handshake(
                         }
                         KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
                         KEEPER_TAG_EXITED => {
-                            return Err("keeper's child exited during the handshake".into());
+                            return Err(HandshakeError::SocketEnded(
+                                "keeper's child exited during the handshake".into(),
+                            ));
                         }
                         _ => {}
                     }
@@ -1398,10 +1428,12 @@ fn keeper_handshake(
             {
                 return Err(expired());
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(HandshakeError::SocketEnded(e.to_string())),
         };
         if n == 0 {
-            return Err("keeper closed the socket before answering Identify".into());
+            return Err(HandshakeError::SocketEnded(
+                "keeper closed the socket before answering Identify".into(),
+            ));
         }
         buf.extend_from_slice(&read_buf[..n]);
     };
