@@ -27,6 +27,7 @@ READER_NAME="visual-log-reader"
 SPAWN_LINE="fno agent spawn --as thread --name ${READER_NAME} --account makers \"/fno:visual-log-reader\""
 RESUME_LINE="fno agent session resume ${READER_NAME}"
 FRESH_SECONDS=1200
+READ_TIMEOUT_SECONDS=20
 
 usage() {
     sed -n '2,17p' "$0" >&2
@@ -45,6 +46,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --status-file) STATUS_FILE="${2:?--status-file needs a path}"; shift 2 ;;
         --fresh-seconds) FRESH_SECONDS="${2:?--fresh-seconds needs a number}"; shift 2 ;;
+        --read-timeout) READ_TIMEOUT_SECONDS="${2:?--read-timeout needs a number}"; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -52,7 +54,22 @@ done
 if [[ -n "$STATUS_FILE" ]]; then
     BLOB="$(cat "$STATUS_FILE")"
 else
-    BLOB="$(fno agent session list 2>/dev/null || true)"
+    # Bounded with builtins: macOS ships no `timeout`. A stalled registry
+    # read leaves an empty BLOB, which do_check reports as unreadable.
+    READ_TMP="$(mktemp)"
+    trap 'rm -f "$READ_TMP"' EXIT
+    fno agent session list > "$READ_TMP" 2>/dev/null < /dev/null &
+    READ_PID=$!
+    for _ in $(seq 1 "$READ_TIMEOUT_SECONDS"); do
+        kill -0 "$READ_PID" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$READ_PID" 2>/dev/null; then
+        kill "$READ_PID" 2>/dev/null || true
+        : > "$READ_TMP"
+    fi
+    wait "$READ_PID" 2>/dev/null || true
+    BLOB="$(cat "$READ_TMP")"
 fi
 
 # One jq read answers presence and the served age together: an absent row
