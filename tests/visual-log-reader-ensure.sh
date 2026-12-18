@@ -160,6 +160,20 @@ else
     echo "ok: unreadable spawn mode spawned nothing"
 fi
 
+# A roster past 100 KB must not stall the probe (bash 3.2 pattern
+# substitution on a large string is quadratic).
+BIG_FIXTURE="$TMP/big.json"
+jq -n '{agents: ([range(0;400) | {name: "t-\(.)", pad: ("x" * 250)}] + [{name: "visual-log-reader", last_activity_age_s: 5}])}' > "$BIG_FIXTURE"
+big_start=$SECONDS
+rc=0
+bash "$SCRIPT" check --status-file "$BIG_FIXTURE" >/dev/null || rc=$?
+if [[ "$rc" != 0 || $((SECONDS - big_start)) -gt 5 ]]; then
+    echo "FAIL: large roster check rc=$rc in $((SECONDS - big_start))s, want rc 0 under 5s"
+    fail_count=$((fail_count + 1))
+else
+    echo "ok: large roster check is fast"
+fi
+
 if [[ "$fail_count" -gt 0 ]]; then
     echo "FAIL: $fail_count assertion(s) failed"
     exit 1

@@ -62,7 +62,9 @@ do_check() {
     local age_read
     # An empty body means the registry read itself failed (jq exits 0 on no
     # input), so presence is unknown: never say the reader is present.
-    if [[ -z "${BLOB//[[:space:]]/}" ]]; then
+    # Not "${BLOB//[[:space:]]/}": bash 3.2 substitution is quadratic, and a
+    # 100 KB roster spun at full CPU for hours.
+    if ! grep -q '[^[:space:]]' <<< "$BLOB"; then
         echo "registry unreadable: empty read; check with: fno agent session list"
         return 1
     fi
