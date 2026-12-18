@@ -1485,9 +1485,7 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(blocker) = coverage_blocker {
         warnings.push(Warning::from(blocker));
     }
-    let mut frontier_hold = None;
-    crate::merge_gates::frontier_fold(probes, cwd, facts, &mut warnings, &mut frontier_hold);
-    blockers.extend(frontier_hold);
+    crate::merge_gates::frontier_fold(probes, cwd, facts, &mut warnings);
     if let Some(blocker) = probes.architect_evidence(cwd, facts, false, &warnings) {
         if crate::merge_architect::holds(&blocker) {
             blockers.push(blocker);
@@ -1850,11 +1848,11 @@ fn decision_warnings<P: Probes>(
     facts: &PrFacts,
     checks: &ChecksRead,
 ) -> (Vec<Warning>, Option<Blocker>) {
-    let (mut warnings, mut hold) = process_warnings(probes, request, facts, checks);
+    let (mut warnings, hold) = process_warnings(probes, request, facts, checks);
     if let Some(blocker) = crate::merge_gates::coverage_gate(probes, &request.cwd, facts.number).0 {
         warnings.push(Warning::from(blocker));
     }
-    crate::merge_gates::frontier_fold(probes, &request.cwd, facts, &mut warnings, &mut hold);
+    crate::merge_gates::frontier_fold(probes, &request.cwd, facts, &mut warnings);
     (warnings, hold)
 }
 

@@ -23,20 +23,27 @@ const DEFAULT_CARRY_LINES: usize = 100;
 pub(crate) enum Mode {
     Off,
     Advisory,
-    Hold,
 }
 
 fn setting(cwd: &Path, key: &str) -> Option<toml::Value> {
     crate::agents_config::config_value_deep(cwd, &["review", "frontier", key])
 }
 
-/// `review.frontier.mode`: `off`, `advisory` (the default) or `hold`.
+/// `review.frontier.mode`: `off`, or `advisory` (the default). A configured
+/// `hold` is refused by [`hold_refusal`] and runs as advisory.
 pub(crate) fn mode(cwd: &Path) -> Mode {
     match setting(cwd, "mode").as_ref().and_then(toml::Value::as_str) {
         Some("off") => Mode::Off,
-        Some("hold") => Mode::Hold,
         _ => Mode::Advisory,
     }
+}
+
+/// The refusal line when the config asks for the hold mode this build does
+/// not ship.
+pub(crate) fn hold_refusal(cwd: &Path) -> Option<String> {
+    (setting(cwd, "mode").as_ref().and_then(toml::Value::as_str) == Some("hold")).then(|| {
+        "review.frontier.mode = \"hold\" is not available: the hold arm and its cap exemption wait on the user ruling D3982 (find the node with `fno backlog find \"frontier review hold arm\"`); this run reads advisory".to_string()
+    })
 }
 
 /// `review.frontier.min_band`; a value outside the band vocabulary reads as

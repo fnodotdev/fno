@@ -214,23 +214,22 @@ pub(crate) fn frontier_gate<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) 
     }
 }
 
-/// Fold the frontier verdict into the door: a warning under `advisory`, the
-/// hold under `hold` when no other hold is already named.
+/// Fold the frontier verdict into the door's warnings. The gate is advisory
+/// and never holds. A config that asks for the hold mode earns one warning
+/// naming where that mode is tracked.
 pub(crate) fn frontier_fold<P: Probes>(
     probes: &P,
     cwd: &Path,
     facts: &PrFacts,
     warnings: &mut Vec<crate::authorized_merge::Warning>,
-    hold: &mut Option<Blocker>,
 ) {
-    let Some(blocker) = frontier_gate(probes, cwd, facts) else {
-        return;
-    };
-    let holds = blocker.code == "frontier_review_owed"
-        && crate::frontier_review::mode(cwd) == crate::frontier_review::Mode::Hold;
-    if holds && hold.is_none() {
-        *hold = Some(blocker);
-    } else {
+    if let Some(refusal) = crate::frontier_review::hold_refusal(cwd) {
+        warnings.push(crate::authorized_merge::Warning::new(
+            "frontier_review_mode_unavailable",
+            refusal,
+        ));
+    }
+    if let Some(blocker) = frontier_gate(probes, cwd, facts) {
         warnings.push(blocker.into());
     }
 }

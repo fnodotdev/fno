@@ -2701,21 +2701,19 @@ fn the_frontier_gate_warns_under_the_advisory_default_and_never_holds() {
             frontier: outcome,
             ..Default::default()
         };
-        let (mut warnings, mut hold) = (Vec::new(), None);
-        crate::merge_gates::frontier_fold(&fake, temp.path(), &facts, &mut warnings, &mut hold);
-        (warnings, hold)
+        let mut warnings = Vec::new();
+        crate::merge_gates::frontier_fold(&fake, temp.path(), &facts, &mut warnings);
+        warnings
     };
-    assert_eq!(fold(None), (Vec::new(), None));
-    let (warnings, hold) = fold(Some(ProbeOutcome::Refused("owed".into())));
+    assert!(fold(None).is_empty());
+    let warnings = fold(Some(ProbeOutcome::Refused("owed".into())));
     assert_eq!(
         warnings.first().map(|w| w.code.as_str()),
         Some("frontier_review_owed")
     );
-    assert!(hold.is_none());
-    let (warnings, hold) = fold(Some(ProbeOutcome::Inconclusive("seat down".into())));
+    let warnings = fold(Some(ProbeOutcome::Inconclusive("seat down".into())));
     assert_eq!(
         warnings.first().map(|w| w.code.as_str()),
         Some("frontier_review_lapsed")
     );
-    assert!(hold.is_none());
 }
