@@ -456,11 +456,12 @@ pub(crate) fn make_sealed_tree(
         "{}|{ref_name}|{overlay_ref:?}|{rules_ref:?}",
         repo_root.display()
     );
-    let template = sealed_template(repo_root, ref_name, overlay_ref, rules_ref, base, &key)?;
+    let template = sealed_template(repo_root, ref_name, overlay_ref, rules_ref, base, &key)
+        .map_err(|e| e.to_string())?;
     let path = new_sealed_path(base, tag);
     if let Err(e) = clone_tree(&template.0, &path) {
         let _ = std::fs::remove_dir_all(&path);
-        return Err(e);
+        return Err(e.to_string());
     }
     Ok((path, template.1))
 }
@@ -486,7 +487,7 @@ fn sealed_template(
     rules_ref: Option<&str>,
     base: &std::path::Path,
     key: &str,
-) -> Result<(std::path::PathBuf, String), String> {
+) -> std::io::Result<(std::path::PathBuf, String)> {
     let mut templates = SEALED_TEMPLATES.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((_, dir, head)) = templates
         .iter()
@@ -495,7 +496,7 @@ fn sealed_template(
         return Ok((dir.clone(), head.clone()));
     }
     let dir = new_sealed_path(base, "template");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir)?;
     match fill_sealed_tree(repo_root, ref_name, overlay_ref, rules_ref, &dir) {
         Ok(head) => {
             templates.retain(|(k, _, _)| k != key);
@@ -504,14 +505,14 @@ fn sealed_template(
         }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
-            Err(e)
+            Err(std::io::Error::other(e))
         }
     }
 }
 
 /// Copy `from` to the new directory `to`. APFS and reflink filesystems clone
 /// the blocks, so a trial's tree costs no data writes.
-fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     let mut cp = std::process::Command::new("cp");
     if cfg!(target_os = "macos") {
         cp.arg("-cR");
@@ -519,11 +520,13 @@ fn clone_tree(from: &std::path::Path, to: &std::path::Path) -> Result<(), String
         cp.args(["-R", "--reflink=auto"]);
     }
     cp.arg(from).arg(to);
-    let out = cp.output_bounded(LOCAL_SECS).map_err(|e| e.to_string())?;
+    let out = cp.output_bounded(LOCAL_SECS)?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
     }
 }
 
