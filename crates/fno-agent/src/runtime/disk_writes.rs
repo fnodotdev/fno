@@ -148,12 +148,10 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
             }
         }
     }
-    let first_of = |pid: u32| -> Option<&DiskSighting> {
-        ticks
-            .iter()
-            .flat_map(|t| t.iter())
-            .find(|s| s.pid == pid && s.readable)
-    };
+    let mut first_seen: BTreeMap<u32, &DiskSighting> = BTreeMap::new();
+    for s in ticks.iter().flat_map(|t| t.iter()).filter(|s| s.readable) {
+        first_seen.entry(s.pid).or_insert(s);
+    }
     let mut out = DiskWritesAggregation {
         unreadable_pids: seen_pids
             .iter()
@@ -188,7 +186,7 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
             fb.exited = exited_banks + prev.1;
         }
         out.sampled_bytes_total += fb.total();
-        let first = first_of(*pid);
+        let first = first_seen.get(pid).copied();
         let slot = out
             .families
             .entry(first.map_or("other", |s| s.family))
