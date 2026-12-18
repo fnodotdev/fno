@@ -6,6 +6,7 @@ fn s(pid: u32, token: u64, bytes: u64, family: &'static str) -> DiskSighting {
         start_token: token,
         bytes_written: bytes,
         family,
+        program: family.to_string(),
         readable: true,
     }
 }
@@ -16,6 +17,7 @@ fn unread(pid: u32) -> DiskSighting {
         start_token: 0,
         bytes_written: 0,
         family: "other",
+        program: String::new(),
         readable: false,
     }
 }
@@ -166,4 +168,22 @@ fn disk_writes_family_buckets_the_five_write_fleets() {
         "obsidian",
         "case-insensitive"
     );
+}
+
+/// Authoring gate: (1) protects per-program attribution inside the
+/// `other` family, the unattributed bulk of the node's measurement;
+/// (2) a program map keyed by pid or one that drops a reused pid's launch
+/// breaks the hand-computed bytes and launch counts; (3) the family sum-pin
+/// test covers family totals only, not program keys; (4) no seam, pure fn.
+#[test]
+fn disk_writes_aggregation_attributes_bytes_and_launches_per_program() {
+    let mut a = s(10, 1, 100, "other");
+    a.program = "git".into();
+    let mut b = s(10, 1, 400, "other");
+    b.program = "git".into();
+    let mut c = s(20, 2, 50, "other");
+    c.program = "git".into();
+    let agg = disk_writes_aggregation(&[vec![a, c], vec![b]]);
+    assert_eq!(agg.programs.get("git"), Some(&(350, 2)));
+    assert_eq!(agg.sampled_bytes_total, 350);
 }
