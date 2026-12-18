@@ -764,7 +764,7 @@ impl PtyShell {
             match keeper_handshake(&sock_path, keeper_handshake_quiet(), false) {
                 Ok(Some(found)) => found,
                 Ok(None) => {
-                    let note = keeper_exit_note(&mut keeper_child);
+                    let note = keeper_exit_note(&mut keeper_child, false);
                     cleanup(keeper_child);
                     return Err(PtyError::Spawn(format!(
                         "keeper at {} died before answering Identify ({}); its stderr \
@@ -776,7 +776,7 @@ impl PtyShell {
                     )));
                 }
                 Err(e) => {
-                    let note = keeper_exit_note(&mut keeper_child);
+                    let note = keeper_exit_note(&mut keeper_child, !handshake_expired(&e));
                     cleanup(keeper_child);
                     return Err(PtyError::Spawn(format!("keeper handshake: {e}; {note}")));
                 }
@@ -1083,12 +1083,15 @@ fn reply_holds_seat(reply: &serde_json::Value) -> bool {
 }
 
 /// The keeper's exit status, for a failure message that must name the death.
-/// A just-died keeper may not be reapable on the first `try_wait`, so give
-/// it a beat (a loaded host can take well over 500ms to deliver a SIGKILL
-/// and wake the reaper); one still running reads `keeper still running`.
-fn keeper_exit_note(child: &mut std::process::Child) -> String {
+/// `await_exit` is true when the handshake saw the socket end (EOF, reset,
+/// Exited frame): the keeper is dying, so wait for the reap up to
+/// `KEEPER_EXIT_WAIT`, since a loaded host can be slow to deliver a SIGKILL.
+/// After a spent deadline the keeper is wedged, not dying: read `try_wait`
+/// once, and a keeper still running reads `keeper still running`.
+fn keeper_exit_note(child: &mut std::process::Child, await_exit: bool) -> String {
     use std::os::unix::process::ExitStatusExt;
-    for _ in 0..80 {
+    let give_up = std::time::Instant::now() + KEEPER_EXIT_WAIT;
+    loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 return match (status.code(), status.signal()) {
@@ -1097,11 +1100,21 @@ fn keeper_exit_note(child: &mut std::process::Child) -> String {
                     _ => format!("keeper exited: {status}"),
                 };
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Ok(None) if await_exit && std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Ok(None) => return "keeper still running".into(),
             Err(e) => return format!("keeper wait failed: {e}"),
         }
     }
-    "keeper still running".into()
+}
+
+/// How long a failed handshake waits for a dying keeper to be reaped.
+const KEEPER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// True when the handshake error is the spent deadline, not a dead socket.
+fn handshake_expired(err: &str) -> bool {
+    err.ends_with("did not finish the handshake within 3s")
 }
 
 /// Adopt a live keeper through its socket: handshake synchronously (ring
