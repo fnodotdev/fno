@@ -18,6 +18,7 @@
 //! helpers). `bg_create` / `wait_for_reply` / `ask_followup` orchestration is
 //! layered on top in later waves within this module.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use std::borrow::Cow;
@@ -1826,7 +1827,36 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
             pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
         }
     }
+    pairs.extend(git_identity_pairs(&|key| {
+        let out = std::process::Command::new("git")
+            .args(["config", "--get", key])
+            .output_bounded(LOCAL_SECS)
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }));
     pairs
+}
+
+/// The operator's configured git identity as the four env keys git reads
+/// before any config file. A worker whose `GIT_CONFIG_GLOBAL` points at
+/// `/dev/null` has no `user.*`, so git builds `login@hostname` and the
+/// commit fails the PR author allowlist. Env outranks config, so these
+/// survive that isolation. Empty unless both name and email resolve.
+pub(crate) fn git_identity_pairs(
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
+    let get = |key| read(key).filter(|v| !v.is_empty());
+    let (Some(name), Some(email)) = (get("user.name"), get("user.email")) else {
+        return Vec::new();
+    };
+    vec![
+        ("GIT_AUTHOR_NAME", name.clone()),
+        ("GIT_AUTHOR_EMAIL", email.clone()),
+        ("GIT_COMMITTER_NAME", name),
+        ("GIT_COMMITTER_EMAIL", email),
+    ]
 }
 
 /// Fold the identity pairs into the argv's one `--settings` file. A write
