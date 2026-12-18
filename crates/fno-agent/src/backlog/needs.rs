@@ -932,17 +932,19 @@ fn run_clear_settled(home: &AgentsHome, cwd: &Path) -> i32 {
 /// item, first answer wins, and print a one-line JSON receipt. The mux is the
 /// caller this exists for, but any process gets the same receipt. The arm owns
 /// delivery (the clear, the resume, the team escalation) on its next beat;
-/// the door never delivers.
+/// the door never delivers. An `--option` pick may carry `--words` as notes,
+/// so one send records the option and its notes together.
 fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) -> i32 {
-    let picks = [
-        args.option.is_some(),
-        args.words.is_some(),
-        args.done,
-        args.delegate,
-    ];
-    if picks.iter().filter(|p| **p).count() != 1 {
+    // One pick: --option may carry --words as notes. --done and --delegate
+    // never pair with anything.
+    let option = args.option.is_some();
+    let words = args.words.is_some();
+    if (args.done && (option || words || args.delegate))
+        || (args.delegate && (option || words))
+        || !(option || words || args.done || args.delegate)
+    {
         eprintln!(
-            "fno-agent: needs --answer needs exactly one of --option <n>, --words <text>, --done, --delegate"
+            "fno-agent: needs --answer takes one pick: --option <n> (notes via --words), --words <text>, --done, or --delegate"
         );
         return 2;
     }
@@ -999,7 +1001,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         return 2;
     }
     let answer = if let Some(n) = args.option {
-        if n as usize > item.options.len() {
+        if n == 0 || n as usize > item.options.len() {
             eprintln!(
                 "fno-agent: option {n} is outside 1..={} for {item_id}",
                 item.options.len()
@@ -1029,11 +1031,19 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         crate::attention_file::FileAnswer::Words(args.words.clone().unwrap_or_default())
     };
     let attested_by = email.map_or_else(|| "mux".to_string(), |e| format!("command_page:{e}"));
+    // A notes value rides beside an --option pick as trimmed free text;
+    // whitespace-only notes are no notes.
+    let notes = args
+        .words
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty());
     match crate::attention_arm::append_answer_row_stamped(
         home,
         item_id,
         sink,
         &answer,
+        notes,
         "sink",
         "needs_door",
         &attested_by,

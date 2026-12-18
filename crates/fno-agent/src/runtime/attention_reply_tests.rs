@@ -106,6 +106,37 @@ fn record_answer(item_id: &str) {
     .unwrap();
 }
 
+#[test]
+fn ac3_hp_delivery_text_renders_option_text_plus_notes() {
+    let _root = crate::paths::DeclaredRoot::declare("reply_notes_text_");
+    let home = crate::paths::AgentsHome::from_env();
+    crate::attention_arm::append_answer_row_stamped(
+        &home,
+        "q-notes",
+        "peer:hostb",
+        &crate::attention_file::FileAnswer::Option(2),
+        Some("check legal first"),
+        "sink",
+        "question_bus",
+        "m-B",
+        None,
+        false,
+    )
+    .unwrap();
+    let (rows, delivered) =
+        crate::attention_reply::fold_answer_rows(&[ready_item("q-notes", None, None)]).unwrap();
+    assert!(delivered.is_empty());
+    assert_eq!(
+        rows,
+        vec![(
+            "q-notes".to_string(),
+            "peer:hostb".to_string(),
+            "option 2 - notes: check legal first".to_string(),
+            false
+        )]
+    );
+}
+
 /// The declared root's questions.jsonl, read back.
 fn journal() -> String {
     let home = crate::paths::AgentsHome::from_env();

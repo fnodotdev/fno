@@ -34,7 +34,7 @@
 .popen{color:var(--overlay1);text-decoration:none;padding:0 2px}.popen:hover,.popen:focus-visible{color:var(--text)}
 .ans{display:flex;flex-direction:column;gap:8px}.ans .opts{display:flex;flex-direction:column;gap:6px}.ans .lkb{text-align:left;min-height:30px;padding:4px 10px}.ans .lkb[disabled]{opacity:.5;cursor:default}.ans textarea{width:100%;box-sizing:border-box;min-height:56px;resize:vertical;background:var(--base);border:1px solid var(--surface1);color:var(--text);padding:6px 8px;font:12px var(--mono)}.ans .note{margin:0;font-size:11.5px;color:var(--subtext0);overflow-wrap:anywhere}.ans .note.err{color:var(--red);border-left:2px solid var(--red);padding-left:8px}.ans .note.ok{color:var(--text)}
 .filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.filters label{font-size:12px;color:var(--overlay1);margin-right:2px}
-.chip{border:1px solid var(--surface1);background:var(--base);color:var(--subtext0);font-size:12px;padding:3px 10px;cursor:pointer;min-height:26px}.chip:hover{border-color:var(--text)}.chip[aria-pressed="true"]{color:var(--text);border-color:var(--text)}.chip[aria-checked="true"]{background:var(--text);color:var(--base);border-color:var(--text)}
+.chip{border:1px solid var(--surface1);background:var(--base);color:var(--subtext0);font-size:12px;padding:3px 10px;cursor:pointer;min-height:26px}.chip:hover{border-color:var(--text)}.chip[aria-pressed="true"]{color:var(--text);border-color:var(--text)}.chip[aria-checked="true"],.ans .lkb[aria-checked="true"]{background:var(--text);color:var(--base);border-color:var(--text)}
 .view{display:flex;flex-direction:column;gap:12px}.view[hidden]{display:none}
 .stage{position:relative;height:min(76vh,780px);min-height:420px;overflow:hidden;border:1px solid var(--surface0);background:var(--base)}.stage canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}.stage canvas.dragging{cursor:grabbing}
 .layouts{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--mantle);border:1px solid var(--surface0);z-index:2;max-width:calc(100% - 24px);overflow-x:auto}.layouts .lbl{font-size:12px;color:var(--overlay1);padding:0 2px;white-space:nowrap}.layouts .chip{white-space:nowrap}
@@ -284,9 +284,11 @@ function planning(model) {
   }
 }
 
-// The drawer's answer controls. A read-only bridge draws none. One POST per
-// click: the buttons disable while it runs, and a refusal prints the bridge's
-// own line and frees them. Every string reaches the page through textContent.
+// The drawer's answer controls. A read-only bridge draws none. Options are a
+// single pick: one click selects, a second deselects. Send posts the pick and
+// any notes in one request; the controls disable while it runs, and a refusal
+// prints the bridge's own line and frees them. Every string reaches the page
+// through textContent.
 function answerSection(q) {
   if (!canAnswer) return null;
   const opts = q.options || [];
@@ -304,8 +306,8 @@ function answerSection(q) {
       text = (await res.text()).trim();
     } catch (e) { text = String(e.message || e); }
     if (res && res.ok) {
-      let receipt = {};
-      try { receipt = JSON.parse(text); } catch (e) { receipt = {}; }
+      let receipt = {superseded: false};
+      try { receipt = JSON.parse(text); } catch (e) { receipt = {superseded: false}; }
       note.textContent = receipt.superseded ? "An earlier answer stands" : "Recorded. The row leaves Waiting on you.";
       note.className = "note ok";
       toast("Recorded");
@@ -319,14 +321,22 @@ function answerSection(q) {
     controls.forEach((c) => { c.disabled = false; });
   };
   const add = (c) => { controls.push(c); return c; };
+  let sel = null;
   sec.append(el("h3", null, "Answer"));
   if (q.recommendation) sec.append(el("p", "note", "Recommended: option " + rec + (q.recommendation.why ? ". " + q.recommendation.why : "")));
   const list = el("div", "opts");
   const ordered = opts.slice().sort((a, b) => (b.n === rec) - (a.n === rec) || a.n - b.n);
+  const optButtons = [];
   for (const o of ordered) {
     const b = add(el("button", "lkb", o.n + ". " + o.text + (o.n === rec ? " (recommended)" : "")));
     b.dataset.fno = "answer_option";
-    b.onclick = () => send({option: o.n});
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", "false");
+    b.onclick = () => {
+      sel = sel === o.n ? null : o.n;
+      for (const x of optButtons) x.setAttribute("aria-checked", String(x === b && sel !== null));
+    };
+    optButtons.push(b);
     list.append(b);
   }
   if (q.kind === "pin") {
@@ -339,10 +349,19 @@ function answerSection(q) {
   if (q.kind !== "pin") {
     const words = add(el("textarea"));
     words.setAttribute("aria-label", "Answer in words");
-    words.placeholder = opts.length ? "Or answer in your own words" : "Your answer";
+    words.placeholder = opts.length ? "Notes beside the option you pick" : "Your answer";
     const go = add(el("button", "lkb", "Send"));
     go.dataset.fno = "answer_words";
-    go.onclick = () => { if (words.value.trim()) send({words: words.value}); };
+    go.onclick = () => {
+      const notes = words.value.trim();
+      if (sel === null && !notes) {
+        note.textContent = "Pick an option or type an answer";
+        note.className = "note err";
+        note.setAttribute("role", "alert");
+        return;
+      }
+      send(sel === null ? {words: notes} : notes ? {option: sel, words: notes} : {option: sel});
+    };
     sec.append(words, go);
   }
   sec.append(note);

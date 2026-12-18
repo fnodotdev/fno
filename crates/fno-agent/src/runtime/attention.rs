@@ -1169,12 +1169,19 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
                     row.get("data").and_then(|d| d.get("words")),
                     row.get("data").and_then(|d| d.get("done")),
                 ) {
-                    (Some(Value::Number(n)), _, _) => {
+                    (Some(Value::Number(n)), words, _) => {
                         let n = n.as_u64().unwrap_or(0) as usize;
-                        item.as_ref()
+                        let text = item
+                            .as_ref()
                             .and_then(|i| i.options.get(n.saturating_sub(1)))
                             .map(|o| o.text.clone())
-                            .unwrap_or_else(|| format!("option {n}"))
+                            .unwrap_or_else(|| format!("option {n}"));
+                        match words {
+                            Some(Value::String(w)) if !w.is_empty() => {
+                                format!("{text} - notes: {w}")
+                            }
+                            _ => text,
+                        }
                     }
                     (_, Some(Value::String(w)), _) if !w.is_empty() => w.clone(),
                     (_, _, Some(Value::Bool(true))) => "done".to_string(),

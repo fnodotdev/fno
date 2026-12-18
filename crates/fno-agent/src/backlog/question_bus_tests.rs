@@ -127,3 +127,34 @@ WHERE name IN ('refused', 'reported_at')",
         .unwrap();
     assert_eq!(reply.rows[0][0], SqlValue::Integer(2));
 }
+
+// One declaration for the apply lane's notes contract: the CI delta caps
+// new test declarations.
+#[test]
+fn an_applied_peer_answer_keeps_the_notes_its_record_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let notices = Notices::default();
+    let a = machine("m-A", "hosta", &dir, &notices);
+    ask(&a, "q-notes");
+    // The record shape the answering machine publishes: an option pick with
+    // notes beside it.
+    let record = json!({"type": "attention_answer", "data": {
+        "origin_question_id": "q-notes", "option": 2, "words": "check legal first",
+        "host": "hostb", "attested_by": "m-B"}});
+    let local = fold(&a.index());
+    assert!(matches!(
+        apply_one(&a, &local, "m-B", &record),
+        Applied::Done
+    ));
+    let raw = crate::event_store::journal_text(&a.index(), &[]);
+    let row = raw
+        .lines()
+        .find(|l| l.contains("attention_answer"))
+        .unwrap_or_else(|| panic!("no answer row: {raw}"));
+    let v: Value = serde_json::from_str(row).unwrap();
+    assert_eq!(v.pointer("/data/option").and_then(Value::as_u64), Some(2));
+    assert_eq!(
+        v.pointer("/data/words").and_then(Value::as_str),
+        Some("check legal first")
+    );
+}

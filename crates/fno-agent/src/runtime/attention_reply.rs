@@ -659,7 +659,8 @@ fn transcript_len(path: &Path) -> u64 {
 
 /// Fold the unsuperseded `attention_answer` rows: id -> (sink, answer text,
 /// delegate). The answer text maps the row's option onto the item's option
-/// text when the projection has the item; words and done stand alone.
+/// text when the projection has the item, with the row's notes after it;
+/// words and done stand alone.
 fn fold_answer_rows(
     items: &[AttentionItem],
 ) -> Result<
@@ -722,12 +723,18 @@ fn fold_answer_rows(
             field("words"),
             data.get("done").and_then(Value::as_bool),
         ) {
-            (Some(n), _, _) => items
-                .iter()
-                .find(|i| i.id == id)
-                .and_then(|i| i.options.iter().find(|o| o.n as u64 == n))
-                .map(|o| o.text.clone())
-                .unwrap_or_else(|| format!("option {n}")),
+            (Some(n), w, _) => {
+                let text = items
+                    .iter()
+                    .find(|i| i.id == id)
+                    .and_then(|i| i.options.iter().find(|o| o.n as u64 == n))
+                    .map(|o| o.text.clone())
+                    .unwrap_or_else(|| format!("option {n}"));
+                match w.is_empty() {
+                    true => text,
+                    false => format!("{text} - notes: {w}"),
+                }
+            }
             (_, w, _) if !w.is_empty() => w,
             (_, _, Some(true)) => "done".to_string(),
             _ => String::new(),
