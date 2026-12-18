@@ -38,7 +38,7 @@ Limits: a fork exists only on claude. Other harnesses launch a plain subagent in
 
 ## Stills come from the demo rig
 
-A still in a docs page is never a shot of the live fleet. A mintignored page still publishes its images at release, so a real host or question title in one reaches the public site. Shoot every still with `scripts/ops/mux-demo-snapshot.sh`: it seeds invented hosts, nodes and questions in a throwaway root. Before the fno-web PR opens, run `bash scripts/ci/check-image-leaks.sh --hosts <file> <image...>` against the user's host list: one real host name per line, the file the user keeps outside every repo. A listed host in the OCR fails the check.
+A still in a docs page is never a shot of the live fleet. A mintignored page still publishes its images at release, so a real host or question title in one reaches the public site. Shoot every still with `scripts/ops/mux-demo-snapshot.sh`: it seeds invented hosts, nodes and questions in a throwaway root. Before the fno-web PR opens, run `bash scripts/ci/check-image-leaks.sh --hosts <file> <image...>` against the user's host list. That file holds one real host name per line and lives outside every repo. A listed host in the OCR fails the check.
 
 ## Reader test stays fresh
 
