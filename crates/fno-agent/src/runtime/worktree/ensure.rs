@@ -443,7 +443,11 @@ fn heal_half_checkout(wt: &Path, err: &mut String) {
     err.push_str(&format!(
         "worktree ensure: {} had an empty index under HEAD (interrupted checkout); {}\n",
         wt.to_string_lossy(),
-        if fixed { "completed it with reset --hard" } else { "reset --hard failed" }
+        if fixed {
+            "completed it with reset --hard"
+        } else {
+            "reset --hard failed"
+        }
     ));
 }
 
