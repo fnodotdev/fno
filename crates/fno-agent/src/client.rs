@@ -425,7 +425,9 @@ fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, 
             cmd.env_remove(key);
         }
     }
-    cmd.current_dir(home);
+    if home.is_dir() {
+        cmd.current_dir(home);
+    }
 }
 
 #[cfg(test)]
@@ -439,7 +441,8 @@ mod sealed_env_tests {
 
     #[test]
     fn a_daemon_started_from_a_sealed_worker_sheds_the_sandbox() {
-        let home = std::path::Path::new("/agents-home");
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
         let mut sealed = std::process::Command::new("sh");
         scrub_daemon_launch(&mut sealed, home, true);
         for key in crate::evals::runner::pinned_env_keys() {
@@ -458,6 +461,14 @@ mod sealed_env_tests {
             "an unsealed caller's env rides through"
         );
         assert_eq!(open.get_current_dir(), Some(home));
+
+        let mut absent = std::process::Command::new("sh");
+        scrub_daemon_launch(&mut absent, &home.join("missing"), false);
+        assert_eq!(
+            absent.get_current_dir(),
+            None,
+            "a missing home never fails the spawn"
+        );
     }
 }
 
