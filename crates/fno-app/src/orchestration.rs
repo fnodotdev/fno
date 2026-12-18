@@ -228,6 +228,30 @@ fn layout(root: &Root, machines: &[Machine]) -> (Widths, Side) {
     (seats, side)
 }
 
+/// The column names over the agent rows, for the columns `layout` kept.
+fn column_heads(root: &Root, w: &Widths) -> Div {
+    let adv = root.adv;
+    let head = |t: &str, chars: usize| col(t.to_string(), chars, Role::Hint, root, adv);
+    let mut heads = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(20.0))
+        .px_3()
+        .child(div().w(adv * 2.0).flex_none());
+    if w.hosts {
+        heads = heads.child(head("Machine", w.host_w));
+    }
+    heads = heads
+        .child(head("Agent", w.seat_w))
+        .child(head("Status", 9));
+    if w.work {
+        heads = heads.child(head("Node", w.node_w)).child(head("Title", 0));
+    }
+    heads
+}
+
 fn table(root: &Root, w: Widths) -> Div {
     let p = root.palette;
     let adv = root.adv;
@@ -265,23 +289,7 @@ fn table(root: &Root, w: Widths) -> Div {
         work: show_work,
         ..
     } = w;
-    let head = |t: &str, chars: usize| col(t.to_string(), chars, Role::Hint, root, adv);
-    let mut heads = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .h(px(20.0))
-        .px_3()
-        .child(div().w(adv * 2.0).flex_none());
-    if hosts {
-        heads = heads.child(head("Machine", host_w));
-    }
-    heads = heads.child(head("Agent", seat_w)).child(head("Status", 9));
-    if show_work {
-        heads = heads.child(head("Node", node_w)).child(head("Title", 0));
-    }
-    out = out.child(heads);
+    out = out.child(column_heads(root, &w));
     if !root.board.read_yet() {
         return out.child(ui::quiet("reading…", &p).px_3());
     }
