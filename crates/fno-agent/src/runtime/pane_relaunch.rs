@@ -235,6 +235,7 @@ pub(crate) fn build_resume_argv_tokens_split(
         // so it goes right after the binary, ahead of the grant, as in the
         // Python twin.
         argv.splice(1..1, crate::codex_ask::hook_trust_flag());
+        argv.splice(1..1, crate::codex_ask::lean_worker_flags());
     }
     Some(argv)
 }
