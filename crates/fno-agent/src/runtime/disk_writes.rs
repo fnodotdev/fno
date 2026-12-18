@@ -160,7 +160,7 @@ pub(crate) fn disk_writes_aggregation(ticks: &[Vec<DiskSighting>]) -> DiskWrites
     for s in ticks.iter().flat_map(|t| t.iter()).filter(|s| s.readable) {
         first_seen.entry(s.pid).or_insert(s);
     }
-    let at_start: BTreeSet<u32> = ticks[0].iter().map(|s| s.pid).collect();
+    let at_start: BTreeSet<u32> = ticks.first().into_iter().flatten().map(|s| s.pid).collect();
     let mut out = DiskWritesAggregation {
         unreadable_pids: seen_pids
             .iter()
