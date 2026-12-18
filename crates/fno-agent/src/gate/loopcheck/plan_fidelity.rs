@@ -253,17 +253,22 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     let project = remote_url_to_slug(&origin);
     let target = gate_plan_key(inputs.plan_path, project.as_deref());
     let target_file = resolve_loose(Path::new(plan_file_txt), inputs.cwd);
-    let node_plan_paths: std::collections::HashMap<String, PathBuf> = graph_nodes
+    // Canonicalizing is a filesystem walk, so a node's plan path resolves only
+    // when a plan-less ledger row names that node.
+    let node_plan_paths: std::collections::HashMap<&str, &str> = graph_nodes
         .iter()
-        .filter_map(|node| {
-            let id = node.get("id")?.as_str()?;
-            let pp = node.get("plan_path")?.as_str()?;
-            Some((
-                id.to_string(),
-                resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd),
-            ))
-        })
+        .filter_map(|node| Some((node.get("id")?.as_str()?, node.get("plan_path")?.as_str()?)))
         .collect();
+    let resolved_nodes = std::cell::RefCell::new(std::collections::HashMap::<&str, PathBuf>::new());
+    let node_plan_is_target = |nid: &str| {
+        let Some((&id, &pp)) = node_plan_paths.get_key_value(nid) else {
+            return false;
+        };
+        let mut resolved = resolved_nodes.borrow_mut();
+        *resolved.entry(id).or_insert_with(|| {
+            resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd)
+        }) == target_file
+    };
 
     // Scope rows to this plan BEFORE the fold: it joins per plan, so an
     // unscoped global run store measures someone else's deliverables.
@@ -289,10 +294,7 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
                 return false;
             }
             match row.get("graph_node_id").and_then(Value::as_str) {
-                Some(nid) => node_plan_paths
-                    .get(nid)
-                    .map(|p| *p == target_file)
-                    .unwrap_or(false),
+                Some(nid) => node_plan_is_target(nid),
                 None => false,
             }
         })
