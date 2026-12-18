@@ -35,6 +35,8 @@ struct World {
     /// probe.
     room: Option<bool>,
     disarms: RefCell<Vec<String>>,
+    /// A PR head sha the real-git world answers instead of main's tip.
+    head_override: RefCell<Option<String>>,
 }
 
 impl World {
@@ -81,6 +83,7 @@ impl World {
             // and unreadable shapes set their own room.
             room: Some(true),
             disarms: RefCell::default(),
+            head_override: RefCell::default(),
         }
     }
 
@@ -263,7 +266,9 @@ impl World {
                 ["gh", "api", ..] if args.iter().any(|a| a.contains("/pulls?")) => {
                     // The real-git world heads the PR at main, so the
                     // worktree add has a revision it can check out.
-                    let head = if self.real_git {
+                    let head = if let Some(h) = self.head_override.borrow().clone() {
+                        h
+                    } else if self.real_git {
                         String::from_utf8_lossy(
                             &std::process::Command::new("git")
                                 .args(["rev-parse", "main"])
@@ -939,15 +944,17 @@ fn no_result_streak_pages_and_a_graded_head_clears_it() {
     let mut st = State::default();
     let nores = no_result(SHA, "no grade: g1");
     w.drive(true, Utc::now(), |p, _| {
-        st.note_terminal("failure", &nores);
-        st.note_terminal("pending", "queued for the gate goldens");
-        st.note_terminal("failure", &nores);
+        st.note_terminal(SHA, "failure", &nores);
+        st.note_terminal(SHA, "pending", "queued for the gate goldens");
+        st.note_terminal(SHA2, "failure", &nores);
+        // The same head failing again is one head, not a third.
+        st.note_terminal(SHA2, "failure", &nores);
         alarms(&store, p, &mut st, now);
-        assert!(open_keys(&store).is_empty(), "two is not a streak");
-        st.note_terminal("failure", &nores);
+        assert!(open_keys(&store).is_empty(), "two heads is not a streak");
+        st.note_terminal("fedcba9876543210", "failure", &nores);
         alarms(&store, p, &mut st, now);
         assert_eq!(open_keys(&store), [STREAK_KEY]);
-        st.note_terminal("failure", "regressed over 3 runs: g1");
+        st.note_terminal(SHA, "failure", "regressed over 3 runs: g1");
         alarms(&store, p, &mut st, now);
         assert!(open_keys(&store).is_empty(), "a graded red resets it");
     });
@@ -973,5 +980,19 @@ fn stall_pages_at_30_minutes_and_a_move_clears_it() {
         // An idle gate owes nothing, however long it sits.
         alarms(&store, p, &mut st, t0 + 5 * 3600);
         assert!(open_keys(&store).is_empty());
+        // A live main baseline holds the head leg by design.
+        st.heads.insert(SHA.into(), QUEUED.into());
+        st.main_run = Some(MainRun {
+            cohort: "gate-main".into(),
+            pid: 1,
+            started: t0,
+            seat: String::new(),
+        });
+        alarms(&store, p, &mut st, t0 + 6 * 3600);
+        alarms(&store, p, &mut st, t0 + 7 * 3600);
+        assert!(
+            open_keys(&store).is_empty(),
+            "no stall during a live main run"
+        );
     });
 }

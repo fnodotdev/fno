@@ -326,10 +326,10 @@ struct State {
     /// older queued head.
     #[serde(default)]
     queued_at: BTreeMap<String, i64>,
-    /// Terminal head posts in a row that read "no result". A graded verdict
-    /// of either color clears it.
+    /// Distinct heads whose terminal post read "no result", with no graded
+    /// verdict between. A retry of one head is one head, not a streak.
     #[serde(default)]
-    no_result_streak: u32,
+    no_result_heads: Vec<String>,
     /// The head-leg shape last seen and the epoch second it began holding.
     #[serde(default)]
     stall_shape: String,
@@ -345,14 +345,16 @@ struct State {
 impl State {
     /// Counts a terminal head post toward the no-result streak. A pending
     /// post is neither: the head re-runs.
-    fn note_terminal(&mut self, status: &str, text: &str) {
+    fn note_terminal(&mut self, sha: &str, status: &str, text: &str) {
         if status == "pending" {
             return;
         }
         if status == "failure" && text.starts_with(NO_RESULT_LEAD) {
-            self.no_result_streak += 1;
+            if !self.no_result_heads.iter().any(|h| h == sha) {
+                self.no_result_heads.push(sha.to_string());
+            }
         } else {
-            self.no_result_streak = 0;
+            self.no_result_heads.clear();
         }
     }
 
@@ -2128,7 +2130,7 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             state.heads.insert(run.sha.clone(), disposition.to_string());
         }
         state.head_run = None;
-        state.note_terminal(status, &text);
+        state.note_terminal(&run.sha, status, &text);
         // The settle persists itself: the minute arm has no trailing save,
         // and an unpersisted settle would re-grade and re-post each minute.
         save_state(&p.state_dir, state);
@@ -2168,7 +2170,7 @@ fn launch_head(
             let text = no_result(&pr.sha, &format!("bank unread at the head: {}", e.0));
             if post_status(p, d, slug, &pr.sha, "failure", &text) {
                 state.heads.insert(pr.sha.clone(), DONE.into());
-                state.note_terminal("failure", &text);
+                state.note_terminal(&pr.sha, "failure", &text);
             }
             return format!("head {} bank unread", short(&pr.sha));
         }
@@ -2177,7 +2179,7 @@ fn launch_head(
         let text = format!("{text}{}", skip_suffix(&skipped));
         if post_status(p, d, slug, &pr.sha, status, &text) {
             state.heads.insert(pr.sha.clone(), disposition);
-            state.note_terminal(status, &text);
+            state.note_terminal(&pr.sha, status, &text);
         }
     };
     let probe = DepsProbe { run: d.run };
@@ -2311,7 +2313,7 @@ const DROUGHT_KEY: &str = "gate-grade-drought";
 const STREAK_KEY: &str = "gate-no-result-streak";
 const STALL_KEY: &str = "gate-state-stall";
 /// Heads in a row that post no result before the gate pages.
-const NO_RESULT_PAGE: u32 = 3;
+const NO_RESULT_PAGE: usize = 3;
 /// A head leg holding the same shape this long, with a head still owed a
 /// verdict, is stuck whatever the cause.
 const STALL_S: i64 = 30 * 60;
@@ -2417,7 +2419,7 @@ fn head_shape(state: &State) -> String {
 /// Pages a streak of no-result heads, and a head leg that owes a verdict
 /// but has held one shape for `STALL_S`. Each clears when the cause does.
 fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
-    let streak = state.no_result_streak >= NO_RESULT_PAGE;
+    let streak = state.no_result_heads.len() >= NO_RESULT_PAGE;
     if streak {
         page(
             store,
@@ -2425,7 +2427,7 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
             STREAK_KEY,
             &format!(
                 "evals gate: {} heads in a row posted no result. Read evals-gate/state.json last_note and {HEAD_LOG} under the state dir.",
-                state.no_result_streak
+                state.no_result_heads.len()
             ),
         );
     } else if state.streak_paged {
@@ -2435,6 +2437,11 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
     let shape = head_shape(state);
     if shape != state.stall_shape {
         state.stall_shape = shape;
+        state.stall_since = now;
+    }
+    // A live main baseline holds the head leg by design, so the wait it
+    // causes is not a stall and its clock restarts when the run ends.
+    if state.main_run.is_some() {
         state.stall_since = now;
     }
     let owes = state.head_run.is_some() || state.heads.values().any(|h| h == QUEUED);
