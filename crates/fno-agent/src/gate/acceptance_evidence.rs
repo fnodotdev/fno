@@ -361,8 +361,10 @@ fn bare_node_ids(cmd: &str) -> std::borrow::Cow<'_, str> {
     static DISPLAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     DISPLAY
         .get_or_init(|| {
-            regex::Regex::new(r"\b[a-z][a-z0-9]*-\d+ \(([a-z][a-z0-9]*-[0-9a-f]+)\)")
-                .expect("display-id regex")
+            regex::Regex::new(
+                r"\b[a-z][a-z0-9]*-\d+(?:@[A-Za-z0-9._-]+)? \(([a-z][a-z0-9]*-[0-9a-f]+)\)",
+            )
+            .expect("display-id regex")
         })
         .replace_all(cmd, "$1")
 }
