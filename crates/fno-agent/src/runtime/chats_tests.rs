@@ -411,6 +411,17 @@ fn chats_store_contracts() {
     );
     let amb = show_at(&chats, &db, "fmail-3333333333", &q(Some("sess-a"), false));
     assert!(amb.unwrap_err().contains("ambiguous"));
+    // A typed short number names its hash before the prefix match, so it never
+    // reads as an ambiguous hex prefix.
+    let by_number = resolve_prefix_with(&db, &chats, "fmail-4", &|t| {
+        if t == "fmail-4" {
+            "fmail-444444444444".into()
+        } else {
+            t.into()
+        }
+    })
+    .unwrap();
+    assert_eq!(by_number.id, "fmail-444444444444");
     let stranger = show_at(&chats, &db, "fmail-444444444444", &q(Some("sess-z"), false));
     assert!(stranger
         .unwrap_err()

@@ -979,6 +979,20 @@ pub(crate) fn resolve_prefix_at(
     chats_dir: &Path,
     prefix: &str,
 ) -> Result<Resolved, String> {
+    resolve_prefix_with(db, chats_dir, prefix, &crate::numbers::mail_hash)
+}
+
+/// [`resolve_prefix_at`] with the number-to-hash reader injected: a typed
+/// `fmail-<N>` names its hash before the prefix match, so a short number is
+/// never read as a hex prefix.
+pub(crate) fn resolve_prefix_with(
+    db: &Path,
+    chats_dir: &Path,
+    prefix: &str,
+    hash: &dyn Fn(&str) -> String,
+) -> Result<Resolved, String> {
+    let prefix = hash(prefix);
+    let prefix = prefix.as_str();
     let conn = open_index(db)?;
     ensure_index(&conn, chats_dir)?;
     let escaped = prefix
