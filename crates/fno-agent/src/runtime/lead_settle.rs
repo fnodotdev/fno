@@ -100,11 +100,11 @@ pub(crate) fn evaluate(
     let mut notes: Vec<String> = Vec::new();
     let mut mailed: u64 = 0;
     let mut reads: u64 = 0;
-    let Some(teams) = payload.get("teams").and_then(Value::as_array) else {
+    let Some(teams) = payload.get("roles").and_then(Value::as_array) else {
         return SettleOutcome {
             mailed: 0,
             reads: 0,
-            note: "the org payload carries no teams list".to_string(),
+            note: "the org payload carries no roles list".to_string(),
         };
     };
     let mut scopes_seen: Vec<(String, bool)> = Vec::new();

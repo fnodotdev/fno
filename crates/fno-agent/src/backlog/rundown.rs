@@ -508,7 +508,7 @@ fn verdict_card(
     summary: &Value,
     split_read: &Result<crate::team_split::TeamSplits, String>,
 ) -> String {
-    let teams = org.get("teams").and_then(|c| c.as_array());
+    let teams = org.get("roles").and_then(|c| c.as_array());
     let (cls, body) = match teams {
         None => (
             "verdict bad",
@@ -1092,7 +1092,7 @@ pub(crate) fn render(
     let projects: Result<HashMap<String, String>, String> =
         crate::org_board::project_map(&std::env::current_dir().unwrap_or_default());
     let summary = org.get("summary").cloned().unwrap_or(json!({}));
-    let teams = org.get("teams").and_then(|c| c.as_array()).cloned();
+    let teams = org.get("roles").and_then(|c| c.as_array()).cloned();
     let titles = titles_of(entries);
     let gen = esc(generated);
     let mut out = format!(
