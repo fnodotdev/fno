@@ -414,45 +414,73 @@ fn ensure_reuse_arm(
             }
         });
         if cur_branch.as_deref() == Some(branch) {
-            reuse_receipt(wt, pol, out, err);
-            return 0;
+            return reuse_receipt(wt, pol, out, err);
         }
         return ensure_checkout_arm(top, wt, branch, pol, out, err);
     }
-    reuse_receipt(wt, pol, out, err);
-    0
+    reuse_receipt(wt, pol, out, err)
 }
 
 /// A `git worktree add` that timed out mid-checkout leaves the branch
 /// registered with an empty index, so every file reads as a staged deletion
-/// and a later `git add -A` ships a nuked tree. An empty index under a
-/// non-empty HEAD tree holds no local work, so a hard reset finishes the
-/// checkout; anything else is left alone.
-fn heal_half_checkout(wt: &Path, err: &mut String) {
-    let nonempty = |args: &[&str]| {
+/// and a later `git add -A` ships a nuked tree. The repair rebuilds the index
+/// from HEAD and writes back only the files the tree lacks, so an edit made
+/// under the empty index survives. A failed index read skips the repair, and
+/// a live `index.lock` or a repair that leaves files missing refuses.
+fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
+    let stdout_of = |args: &[&str]| {
         git_out(wt, args)
-            .map(|o| o.status.success() && !o.stdout.is_empty())
-            .unwrap_or(false)
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
     };
-    if nonempty(&["ls-files"]) || !nonempty(&["ls-tree", "HEAD"]) {
-        return;
+    if !stdout_of(&["ls-files"]).is_some_and(|s| s.is_empty())
+        || !stdout_of(&["ls-tree", "HEAD"]).is_some_and(|s| !s.is_empty())
+    {
+        return Ok(());
     }
-    let fixed = git_out(wt, &["reset", "--hard", "HEAD"])
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let wt_s = wt.to_string_lossy();
+    let lock = stdout_of(&["rev-parse", "--git-path", "index.lock"])
+        .map(|s| String::from_utf8_lossy(&s).trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let p = PathBuf::from(p);
+            if p.is_absolute() {
+                p
+            } else {
+                wt.join(p)
+            }
+        });
+    if let Some(lock) = lock.filter(|l| l.exists()) {
+        return Err(format!(
+            "worktree ensure: {wt_s} has an empty index under HEAD and {} exists; \
+             remove it once no git process holds it, then rerun\n",
+            lock.to_string_lossy()
+        ));
+    }
+    // checkout-index without --force skips files that exist, which is the
+    // point; its exit code reads 1 for each skip, so the verdict is the
+    // deleted-file list after it.
+    let rebuilt = git_out(wt, &["read-tree", "HEAD"]).is_some_and(|o| o.status.success());
+    let _ = git_out(wt, &["checkout-index", "-q", "-a"]);
+    let complete = rebuilt && stdout_of(&["ls-files", "--deleted"]).is_some_and(|s| s.is_empty());
+    if !complete {
+        return Err(format!(
+            "worktree ensure: {wt_s} has an empty index under HEAD and the repair did not finish; \
+             inspect it with git status\n"
+        ));
+    }
     err.push_str(&format!(
-        "worktree ensure: {} had an empty index under HEAD (interrupted checkout); {}\n",
-        wt.to_string_lossy(),
-        if fixed {
-            "completed it with reset --hard"
-        } else {
-            "reset --hard failed"
-        }
+        "worktree ensure: {wt_s} had an empty index under HEAD (interrupted checkout); \
+         rebuilt it from HEAD and restored the missing files\n"
     ));
+    Ok(())
 }
 
-fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) {
-    heal_half_checkout(wt, err);
+fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) -> i32 {
+    if let Err(msg) = heal_half_checkout(wt, err) {
+        err.push_str(&msg);
+        return 1;
+    }
     err.push_str(&format!(
         "worktree ensure: {}; reusing worktree at {} created=false\n",
         policy_receipt(pol),
@@ -460,6 +488,7 @@ fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) 
     ));
     out.push_str(&wt.to_string_lossy());
     out.push('\n');
+    0
 }
 
 fn ensure_checkout_arm(
@@ -520,7 +549,10 @@ fn ensure_create_arm(
         let wt_r = resolve_lenient(wt);
         let top_r = resolve_lenient(top);
         if existing_r != wt_r && existing_r != top_r && existing.exists() {
-            heal_half_checkout(&existing, err);
+            if let Err(msg) = heal_half_checkout(&existing, err) {
+                err.push_str(&msg);
+                return 1;
+            }
             err.push_str(&format!(
                 "worktree ensure: {}; reusing {br} at {} (policy resolves {}; \
                  a branch has one checkout) created=false\n",

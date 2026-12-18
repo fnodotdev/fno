@@ -237,3 +237,34 @@ fn completes_a_half_checked_out_tree_on_reuse() {
     assert!(err.contains("interrupted checkout"), "{err}");
     assert_eq!(git(&wt, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn keeps_an_edit_made_under_an_empty_index_and_refuses_a_held_lock() {
+    let fx = fixture();
+    fx.origin();
+    let (code, wt, err) = fx.ensure(&["--name", "lane-e"]);
+    assert_eq!(code, 0, "{err}");
+    let wt = PathBuf::from(wt);
+    std::fs::write(wt.join("extra.txt"), "x\n").expect("file writes");
+    git(&wt, &["add", "extra.txt"]);
+    git(&wt, &["commit", "-qm", "extra"]);
+    git(&wt, &["rm", "-rq", "--cached", "."]);
+    std::fs::remove_file(wt.join("extra.txt")).expect("file removes");
+    std::fs::write(wt.join("README.md"), "edited\n").expect("edit writes");
+    let lock = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"])).join("index.lock");
+    std::fs::write(&lock, "").expect("lock writes");
+
+    let (code, out, err) = fx.ensure(&["--name", "lane-e"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty() && err.contains("index.lock"), "{err}");
+
+    std::fs::remove_file(&lock).expect("lock removes");
+    let (code, _, err) = fx.ensure(&["--name", "lane-e"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("README.md")).expect("readme reads"),
+        "edited\n"
+    );
+    assert!(wt.join("extra.txt").exists());
+    assert_eq!(git(&wt, &["status", "--porcelain"]), " M README.md");
+}
