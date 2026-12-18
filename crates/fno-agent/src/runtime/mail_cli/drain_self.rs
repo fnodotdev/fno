@@ -308,7 +308,7 @@ fn header_line(m: &Value) -> String {
         "\n--- from {} ({})  id:{}{} ---",
         str_field(m, "from", ""),
         str_field(m, "ts", ""),
-        str_field(m, "id", ""),
+        crate::numbers::mail_token(&str_field(m, "id", "")),
         label
     )
 }

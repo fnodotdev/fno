@@ -529,7 +529,8 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
             rendered.push(format!(
-                "\n--- from {from} ({ts})  id:{id} ---\n{}",
+                "\n--- from {from} ({ts})  id:{} ---\n{}",
+                crate::numbers::mail_token(id),
                 body.trim_end_matches('\n')
             ));
             ids.push(id.to_string());
