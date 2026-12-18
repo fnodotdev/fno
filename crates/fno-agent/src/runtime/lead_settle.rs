@@ -269,11 +269,12 @@ pub(crate) fn evaluate(
             continue;
         }
         let seat_text = format!(
-            "frontier review owed: PR #{pr} on {node} settled green at {} ({}); run /fno:review {pr} --comment",
+            "frontier review owed: PR #{pr} on {node} in {} settled green at {} ({}); run /fno:review {pr} --comment from that directory",
+            cwd.display(),
             head12(&view.head),
             lane.label()
         );
-        let seat_key = format!("review_seat:{pr}");
+        let seat_key = format!("review_seat:{scope}:{node}");
         let seat_token = format!("{pr}@{}", view.head);
         match crate::operator_notice::notify_signal_via(
             store,

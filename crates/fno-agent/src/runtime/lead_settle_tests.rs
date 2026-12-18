@@ -204,7 +204,7 @@ fn a_cheap_lane_settle_mails_the_seat_once_per_head() {
     assert_eq!(lead, 1);
     assert_eq!(seat.len(), 1);
     let mail = seat.first().expect("one seat mail");
-    assert!(mail.starts_with("review-seat: frontier review owed: PR #7 on x-1"));
+    assert!(mail.starts_with("review-seat: frontier review owed: PR #7 on x-1 in /r settled"));
     assert!(mail.contains("claude-sonnet-5-5"));
     let (lead, seat) = run("claude-opus-5-5", "seat-opus");
     assert_eq!(lead, 1);

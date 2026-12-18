@@ -33,10 +33,10 @@ Exit 0 means present with activity inside 30 minutes. Exit 1 means absent, stale
 
 ## On each mail
 
-The mail reads `frontier review owed: PR <n> on <node> settled green at <head12> (<lane>)`. For each one:
+The mail reads `frontier review owed: PR <n> on <node> in <cwd> settled green at <head12> (<lane>)`. The daemon covers several repos, so work from the directory the mail names. For each one:
 
-1. Run `fno do pr status <n>`. If a frontier attestation already sits at its head or inside the carry interdiff, skip the PR.
-2. Dispatch ONE fresh subagent whose whole prompt runs `Skill fno:review` with args `<n> --comment`. A clean context per PR keeps reviews apart. The findings post to the PR where the worker reads them.
+1. Run `fno do pr status <n>` from that directory. If a frontier attestation already sits at its head or inside the carry interdiff, skip the PR.
+2. Dispatch ONE fresh subagent that starts in that directory and whose whole prompt runs `Skill fno:review` with args `<n> --comment`. A clean context per PR keeps reviews apart. The findings post to the PR where the worker reads them.
 3. The subagent's emit stamps the seat's transcript model, so the attestation reads as frontier.
 4. Past the round cap the review still posts with `--comment` and emits nothing.
 
