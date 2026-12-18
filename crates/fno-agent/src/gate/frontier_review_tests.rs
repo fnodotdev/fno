@@ -119,8 +119,30 @@ fn an_owed_verdict_lapses_on_a_down_seat_or_a_spent_wait() {
         .unwrap()
         .contains("idle over 30"));
 }
+fn rows_of_another_repo_and_a_missing_seat_age_read_as_not_ours() {
+    let here = "https://github.com/o/fno/pull/7";
+    let ours = json!({"id": "a", "pr_number": 7, "pr_url": here});
+    let bare = json!({"id": "b", "pr_number": 7});
+    let foreign =
+        json!({"id": "c", "pr_number": 7, "pr_url": "https://github.com/o/fno-web/pull/7"});
+    let other_number = json!({"id": "d", "pr_number": 8, "pr_url": here});
+    let kept = rows_for_pr(vec![ours, bare, foreign, other_number], 7, here);
+    let ids: Vec<&str> = kept
+        .iter()
+        .filter_map(|r| crate::announce::row_str(r, "id"))
+        .collect();
+    assert_eq!(ids, ["a", "b"]);
+    let list = |_: &[String]| {
+        Some(r#"{"agents":[{"name":"review-seat","last_activity_age_s":3600.0}]}"#.to_string())
+    };
+    assert_eq!(served_idle_s("review-seat", &list), Some(3600));
+    assert_eq!(served_idle_s("other", &list), None);
+    assert_eq!(served_idle_s("review-seat", &|_: &[String]| None), None);
+}
+
 #[test]
 fn the_frontier_gate_reads_lane_attestation_and_lapse() {
+    rows_of_another_repo_and_a_missing_seat_age_read_as_not_ours();
     model_band_ranks_opus_high_and_sonnet_medium_and_unknown_none();
     author_lane_reads_execute_sessions_and_fails_closed_without_one();
     only_a_frontier_stamped_counted_attestation_discharges_the_review();

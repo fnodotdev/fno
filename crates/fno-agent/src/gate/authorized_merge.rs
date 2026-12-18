@@ -2478,18 +2478,21 @@ impl Probes for RealProbes {
 
     fn frontier_verdict(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("frontier_verdict");
-        crate::frontier_review::verdict(
-            cwd,
-            facts.number,
-            &facts.head_ref,
-            &facts.head_sha,
-            &facts.base_ref,
-            &|args| match self.run_gh(cwd, args) {
-                Ok((true, out)) => Some(out),
-                _ => None,
-            },
-        )
-        .outcome(facts.number)
+        let gh = |args: &[String]| match self.run_gh(cwd, args) {
+            Ok((true, out)) => Some(out),
+            _ => None,
+        };
+        let fno = |args: &[String]| match self.fno_shell(cwd, args) {
+            Ok((Some(0), out, _)) => String::from_utf8(out).ok(),
+            _ => None,
+        };
+        match crate::frontier_review::verdict(cwd, facts, &gh, &fno) {
+            Ok(verdict) => verdict.outcome(facts.number),
+            Err(error) => ProbeOutcome::Inconclusive(format!(
+                "PR {} frontier review unread: {error}",
+                facts.number
+            )),
+        }
     }
 
     fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {

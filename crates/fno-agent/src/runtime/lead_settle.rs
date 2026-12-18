@@ -256,7 +256,13 @@ pub(crate) fn evaluate(
         }
         let Some(seat) = seat.as_mut() else { continue };
         let lane = match graph(*pr) {
-            Ok(rows) => crate::frontier_review::author_lane(&rows, seat.is_frontier),
+            Ok(rows) => {
+                let own: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+                    .collect();
+                crate::frontier_review::author_lane(&own, seat.is_frontier)
+            }
             Err(_) => continue,
         };
         if lane == crate::frontier_review::AuthorLane::Frontier {

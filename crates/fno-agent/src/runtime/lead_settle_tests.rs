@@ -155,7 +155,7 @@ fn a_red_row_mails_nothing() {
 }
 
 fn node_row(model: &str) -> Value {
-    json!({"sessions": [
+    json!({"id": "x-1", "sessions": [
         {"phase": "execute", "observed_model": {"kind": "observed", "model": model}},
     ]})
 }

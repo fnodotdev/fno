@@ -96,8 +96,45 @@ struct AttestationData {
 }
 
 #[derive(Deserialize, Default)]
+struct SessionList {
+    #[serde(default)]
+    agents: Vec<SeatActivity>,
+}
+
+#[derive(Deserialize, Default)]
 struct SeatActivity {
+    name: Option<String>,
     last_activity_age_s: Option<f64>,
+}
+
+/// Why the verdict could not be read: an unreadable store is unknown, never
+/// an unrecorded lane.
+pub(crate) enum ReadError {
+    Graph(crate::graph_store::StoreError),
+    Events(String),
+}
+
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadError::Graph(e) => write!(f, "graph store unreadable: {e}"),
+            ReadError::Events(e) => write!(f, "attestation journal unreadable: {e}"),
+        }
+    }
+}
+
+/// The graph rows that answer for this PR: a ref whose url names another
+/// repo never does, since PR numbers are per-repo and the graph is global.
+pub(crate) fn rows_for_pr(rows: Vec<Value>, pr: u64, pr_url: &str) -> Vec<Value> {
+    let repo_of = |url: &str| url.split("/pull/").next().unwrap_or("").to_string();
+    let here = repo_of(pr_url);
+    rows.into_iter()
+        .filter(|row| {
+            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
+                r.number == pr && r.url.as_deref().map_or(true, |url| repo_of(url) == here)
+            })
+        })
+        .collect()
 }
 
 /// The build lane of a PR, read from its node rows' `execute` sessions. No
@@ -262,23 +299,30 @@ pub(crate) fn seat_name(cwd: &Path) -> String {
         .to_string()
 }
 
-/// The registry row named `seat`, unfinished, and its served idle seconds.
-fn seat_row(seat: &str) -> (bool, Option<u64>) {
+/// Is there an unfinished registry row named `seat`?
+fn seat_is_live(seat: &str) -> bool {
     let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
-        return (false, None);
+        return false;
     };
     let Ok(rows) = crate::client_commands::load_registry_entries(&home.registry_json()) else {
-        return (false, None);
+        return false;
     };
-    let row = rows.iter().find(|row| {
+    rows.iter().any(|row| {
         crate::announce::row_str(row, "name") == Some(seat)
             && !crate::row_verdict::finished_json(row)
-    });
-    let idle = row
-        .and_then(|row| serde_json::from_value::<SeatActivity>(row.clone()).ok())
-        .and_then(|row| row.last_activity_age_s)
-        .map(|age| age.max(0.0) as u64);
-    (row.is_some(), idle)
+    })
+}
+
+/// The seat's served idle seconds, from the same `fno agent session list`
+/// read the seat's own liveness script uses. `None` reads as unmeasured.
+fn served_idle_s(seat: &str, fno: &dyn Fn(&[String]) -> Option<String>) -> Option<u64> {
+    let args = ["agent", "session", "list"].map(String::from);
+    let list = serde_json::from_str::<SessionList>(&fno(&args)?).ok()?;
+    list.agents
+        .into_iter()
+        .find(|a| a.name.as_deref() == Some(seat))
+        .and_then(|a| a.last_activity_age_s)
+        .map(|age| age.max(0.0) as u64)
 }
 
 /// Minutes since the head commit, from the local object store, else GitHub.
@@ -307,23 +351,29 @@ fn head_age_minutes(
 /// The merge-door read: graph rows, attestation chain, freshness and seat.
 pub(crate) fn verdict(
     cwd: &Path,
-    pr: u64,
-    head_ref: &str,
-    head_sha: &str,
-    base_ref: &str,
+    facts: &crate::authorized_merge::PrFacts,
     gh: &dyn Fn(&[String]) -> Option<String>,
-) -> FrontierVerdict {
+    fno: &dyn Fn(&[String]) -> Option<String>,
+) -> Result<FrontierVerdict, ReadError> {
+    let (pr, head_ref, head_sha, base_ref) = (
+        facts.number,
+        &facts.head_ref,
+        &facts.head_sha,
+        &facts.base_ref,
+    );
     let frontier = |model: &str| is_frontier(cwd, model);
     let graph = crate::org_board::scope::graph_json_path(cwd);
-    let rows = crate::graph_store::read_pr_rows(&graph, i64::try_from(pr).ok()).unwrap_or_default();
+    let rows = crate::graph_store::read_pr_rows(&graph, i64::try_from(pr).ok())
+        .map_err(ReadError::Graph)?;
+    let rows = rows_for_pr(rows, pr, &facts.url);
     let lane = author_lane(&rows, &frontier);
     if lane == AuthorLane::Frontier {
-        return FrontierVerdict::clear(lane);
+        return Ok(FrontierVerdict::clear(lane));
     }
     let events =
         crate::loopcheck::event_lines_of(&crate::paths::events_path(cwd), &["review_attestation"])
             .map(|lines| lines.join("\n"))
-            .unwrap_or_default();
+            .map_err(ReadError::Events)?;
     let chain = crate::loopcheck::in_scope_chain(&events, head_ref, head_sha);
     let resolver = crate::loopcheck::FreshnessResolver::new(
         "git",
@@ -336,7 +386,8 @@ pub(crate) fn verdict(
     let counts = |reviewed: &str| resolver.freshness(reviewed).counts();
     let attested = frontier_attested(&chain, &frontier, &counts);
     let seat = seat_name(cwd);
-    let (seat_live, seat_idle_s) = seat_row(&seat);
+    let seat_live = seat_is_live(&seat);
+    let seat_idle_s = seat_live.then(|| served_idle_s(&seat, fno)).flatten();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -353,7 +404,7 @@ pub(crate) fn verdict(
         head_age_minutes: head_age_minutes(cwd, head_sha, now, gh),
         max_wait_minutes,
     };
-    decide(lane, attested, &lapse_facts, &seat, &min_band(cwd))
+    Ok(decide(lane, attested, &lapse_facts, &seat, &min_band(cwd)))
 }
 
 #[cfg(test)]
