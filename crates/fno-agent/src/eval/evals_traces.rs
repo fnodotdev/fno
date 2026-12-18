@@ -617,6 +617,15 @@ fn daily(state: &Path) -> Result<Value, String> {
 pub struct Arm {
     next: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
     in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    failures: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// The wait before a failed daily pass retries: five minutes, doubling per
+/// consecutive failure to a six-hour cap. A pass that cannot succeed (no repo
+/// from the daemon's cwd, a missing file) re-read every transcript every five
+/// minutes, all day.
+fn retry_delay(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((300u64 << failures.min(6)).min(6 * 3600))
 }
 
 pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
@@ -638,11 +647,13 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = std::sync::Arc::clone(&arm.in_flight);
     let next = std::sync::Arc::clone(&arm.next);
+    let failures = std::sync::Arc::clone(&arm.failures);
     tokio::task::spawn_blocking(move || {
         let _gate = crate::daemon::SweepGate(flag);
         if let Some(state) = home.root().parent() {
             match daily(state) {
                 Ok(_) => {
+                    failures.store(0, Ordering::SeqCst);
                     stamp_daily(&stamp);
                     if let Err(e) = crate::evals_weekly::leg(state, chrono::Utc::now()) {
                         eprintln!("eval weekly: {e}");
@@ -650,8 +661,9 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
                 }
                 Err(e) => {
                     eprintln!("eval traces: {e}");
+                    let streak = failures.fetch_add(1, Ordering::SeqCst);
                     *next.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+                        Some(std::time::Instant::now() + retry_delay(streak));
                 }
             }
         }

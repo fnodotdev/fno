@@ -15,20 +15,20 @@ fn plan_key_scopes_by_last_two_segments() {
 }
 
 #[test]
-fn fidelity_memo_reuses_a_decision_until_the_journal_moves() {
-    let key = |len| FidelityKey {
-        plan_path: "memo-test-plan.md".into(),
-        cwd: PathBuf::from("/memo-test"),
-        since_days: 180,
-        journal: Some((len, None)),
-    };
-    let now = std::time::Instant::now();
-    let mut computes = 0;
-    for len in [1, 1, 2] {
-        memoized_fidelity(key(len), now, || {
-            computes += 1;
-            json!({"refused": false})
+fn held_rows_read_once_per_store_stamp_and_never_hold_a_failed_read() {
+    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let path = Path::new("/held-rows-test");
+    let stamp = |n: u64| vec![Some((std::time::UNIX_EPOCH, n))];
+    let mut reads = 0;
+    for n in [1, 1, 2] {
+        held_rows(&SLOT, path, stamp(n), || {
+            reads += 1;
+            Some(vec![json!({"n": n})])
         });
     }
-    assert_eq!(computes, 2);
+    assert_eq!(reads, 2);
+    let failed = held_rows(&SLOT, path, stamp(3), || None);
+    assert!(failed.is_empty());
+    let again = held_rows(&SLOT, path, stamp(3), || Some(vec![json!(1)]));
+    assert_eq!(again.len(), 1);
 }

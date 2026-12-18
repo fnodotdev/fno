@@ -225,3 +225,11 @@ fn evals_traces_machine_signals_require_evidence_and_retry_an_unfinished_refusal
         0
     );
 }
+
+#[test]
+fn failed_daily_pass_backs_off_to_a_cap() {
+    let secs = |n| retry_delay(n).as_secs();
+    assert_eq!((secs(0), secs(1), secs(2)), (300, 600, 1200));
+    assert_eq!(secs(6), 6 * 3600);
+    assert_eq!(secs(40), 6 * 3600);
+}
