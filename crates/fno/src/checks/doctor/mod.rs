@@ -34,7 +34,8 @@ pub enum Claim {
     /// `-h`/`--help`: the door answers the family usage itself. Help used to
     /// fall through to the Python forward, whose signpost handed it straight
     /// back; the pair ping-ponged until the process chain ate the machine.
-    Help,
+    /// The payload is the usage text: the family's, or a leaf's own.
+    Help(&'static str),
     /// A pure transport leaf: exec the fno-agent binary with this argv
     /// (label names the leaf for the exec refusal).
     AgentsExec(&'static str, Vec<OsString>),
@@ -55,6 +56,20 @@ report. Leaves answer here (`fno doctor update`, `fno doctor lint`,
 lists every family.
 ";
 
+/// The usage `fno doctor footprint --help` prints.
+pub const FOOTPRINT_HELP: &str = "\
+fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
+
+Measure sustained fleet CPU, process count and spawn rate.
+
+  --spawn-rate     report the process spawn rate
+  --disk-writes    report the top disk writers by program with launch counts
+  --vault <path>   with --disk-writes: the vault to attribute writes under
+  --cause-only     print only the cause line (not with --spawn-rate or --disk-writes)
+  --secs N         sampling window in seconds
+  --json, -J       machine-readable output
+";
+
 pub fn classify(args: &[OsString]) -> Option<Claim> {
     if args.first()?.to_str()? != "doctor" {
         return None;
@@ -62,7 +77,7 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
     let second = args.get(1).and_then(|a| a.to_str());
     match second {
         None => Some(Claim::Home(vec![])),
-        Some("-h") | Some("--help") => Some(Claim::Help),
+        Some("-h") | Some("--help") => Some(Claim::Help(HELP_TEXT)),
         Some("bundle") | Some("plugin-file") => Some(Claim::Home(args[1..].to_vec())),
         Some(word) if FOREIGN_LEAVES.contains(&word) => None,
         Some("evals") => {
@@ -136,6 +151,12 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         // The diag-family leaves: pure transports onto the census op
         // (shrink law d-fe66560a: no new fno-agent client action).
         Some("footprint") => {
+            if args[2..]
+                .iter()
+                .any(|a| matches!(a.to_str(), Some("-h") | Some("--help")))
+            {
+                return Some(Claim::Help(FOOTPRINT_HELP));
+            }
             let spawn_rate = args.iter().any(|a| a.to_str() == Some("--spawn-rate"));
             let disk_writes = args.iter().any(|a| a.to_str() == Some("--disk-writes"));
             let mut argv = vec![
@@ -1200,7 +1221,7 @@ mod tests {
             assert!(
                 matches!(
                     super::classify(&os(&["doctor", spelling])),
-                    Some(super::Claim::Help)
+                    Some(super::Claim::Help(_))
                 ),
                 "{spelling} must claim"
             );
@@ -1209,6 +1230,18 @@ mod tests {
             super::classify(&os(&["doctor"])),
             Some(super::Claim::Home(_))
         ));
+    }
+
+    #[test]
+    fn footprint_help_answers_its_own_usage() {
+        for spelling in ["-h", "--help"] {
+            let Some(super::Claim::Help(text)) =
+                super::classify(&os(&["doctor", "footprint", spelling]))
+            else {
+                panic!("{spelling} must claim help");
+            };
+            assert!(text.contains("--disk-writes") && text.contains("--spawn-rate"));
+        }
     }
 
     /// The deleted Python transport's contract (its

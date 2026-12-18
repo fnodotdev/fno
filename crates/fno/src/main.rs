@@ -377,7 +377,7 @@ enum Role {
     DoctorHome(Vec<OsString>),
     /// `fno doctor -h|--help`: the family usage, answered here so help never
     /// forwards to the Python signpost and back.
-    DoctorHelp,
+    DoctorHelp(&'static str),
     DoctorAgentsExec(&'static str, Vec<OsString>),
     /// `fno agent mail show ...`: the native one-message reader, lexically
     /// classified beside agents_history. The Python CLI keeps the rest of
@@ -1579,7 +1579,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     match fno::doctor::classify(args) {
         Some(fno::doctor::Claim::Home(rest)) => return Role::DoctorHome(rest),
-        Some(fno::doctor::Claim::Help) => return Role::DoctorHelp,
+        Some(fno::doctor::Claim::Help(text)) => return Role::DoctorHelp(text),
         Some(fno::doctor::Claim::AgentsExec(label, argv)) => {
             return Role::DoctorAgentsExec(label, argv)
         }
@@ -2399,8 +2399,8 @@ fn run_doctor_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::DoctorHome(rest) => fno::cli_usage::exit(fno::doctor::run(&rest)),
-        Role::DoctorHelp => {
-            print!("{}", fno::doctor::HELP_TEXT);
+        Role::DoctorHelp(text) => {
+            print!("{text}");
             fno::cli_usage::exit(0);
         }
         Role::DoctorAgentsExec(label, argv) => {
