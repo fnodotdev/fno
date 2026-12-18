@@ -594,8 +594,21 @@ fn origin_of(req: &IntakeRequest, home: &AgentsHome) -> Option<Value> {
             .filter(|h| !h.is_empty())
             .or_else(|| req.harness.clone())),
     );
-    origin.insert("host".into(), json!(crate::claims::hostname()));
+    origin.insert("host".into(), json!(origin_host()));
     Some(Value::Object(origin))
+}
+
+/// The host a question card shows: `FNO_DEMO_HOST` when set, so a demo shot
+/// never carries the live machine's name, else the real host.
+fn origin_host() -> String {
+    demo_or_real_host(
+        std::env::var("FNO_DEMO_HOST").ok(),
+        crate::claims::hostname(),
+    )
+}
+
+fn demo_or_real_host(demo: Option<String>, real: String) -> String {
+    demo.filter(|h| !h.is_empty()).unwrap_or(real)
 }
 
 /// The dual write of one `operator_question` envelope: the project journal

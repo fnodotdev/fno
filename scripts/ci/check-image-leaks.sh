@@ -11,7 +11,7 @@
 #   home path prefixes        /Users/<name>, /home/<name>
 # Machine names stay a capture-time check: `fno mux pane run --shot` scans
 # them with scutil, which only the captured machine can read. A runner that
-# holds the user's machine list (a private repo's CI) passes it with
+# holds the user's machine list (a private repo's CI) passes that file with
 # --hosts, and any image whose OCR names a listed host fails too. Existing
 # images are grandfathered; only changed files are scanned.
 #
@@ -78,7 +78,7 @@ fi
 HOSTS=()
 if [[ -n "$HOSTS_FILE" ]]; then
   [[ -r "$HOSTS_FILE" ]] || { echo "check-image-leaks: cannot read --hosts file $HOSTS_FILE" >&2; exit 2; }
-  while IFS= read -r h; do
+  while IFS= read -r h || [[ -n "$h" ]]; do
     h="${h%%#*}"
     h="$(printf '%s' "$h" | tr -d '[:space:]')"
     [[ -n "$h" ]] && HOSTS+=("$h")

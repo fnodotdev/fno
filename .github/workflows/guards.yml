@@ -445,6 +445,11 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: bash scripts/ci/check-image-leaks.sh
 
+      - name: Image-leak host needle test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_image_leaks_hosts.sh
+
       - name: Commit identities are on the allowlist
         if: ${{ !cancelled() }}
         timeout-minutes: 5
