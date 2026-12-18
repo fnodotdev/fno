@@ -999,6 +999,17 @@ pub fn map_json(
     now: i64,
     fresh_s: i64,
 ) -> Value {
+    map_json_as(machines, sessions, local_id, now, fresh_s, demo_host())
+}
+
+fn map_json_as(
+    machines: &[Machine],
+    sessions: &[Session],
+    local_id: &str,
+    now: i64,
+    fresh_s: i64,
+    demo: Option<String>,
+) -> Value {
     let parent_at = |prefix: &str| {
         sessions.iter().find_map(|p| {
             let id = p.session.as_deref()?;
@@ -1019,6 +1030,11 @@ pub fn map_json(
             row["fresh"] = json!(age <= fresh_s);
             row["age_s"] = json!(age);
             row["local"] = json!(m.machine_id == local_id);
+            if m.machine_id == local_id {
+                if let Some(demo) = &demo {
+                    row["host"] = json!(demo);
+                }
+            }
             row["sessions"] = sessions
                 .iter()
                 .filter(|s| s.machine_id == m.machine_id)
@@ -1055,6 +1071,14 @@ pub fn render(map: &Value) -> String {
 fn pct(v: &Value) -> String {
     v.as_f64()
         .map_or("-".into(), |f| format!("{:.0}%", f * 100.0))
+}
+
+/// The paint name of the local machine: `FNO_DEMO_HOST` when set, so a demo
+/// shot never carries the live host.
+fn demo_host() -> Option<String> {
+    std::env::var("FNO_DEMO_HOST")
+        .ok()
+        .filter(|h| !h.is_empty())
 }
 
 pub fn machine_line(m: &Value) -> String {

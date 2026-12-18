@@ -1780,7 +1780,7 @@ mod tests {
     /// A shell on the remote machine, for the machine-band test.
     fn shell_pane() -> PaneMeta {
         PaneMeta {
-            host: Some("m2-mbp".into()),
+            host: Some("laptop-b".into()),
             ..pane(20, "shell", "/r/sh")
         }
     }
@@ -2352,7 +2352,7 @@ mod tests {
 
     #[test]
     fn grouping_by_machine_joins_the_fleet_and_shells_follow_their_host() {
-        // A remote agent joins host m2-mbp through the fleet seat's session
+        // A remote agent joins host laptop-b through the fleet seat's session
         // id; agents with no seat join, and host-less shells, land on the
         // local machine's name. A shell's own host wins over the local
         // default.
@@ -2368,14 +2368,14 @@ mod tests {
             agents: vec![remote, local_agent],
             ..Layout::default()
         };
-        // The Board's raw fleet map: machine u is local, m2-mbp carries the
+        // The Board's raw fleet map: machine u is local, laptop-b carries the
         // remote seat. fold derives the seats the join reads.
         let fleet = serde_json::json!({
             "machines": [
                 {"host": "u", "local": true, "fresh": true, "sessions": [
                     {"name": "local-one", "session_id": "sess-local", "harness": "claude"}
                 ]},
-                {"host": "m2-mbp", "fresh": true, "age_s": 0, "sessions": [
+                {"host": "laptop-b", "fresh": true, "age_s": 0, "sessions": [
                     {"name": "remote-one", "session_id": "sess-remote", "harness": "claude"}
                 ]},
             ]
@@ -2400,10 +2400,10 @@ mod tests {
             })
             .collect();
         // The blocked local agent leads the sideline order, so its band is
-        // first; the remote seat joins m2-mbp.
-        assert_eq!(bands, ["u", "m2-mbp"]);
-        // The remote agent's row sits under m2-mbp, the local one under u,
-        // and the shell whose host is m2-mbp follows the same band, after
+        // first; the remote seat joins laptop-b.
+        assert_eq!(bands, ["u", "laptop-b"]);
+        // The remote agent's row sits under laptop-b, the local one under u,
+        // and the shell whose host is laptop-b follows the same band, after
         // the band's agents.
         let under = |band: &str| -> Vec<String> {
             let mut out: Vec<String> = Vec::new();
@@ -2420,7 +2420,7 @@ mod tests {
             out
         };
         assert_eq!(under("u"), ["local-one"]);
-        assert_eq!(under("m2-mbp"), ["remote-one"]);
+        assert_eq!(under("laptop-b"), ["remote-one"]);
         // The shell row follows its host's band (after the band's agents).
         let shell_pos = rows
             .iter()
@@ -2430,7 +2430,7 @@ mod tests {
             .position(|r| matches!(r, Row::Item { label, .. } if label == "remote-one"));
         let m2 = rows
             .iter()
-            .position(|r| matches!(r, Row::Group { title, .. } if title == "m2-mbp"));
+            .position(|r| matches!(r, Row::Group { title, .. } if title == "laptop-b"));
         assert!(m2.unwrap() < remote_pos.unwrap());
         assert!(remote_pos.unwrap() < shell_pos.unwrap());
     }
@@ -2522,7 +2522,7 @@ mod tests {
         let fleet = serde_json::json!({
             "machines": [
                 {"host": "u", "local": true, "fresh": true, "sessions": []},
-                {"host": "m2-mbp", "fresh": false, "age_s": 900},
+                {"host": "laptop-b", "fresh": false, "age_s": 900},
             ]
         });
         let mut board = Board::default();
@@ -2551,7 +2551,7 @@ mod tests {
             acts,
             vec![
                 ("u".to_string(), "u".to_string()),
-                ("m2-mbp".to_string(), "m2-mbp".to_string()),
+                ("laptop-b".to_string(), "laptop-b".to_string()),
             ]
         );
         // Neither machine has a session, and both bands still render:
@@ -2563,6 +2563,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(bands, ["u", "m2-mbp"]);
+        assert_eq!(bands, ["u", "laptop-b"]);
     }
 }

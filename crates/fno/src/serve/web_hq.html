@@ -488,7 +488,7 @@ function machines(model) {
     }
     const c = el("div", "host"), cv = el("canvas"), info = el("div", "hinfo"), name = el("div", "hname"), live = el("span", m.fresh ? "live" : "live stale");
     live.append(el("i"), (m.fresh ? "online" : "stale") + " · beat " + ago(m.age_s) + " ago");
-    name.append(el("b", null, m.display_name || m.host), el("span", null, m.leads.length + (m.leads.length === 1 ? " lead" : " leads")), live);
+    name.append(el("b", null, m.display_name || m.host), el("span", null, (m.display_name ? m.host + " · " : "") + m.leads.length + (m.leads.length === 1 ? " lead" : " leads")), live);
     const mem = m.mem_used, cpu = m.cpu == null ? null : m.cpu / 100;
     info.append(name, meter("Sessions", mix, seats.length),
       meter("Memory", track(mem, mem > .85 ? "parked" : "ok"), mem == null ? "not sampled" : Math.round(mem * 100) + "%"),

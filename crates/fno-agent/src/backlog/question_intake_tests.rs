@@ -886,12 +886,12 @@ fn a_live_subject_files_exactly_as_before_the_check() {
 #[test]
 fn demo_host_overrides_the_real_host_in_a_question_origin() {
     assert_eq!(
-        demo_or_real_host(Some("demo-host".into()), "imac2d2".into()),
+        demo_or_real_host(Some("demo-host".into()), "studio-a".into()),
         "demo-host"
     );
     assert_eq!(
-        demo_or_real_host(Some(String::new()), "imac2d2".into()),
-        "imac2d2"
+        demo_or_real_host(Some(String::new()), "studio-a".into()),
+        "studio-a"
     );
-    assert_eq!(demo_or_real_host(None, "imac2d2".into()), "imac2d2");
+    assert_eq!(demo_or_real_host(None, "studio-a".into()), "studio-a");
 }

@@ -184,3 +184,24 @@ fn a_beat_samples_an_activity_ring_and_the_card_wins() {
     let s3 = sessions3.iter().find(|s| s.name == "a").unwrap();
     assert_eq!(s3.activity, Some(json!([[1, 1], [2, 2]])));
 }
+
+#[test]
+fn fleet_beacon_demo_host_renames_only_the_local_machine_row() {
+    let machines = [
+        machine("mac-a", "studio-a", 1000),
+        machine("mac-b", "laptop-b", 1000),
+    ];
+    let map = map_json_as(
+        &machines,
+        &[],
+        "mac-a",
+        1010,
+        DEFAULT_FRESH_S,
+        Some("demo-host".into()),
+    );
+    let rows = map["machines"].as_array().unwrap();
+    assert_eq!(rows[0]["host"], json!("demo-host"));
+    assert_eq!(rows[1]["host"], json!("laptop-b"));
+    let plain = map_json_as(&machines, &[], "mac-a", 1010, DEFAULT_FRESH_S, None);
+    assert_eq!(plain["machines"][0]["host"], json!("studio-a"));
+}

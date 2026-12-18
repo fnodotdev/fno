@@ -17,7 +17,7 @@ IM="$(command -v magick || command -v convert || true)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 shot() { "$IM" -size 700x90 xc:white -pointsize 36 -fill black -annotate +10+60 "host $2 online" "$TMP/$1.png"; }
-shot real imac2d2
+shot real studio-a
 shot demo demo-host
 
 PASS=0; FAIL=0
@@ -28,10 +28,10 @@ run() {
     FAIL=$((FAIL + 1)); printf 'FAIL: %s\n  want exit %s, got %s\n' "$label" "$want" "$got"; fi
 }
 
-printf 'm2-mbp\nimac2d2\n' > "$TMP/h-nl.txt"
-printf 'm2-mbp\nimac2d2' > "$TMP/h-nonl.txt"
-printf '# real hosts\n\nimac2d2\n# end\n\n' > "$TMP/h-comments.txt"
-printf 'm2-mbp\n' > "$TMP/h-other.txt"
+printf 'laptop-b\nstudio-a\n' > "$TMP/h-nl.txt"
+printf 'laptop-b\nstudio-a' > "$TMP/h-nonl.txt"
+printf '# real hosts\n\nstudio-a\n# end\n\n' > "$TMP/h-comments.txt"
+printf 'laptop-b\n' > "$TMP/h-other.txt"
 
 printf '# only a comment\n\n' > "$TMP/h-empty.txt"
 : > "$TMP/h-zero.txt"

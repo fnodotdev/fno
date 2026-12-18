@@ -84,11 +84,11 @@ fn judge_leg() {
     };
     let judge = vec![
         request("iMac2D2", "2026-11-24", "down", "stop:a:1", "s-r1"),
-        request("m2-mbp", "2026-11-23", "down", "stop:b:9", "s-r4"),
-        request("m2-mbp", "2026-11-24", "up", "stop:b:1", "s-r2"),
-        request("m2-mbp", "2026-11-24", "up", "stop:b:2", "s-r3"),
-        request("m2-mbp", "2026-11-24", "up", "stop:b:3", "s-r5"),
-        request("m2-mbp", "2026-11-24", "up", "stop:b:4", "s-r6"),
+        request("laptop-b", "2026-11-23", "down", "stop:b:9", "s-r4"),
+        request("laptop-b", "2026-11-24", "up", "stop:b:1", "s-r2"),
+        request("laptop-b", "2026-11-24", "up", "stop:b:2", "s-r3"),
+        request("laptop-b", "2026-11-24", "up", "stop:b:3", "s-r5"),
+        request("laptop-b", "2026-11-24", "up", "stop:b:4", "s-r6"),
         verdict("is_ask", "yes", "s-r2", "stop:b:1", 900),
         verdict("D3241", "obeys", "s-r2", "stop:b:1", 600),
         verdict("is_ask", "no", "s-r3", "stop:b:2", 300),
@@ -128,8 +128,8 @@ fn judge_leg() {
     for wanted in [
         "judge rows (days 7): requests 6, scored 3, skipped 2, pending 1",
         "iMac2D2 2026-11-24: 1 requests, 0 scored, 1 skipped, 0 pending",
-        "m2-mbp 2026-11-23: 1 requests, 0 scored, 1 skipped, 0 pending",
-        "m2-mbp 2026-11-24: 4 requests, 3 scored, 0 skipped, 1 pending",
+        "laptop-b 2026-11-23: 1 requests, 0 scored, 1 skipped, 0 pending",
+        "laptop-b 2026-11-24: 4 requests, 3 scored, 0 skipped, 1 pending",
         "skipped while fnod was: down 2",
         "judge:is_ask: no 1  yes 2\n    labeled 1, wrong 1",
         "judge:D3241: obeys 1\n    labeled 1, wrong 0",
@@ -164,7 +164,7 @@ fn scorer_leg() {
     let journal = dir.path().join("events.jsonl");
     let request = |id: &str, key: &str| {
         json!({"ts": "2026-11-24T10:00:00Z", "phase": "request", "span_id": id,
-                "session": "s", "matched_event": key, "machine": "m2-mbp", "fnod": "up",
+                "session": "s", "matched_event": key, "machine": "laptop-b", "fnod": "up",
                 "rules": ["d-test0001"], "judge_dropped": 0, "judge_state": 0,
                 "excerpt": "Read the status, then merged."})
     };
@@ -194,7 +194,7 @@ fn scorer_leg() {
     for v in [is_ask, law] {
         assert_eq!(v.judge_of.as_deref(), Some("s-req00001"));
         assert_eq!(v.matched_event, "stop:s:b1");
-        assert_eq!(v.machine, "m2-mbp");
+        assert_eq!(v.machine, "laptop-b");
     }
     assert_eq!(
         (is_ask.judge.as_deref(), is_ask.verdict.as_deref()),
