@@ -361,6 +361,7 @@ pub(crate) fn run_one_shot(
     }
     cmd.envs(extra_env.iter().map(|(k, v)| (k, v)));
     crate::claims::stamp_command_env(&mut cmd, Some(agent_self), harness, None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.

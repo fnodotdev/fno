@@ -109,6 +109,7 @@ fn exec_lane(payload: &Value) -> Result<i32, String> {
     // child itself. The handover holder is intentionally not an ambient
     // identity key: it must survive to the worker's target init.
     crate::claims::stamp_command_env(&mut command, Some(&name), "claude", None);
+    crate::spawn::git_identity::stamp(&mut command);
     crate::claude_supervisor::strip_route_carriers(&mut command);
     // The one call every site that can birth a claude supervisor makes before
     // the client execs (claude_ask.rs holds the precedent): claude auto-starts
