@@ -439,6 +439,7 @@ fn a_head_whose_slot_was_left_locked_still_gets_its_checkout() {
     let slot = dir_of(&w).join("ref-head");
     git(&["worktree", "lock", &slot.to_string_lossy()]);
     git(&["commit", "--allow-empty", "-m", "z"]);
+    git(&["branch", "-f", "main", "HEAD"]);
     let z = git(&["rev-parse", "main"]);
     w.state(|s| {
         s.head_run = None;

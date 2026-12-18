@@ -758,6 +758,8 @@ fn verdict(view: &Value, rows: &[Row], baseline: &str, sha: &str) -> (&'static s
     ("success", text)
 }
 
+const NO_RESULT_LEAD: &str = "Clear on ";
+
 /// The remedy leads and the machine label rides inside it: the record lives
 /// on the machine whose daemon composed this text, and every other machine
 /// reads it through the merge check. The host is capped at 12 characters so
@@ -765,8 +767,6 @@ fn verdict(view: &Value, rows: &[Row], baseline: &str, sha: &str) -> (&'static s
 /// prefix is the contract a_head_run_with_no_rows_and_a_seated_baseline_
 /// reads_red_not_pending pins, and "no result" was prose the state field
 /// already carried.
-const NO_RESULT_LEAD: &str = "Clear on ";
-
 fn no_result(sha: &str, cause: &str) -> String {
     let host: String = crate::name_ledger::host_label().chars().take(12).collect();
     format!(
