@@ -451,6 +451,33 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
         git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]),
         z
     );
+    // A head whose object this repo never fetched: the add fails, the slot
+    // does not claim the missing sha, and nothing posts success for it.
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    *w.head_override.borrow_mut() = Some(absent.into());
+    let posted = w.posts.borrow().len();
+    w.state(|s| {
+        s.head_run = None;
+        s.heads.clear();
+    });
+    w.tick(true, Utc::now());
+    assert_eq!(
+        w.adds.borrow().len(),
+        3,
+        "the add was tried at the absent head"
+    );
+    let seated = std::process::Command::new("git")
+        .args(["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .expect("git runs");
+    assert_ne!(String::from_utf8_lossy(&seated.stdout).trim(), absent);
+    assert!(
+        !w.posts.borrow()[posted..]
+            .iter()
+            .any(|p| p.starts_with("success")),
+        "{:?}",
+        w.posts.borrow()
+    );
 }
 
 #[test]
