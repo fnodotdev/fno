@@ -362,6 +362,13 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     // bin/daemon.rs refuses that start (exit 3) and `fno restart` fails
     // with it.
     crate::process_owner::strip_owner_lease(cmd.as_std_mut());
+    // A daemon lazy-started by a sealed eval worker would otherwise serve the
+    // whole machine from the eval sandbox's Claude config dir: every session
+    // born after it resolves no transcript and reads `unknown`.
+    strip_sealed_eval_env(
+        cmd.as_std_mut(),
+        std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).is_some_and(|v| v == "1"),
+    );
     // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
     if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
         cmd.env("FNO_AGENT_WORKER_BIN", v);
@@ -407,6 +414,54 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     // the wait branch above instead of spawning a competitor for it.
     drop(child);
     Err(ClientError::DaemonStartTimeout(budget))
+}
+
+/// The env keys a sealed eval worker pins to its sandbox. The daemon is a
+/// machine-level host, so when the lazy-starting caller is sealed the child
+/// must not carry the sandbox's marker or its Claude config root.
+const SEALED_EVAL_ENV_KEYS: &[&str] = &[
+    "FNO_EVALS_SEALED",
+    "CLAUDE_CONFIG_DIR",
+    "FNO_CLAUDE_PROJECTS_DIR",
+];
+
+fn strip_sealed_eval_env(cmd: &mut std::process::Command, sealed: bool) {
+    if sealed {
+        for key in SEALED_EVAL_ENV_KEYS {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod sealed_env_tests {
+    use super::strip_sealed_eval_env;
+
+    fn removed(cmd: &std::process::Command, key: &str) -> bool {
+        cmd.get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_none())
+    }
+
+    #[test]
+    fn a_daemon_started_from_a_sealed_worker_drops_the_sandbox_env() {
+        let mut sealed = std::process::Command::new("sh");
+        strip_sealed_eval_env(&mut sealed, true);
+        for key in [
+            "FNO_EVALS_SEALED",
+            "CLAUDE_CONFIG_DIR",
+            "FNO_CLAUDE_PROJECTS_DIR",
+        ] {
+            assert!(removed(&sealed, key), "{key} must not reach the daemon");
+        }
+
+        let mut open = std::process::Command::new("sh");
+        strip_sealed_eval_env(&mut open, false);
+        assert_eq!(
+            open.get_envs().count(),
+            0,
+            "an unsealed caller's env rides through"
+        );
+    }
 }
 
 /// Each distinct line once, in first-seen order, a repeat marked `(xN)`; the
