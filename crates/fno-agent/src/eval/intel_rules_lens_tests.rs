@@ -83,7 +83,7 @@ fn judge_leg() {
                 "fnod_ms": ms})
     };
     let judge = vec![
-        request("iMac2D2", "2026-11-24", "down", "stop:a:1", "s-r1"),
+        request("studio-a", "2026-11-24", "down", "stop:a:1", "s-r1"),
         request("laptop-b", "2026-11-23", "down", "stop:b:9", "s-r4"),
         request("laptop-b", "2026-11-24", "up", "stop:b:1", "s-r2"),
         request("laptop-b", "2026-11-24", "up", "stop:b:2", "s-r3"),
@@ -127,7 +127,7 @@ fn judge_leg() {
     let text = lines.join("\n");
     for wanted in [
         "judge rows (days 7): requests 6, scored 3, skipped 2, pending 1",
-        "iMac2D2 2026-11-24: 1 requests, 0 scored, 1 skipped, 0 pending",
+        "studio-a 2026-11-24: 1 requests, 0 scored, 1 skipped, 0 pending",
         "laptop-b 2026-11-23: 1 requests, 0 scored, 1 skipped, 0 pending",
         "laptop-b 2026-11-24: 4 requests, 3 scored, 0 skipped, 1 pending",
         "skipped while fnod was: down 2",

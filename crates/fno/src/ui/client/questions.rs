@@ -170,7 +170,7 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
     }
 }
 
-/// The label before the first dot (`studio-a.GT-AXE16000` reads `studio-a`):
+/// The label before the first dot (`studio-a.lan` reads `studio-a`):
 /// a router's DNS suffix tells the reader nothing; the stored host stays whole.
 fn short_host(host: &str) -> &str {
     host.split_once('.').map_or(host, |(head, _)| head)
@@ -1702,7 +1702,7 @@ mod tests {
     #[test]
     fn short_host_takes_the_label_before_the_first_dot() {
         for (host, want) in [
-            ("studio-a.GT-AXE16000", "studio-a"),
+            ("studio-a.lan", "studio-a"),
             ("studio-a", "studio-a"),
             ("", ""),
         ] {
