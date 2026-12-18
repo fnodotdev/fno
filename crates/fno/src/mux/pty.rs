@@ -1084,10 +1084,11 @@ fn reply_holds_seat(reply: &serde_json::Value) -> bool {
 
 /// The keeper's exit status, for a failure message that must name the death.
 /// A just-died keeper may not be reapable on the first `try_wait`, so give
-/// it a beat; one still running reads `keeper still running`.
+/// it a beat (a loaded host can take well over 500ms to deliver a SIGKILL
+/// and wake the reaper); one still running reads `keeper still running`.
 fn keeper_exit_note(child: &mut std::process::Child) -> String {
     use std::os::unix::process::ExitStatusExt;
-    for _ in 0..20 {
+    for _ in 0..80 {
         match child.try_wait() {
             Ok(Some(status)) => {
                 return match (status.code(), status.signal()) {
