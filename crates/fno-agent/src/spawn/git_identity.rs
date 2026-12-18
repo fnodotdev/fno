@@ -32,6 +32,9 @@ pub(crate) fn pairs_from(read: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static
 /// worker if a nested spawn read them back.
 const MARK_NAME: &str = "FNO_GIT_USER_NAME";
 const MARK_EMAIL: &str = "FNO_GIT_USER_EMAIL";
+/// Set on every launch this module stamps, whether or not a global identity
+/// exists, so a child can tell a stamped parent from an operator export.
+const STAMPED: &str = "FNO_GIT_IDENTITY_STAMPED";
 
 /// One `git config --get` answer: in `dir`'s checkout, or the global scope.
 fn git_read(dir: Option<&Path>, key: &str) -> Option<String> {
@@ -67,6 +70,9 @@ pub(crate) fn pairs_for(cwd: &Path) -> Vec<(&'static str, String)> {
     };
     let local = |key: &str| git_read(Some(cwd), key).or_else(|| global(key));
     let mut pairs = pairs_from(&local);
+    if !pairs.is_empty() {
+        pairs.push((STAMPED, "1".to_string()));
+    }
     if let (false, Some(name), Some(email)) =
         (pairs.is_empty(), global("user.name"), global("user.email"))
     {
@@ -81,15 +87,19 @@ pub(crate) fn pairs_for(cwd: &Path) -> Vec<(&'static str, String)> {
 /// carries stays, and so does an identity the operator exported: only a
 /// worker stamped here (it carries the markers) is overridden per checkout.
 pub(crate) fn stamp(command: &mut Command) {
+    stamp_with(command, &|key| std::env::var(key).ok());
+}
+
+fn stamp_with(command: &mut Command, parent_env: &dyn Fn(&str) -> Option<String>) {
     let cwd = command
         .get_current_dir()
         .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf);
-    let stamped_parent = std::env::var_os(MARK_EMAIL).is_some();
+    let stamped_parent = parent_env(STAMPED).is_some();
     for (key, value) in pairs_for(&cwd) {
         let on_command = command
             .get_envs()
             .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_some());
-        let exported = !stamped_parent && std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        let exported = !stamped_parent && parent_env(key).is_some_and(|v| !v.is_empty());
         if !on_command && !exported {
             command.env(key, value);
         }

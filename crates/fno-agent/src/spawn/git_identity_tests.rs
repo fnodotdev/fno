@@ -117,3 +117,28 @@ fn a_key_the_launch_already_carries_is_not_overwritten() {
         Some("lane@example.com")
     );
 }
+
+#[test]
+fn a_stamped_parent_without_a_global_identity_is_overridden_per_checkout() {
+    let repo_b = repo_with_local_identity("b@example.com");
+    let stamped_parent = |key: &str| match key {
+        "FNO_GIT_IDENTITY_STAMPED" => Some("1".to_string()),
+        "GIT_AUTHOR_EMAIL" => Some("a@example.com".to_string()),
+        _ => None,
+    };
+    let operator_export =
+        |key: &str| (key == "GIT_AUTHOR_EMAIL").then(|| "op@example.com".to_string());
+    let carried = |cmd: &Command| {
+        cmd.get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("GIT_AUTHOR_EMAIL"))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    };
+    let mut child = Command::new("true");
+    child.current_dir(repo_b.path());
+    stamp_with(&mut child, &stamped_parent);
+    assert_eq!(carried(&child).as_deref(), Some("b@example.com"));
+    let mut kept = Command::new("true");
+    kept.current_dir(repo_b.path());
+    stamp_with(&mut kept, &operator_export);
+    assert_eq!(carried(&kept), None);
+}
