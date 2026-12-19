@@ -1044,6 +1044,12 @@ impl crate::window::Root {
             // phase scrolls the pane back through a real frame.
             crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
             crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+            crate::UiShot::KeySheet => {
+                self.sheet = true;
+                self.sheet_to
+                    .set(Some(crate::sheet::group_last_child("mux prefix")));
+                cx.notify();
+            }
         }
     }
 
@@ -1057,6 +1063,11 @@ impl crate::window::Root {
         if ui == crate::UiShot::Scrolled {
             let pane = self.layout.focus;
             self.send(fno::proto::ClientMsg::PaneScroll { pane, delta: 30 });
+        }
+        // The first frame has no layout to scroll against; ask again.
+        if ui == crate::UiShot::KeySheet {
+            self.sheet_to
+                .set(Some(crate::sheet::group_last_child("mux prefix")));
         }
     }
 }

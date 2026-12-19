@@ -2,6 +2,8 @@
 //! and the server's pane rects, routes keys and mouse to the focused pane,
 //! and hosts the chat view and the orchestration board.
 
+mod chords;
+
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -350,6 +352,9 @@ pub struct Root {
     pub(super) picking: bool,
     /// The key sheet (cmd-/) covers the window.
     pub(super) sheet: bool,
+    /// The key sheet's scroll, and the child it jumps to on the next paint.
+    pub(super) sheet_scroll: gpui::ScrollHandle,
+    pub(super) sheet_to: Cell<Option<usize>>,
     /// The read-only PR sheet an alt-click on a PR row opens.
     pub(super) pr_sheet: Option<pr_sheet::PrSheet>,
     /// The answer sheet: the one question it holds, the choice the user
@@ -613,6 +618,8 @@ impl Root {
             pinned,
             picking: false,
             sheet: false,
+            sheet_scroll: gpui::ScrollHandle::new(),
+            sheet_to: Cell::new(None),
             pr_sheet: None,
             answer: None,
             question_toast: None,
@@ -3519,39 +3526,11 @@ impl Root {
             keys::MuxAction::RowMenu => self.row_menu_open(cx),
             keys::MuxAction::NextWaiting => self.focus_next_waiting(cx),
             keys::MuxAction::Overlay(overlay) => self.open_overlay(overlay, window, cx),
+            keys::MuxAction::MoveTab(delta) => self.move_tab(delta, cx),
             keys::MuxAction::Bell => {
                 alerts::beep();
                 let name = String::from_utf8_lossy(key).escape_debug().to_string();
                 self.say(format!("prefix {name}: no mux action is bound"), cx);
-            }
-        }
-    }
-
-    /// A fleet overlay chord: close the key sheet and palette, then open the
-    /// app's surface. A second go-to chord leaves the palette open.
-    fn open_overlay(
-        &mut self,
-        overlay: keys::Overlay,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.notice = None;
-        match overlay {
-            keys::Overlay::GoTo => {
-                cx.notify();
-                if self.goto.is_none() {
-                    self.toggle_goto(&GoTo, window, cx);
-                }
-            }
-            keys::Overlay::Inbox | keys::Overlay::Board => {
-                self.goto = None;
-                self.sheet = false;
-                let view = match overlay {
-                    keys::Overlay::Inbox => MainView::Inbox,
-                    _ => MainView::Orchestration,
-                };
-                self.show(view, cx);
-                cx.notify();
             }
         }
     }
