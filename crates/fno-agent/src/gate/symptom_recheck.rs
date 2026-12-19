@@ -132,6 +132,7 @@ pub fn file_regression(c: &Candidate, reason: &str) -> Result<String, String> {
         .map(String::from)
         .collect();
     args.extend(["--origin-evidence", &c.plan, "--details", &details].map(String::from));
+    args.extend(crate::backlog::create_cli::machine_filing_args(reason));
     let fixed = "--difficulty medium --type bug --source-kind from_observation";
     args.extend(fixed.split(' ').map(String::from));
     if !c.cwd.is_empty() {

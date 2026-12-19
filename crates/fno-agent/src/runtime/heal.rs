@@ -2242,14 +2242,21 @@ fn journal_flake_rows_for_key(path: &std::path::Path, key: &str) -> Vec<Option<S
 fn file_flake_node(a: &Args, key: &str) -> Option<String> {
     let bin = seam_bin(a, "fno");
     let msg = format!("{key} is flaky: passed on rerun 3 times");
-    let (ok, out, _) = run(
-        &bin,
-        &["backlog", "idea", &msg, "--source-kind", "from_observation"],
-        &a.cwd,
-        READ_TIMEOUT,
-    )
-    .ok()?;
+    let mut args = vec![
+        "backlog".to_string(),
+        "idea".into(),
+        msg.clone(),
+        "--source-kind".into(),
+        "from_observation".into(),
+        "--type".into(),
+        "bug".into(),
+        "--separate".into(),
+    ];
+    args.extend(crate::backlog::create_cli::machine_filing_args(&msg));
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (ok, out, err) = run(&bin, &argv, &a.cwd, READ_TIMEOUT).ok()?;
     if !ok {
+        eprintln!("flake filing refused: {err} {out}");
         return None;
     }
     let re = Regex::new(r"\b[a-z]+-[0-9a-f]{4,}\b").expect("static regex");

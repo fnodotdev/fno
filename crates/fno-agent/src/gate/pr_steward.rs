@@ -630,7 +630,7 @@ fn intake(
         let _ = std::fs::remove_file(&details_path);
         write_details().map_err(|e| format!("details write: {e}"))?;
     }
-    let args = vec![
+    let mut args = vec![
         "backlog".to_string(),
         "idea".to_string(),
         title,
@@ -645,6 +645,9 @@ fn intake(
         cwd.to_string_lossy().to_string(),
         "--json".to_string(),
     ];
+    args.extend(crate::backlog::create_cli::machine_filing_args(
+        "Assess the outside contribution for integration",
+    ));
     let out = io.fno(&args);
     let _ = std::fs::remove_file(&details_path);
     let out = out?;

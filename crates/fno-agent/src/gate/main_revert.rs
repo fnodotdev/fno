@@ -228,11 +228,19 @@ fn open_revert(
         short(head),
         short(culprit)
     );
-    let receipt = run(
-        root,
-        "fno",
-        &["backlog", "idea", &title, "-J", "--details", &why],
-    )?;
+    let mut args = vec![
+        "backlog".to_string(),
+        "idea".into(),
+        title.clone(),
+        "-J".into(),
+        "--details".into(),
+        why.clone(),
+        "--type".into(),
+        "bug".into(),
+    ];
+    args.extend(crate::backlog::create_cli::machine_filing_args(&why));
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    let receipt = run(root, "fno", &argv)?;
     let node = serde_json::from_str::<Value>(&receipt).ok();
     let node = node.and_then(|v| v["id"].as_str().map(str::to_string));
     let node = node.ok_or_else(|| format!("backlog idea printed no id: {receipt}"))?;
