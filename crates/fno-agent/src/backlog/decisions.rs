@@ -231,6 +231,38 @@ pub fn record_connected(
     transaction.commit().map_err(|error| error.to_string())
 }
 
+/// The table's content version: rows, newest seq and the sum of every row's
+/// `updated_at` in ms. Any insert, delete or in-place edit moves it, whichever
+/// writer made it; no other table's write does. `api_version` moves with
+/// every graph write, and a rename or an id migration edits rows here without
+/// bumping it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ContentStamp {
+    rows: i64,
+    newest: i64,
+    edited: i64,
+}
+
+pub(crate) fn content_stamp(graph: &Path) -> Result<ContentStamp, super::StoreDbError> {
+    if !super::database_path(graph).exists() {
+        return Ok(ContentStamp::default());
+    }
+    let stamp = super::read_connection(graph)?.query_row(
+        "SELECT COUNT(*), COALESCE(MAX(seq), 0),
+                COALESCE(SUM(CAST((julianday(updated_at) - 2460000) * 86400000 AS INTEGER)), 0)
+         FROM decisions",
+        [],
+        |row| {
+            Ok(ContentStamp {
+                rows: row.get(0)?,
+                newest: row.get(1)?,
+                edited: row.get(2)?,
+            })
+        },
+    )?;
+    Ok(stamp)
+}
+
 /// Return flattened event rows in journal order and a count of malformed rows.
 pub fn read_rows(connection: &Connection) -> Result<(Vec<Value>, usize), String> {
     let mut statement = connection

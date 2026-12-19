@@ -9,7 +9,10 @@
 //! at this PR's base): tier-segment stats, half-open windows, graduation
 //! candidates. The per-task compare of two runs lives in `evals_compare`.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 mod shipped;
 
@@ -72,6 +75,15 @@ impl Row {
 
 pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usize>) -> Vec<Row> {
     let text = std::fs::read_to_string(history).unwrap_or_default();
+    let mut rows = parse_rows(&text, variant);
+    if let Some(k) = since {
+        let at = rows.len().saturating_sub(k);
+        rows.drain(..at);
+    }
+    rows
+}
+
+fn parse_rows(text: &str, variant: Option<&str>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -120,11 +132,87 @@ pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usiz
             raw: v,
         });
     }
-    if let Some(k) = since {
-        let at = rows.len().saturating_sub(k);
-        rows.drain(..at);
-    }
     rows
+}
+
+/// The baseline rows of one history file, held between calls. The file is
+/// append-only and tens of MB of it are other variants, so a call parses the
+/// bytes added since the last one and an unchanged file costs a stat.
+struct HeldHistory {
+    path: PathBuf,
+    inode: u64,
+    stamp: (u64, Option<std::time::SystemTime>),
+    /// The end of the last whole line parsed, and the bytes just before it:
+    /// a file that no longer holds them there was rewritten, not appended to.
+    parsed: u64,
+    mark: Vec<u8>,
+    rows: Arc<Vec<Row>>,
+}
+
+const HISTORY_MARK_BYTES: usize = 64;
+
+fn baseline_rows(history: &str) -> Arc<Vec<Row>> {
+    static HELD: Mutex<Option<HeldHistory>> = Mutex::new(None);
+    let mut slot = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let held = slot.take().filter(|h| h.path == Path::new(history));
+    let Ok(next) = read_held(history, held) else {
+        return Arc::default();
+    };
+    let rows = Arc::clone(&next.rows);
+    *slot = Some(next);
+    rows
+}
+
+fn read_held(history: &str, held: Option<HeldHistory>) -> std::io::Result<HeldHistory> {
+    let mut file = std::fs::File::open(history)?;
+    let meta = file.metadata()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    let held = held.filter(|h| h.inode == meta.ino());
+    let mut base = match held {
+        Some(held) if held.stamp == stamp => return Ok(held),
+        Some(held) if holds_mark(&mut file, &held)? => held,
+        _ => HeldHistory {
+            path: PathBuf::from(history),
+            inode: meta.ino(),
+            stamp,
+            parsed: 0,
+            mark: Vec::new(),
+            rows: Arc::default(),
+        },
+    };
+    file.seek(SeekFrom::Start(base.parsed))?;
+    let mut added = Vec::new();
+    file.read_to_end(&mut added)?;
+    // A last line that is not whole JSON yet is a write in flight: the next
+    // call reads it again.
+    let whole = added
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    if serde_json::from_slice::<Value>(&added[whole..]).is_err() {
+        added.truncate(whole);
+    }
+    let fresh = parse_rows(&String::from_utf8_lossy(&added), Some("baseline"));
+    if !fresh.is_empty() {
+        Arc::make_mut(&mut base.rows).extend(fresh);
+    }
+    base.parsed += added.len() as u64;
+    base.mark
+        .extend_from_slice(&added[added.len().saturating_sub(HISTORY_MARK_BYTES)..]);
+    let excess = base.mark.len().saturating_sub(HISTORY_MARK_BYTES);
+    base.mark.drain(..excess);
+    base.stamp = stamp;
+    Ok(base)
+}
+
+fn holds_mark(file: &mut std::fs::File, held: &HeldHistory) -> std::io::Result<bool> {
+    if file.metadata()?.len() < held.parsed {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(held.parsed - held.mark.len() as u64))?;
+    let mut there = vec![0; held.mark.len()];
+    file.read_exact(&mut there)?;
+    Ok(there == held.mark)
 }
 
 /// Grades a task needs in a window before the window can say anything about
@@ -711,7 +799,7 @@ pub(crate) fn wilson_rate(n: usize, passes: usize) -> (f64, f64, f64) {
 /// regression-tier timestamp vs the window). Staleness lives here so Python
 /// carries the fields instead of re-folding them (d-b6cc1a2a).
 pub(crate) fn summary_payload(history: &str, stale_days: i64, now: DateTime<Utc>) -> Value {
-    let rows = read_rows(history, Some("baseline"), None);
+    let rows = baseline_rows(history);
     let (_, regressed) = trend_fold(&rows, stale_days, now);
     let w = chrono::Duration::days(stale_days);
     let recent_alarm = recent_alarm(&rows, now - w, now);

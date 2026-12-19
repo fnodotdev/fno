@@ -388,3 +388,32 @@ fn query_runs_folds_two_carriers_to_the_newest_and_drops_a_covered_import() {
 
 mod coverage;
 mod observation;
+
+#[test]
+fn a_repo_reads_its_own_attestations_and_every_line_not_ingested_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("events.jsonl");
+    let attest = |head: &str, repo: &str| {
+        json!({"ts": fresh_ts(), "type": "review_attestation", "source": "subagent",
+               "data": {"reviewer": "code-review", "head_sha": head, "verdict": "pass",
+                        "session_id": "s", "attester_session_id": "s", "branch": "b", "repo": repo}})
+    };
+    let coverage = json!({"ts": fresh_ts(), "type": "review_coverage", "source": "target",
+                          "data": {"head_sha": "aaaa", "repo": "github.com/o/r"}});
+    append(
+        &live,
+        &[
+            attest("aaaa", "github.com/o/r"),
+            attest("bbbb", "github.com/o/other"),
+            coverage,
+        ],
+    );
+    import_all(&live).unwrap();
+    append(&live, &[attest("cccc", "github.com/o/r")]);
+    let text = repo_attestation_text(&live, "github.com/o/r");
+    assert!(text.contains("aaaa") && text.contains("cccc"), "{text}");
+    assert!(
+        !text.contains("bbbb") && !text.contains("review_coverage"),
+        "{text}"
+    );
+}

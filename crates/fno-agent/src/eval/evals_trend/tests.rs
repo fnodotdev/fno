@@ -127,3 +127,38 @@ fn report_infra_attempt_never_dilutes_the_pass_rate() {
     assert_eq!(t["attempts"]["infrastructure"], 1);
     assert!(report["regression_alarm"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_held_history_parses_added_rows_only_and_a_shorter_file_cold() {
+    let now = now_pinned();
+    let tmp = TempDir::new().unwrap();
+    let row = |id: &str, days: f64| modern_row_json(id, "regression", true, &ts_rfc(days, now), 1);
+    let h = write_history(&tmp, &[row("a", 3.0), row("b", 2.0)]);
+    let ids = |held: &HeldHistory| -> Vec<String> {
+        held.rows.iter().map(|r| r.task_id.clone()).collect()
+    };
+    let first = read_held(&h, None).unwrap();
+    let rows = Arc::clone(&first.rows);
+    let same = read_held(&h, Some(first)).unwrap();
+    assert!(
+        Arc::ptr_eq(&rows, &same.rows),
+        "an unchanged file is not read"
+    );
+
+    let grown = format!(
+        "{}{}\n{{\"task_id\": \"d",
+        fs::read_to_string(&h).unwrap(),
+        row("c", 1.0)
+    );
+    fs::write(&h, &grown).unwrap();
+    let held = read_held(&h, Some(same)).unwrap();
+    assert_eq!(ids(&held), ["a", "b", "c"], "a torn last line waits");
+
+    write_history(&tmp, &[row("z", 1.0)]);
+    let held = read_held(&h, Some(held)).unwrap();
+    assert_eq!(ids(&held), ["z"]);
+
+    let age = |at| summary_payload(&h, 7, at)["age_days"].as_f64().unwrap();
+    assert_eq!(age(now), 1.0);
+    assert_eq!(age(now + chrono::Duration::days(2)), 3.0);
+}

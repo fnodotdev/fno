@@ -1674,3 +1674,69 @@ fn served_fold_with_foreign_journals_is_refused() {
         "a fold for another home's journals is refused"
     );
 }
+
+fn fold_json(state: &ArmFoldState) -> Value {
+    serde_json::to_value(state).unwrap()
+}
+
+#[test]
+fn a_prune_rebuilds_the_fold_from_the_window_and_a_tail_read_skips_other_types() {
+    let home = crate::paths::AgentsHome::at(temp_dir().join("agents"));
+    let journal_list = journals(&home);
+    let journal = &journal_list[0];
+    let tick = |ago: u64, arm: &str| store_tick(&stamp_ago(ago), arm, 1, json!(null), json!(null));
+    let checkin = json!({"ts": stamp_ago(50), "type": "lead_checkin", "source": "loop",
+                         "data": {"scope": "x-aaaa", "change": "noise"}});
+    append_envelopes(journal, &[tick(90, "alpha"), checkin.clone()]);
+    let now = parse_rfc3339_unix(&stamp_ago(0)).unwrap();
+    let (mut state, mut last) = seed_arm_fold(&journal_list, now).expect("a store seeds");
+
+    let store = crate::event_store::store_path(journal);
+    let fold_rows = crate::event_store::store_tail_rows(&store, 0, ARM_ROW_TYPES);
+    assert_eq!(
+        fold_rows.len(),
+        1,
+        "a row of another type is never handed back"
+    );
+
+    append_envelopes(journal, &[tick(40, "beta")]);
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute(
+            "INSERT INTO events_meta (key, value) VALUES ('telemetry_pruned_ms', '99')
+             ON CONFLICT(key) DO UPDATE SET value = value + 1",
+            [],
+        )
+        .unwrap();
+    append_envelopes(journal, &[tick(30, "gamma")]);
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    let (fresh, _) = seed_arm_fold(&journal_list, now).unwrap();
+    assert_eq!(fold_json(&state), fold_json(&fresh));
+    for arm in ["alpha", "beta", "gamma"] {
+        assert!(state.newest.contains_key(arm), "{arm} is folded");
+    }
+}
+
+#[test]
+fn a_tick_on_a_reused_rowid_survives_a_prune_that_dropped_the_top_row() {
+    let home = crate::paths::AgentsHome::at(temp_dir().join("agents"));
+    let journal_list = journals(&home);
+    let journal = &journal_list[0];
+    let tick = |ago: u64, arm: &str| store_tick(&stamp_ago(ago), arm, 1, json!(null), json!(null));
+    append_envelopes(journal, &[tick(30 * 86_400, "alpha")]);
+    let now = parse_rfc3339_unix(&stamp_ago(0)).unwrap();
+    let (mut state, mut last) = seed_arm_fold(&journal_list, now).expect("a store seeds");
+
+    let store = crate::event_store::store_path(journal);
+    crate::event_store::import_all(journal).unwrap();
+    assert_eq!(
+        crate::event_store::store_max_seq(&store).unwrap(),
+        0,
+        "the pass pruned the only row"
+    );
+    append_envelopes(journal, &[tick(10, "beta")]);
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    assert!(state.newest.contains_key("beta"));
+    assert!(state.max_ts.contains_key("beta"));
+}

@@ -87,20 +87,6 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
 }
 
 #[test]
-fn store_key_changes_when_a_store_file_moves() {
-    let dir = std::env::temp_dir().join(format!("x51c4-key-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let graph = dir.join("graph.db");
-    std::fs::write(&graph, b"one").unwrap();
-    let jsonl = dir.join("decisions.jsonl");
-    let before = store_key(&graph, &jsonl);
-    std::fs::write(&graph, b"one-two-three").unwrap();
-    let after = store_key(&graph, &jsonl);
-    assert_ne!(before, after, "a rewritten store file invalidates the key");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn cache_render_parity_with_the_full_read() {
     // A wide row, a retraction, and a superseder: the lifecycle
     // derivation must answer identically through the cached render and
@@ -179,31 +165,33 @@ fn cache_render_parity_with_the_full_read() {
 }
 
 #[test]
-fn graph_slot_serves_repeated_reads_and_rebuilds_on_a_key_change() {
-    // The graph slot answers every ask under one key from one read, and
-    // a key change rebuilds: the merge gate's per-PR law listing costs
-    // one graph read per store version, not one per PR.
-    let lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let count = std::cell::Cell::new(0usize);
-    let read = || {
-        count.set(count.get() + 1);
-        Ok(vec![json!({"subject": "fixture"})])
+fn the_store_key_moves_on_a_decision_and_holds_across_other_graph_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let jsonl = dir.path().join("decisions.jsonl");
+    let store = crate::backlog::api::Store::new(&graph);
+    let ruling = |id: &str| {
+        json!({"type": "operator_decision", "ts": "2026-10-30T00:00:00Z", "source": "backlog",
+               "data": {"decision_id": id, "subject": "pr-hold:o/r#7", "decision": "hold",
+                        "authority_source": "operator"}})
     };
-    let key = store_key(
-        Path::new("/graph-cache-fixture/graph.db"),
-        Path::new("/graph-cache-fixture/decisions.jsonl"),
-    );
-    let _first = graph_from_cache(key.clone(), read).unwrap();
-    assert_eq!(count.get(), 1, "the first ask reads");
-    let _second = graph_from_cache(key.clone(), read).unwrap();
-    assert_eq!(count.get(), 1, "a same-key ask answers from the slot");
-    let other = store_key(
-        Path::new("/graph-cache-fixture/other/graph.db"),
-        Path::new("/graph-cache-fixture/other/decisions.jsonl"),
-    );
-    let _third = graph_from_cache(other, read).unwrap();
-    assert_eq!(count.get(), 2, "a key change rebuilds");
-    drop(lock);
+    let ids = || match store_rows_at(&graph, &jsonl) {
+        StoreRead::Rows(rows, _) => rows
+            .iter()
+            .map(|row| row["decision_id"].as_str().unwrap_or("").to_string())
+            .collect::<Vec<_>>(),
+        StoreRead::Unreadable(reason) => panic!("the store reads: {reason}"),
+    };
+    crate::backlog::api::decision_record(&store, ruling("d-00000001")).unwrap();
+    let first = store_key(&graph, &jsonl).expect("a readable table has a key");
+    assert_eq!(ids(), ["d-00000001"]);
+
+    let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature",
+                      "status": "idea", "priority": "p2"});
+    crate::graph_store::seed_rows(&graph, &[node]).unwrap();
+    assert!(store_key(&graph, &jsonl) == Some(first.clone()));
+
+    crate::backlog::api::decision_record(&store, ruling("d-00000002")).unwrap();
+    assert!(store_key(&graph, &jsonl) != Some(first));
+    assert_eq!(ids(), ["d-00000001", "d-00000002"]);
 }

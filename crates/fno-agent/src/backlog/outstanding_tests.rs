@@ -299,3 +299,41 @@ fn the_session_env_tier_answers_the_current_claude_marker_first() {
         );
     }
 }
+
+#[test]
+fn project_roots_hold_every_folder_a_row_names_and_fall_back_to_this_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let src = sources(tmp.path());
+    let own = crate::paths::resolve_loose(&src.root);
+    let (shared, origin, raw) = (dir("shared"), dir("origin"), dir("raw"));
+    let node = |id: &str, cwd: &Path, source_cwd: Option<&Path>| {
+        serde_json::json!({"id": id, "slug": id, "title": id, "type": "feature",
+            "status": "idea", "priority": "p2", "cwd": cwd, "source_cwd": source_cwd})
+    };
+    crate::graph_store::seed_rows(
+        &src.graph,
+        &[
+            node("x-0001", &shared, None),
+            node("x-0002", &shared, Some(&origin)),
+            node("x-0003", &tmp.path().join("gone"), None),
+            // No slug, title or type: the store carries it as a raw row.
+            serde_json::json!({"id": "x-0004", "cwd": raw}),
+        ],
+    )
+    .unwrap();
+    let expected: BTreeSet<PathBuf> = [own.clone(), shared, origin, raw].into();
+    let roots: BTreeSet<PathBuf> = capture_project_roots(&src).into_iter().collect();
+    assert_eq!(roots, expected);
+
+    let broken = Sources {
+        graph: tmp.path().join("broken/graph.db"),
+        ..sources(tmp.path())
+    };
+    write(&broken.graph, "not a database, and long enough to say so");
+    assert_eq!(capture_project_roots(&broken), vec![own]);
+}

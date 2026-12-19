@@ -3373,6 +3373,52 @@ pub(crate) fn read_contract_rows(path: &Path) -> Result<Vec<Value>, StoreError> 
     Ok(ids.into_iter().filter_map(|id| by_id.remove(&id)).collect())
 }
 
+/// Every distinct folder a node names as its `cwd` or `source_cwd`. A few
+/// dozen strings, so no caller loads the rows to collect them.
+pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT cwd FROM nodes WHERE cwd <> ''
+             UNION
+             SELECT source_cwd FROM node_provenance WHERE source_cwd <> ''
+             UNION
+             SELECT e.value FROM nodes_raw, json_each(
+                    CASE WHEN json_valid(body) AND json_type(body) = 'object'
+                         THEN body ELSE '{}' END) e
+             WHERE e.key IN ('cwd', 'source_cwd') AND e.type = 'text' AND e.value <> ''",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let dirs = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(dirs)
+}
+
+/// Each node's plan path by node id, for a reader that matches plans and
+/// needs no other field.
+pub(crate) fn read_plan_paths(path: &Path) -> Result<HashMap<String, String>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT id, plan_path FROM nodes WHERE plan_path IS NOT NULL
+             UNION ALL
+             SELECT r.id, e.value FROM nodes_raw r, json_each(
+                    CASE WHEN json_valid(r.body) AND json_type(r.body) = 'object'
+                         THEN r.body ELSE '{}' END) e
+             WHERE r.id IS NOT NULL AND e.key = 'plan_path' AND e.type = 'text'",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let paths = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(paths)
+}
+
 pub fn read_rows_where_strict(
     path: &Path,
     query: &crate::backlog::RowQuery,

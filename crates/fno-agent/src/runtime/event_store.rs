@@ -1348,10 +1348,26 @@ fn prune_telemetry_due(conn: &mut Connection, now_ms: i64) -> Result<(), EventSt
     stamp_meta(&tx, TELEMETRY_PRUNED_KEY, now_ms)?;
     stamp_meta(&tx, TELEMETRY_BACKLOG_KEY, 1)?;
     tx.commit().map_err(|e| EventStoreError::sql(e))?;
-    if prune_telemetry(conn, now_ms, TELEMETRY_PRUNE_BUDGET)? {
+    let top = max_seq(conn)?;
+    let drained = prune_telemetry(conn, now_ms, TELEMETRY_PRUNE_BUDGET)?;
+    // SQLite hands a deleted top rowid out again. A maxima cache stamped at
+    // the old top would read the next rows as already folded, so it goes.
+    if max_seq(conn)? < top {
+        conn.execute(
+            "DELETE FROM events_meta WHERE key = ?1",
+            params![ARM_MAXIMA_CACHE_KEY],
+        )
+        .map_err(|e| EventStoreError::sql(e))?;
+    }
+    if drained {
         stamp_meta(conn, TELEMETRY_BACKLOG_KEY, 0)?;
     }
     Ok(())
+}
+
+fn max_seq(conn: &Connection) -> Result<i64, EventStoreError> {
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
+        .map_err(|e| EventStoreError::sql(e))
 }
 
 /// Daily counts of the telemetry rows a prune deleted. The row is gone, but
@@ -2528,13 +2544,31 @@ pub fn journal_text(journal: &Path, types: &[&str]) -> String {
 /// un-ingested line is newer than the last sync by construction.
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
 pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> String {
-    let live = live_journal(journal);
-    let routed = routed_root_journal(&live);
     let query = EventQuery {
         since_ms: (since_ms != i64::MIN).then_some(since_ms),
         ..EventQuery::of_types(types)
     };
-    journal_text_checked(journal, &query).unwrap_or_else(|err| {
+    journal_text_matching(journal, &query)
+}
+
+/// One repo's `review_attestation` rows. Coverage rows are four fifths of
+/// the machine journal's review bytes, so a reader that keeps attestations
+/// alone asks the store for them. Live lines the store has not ingested
+/// carry no columns yet and all come back: the caller still checks the repo.
+#[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
+pub(crate) fn repo_attestation_text(journal: &Path, repo: &str) -> String {
+    let query = EventQuery {
+        repo: Some(repo.to_string()),
+        ..EventQuery::of_types(&["review_attestation"])
+    };
+    journal_text_matching(journal, &query)
+}
+
+/// [`journal_text_checked`] with the degrade [`journal_text`] documents.
+fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
+    let live = live_journal(journal);
+    let routed = routed_root_journal(&live);
+    journal_text_checked(journal, query).unwrap_or_else(|err| {
         if routed {
             return String::new();
         }
@@ -2738,26 +2772,26 @@ fn skip_ok_sql(failure_skips: &[&str]) -> String {
 /// The store's max rowid (`seq` is the rowid), or 0 when the store is empty
 /// or unreadable. O(1): the rowid max is the last row of the main btree.
 pub fn store_max_seq(store: &Path) -> Result<i64, EventStoreError> {
-    let conn = open_read(&store)?;
-    let max: Option<i64> = conn
-        .query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))
-        .map_err(|e| EventStoreError::sql(e))?;
-    Ok(max.unwrap_or(0))
+    max_seq(&open_read(store)?)
 }
 
-/// The rows past a seq boundary: `(seq, line)` in seq order, empty when the
-/// store is unreadable. A rowid range scan, so the incremental fold's tail
-/// read costs only the rows it folds.
-pub fn store_tail_rows(store: &Path, last: i64) -> Vec<(i64, String)> {
+/// The rows of `types` past a seq boundary: `(seq, line)` in seq order,
+/// empty when the store is unreadable. The unary plus keeps the type index
+/// out of the plan, so this is a rowid range scan that costs the tail alone.
+pub fn store_tail_rows(store: &Path, last: i64, types: &[&str]) -> Vec<(i64, String)> {
     let Ok(conn) = open_read(store) else {
         return Vec::new();
     };
-    let Ok(mut stmt) = conn.prepare("SELECT seq, line FROM events WHERE seq > ?1 ORDER BY seq")
-    else {
+    let slots = vec!["?"; types.len()].join(", ");
+    let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT seq, line FROM events WHERE seq > ? AND +type IN ({slots}) ORDER BY seq"
+    )) else {
         return Vec::new();
     };
+    let mut args: Vec<&dyn rusqlite::ToSql> = vec![&last];
+    args.extend(types.iter().map(|t| t as &dyn rusqlite::ToSql));
     let mut rows = Vec::new();
-    if let Ok(mut walk) = stmt.query(params![last]) {
+    if let Ok(mut walk) = stmt.query(args.as_slice()) {
         while let Ok(Some(row)) = walk.next() {
             if let (Ok(seq), Ok(line)) = (row.get::<_, i64>(0), row.get::<_, String>(1)) {
                 rows.push((seq, line));

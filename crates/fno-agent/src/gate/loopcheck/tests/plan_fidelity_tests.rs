@@ -162,3 +162,46 @@ fn body_guard_timeout_is_named_not_silent() {
         "{reason}"
     );
 }
+
+/// The shipped row carries a node id and no plan path, so the graph is the
+/// only link from the delivery to the plan.
+#[test]
+fn a_node_only_delivery_joins_through_the_graph_and_an_unreadable_graph_reads_again() {
+    use serde_json::json;
+    let fix = Fixture::new();
+    let plan = fix.root().join("plans/named.md");
+    std::fs::write(&plan, "# plan named\n").unwrap();
+    let plan = plan.to_string_lossy().into_owned();
+    crate::loopcheck::seed_run_rows(
+        &fix.runs_journal,
+        &[
+            json!({"type": "plan", "plan_path": plan, "project": "widget", "session_id": "sess-n1", "completed": "2026-10-30T10:00:00+00:00"}),
+            json!({"type": "execution", "plan_path": null, "graph_node_id": "x-0a01", "project": "widget", "session_id": "sess-n2", "completed": "2026-10-30T11:00:00+00:00", "termination_reason": "DonePRGreen"}),
+        ],
+    );
+    let decide = || compute_plan_fidelity_from(&fix.inputs(&plan, &Fixture::no_body, None));
+    let db = crate::backlog::database_path(&fix.graph);
+    std::fs::write(&db, "not a database, and long enough to say so").unwrap();
+    let blind = decide();
+    assert_eq!(blind["planned"], 1, "{blind}");
+    assert_eq!(blind["delivered"], 0, "{blind}");
+    std::fs::remove_file(&db).unwrap();
+
+    let node = |id: &str, plan_path: &str, pr: i64| {
+        json!({"id": id, "slug": id, "title": id, "type": "feature", "status": "in_review",
+               "priority": "p2", "project": "widget", "plan_path": plan_path, "pr_number": pr,
+               "pr_url": format!("https://github.com/acme/widget/pull/{pr}"),
+               "merge_status": "merged"})
+    };
+    crate::graph_store::seed_rows(
+        &fix.graph,
+        &[
+            node("x-0a01", &plan, 7),
+            node("x-0a02", "/x/plans/other.md", 8),
+        ],
+    )
+    .unwrap();
+    let seen = decide();
+    assert_eq!(seen["delivered"], 1, "{seen}");
+    assert_eq!(seen["refused"], false, "{seen}");
+}

@@ -109,6 +109,14 @@ The sweep's per-PR rich read is bounded: one row no more often than every two in
 
 Every arm's report-freshness contract (source, bookmark, re-check, send-confirm, against six rules) is audited in [report-freshness.md](report-freshness.md).
 
+## What may an arm read each minute?
+
+An arm that runs each minute never reads the whole graph, a whole journal or a whole history file. Ask the store for the columns, ids or time window the arm uses. On 2026-12-19 the daemon averaged 1.82 cores, and reads of that kind were about two thirds of it.
+
+A cache in front of a graph read keys on `graph_snapshot::token`, never on the time of a store file or its WAL. The WAL time moved every 3 to 5 seconds, and the content version about every 14 seconds. A cache over one table can key on that table's own version, as `decisions::content_stamp` does for rulings. A correct key still misses every few seconds on a busy fleet, so narrow the read first and cache it second.
+
+To measure, take several `sample <pid> 10` runs spaced over some minutes. Each arm fires on its own clock, so one run shows only the arms that fired in it.
+
 ## Stopping things safely
 
 A launchd agent is stopped by its uninstall command or `launchctl bootout`, never by killing the tick pid mid-phase. The next fire is already scheduled. The daemon is restarted, never killed, because workers survive a graceful restart. A keeper is never killed by hand while its child lives. A pty keeper kill ends the session. A store keeper ends by idle exit or `fno agent session restart`.

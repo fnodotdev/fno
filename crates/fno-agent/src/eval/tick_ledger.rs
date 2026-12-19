@@ -1117,11 +1117,26 @@ pub struct ArmFoldState {
 /// and the trace ticks. `None` when any journal holds raw rows the stores
 /// never ingested: that home must run the exact text fold, so the daemon
 /// serves no fold and every reader folds locally.
+///
+/// The boundaries and the prune stamps are taken before the rows: a row that
+/// lands mid-seed is folded twice, and the newest-wins merge absorbs that.
+/// Taken after, the boundary would step over a row the seed never saw.
 pub fn seed_arm_fold(
     journal_list: &[PathBuf],
     now_unix: u64,
 ) -> Option<(ArmFoldState, Vec<(PathBuf, i64)>)> {
     let since = now_unix.saturating_sub(ARM_WINDOW_FLOOR_S);
+    let prune_marks = collect_prune_marks(journal_list);
+    let last_seqs = journal_list
+        .iter()
+        .map(|j| {
+            let store = crate::event_store::store_path(j);
+            (
+                j.clone(),
+                crate::event_store::store_max_seq(&store).unwrap_or(0),
+            )
+        })
+        .collect();
     let red = reduced_arm_read(journal_list, since, since)?;
     let (newest, newest_ok, retries) = fold_rows_to_maps(&red.rows);
     let mut state = ArmFoldState {
@@ -1132,35 +1147,20 @@ pub fn seed_arm_fold(
         max_active_ts: red.max_active_ts.into_iter().collect(),
         trace_attempt: None,
         trace_end: None,
-        prune_marks: Vec::new(),
+        prune_marks,
     };
     for value in journal_rows(journal_list, TICK_TRACE_TYPES, since) {
         fold_trace_row(&mut state, &value);
     }
-    // The tail boundary per store: the table's max rowid. The seed folded
-    // every tick row in the window; rows beyond the boundary are new ones
-    // only, so the refresh reads exactly the rows the seed never saw.
-    let last_seqs = journal_list
-        .iter()
-        .map(|j| {
-            let store = crate::event_store::store_path(j);
-            let max: Option<i64> = crate::event_store::store_max_seq(&store).ok();
-            (j.clone(), max.unwrap_or(0))
-        })
-        .collect();
-    state.prune_marks = collect_prune_marks(journal_list, &|j| crate::event_store::store_path(j));
     Some((state, last_seqs))
 }
 
 /// Each journal's prune stamp: `(store path, telemetry_pruned_ms)`.
-fn collect_prune_marks(
-    journal_list: &[PathBuf],
-    store_of: &impl Fn(&Path) -> PathBuf,
-) -> Vec<(String, i64)> {
+fn collect_prune_marks(journal_list: &[PathBuf]) -> Vec<(String, i64)> {
     journal_list
         .iter()
         .map(|j| {
-            let store = store_of(j);
+            let store = crate::event_store::store_path(j);
             (
                 store.to_string_lossy().into_owned(),
                 crate::event_store::store_telemetry_prune_mark(&store),
@@ -1169,82 +1169,56 @@ fn collect_prune_marks(
         .collect()
 }
 
-/// The prune stamp the state recorded for one store, 0 when none.
-fn recorded_prune_mark(state: &ArmFoldState, store: &Path) -> i64 {
-    state
-        .prune_marks
-        .iter()
-        .find(|(p, _)| *p == store.to_string_lossy())
-        .map_or(0, |(_, m)| *m)
-}
-
 /// Fold new rows into the state: import the journals' stray bytes, then walk
-/// each store's tail past the last folded seq. Non-fold rows in the tail are
-/// skipped by type; a map's newest-wins tie rules are [`fold_arm_row`]'s,
-/// the same ones the local fold runs.
+/// each store's tail of fold rows past the last folded seq. A map's
+/// newest-wins tie rules are [`fold_arm_row`]'s, the same ones the local fold
+/// runs.
 ///
 /// A telemetry prune that ran under the fold (its stamp moved since the
-/// seed) rebuilds instead: retention deletes rows the state folded, the
+/// seed) seeds again instead: retention deletes rows the state folded, the
 /// store's max seq can drop below the boundary, and SQLite reuses rowids, so
-/// a plain tail read would miss rows landing at or below it. The stamps
-/// compare after the imports: the prune that breaks this refresh runs inside
-/// its own import_all (a fresh store's first due pass stamps and deletes).
+/// a plain tail read would miss rows landing at or below it. A store with a
+/// backlog prunes every five minutes, so that rebuild reads the window the
+/// seed reads and never the whole table. The stamps compare after the
+/// imports: the prune that breaks this refresh runs inside its own import_all
+/// (a fresh store's first due pass stamps and deletes).
+///
+/// False when the stores could not answer the new seed. The state and its
+/// stamps stay as they were, so the next refresh seeds again.
+#[must_use]
 pub fn refresh_arm_fold(
     state: &mut ArmFoldState,
     journal_list: &[PathBuf],
     last_seqs: &mut Vec<(PathBuf, i64)>,
-    store_of: impl Fn(&Path) -> PathBuf,
-) {
-    let stores: Vec<PathBuf> = journal_list
-        .iter()
-        .map(|j| {
-            let live = crate::event_store::live_journal(j);
-            let _ = crate::event_store::import_all(&live);
-            store_of(j)
-        })
-        .collect();
-    let pruned = stores.iter().any(|store| {
-        recorded_prune_mark(state, store) != crate::event_store::store_telemetry_prune_mark(store)
-    });
-    if pruned {
-        *state = ArmFoldState {
-            newest: Default::default(),
-            newest_ok: Default::default(),
-            retries: Default::default(),
-            max_ts: Default::default(),
-            max_active_ts: Default::default(),
-            trace_attempt: None,
-            trace_end: None,
-            prune_marks: Vec::new(),
-        };
+    now_unix: u64,
+) -> bool {
+    for j in journal_list {
+        let _ = crate::event_store::import_all(&crate::event_store::live_journal(j));
     }
-    for (j, store) in journal_list.iter().zip(&stores) {
-        let last = if pruned {
-            0
-        } else {
-            last_seqs
-                .iter()
-                .find(|(p, _)| p == j)
-                .map(|(_, s)| *s)
-                .unwrap_or(0)
+    if state.prune_marks != collect_prune_marks(journal_list) {
+        let Some((seeded, boundaries)) = seed_arm_fold(journal_list, now_unix) else {
+            return false;
         };
-        let mut newest_seq = last;
-        let rows = crate::event_store::store_tail_rows(store, last);
+        *state = seeded;
+        *last_seqs = boundaries;
+        return true;
+    }
+    let types: Vec<&str> = [ARM_ROW_TYPES, TICK_TRACE_TYPES].concat();
+    for (j, last) in last_seqs.iter_mut() {
+        let store = crate::event_store::store_path(j);
+        // Read before the rows, so the rows of other types below it are
+        // never walked again and a row landing after it still is.
+        let top = crate::event_store::store_max_seq(&store).unwrap_or(*last);
+        let rows = crate::event_store::store_tail_rows(&store, *last, &types);
+        *last = top.max(*last);
         for (seq, line) in rows {
-            newest_seq = newest_seq.max(seq);
+            *last = seq.max(*last);
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 fold_refresh_row(state, &v);
             }
         }
-        if let Some(entry) = last_seqs.iter_mut().find(|(p, _)| p == j) {
-            entry.1 = newest_seq;
-        } else {
-            last_seqs.push((j.clone(), newest_seq));
-        }
     }
-    if pruned {
-        state.prune_marks = collect_prune_marks(journal_list, &store_of);
-    }
+    true
 }
 
 /// Dispatch one tail row into the fold: arm ticks and heal receipts go
