@@ -123,15 +123,15 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
         &reg,
         vec![record("sid-thread"), record("sid-gone")],
     );
-    let rows = value["rows"].as_array().unwrap();
+    let rows = value.pointer("/rows").and_then(|r| r.as_array()).unwrap();
     assert_eq!(rows.len(), 1, "a record with no live row is left out");
     assert_eq!(
-        rows[0]["line"],
+        value.pointer("/rows/0/line").unwrap(),
         "WAITING ON APPROVAL: thread (codex thread sid-thread) asks touch /tmp/x in turn u item i, \
          offers accept, cancel - a person answers: fno agent ask thread --answer allow_once|deny"
     );
     assert_eq!(
-        rows[0]["approval"]["available_decisions"],
-        json!(["accept", "cancel"])
+        value.pointer("/rows/0/approval/available_decisions"),
+        Some(&json!(["accept", "cancel"]))
     );
 }

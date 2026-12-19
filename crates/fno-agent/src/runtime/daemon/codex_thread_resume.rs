@@ -44,6 +44,16 @@ fn stamp_within(stamp: Option<&str>, now_secs: u64) -> bool {
         .is_some_and(|secs| secs <= now_secs && now_secs - secs <= RECOVERY_FRESH_SECS)
 }
 
+fn union_roots(granted: &[String], recorded: &[String]) -> Vec<String> {
+    let mut roots = granted.to_vec();
+    for root in recorded {
+        if !roots.contains(root) {
+            roots.push(root.clone());
+        }
+    }
+    roots
+}
+
 pub(super) async fn ensure_codex_thread_handle(
     ctx: &Ctx,
     entry: &RegistryEntry,
@@ -119,15 +129,7 @@ pub(super) async fn ensure_codex_thread_handle(
     // unioned back in (recorded order first, dedup), so a narrowed resume
     // cannot erase the only durable copy of the grant and a second resume
     // can still restore them.
-    let mut granted_writable_roots = driver.granted_writable_roots().to_vec();
-    for root in &recorded_roots {
-        if !granted_writable_roots
-            .iter()
-            .any(|existing| existing == root)
-        {
-            granted_writable_roots.push(root.clone());
-        }
-    }
+    let granted_writable_roots = union_roots(driver.granted_writable_roots(), &recorded_roots);
     // v35 backfill: a pre-v35 row carries no requested mode; the posture the
     // resume rebuilt is the best record of it. Never overwrites a recorded
     // string.
