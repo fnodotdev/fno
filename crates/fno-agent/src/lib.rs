@@ -147,14 +147,14 @@ pub use gate::{
     merge_close, merge_command, merge_freeze, merge_gates, merge_grant, merge_hold, merge_posture,
     merge_provenance, merge_queue, merge_reap, outside_holds, phase_close, post_merge,
     pr_admission, pr_base_check, pr_body_check, pr_create, pr_door, pr_draft_ready, pr_front,
-    pr_info, pr_list, pr_merge_result, pr_nudge, pr_park, pr_push, pr_rebase, pr_status,
-    pr_status_facts, pr_steward, pr_verify, pr_watch, pr_worktree, publish_review, quarantine,
-    receipt_policy, release_notes, release_record, release_watch, review_capability, review_doors,
-    review_findings, review_freshness, review_hold, review_invocation, review_level, review_policy,
-    review_summary, stop_now, stub_manifest, subagent_hold, surface_check, symptom_recheck,
-    target_blast, target_denominator, target_gates, target_init, target_orient, target_start,
-    test_changed, test_command, test_delta, test_env, test_hold, test_run, test_smoke,
-    test_smoke_discovery, test_smoke_registry, verify_advise, verify_evidence,
+    pr_info, pr_list, pr_merge_result, pr_nudge, pr_park, pr_push, pr_push_detached, pr_rebase,
+    pr_status, pr_status_facts, pr_steward, pr_verify, pr_watch, pr_worktree, publish_review,
+    quarantine, receipt_policy, release_notes, release_record, release_watch, review_capability,
+    review_doors, review_findings, review_freshness, review_hold, review_invocation, review_level,
+    review_policy, review_summary, stop_now, stub_manifest, subagent_hold, surface_check,
+    symptom_recheck, target_blast, target_denominator, target_gates, target_init, target_orient,
+    target_start, test_changed, test_command, test_delta, test_env, test_hold, test_run,
+    test_smoke, test_smoke_discovery, test_smoke_registry, verify_advise, verify_evidence,
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
@@ -1511,6 +1511,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "worker_silent",
     // A landed push and the ci_cadence arm's read of it (ci_cadence.rs).
     "pr_push_landed",
+    // The detached push child's verdict (pr_push_detached.rs).
+    "pr_push_result",
     "ci_cadence_check",
     // The main_revert arm's read of a red main (main_revert.rs).
     "main_revert_check",

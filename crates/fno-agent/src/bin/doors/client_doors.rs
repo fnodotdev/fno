@@ -1015,6 +1015,9 @@ async fn pr_and_event_doors(command: &str, args: &[String]) -> Option<i32> {
     if matches!(command, "pr-push") {
         return Some(fno_agent::pr_push::run_push_with_deadline(rest));
     }
+    if command == fno_agent::pr_push_detached::DOOR {
+        return Some(fno_agent::pr_push_detached::run_child(rest));
+    }
     // The binary-direct `pr-*` commands (body-check, create, base-lineage-check,
     // and the ports that follow them) route through one door, so a new command
     // costs a match arm in pr_door.rs, not routing lines against this file's

@@ -29,6 +29,7 @@ use goal_arbitration::{
 mod cannot_claim;
 mod lead_turn;
 mod sandboxed;
+mod unpushed;
 
 /// Consecutive checker-unavailable fires tolerated for an active session
 /// before a loud give-up allow (the shim's `MAX_UNAVAIL_RETRIES`).
@@ -417,6 +418,14 @@ fn run_owned(
     // (backlog::style_check), so the mail lint and this gate cannot drift.
     if let Some(message) = fire.last_assistant_message.as_deref() {
         if let Some(reason) = cannot_claim::gate(message) {
+            return emit_block_for_harness(&fire.session_id, &reason);
+        }
+    }
+
+    // ── Unpushed gate: a commit GitHub's branch head does not hold ───────────
+    if driver == "target" {
+        let message = fire.last_assistant_message.as_deref().unwrap_or_default();
+        if let Some(reason) = unpushed::gate(&owner_cwd, message) {
             return emit_block_for_harness(&fire.session_id, &reason);
         }
     }
