@@ -60,6 +60,8 @@ pub(super) struct AskedQuestion {
     blocks: Vec<String>,
     /// The close, once there is one: the answer, or empty for a withdrawal.
     closed: Option<String>,
+    /// The question that stands in for this one, when it closed as a copy.
+    twin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,12 +78,13 @@ struct QuestionData {
     node: Option<String>,
     blocks: Option<Vec<String>>,
     answer: Option<String>,
+    duplicate_of: Option<String>,
 }
 
 /// Every question the journals hold, with its close.
 pub(super) fn questions(journals: &[PathBuf]) -> HashMap<String, AskedQuestion> {
     let mut out: HashMap<String, AskedQuestion> = HashMap::new();
-    let mut closes: HashMap<String, String> = HashMap::new();
+    let mut closes: HashMap<String, (String, Option<String>)> = HashMap::new();
     for line in journals
         .iter()
         .filter_map(|path| crate::loopcheck::event_lines_of(path, QUESTION_FAMILY_TYPES).ok())
@@ -103,22 +106,26 @@ pub(super) fn questions(journals: &[PathBuf]) -> HashMap<String, AskedQuestion> 
                         node: row.data.node,
                         blocks: row.data.blocks.unwrap_or_default(),
                         closed: None,
+                        twin: None,
                     },
                 );
             }
             "operator_question_closed" => {
                 // Two journals can carry one close; the one with words wins.
                 let answer = row.data.answer.unwrap_or_default();
-                let seen = closes.entry(id).or_default();
+                let (seen, twin) = closes.entry(id).or_default();
                 if seen.is_empty() {
                     *seen = answer;
                 }
+                *twin = twin.take().or(row.data.duplicate_of);
             }
             _ => {}
         }
     }
-    for (id, answer) in closes {
-        out.entry(id).or_default().closed = Some(answer);
+    for (id, (answer, twin)) in closes {
+        let asked = out.entry(id).or_default();
+        asked.closed = Some(answer);
+        asked.twin = twin;
     }
     out
 }
@@ -159,6 +166,8 @@ pub(super) enum NoPark {
     UnknownQuestion(String),
     #[error("{0} was withdrawn with no answer. Continue, or ask again")]
     Withdrawn(String),
+    #[error("{0} closed with no answer. Ask again if you still need one")]
+    NoTwin(String),
     #[error("{question} is answered: {answer}. Act on it")]
     Answered { question: String, answer: String },
     #[error("this PR has a red check. A fix is work you can do now")]
@@ -196,16 +205,30 @@ pub(super) fn hold_for(
 }
 
 fn question_hold(typed: &str, records: &Records<'_>) -> Result<Hold, NoPark> {
-    let id = (records.resolve)(typed).unwrap_or_else(|| typed.to_string());
-    let question = typed.to_string();
+    let named = (records.resolve)(typed).unwrap_or_else(|| typed.to_string());
+    // A wait on a copy is a wait on the question that stands.
+    let id =
+        crate::question_clear::standing_twin(&named, &|id| records.questions.get(id)?.twin.clone());
+    let twin = id != named;
+    let question = if twin {
+        let stands = crate::numbers::display(&id);
+        format!("{typed} is a duplicate of {stands}, which")
+    } else {
+        typed.to_string()
+    };
     let Some(asked) = records.questions.get(&id) else {
-        return Err(NoPark::UnknownQuestion(question));
+        return Err(if twin {
+            NoPark::NoTwin(question)
+        } else {
+            NoPark::UnknownQuestion(question)
+        });
     };
     match asked.closed.as_deref() {
         None => Ok(Hold::Question {
             id,
             text: asked.text.clone(),
         }),
+        Some(answer) if answer.trim().is_empty() && twin => Err(NoPark::NoTwin(question)),
         Some(answer) if answer.trim().is_empty() => Err(NoPark::Withdrawn(question)),
         Some(answer) => Err(NoPark::Answered {
             question,
@@ -239,8 +262,9 @@ pub(super) struct Fire<'a> {
     pub manifest: &'a str,
     pub head_sha: &'a str,
     pub journals: &'a [PathBuf],
-    /// Whether the daemon can wake this session: `harness_can_idle`.
-    pub can_idle: bool,
+    /// Whether the daemon can wake this session: its harness idles, and the
+    /// daemon can reach its thread. A read, so it runs only before a park.
+    pub can_wake: &'a dyn Fn() -> bool,
 }
 
 /// The park decision for a stop that says it waits on a person. `None` when
@@ -255,8 +279,8 @@ pub(super) fn person_gate(
     let Intent::Watching { reason, pr, on, .. } = intent else {
         return None;
     };
-    if !fire.can_idle
-        || !matches!(reason.as_str(), "person" | "merge_hold")
+    if !matches!(reason.as_str(), "person" | "merge_hold")
+        || !(fire.can_wake)()
         || !super::holds::scan_unrecorded_decisions(fire.journals, fire.session_id).is_empty()
     {
         return None;
@@ -300,8 +324,10 @@ pub(super) fn person_gate(
     })
 }
 
-/// Record the park and end the fire. The termination row ends the turn with
-/// no expiry; the park row after it is what the daemon's sweep reads.
+/// Record the park and let the turn end. The termination row ends any older
+/// watch; the park row after it is what the daemon's sweep reads. The fire
+/// reports no terminal, so the stop hook finalizes nothing: the run goes on
+/// after the answer, and its real end still files what it owes.
 pub(super) fn park(
     hold: &Hold,
     pr: Option<u64>,
@@ -357,10 +383,7 @@ pub(super) fn park(
             "lead_session": lead_session,
         }),
     );
-    QuestionGateStop::Terminate {
-        reason: super::TerminationReason::DoneAwaitingRuling,
-        message,
-    }
+    QuestionGateStop::Park { message }
 }
 
 fn node_pr(cwd: &Path, node_id: &str) -> Option<u64> {
@@ -417,6 +440,43 @@ pub(super) fn repeat_key(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> Opt
     ))
 }
 
+/// The key of the blocker a repeated wait raises: the reason, the run, and the
+/// PR at its head. It holds no cached fact, which a refreshed read can change
+/// while the wait stands.
+pub(super) fn repeat_subject(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> String {
+    let at = digest8(&format!("{}|{}", pr.unwrap_or(0), fire.head_sha));
+    format!("{blocker}-{}-{at}", digest8(fire.session_id))
+}
+
+fn digest8(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hex = format!("{:x}", Sha256::digest(text));
+    hex.truncate(8);
+    hex
+}
+
+/// Close each blocker this run's repeated waits raised that this stop no
+/// longer carries. A review that posted or a deploy that landed ends the wait,
+/// and nobody answers the row then, so it would climb for ever.
+pub(super) fn settle_repeats(intent: &Intent, fire: &Fire<'_>, run: crate::burn_watch::Runner<'_>) {
+    if fire.node_id.is_empty() {
+        return;
+    }
+    let carried = match intent {
+        Intent::Watching { reason, pr, .. } => {
+            let (blocker, pr) = super::watch_target(reason, pr.as_deref());
+            Some(repeat_subject(blocker, pr, fire))
+        }
+        _ => None,
+    };
+    let ours = format!("-{}-", digest8(fire.session_id));
+    for (qid, key) in crate::question_ladder::open_blockers(fire.node_id) {
+        if key.contains(&ours) && carried.as_deref() != Some(key.as_str()) {
+            crate::question_ladder::close_over_wait(&qid, fire.cwd, &mut *run);
+        }
+    }
+}
+
 /// The second stop in a row with one wait and no changed fact: raise it to
 /// the node's lead once. The watch keeps running, because a late review or an
 /// outside deploy ends the wait with no answer from anybody. `held_since` is
@@ -425,14 +485,11 @@ pub(super) fn repeat_key(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> Opt
 pub(super) fn raise_repeat(
     blocker: &str,
     pr: Option<i64>,
-    key: &str,
     held_since: &str,
     fire: &Fire<'_>,
     run: crate::burn_watch::Runner<'_>,
 ) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    let digest = format!("{:x}", Sha256::digest(format!("{}|{key}", fire.session_id)));
-    let subject_key = format!("{blocker}-{}", &digest[..12]);
+    let subject_key = repeat_subject(blocker, pr, fire);
     if crate::question_ladder::blocker_answered(fire.node_id, &subject_key) {
         return None;
     }

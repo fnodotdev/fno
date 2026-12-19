@@ -214,13 +214,16 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
 }
 
 /// Runs under the caller's env lock.
+#[allow(clippy::indexing_slicing)]
 fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     use std::io::Write;
     let root = crate::paths::DeclaredRoot::declare_held("park-seats");
     let home = AgentsHome::from_env();
     home.ensure_root().unwrap();
     let mut registry = crate::state::Registry::default();
-    for sid in ["s-worked", "s-woken", "s-frozen", "s-open"] {
+    for sid in [
+        "s-worked", "s-codex", "s-woken", "s-frozen", "s-open", "s-copy", "s-asked", "s-told",
+    ] {
         let mut entry = crate::state::RegistryEntry::default();
         entry.name = format!("t-{sid}");
         entry.harness = Some("claude".into());
@@ -263,33 +266,76 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
     stage(&global, park("s-frozen", "freeze", "", "o/b"));
     stage(&global, park("s-open", "freeze", "", "o/a"));
     stage(&global, park("s-lost", "q-1", "x-lost", "o/a"));
-    // Its host died inside this turn, so no stop row ever followed.
-    let turn = |sid: &str, state: &str, minutes: i64| {
-        json!({"ts": at(minutes), "type": TURN_EVENT, "source": "daemon",
-            "data": {"session_id": sid, "seq": 1, "state": state}})
+    stage(&global, park("s-codex", "q-1", "", "o/a"));
+    stage(&global, park("s-copy", "q-2", "", "o/a"));
+    stage(&global, park("s-asked", "q-1", "", "o/a"));
+    stage(&global, park("s-told", "lead", "", "o/a"));
+    let index = crate::provider_cap::questions_path(&home);
+    let asked = |id: &str| {
+        json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Approve?", "blocks": []}})
     };
-    stage(&home.events_jsonl(), turn("s-worked", "working", 30));
+    let close = |id: &str, data: serde_json::Value| {
+        let mut row = json!({"ts": at(5), "type": CLOSED_EVENT, "source": "target", "data": data});
+        row["data"]["question_id"] = json!(id);
+        row
+    };
+    for id in ["q-1", "q-2", "q-b1", "q-b2"] {
+        stage(&index, asked(id));
+    }
+    // q-2 closed as a copy of q-1, which is open, so its wait still stands.
+    stage(&index, close("q-2", json!({"duplicate_of": "q-1"})));
+    stage(&index, close("q-b1", json!({"answer": "resumed"})));
+    stage(&index, close("q-b2", json!({"answer": "take x-9 next"})));
+    // Its host died inside this turn, so no stop row ever followed. A hook
+    // reports a claude turn, and the thread driver reports a codex one.
+    let turn = |sid: &str, kind: &str, state: &str, minutes: i64| {
+        json!({"ts": at(minutes), "type": kind, "source": "daemon",
+            "data": {"session_id": sid, "seq": 1, "state": state, "name": sid}})
+    };
+    let reports = home.events_jsonl();
+    stage(
+        &reports,
+        turn("s-worked", "inside_leg_report", "working", 30),
+    );
+    stage(
+        &reports,
+        turn("s-codex", "codex_thread_inside_leg", "working", 30),
+    );
     // The report of the stop itself is no new turn.
-    stage(&home.events_jsonl(), turn("s-frozen", "done", 59));
+    stage(&reports, turn("s-frozen", "inside_leg_report", "done", 59));
     let now_ms = now.timestamp_millis() + 1_000;
     let sids = |parks: Vec<Park>| -> Vec<String> {
         parks.into_iter().map(|park| park.session_id).collect()
     };
     let current = current_parks(&home, now_ms).unwrap();
-    let woken = current
-        .iter()
-        .find(|park| park.session_id == "s-woken")
-        .map(|park| park.event_id.clone())
-        .unwrap();
-    assert_eq!(sids(current), ["s-frozen", "s-lost", "s-open", "s-woken"]);
+    let event_of = |sid: &str| {
+        let park = current.iter().find(|park| park.session_id == sid);
+        park.map(|park| park.event_id.clone()).unwrap()
+    };
+    let (woken, asked, told) = (event_of("s-woken"), event_of("s-asked"), event_of("s-told"));
+    let mut waiting = vec![
+        "s-asked", "s-copy", "s-frozen", "s-lost", "s-open", "s-told", "s-woken",
+    ];
+    assert_eq!(sids(current), waiting);
+    // Each of these parks was raised to a lead, who replied to the blocker.
+    for (sid, event, blocker) in [("s-asked", asked, "q-b1"), ("s-told", told, "q-b2")] {
+        stage(
+            &global,
+            json!({"ts": at(20), "type": WAKE_EVENT, "source": "daemon", "data": {
+                "session_id": sid, "watch_event_id": event, "blocker": "person",
+                "question_id": blocker}}),
+        );
+    }
     stage(
         &global,
         json!({"ts": at(10), "type": WAKE_EVENT, "source": "daemon", "data": {
             "session_id": "s-woken", "watch_event_id": woken, "blocker": "person"}}),
     );
+    waiting.retain(|sid| *sid != "s-woken");
     assert_eq!(
         sids(idle_parks(&home, now_ms).unwrap()),
-        ["s-frozen", "s-lost", "s-open"],
+        waiting,
         "a woken session holds its seat before its turn reports in"
     );
     let (mut asks, mut mails) = (Vec::new(), Vec::new());
@@ -302,11 +348,26 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
             asks.push(after("--node").unwrap_or_default());
             return (0, "q-aa11".to_string(), String::new());
         }
-        mails.extend(argv.get(8).cloned());
+        mails.extend(argv.get(8).cloned().zip(argv.get(9).cloned()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     assert_eq!(asks, ["x-lost"], "a lost row is raised once");
-    assert_eq!(mails, ["s-open"], "only the repo with no freeze is lifted");
+    // Only the repo with no freeze is lifted, and a lead's reply to a blocker
+    // ends a wait on a lead, never the open question it was raised about.
+    mails.sort();
+    let sent: Vec<&str> = mails.iter().map(|(sid, _)| sid.as_str()).collect();
+    assert_eq!(sent, ["s-open", "s-told"], "{mails:?}");
+    assert!(mails
+        .iter()
+        .any(|(_, text)| text.contains("take x-9 next") && text.contains("approves nothing")));
+    // The twin's answer is the copy's answer.
+    stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
+    let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
+    let text = records.answered("q-2", "x-1").unwrap().text;
+    assert!(
+        text.contains("duplicate of") && text.contains("Use the blue one"),
+        "{text}"
+    );
 }

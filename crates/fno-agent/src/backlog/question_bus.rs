@@ -151,6 +151,9 @@ pub(crate) enum Relay {
         /// The session that withdrew it, told when the asking machine refuses.
         #[serde(default)]
         by_session: Option<String>,
+        /// The question that stands, by its id on the machine that asked it.
+        #[serde(default)]
+        duplicate_of: Option<String>,
     },
 }
 
@@ -908,14 +911,27 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
             Applied::Done
         }
         Relay::Withdraw {
-            reason, expired, ..
+            reason,
+            expired,
+            duplicate_of,
+            ..
         } => {
             let asker = crate::question_intake::str_field(question, "session_id");
             if let Some(asker) = asker.filter(|session| expired && (me.asker_live)(session)) {
                 return Applied::Refused(format!("its asker {asker} is live and still owns it"));
             }
             let reason = format!("{reason} (on {host})");
-            match crate::question_clear::withdraw_for_peer(&req, origin_id, question, &reason) {
+            // This machine can hold the twin as a copy, under its stored id.
+            let twin = duplicate_of.map(|twin| {
+                now.asked
+                    .keys()
+                    .find(|id| crate::numbers::canonical(id) == twin)
+                    .cloned()
+                    .unwrap_or(twin)
+            });
+            let closed =
+                crate::question_clear::withdraw_for_peer(&req, origin_id, question, &reason, twin);
+            match closed {
                 Ok(notice) => {
                     if let Some(notice) = notice {
                         eprintln!("question-bus: {}", (me.deliver)(&notice, ""));

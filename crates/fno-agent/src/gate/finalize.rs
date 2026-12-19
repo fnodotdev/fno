@@ -378,6 +378,30 @@ fn prior_finalize_ship(project_events: &Path, session_id: &str) -> Option<bool> 
     seen
 }
 
+const AWAITS_RULING: &str = "DoneAwaitingRuling";
+
+/// Whether every finalize this session completed only recorded a wait on a
+/// ruling.
+fn awaited_rulings_only(project_events: &Path, session_id: &str) -> bool {
+    let rows = crate::event_store::query_events(
+        project_events,
+        &crate::event_store::EventQuery {
+            types: vec!["session_finalized".to_string()],
+            session_id: Some(session_id.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| serde_json::from_str::<Value>(&row.line).ok())
+        .filter(|row| row.pointer("/data/session_id").and_then(Value::as_str) == Some(session_id))
+        .all(|row| {
+            row.pointer("/data/termination_reason")
+                .and_then(Value::as_str)
+                == Some(AWAITS_RULING)
+        })
+}
+
 /// The newest claim-releasing termination this session already finalized,
 /// if any. The post-terminal stop allow reads it: once a completed finalize
 /// carries a reason that releases the claim (DonePRGreen / DoneAdvisory /
@@ -509,6 +533,16 @@ pub fn run_finalize(args: &[String]) -> i32 {
         // its do stamp - the same "correct wiring, missing coverage" failure this
         // backstop exists to fix. Ledger, stamps and handoff are idempotent;
         // the run_summary emit and push are deduped by run and reason.
+        // A wait on a ruling is no end of the run: the session worked on after
+        // it. Its real end still saves the work, files the help and asks the
+        // open question. The ledger row is the one thing already written.
+        Some(false)
+            if !ship
+                && reason != AWAITS_RULING
+                && awaited_rulings_only(&project_events, &session_id) =>
+        {
+            skip_ledger = true;
+        }
         Some(false) if !ship && !predicates.do_stamp_terminal => {
             eprintln!(
                 "finalize: session {session_id} ledger already recorded (non-ship); early-return"
@@ -801,7 +835,7 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // so the marker waits for the merge. An unreadable read keeps the
     // session (kept beats stranded). Read only for the sessions that could
     // ever be marked: a spawn worker not driven by the loop library.
-    let open_pr = if reason == "DoneAwaitingRuling" {
+    let open_pr = if reason == AWAITS_RULING {
         // The session is parked on a person and wakes on the answer, so its
         // process is not a finished worker's.
         Some("parked on a person".to_string())
@@ -2706,7 +2740,8 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
             qs.iter().any(|q| {
                 let text = |path: &str| q.pointer(path).and_then(Value::as_str);
                 text("/session_id") == Some(session_id)
-                    && !text("/subject").is_some_and(|s| s.starts_with("blocker:"))
+                    && !text("/subject")
+                        .is_some_and(|s| s.starts_with(crate::question_ladder::BLOCKER_SUBJECT))
             })
         })
 }

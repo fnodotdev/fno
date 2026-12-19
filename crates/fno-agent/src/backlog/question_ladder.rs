@@ -165,8 +165,13 @@ fn beat_secs(data: &Value) -> i64 {
 /// node's lead, its higher-up, or the least-loaded lead. `None` is the user
 /// rung: the asker is a lead, or no lead holds a session to wake.
 pub fn place(cwd: &Path, node: Option<&str>, session: Option<&str>) -> Option<Value> {
-    place_class(cwd, node, session, None)
+    place_class(cwd, node, session, None).ok().flatten()
 }
+
+/// The registry or the graph did not read, so no rung is known.
+#[derive(Debug, thiserror::Error)]
+#[error("the leads could not be read: {0}")]
+pub(crate) struct WorldUnread(String);
 
 /// [`place`] for a row whose class is known. A lead's own ask goes to the
 /// user at once when only the user rules its class; a class a lead can rule
@@ -176,9 +181,9 @@ pub(crate) fn place_class(
     node: Option<&str>,
     session: Option<&str>,
     class: Option<&str>,
-) -> Option<Value> {
+) -> Result<Option<Value>, WorldUnread> {
     use crate::owner_ladder::{resolve, Ask, Rung};
-    let w = world(&crate::paths::AgentsHome::from_env(), cwd).ok()?;
+    let w = world(&crate::paths::AgentsHome::from_env(), cwd).map_err(WorldUnread)?;
     let interval = crate::lead_verdict_inputs::checkin_interval_secs(cwd);
     if let Some(asker) = session.filter(|s| {
         w.teams
@@ -186,7 +191,7 @@ pub(crate) fn place_class(
             .any(|t| t.holder_session.as_deref() == Some(*s))
     }) {
         let rules = rules_for(cwd).unwrap_or_default();
-        return place_leads_ask(node, asker, class, &rules, &w, interval);
+        return Ok(place_leads_ask(node, asker, class, &rules, &w, interval));
     }
     let owner = resolve(
         &Ask {
@@ -197,14 +202,14 @@ pub(crate) fn place_class(
         &w,
     );
     if owner.rung == Rung::User || owner.session.is_none() {
-        return None;
+        return Ok(None);
     }
     let level = match owner.rung {
         Rung::NodeLead => "lead",
         Rung::HigherUp => "higher",
         _ => "least_loaded",
     };
-    Some(rung_json(&owner, level, interval))
+    Ok(Some(rung_json(&owner, level, interval)))
 }
 
 fn place_leads_ask(
@@ -547,7 +552,10 @@ fn climb_unanswered_with(
             }
         };
         if let Err(e) = crate::provider_cap::append_questions_row(&index, &moved) {
-            eprintln!("question ladder: {qid} did not climb: {e}");
+            eprintln!(
+                "question ladder: {} did not climb: {e}",
+                crate::numbers::display(qid)
+            );
             continue;
         }
         let question = data["question"].as_str().unwrap_or("");
@@ -785,8 +793,8 @@ pub(crate) fn raise_blocker(
     run: crate::burn_watch::Runner,
 ) -> Result<String, RaiseError> {
     use std::io::Write;
-    let subject = format!("blocker:{}", blocker.key);
-    if let Some(open) = open_blocker(blocker.node, &subject) {
+    let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
+    if let Some(open) = open_blocker(blocker.node, blocker.key) {
         return Ok(open);
     }
     let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
@@ -820,7 +828,7 @@ pub(crate) fn raise_blocker(
     let (code, stdout, stderr) = run(&argv, &dir.to_string_lossy());
     if code != 0 {
         // Two raises can race; the loser's dedup refusal names the same row.
-        return open_blocker(blocker.node, &subject).ok_or(RaiseError::Refused {
+        return open_blocker(blocker.node, blocker.key).ok_or(RaiseError::Refused {
             code,
             detail: stderr.trim().to_string(),
         });
@@ -842,31 +850,84 @@ fn blocker_file(b: &Blocker) -> String {
     )
 }
 
-/// Whether a blocker raised on this node and key was already closed. One
-/// key raises once, so its caller never asks the same thing again.
+/// What a machine blocker's subject starts with.
+pub(crate) const BLOCKER_SUBJECT: &str = "blocker:";
+/// The ground a session closes its own repeat blocker on. No lead ruled it,
+/// so the same wait can raise again.
+const WAIT_OVER: &str = "the session's later stop no longer carries this wait";
+
+/// Whether a lead settled a blocker on this node and key: answered it, or
+/// closed it for a reason other than the end of the wait.
 pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
-    let subject = format!("blocker:{key}");
-    asked.iter().any(|(qid, row)| {
-        let data = &row["data"];
-        closed.contains(qid)
-            && data["node"].as_str() == Some(node)
-            && data["subject"].as_str() == Some(subject.as_str())
-    })
+    let subject = format!("{BLOCKER_SUBJECT}{key}");
+    let ours: Vec<&str> = asked
+        .iter()
+        .filter(|(qid, row)| {
+            closed.contains(*qid)
+                && row.pointer("/data/node").and_then(Value::as_str) == Some(node)
+                && row.pointer("/data/subject").and_then(Value::as_str) == Some(subject.as_str())
+        })
+        .map(|(qid, _)| qid.as_str())
+        .collect();
+    if ours.is_empty() {
+        return false;
+    }
+    crate::event_store::journal_text(&index, &["operator_question_closed"])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|close| {
+            let text = |path: &str| close.pointer(path).and_then(Value::as_str);
+            text("/data/question_id").is_some_and(|qid| ours.contains(&qid))
+                && !text("/data/reason").is_some_and(|reason| reason.contains(WAIT_OVER))
+        })
 }
 
-/// The open row already raised on this node and subject.
-fn open_blocker(node: &str, subject: &str) -> Option<String> {
+/// The open blockers on `node`: question id and the key after `blocker:`.
+pub(crate) fn open_blockers(node: &str) -> Vec<(String, String)> {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
-    asked.iter().find_map(|(qid, row)| {
-        let data = &row["data"];
-        (!closed.contains(qid)
-            && data["node"].as_str() == Some(node)
-            && data["subject"].as_str() == Some(subject))
-        .then(|| qid.clone())
-    })
+    asked
+        .iter()
+        .filter(|(qid, _)| !closed.contains(*qid))
+        .filter(|(_, row)| row.pointer("/data/node").and_then(Value::as_str) == Some(node))
+        .filter_map(|(qid, row)| {
+            let subject = row.pointer("/data/subject").and_then(Value::as_str)?;
+            Some((qid.clone(), subject.strip_prefix(BLOCKER_SUBJECT)?.into()))
+        })
+        .collect()
+}
+
+/// Close a blocker whose wait is over, through the same door a person uses.
+pub(crate) fn close_over_wait(qid: &str, cwd: &Path, run: crate::burn_watch::Runner) {
+    let argv = [
+        "fno",
+        "inbox",
+        "outstanding",
+        "clear",
+        qid,
+        "--expired",
+        "--evidence",
+        WAIT_OVER,
+    ]
+    .map(str::to_string);
+    let (code, _, stderr) = run(&argv, &cwd.to_string_lossy());
+    if code != 0 {
+        eprintln!(
+            "question ladder: {} stays open after its wait ended: {}",
+            crate::numbers::display(qid),
+            stderr.trim()
+        );
+    }
+}
+
+/// The open row already raised on this node and key.
+fn open_blocker(node: &str, key: &str) -> Option<String> {
+    open_blockers(node)
+        .into_iter()
+        .find(|(_, open)| open == key)
+        .map(|(qid, _)| qid)
 }
 
 #[cfg(test)]

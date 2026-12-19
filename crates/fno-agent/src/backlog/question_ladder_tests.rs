@@ -98,6 +98,7 @@ fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
     assert_eq!(late(&nobody, 1_600), Step::Wait);
     assert_eq!(late(&nobody, 4_900), Step::Move(None));
     the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead();
+    an_unread_registry_places_nothing();
 }
 
 /// A lead's own ask: a class only the user rules skips every lead, and a
@@ -203,4 +204,15 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         .and_then(|row| row.pointer("/data"))
         .unwrap();
     assert_eq!(holder(moved), Some("s-1"), "{moved}");
+}
+
+/// No read of the leads is no proof that there are none, so a machine's
+/// blocker is refused and never lands on the user's board.
+fn an_unread_registry_places_nothing() {
+    let root = crate::paths::DeclaredRoot::declare("question-unread");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    std::fs::write(home.registry_json(), "{ not json").unwrap();
+    let placed = place_class(root.path(), Some("n-1"), Some("s-w"), Some("gate-override"));
+    assert!(placed.is_err(), "{placed:?}");
 }

@@ -30,7 +30,14 @@ pub(crate) const WATCH_IDLE: &str = "loop_check_watch_idle";
 pub(crate) const WAKE_EVENT: &str = "loop_check_watch_expiry_wake";
 /// The daemon-journal rows that say when a session's host started and
 /// whether a turn runs on it.
-const HOST_REPORTS: &[&str] = &["session_report_stored", "inside_leg_report"];
+const HOST_REPORTS: &[&str] = &[
+    "session_report_stored",
+    "inside_leg_report",
+    "codex_thread_inside_leg",
+];
+/// The rows that say a turn started or ended: a hook's own report, and the
+/// thread driver's for a codex thread, which no hook reports.
+pub(crate) const TURN_REPORTS: &[&str] = &["inside_leg_report", "codex_thread_inside_leg"];
 const ACTIVITY_AND_TERMINAL: &[&str] = &[
     "loop_check",
     "termination",
@@ -244,7 +251,7 @@ pub(crate) fn host_facts(
                 let host = facts.entry(session_id.to_string()).or_default();
                 host.started_ms = host.started_ms.max(Some(at));
             }
-            Some("inside_leg_report") => {
+            Some(kind) if TURN_REPORTS.contains(&kind) => {
                 let host = facts.entry(session_id.to_string()).or_default();
                 let working = data.pointer("/state").and_then(Value::as_str) == Some("working");
                 if host.turn.map_or(true, |(_, seen)| at >= seen) {

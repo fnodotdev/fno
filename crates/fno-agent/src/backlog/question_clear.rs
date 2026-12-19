@@ -47,6 +47,35 @@ pub enum WithdrawGround {
     Expired(String),
 }
 
+/// What a close with no answer records.
+#[derive(Clone, Debug)]
+struct Withdrawal {
+    reason: String,
+    /// The question that stands in for this one, for a duplicate.
+    duplicate_of: Option<String>,
+}
+
+impl From<&str> for Withdrawal {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            duplicate_of: None,
+        }
+    }
+}
+
+/// The question a wait on `id` stands on: the end of its duplicate chain.
+/// `twin_of` names the twin a close recorded. A loop ends where it closes.
+pub(crate) fn standing_twin(id: &str, twin_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut seen = vec![id.to_string()];
+    let mut at = id.to_string();
+    while let Some(next) = twin_of(&at).filter(|next| !seen.contains(next)) {
+        seen.push(next.clone());
+        at = next;
+    }
+    at
+}
+
 /// Why the door keeps a question open, in words the caller reads.
 struct Refusal(String);
 
@@ -399,7 +428,7 @@ fn check_twin(
     closed: &HashSet<String>,
     qid: &str,
     typed: &str,
-) -> Result<String, Refusal> {
+) -> Result<Withdrawal, Refusal> {
     let Some(twin) = stored_id(asked, closed, typed) else {
         return Err(Refusal(crate::numbers::unresolved(typed)));
     };
@@ -433,7 +462,10 @@ fn check_twin(
     {
         return Err(Refusal(format!("{shown} is being withdrawn too")));
     }
-    Ok(format!("duplicate of {shown}"))
+    Ok(Withdrawal {
+        reason: format!("duplicate of {shown}"),
+        duplicate_of: Some(twin),
+    })
 }
 
 /// Whether a closed question carries an answer: a live decision, or a close
@@ -460,7 +492,7 @@ fn ground_reason(
     qid: &str,
     ground: &WithdrawGround,
     closer: Option<&str>,
-) -> Result<String, Refusal> {
+) -> Result<Withdrawal, Refusal> {
     if req.answer.is_some() {
         return Err(Refusal("a withdrawal carries no --answer".into()));
     }
@@ -472,7 +504,7 @@ fn ground_reason(
     let session = field("session_id").filter(|id| !id.is_empty());
     let own_ask = is_own_ask(req, asker, session, closer);
     check_withdrawer(req, caller, question_event, closer, own_ask)?;
-    let why = match ground {
+    let mut why = match ground {
         WithdrawGround::DuplicateOf(typed) => check_twin(req, asked, closed, qid, typed)?,
         WithdrawGround::Expired(evidence) if evidence.trim().is_empty() => {
             return Err(Refusal("--expired needs --evidence".into()))
@@ -492,14 +524,16 @@ fn ground_reason(
                     "its asker {session} is live and still owns it; ask that session to withdraw it"
                 )));
             }
-            format!("expired: {}", cut(evidence.trim(), req.cap))
+            Withdrawal::from(format!("expired: {}", cut(evidence.trim(), req.cap)).as_str())
         }
     };
-    Ok(match closer {
-        _ if own_ask => format!("withdrawn by asker: {why}"),
-        Some(agent) => format!("withdrawn by lead {agent}: {why}"),
-        None => format!("withdrawn: {why}"),
-    })
+    let by = match closer {
+        _ if own_ask => "withdrawn by asker".to_string(),
+        Some(agent) => format!("withdrawn by lead {agent}"),
+        None => "withdrawn".to_string(),
+    };
+    why.reason = format!("{by}: {}", why.reason);
+    Ok(why)
 }
 
 /// The provenance a chat answer carries to the asking machine.
@@ -528,15 +562,19 @@ fn act_on_copy(
     caller: &ClearCaller,
     qid: &str,
     question_event: &Value,
-    withdrawn: Option<&str>,
+    withdrawn: Option<&Withdrawal>,
 ) -> Option<Result<CopyAct, Refusal>> {
     let machine = crate::question_bus::peer_origin(question_event)?;
     let given: ChatProvenance = Deserialize::deserialize(&req.provenance).unwrap_or_default();
     let quote = given.quote.filter(|quote| !quote.trim().is_empty());
     let chat = given.authority_source.as_deref() == Some("chat_attested");
     let relay = match (withdrawn, req.answer.as_deref(), quote) {
-        (Some(reason), _, _) => crate::question_bus::Relay::Withdraw {
-            reason: reason.to_string(),
+        (Some(withdrawn), _, _) => crate::question_bus::Relay::Withdraw {
+            reason: withdrawn.reason.clone(),
+            duplicate_of: withdrawn
+                .duplicate_of
+                .as_deref()
+                .map(|twin| crate::numbers::canonical(twin).to_string()),
             expired: matches!(req.ground, Some(WithdrawGround::Expired(_))),
             by_session: req.closed_by.clone(),
         },
@@ -609,7 +647,11 @@ fn send_to_origin(
 }
 
 /// The one mail a withdrawn question's asker gets.
-fn withdrawal_notice(qid: &str, question_event: &Value, reason: &str) -> Option<Delivery> {
+fn withdrawal_notice(
+    qid: &str,
+    question_event: &Value,
+    withdrawn: &Withdrawal,
+) -> Option<Delivery> {
     let field = |key| crate::question_intake::str_field(question_event, key).unwrap_or_default();
     let (asker, session) = (field("asker"), field("session_id"));
     if asker.is_empty() && session.is_empty() {
@@ -621,10 +663,21 @@ fn withdrawal_notice(qid: &str, question_event: &Value, reason: &str) -> Option<
         asker: asker.to_string(),
         session_id: (!session.is_empty()).then(|| session.to_string()),
         decision_id: String::new(),
-        body: Some(format!(
-            "Your question {} closed with no answer: {reason}. Ask again if you still need it.",
-            crate::numbers::display(qid)
-        )),
+        body: Some(match withdrawn.duplicate_of.as_deref() {
+            Some(twin) => format!(
+                "Your question {} closed with no answer: {}. {twin} stands for both. If you \
+                 wait on the answer, do not go on without it: end your turn with `<watching \
+                 reason=\"person\" on=\"{twin}\">`.",
+                crate::numbers::display(qid),
+                withdrawn.reason,
+                twin = crate::numbers::display(twin)
+            ),
+            None => format!(
+                "Your question {} closed with no answer: {}. Ask again if you still need it.",
+                crate::numbers::display(qid),
+                withdrawn.reason
+            ),
+        }),
     })
 }
 
@@ -635,11 +688,16 @@ pub(crate) fn withdraw_for_peer(
     qid: &str,
     question_event: &Value,
     reason: &str,
+    duplicate_of: Option<String>,
 ) -> Result<Option<Delivery>, api::ApiError> {
-    let (close, line) = close_event(req, qid, None, Some(reason), None);
+    let withdrawn = Withdrawal {
+        reason: reason.to_string(),
+        duplicate_of,
+    };
+    let (close, line) = close_event(req, qid, None, Some(&withdrawn), None);
     append_close(&req.journal_path, &line, qid).map_err(api::ApiError)?;
     crate::provider_cap::append_questions_row(&req.index_path, &close).map_err(api::ApiError)?;
-    Ok(withdrawal_notice(qid, question_event, reason))
+    Ok(withdrawal_notice(qid, question_event, &withdrawn))
 }
 
 /// Whether the closer is the CURRENT holder of the rung's scope and the
@@ -832,7 +890,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             .and_then(Value::as_str);
         // A scope lead's moot withdrawal names its ruling in --answer and
         // closes as coordination: no decision row, no answer mail.
-        let mut lead_reason: Option<String> = None;
+        let mut lead_reason: Option<Withdrawal> = None;
         // The succession provenance when the closer succeeded the rung's
         // original holder; stamped on the close event in every close arm.
         let mut succession: Option<SucceededRung> = None;
@@ -953,10 +1011,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             }) || user_lane;
             if !allowed && lead_withdraw {
                 if let Some(ruling) = req.answer.as_deref() {
-                    lead_reason = Some(format!(
-                        "withdrawn by lead {agent}: {}",
-                        cut(ruling, req.cap)
-                    ));
+                    let reason = format!("withdrawn by lead {agent}: {}", cut(ruling, req.cap));
+                    lead_reason = Some(Withdrawal::from(reason.as_str()));
                 }
             }
             if !allowed && lead_reason.is_none() {
@@ -986,7 +1042,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         // The user's answer given in chat and a withdrawal travel as what
         // they are, never as the user's board answer.
         let mut from_peer = crate::question_bus::peer_origin(question_event).is_some();
-        match act_on_copy(req, &caller, qid, question_event, lead_reason.as_deref()) {
+        match act_on_copy(req, &caller, qid, question_event, lead_reason.as_ref()) {
             Some(Ok(CopyAct::Sent(line))) => {
                 answer.lines.push(line);
                 continue;
@@ -1381,15 +1437,15 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
         } else {
             // The reason names who retired it: the asker's own withdrawal
             // is moot; the user's reads plainly "withdrawn".
-            let withdrawn_reason = if let Some(reason) = lead_reason.as_deref() {
+            let withdrawn = if let Some(reason) = lead_reason.clone() {
                 reason
             } else if is_own_ask(req, asker, asker_session, closer.as_deref()) {
-                "withdrawn by asker: moot"
+                Withdrawal::from("withdrawn by asker: moot")
             } else {
-                "withdrawn"
+                Withdrawal::from("withdrawn")
             };
             let (close, close_line) =
-                close_event(req, qid, None, Some(withdrawn_reason), succession.as_ref());
+                close_event(req, qid, None, Some(&withdrawn), succession.as_ref());
             if let Err(error) = append_close(&req.journal_path, &close_line, qid) {
                 answer.exit_code = 1;
                 answer.lines.push(format!(
@@ -1404,13 +1460,14 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 ));
                 break;
             }
-            answer
-                .lines
-                .push(format!("outstanding: closed {shown} ({withdrawn_reason})"));
+            answer.lines.push(format!(
+                "outstanding: closed {shown} ({})",
+                withdrawn.reason
+            ));
             if req.ground.is_some() && !is_own_ask(req, asker, asker_session, closer.as_deref()) {
                 answer
                     .deliveries
-                    .extend(withdrawal_notice(qid, question_event, withdrawn_reason));
+                    .extend(withdrawal_notice(qid, question_event, &withdrawn));
             }
             answer.closed.push(ClosedQuestion {
                 qid: qid.clone(),
@@ -2252,14 +2309,14 @@ fn close_event(
     req: &ClearRequest,
     qid: &str,
     answer: Option<&str>,
-    withdrawn_reason: Option<&str>,
+    withdrawn: Option<&Withdrawal>,
     succession: Option<&SucceededRung>,
 ) -> (Value, String) {
     close_event_for(
         &req.journal_path,
         qid,
         answer,
-        withdrawn_reason,
+        withdrawn,
         req.closed_by.as_deref(),
         req.cap,
         succession,
@@ -2270,7 +2327,7 @@ fn close_event_for(
     journal: &Path,
     qid: &str,
     answer: Option<&str>,
-    withdrawn_reason: Option<&str>,
+    withdrawn: Option<&Withdrawal>,
     closed_by: Option<&str>,
     cap: usize,
     succession: Option<&SucceededRung>,
@@ -2290,11 +2347,16 @@ fn close_event_for(
     if let Some(answer) = answer {
         data["answer"] = json!(cut(answer, cap));
     }
-    if let Some(reason) = withdrawn_reason {
+    if let Some(withdrawn) = withdrawn {
         // The asker's bare withdrawal is a moot close: the question's own
         // asker retired it, nobody ruled on the merits. The user's reads
         // plainly "withdrawn".
-        data["reason"] = json!(reason);
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert("reason".into(), json!(withdrawn.reason));
+            if let Some(twin) = &withdrawn.duplicate_of {
+                fields.insert("duplicate_of".into(), json!(twin));
+            }
+        }
     }
     if let Some(closed_by) = closed_by {
         data["closed_by"] = json!(closed_by);

@@ -16,11 +16,12 @@ use crate::event_store::EventQuery;
 use crate::owner_ladder::{unanswered, HolderBeat};
 use crate::paths::AgentsHome;
 use crate::question_ladder::RaiseError;
-use crate::watch_expiry::{host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, WAKE_EVENT};
+use crate::watch_expiry::{
+    host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, TURN_REPORTS, WAKE_EVENT,
+};
 
 const GATE_EVENT: &str = "loop_check_question_gate";
 const CLOSED_EVENT: &str = "operator_question_closed";
-const TURN_EVENT: &str = "inside_leg_report";
 /// How far back a park is looked for. A session that waits longer than this
 /// is its lead's to settle.
 const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -88,6 +89,7 @@ struct RowData {
     reason: Option<String>,
     question_id: Option<String>,
     answer: Option<String>,
+    duplicate_of: Option<String>,
     watch_event_id: Option<String>,
 }
 
@@ -199,13 +201,13 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
 fn has_ended(home: &AgentsHome, journal: &Path, park: &Park) -> Result<bool, SweepError> {
     let turns = EventQuery {
         session_id: Some(park.session_id.clone()),
-        ..since(&[TURN_EVENT], park.ts_ms)
+        ..since(TURN_REPORTS, park.ts_ms)
     };
     let worked = rows(&home.events_jsonl(), &turns)?
         .into_iter()
         .any(|(_, ts_ms, row)| {
             ts_ms > park.ts_ms
-                && row.kind == TURN_EVENT
+                && TURN_REPORTS.contains(&row.kind.as_str())
                 && row.data.session_id.as_deref() == Some(park.session_id.as_str())
                 && row.data.state.as_deref() == Some("working")
         });
@@ -311,9 +313,17 @@ fn two_beats_missed(park: &Park, facts: &Facts, now_ms: i64) -> bool {
     unanswered(arrived, facts.holder, facts.interval, now_ms / 1000)
 }
 
+struct Close {
+    /// Empty for a withdrawal.
+    answer: String,
+    duplicate_of: Option<String>,
+    at_ms: i64,
+}
+
 /// The stores the parks are compared with, read once per pass.
 struct Records {
-    closed: HashMap<String, (String, i64)>,
+    closed: HashMap<String, Close>,
+    asked: HashSet<String>,
     askers: HashMap<String, String>,
     /// Landed pushes: branch, sha, pusher, stamp.
     pushes: Vec<(String, String, Option<String>, i64)>,
@@ -330,6 +340,7 @@ impl Records {
         let global = crate::daemon::global_events_path(home);
         let mut records = Records {
             closed: HashMap::new(),
+            asked: HashSet::new(),
             askers: HashMap::new(),
             pushes: Vec::new(),
             wakes: HashMap::new(),
@@ -348,10 +359,14 @@ impl Records {
             };
             match row.kind.as_str() {
                 CLOSED_EVENT => {
-                    let answer = row.data.answer.unwrap_or_default();
-                    records.closed.entry(id).or_insert((answer, ts_ms));
+                    records.closed.entry(id).or_insert(Close {
+                        answer: row.data.answer.unwrap_or_default(),
+                        duplicate_of: row.data.duplicate_of,
+                        at_ms: ts_ms,
+                    });
                 }
                 "operator_question" => {
+                    records.asked.insert(id.clone());
                     if let Some(asker) = row.data.session_id {
                         records.askers.insert(id, asker);
                     }
@@ -380,22 +395,71 @@ impl Records {
         Ok(records)
     }
 
+    /// The close that ends a wait on `question`. A duplicate carries no answer
+    /// of its own, so its wait moves to the twin that stands.
     fn answered(&self, question: &str, node: &str) -> Option<Over> {
-        let (answer, at_ms) = self.closed.get(question)?;
-        let shown = crate::numbers::display(question);
+        let first = self.closed.get(question)?;
+        let stands = crate::question_clear::standing_twin(question, &|id| {
+            self.closed.get(id)?.duplicate_of.clone()
+        });
+        let mut shown = crate::numbers::display(question);
+        let twin = stands != question;
+        if twin {
+            shown = format!(
+                "{shown}, the question you parked on, is a duplicate of {}. That one",
+                crate::numbers::display(&stands)
+            );
+        } else {
+            shown.push_str(", the question you parked on,");
+        }
+        let close = match self.closed.get(&stands) {
+            Some(close) => close,
+            None if self.asked.contains(&stands) => return None,
+            None => {
+                return Some(Over {
+                    text: format!(
+                        "{shown} is not on this machine, so no answer can reach you. Ask again \
+                         if you still need one."
+                    ),
+                    at_ms: Some(first.at_ms),
+                })
+            }
+        };
+        let answer = close.answer.trim();
         Some(Over {
-            text: if answer.trim().is_empty() {
+            text: match (answer.is_empty(), twin) {
+                (false, _) => {
+                    format!("{shown} is answered: {answer}\nAct on it and continue {node}.")
+                }
+                (true, true) => format!(
+                    "{shown} was withdrawn with no answer. Ask again if you still need one."
+                ),
+                (true, false) => {
+                    format!("{shown} was withdrawn with no answer. Continue {node}, or ask again.")
+                }
+            },
+            at_ms: Some(close.at_ms),
+        })
+    }
+
+    /// What the lead said to the blocker raised about a park.
+    fn lead_reply(&self, blocker: &str) -> Option<Over> {
+        let close = self.closed.get(blocker)?;
+        let shown = crate::numbers::display(blocker);
+        let answer = close.answer.trim();
+        Some(Over {
+            text: if answer.is_empty() {
                 format!(
-                    "{shown}, the question you parked on, was withdrawn with no answer. \
-                     Continue {node}, or ask again."
+                    "Your lead closed {shown}, the blocker raised about your wait, with no \
+                     reply. Ask your lead for your next order."
                 )
             } else {
                 format!(
-                    "{shown}, the question you parked on, is answered: {answer}\nAct on it and \
-                     continue {node}."
+                    "Your lead's reply to {shown}, the blocker raised about your wait: {answer}\n\
+                     It answers that blocker only. It approves nothing else."
                 )
             },
-            at_ms: Some(*at_ms),
+            at_ms: Some(close.at_ms),
         })
     }
 
@@ -417,10 +481,15 @@ impl Records {
                 at_ms: Some(*at),
             });
         }
-        if let Some(question) = self.raises.get(&park.event_id) {
-            if let Some(over) = self.answered(question, &park.node) {
-                return Some(over);
-            }
+        // The reply to a blocker the machine raised answers that blocker. It
+        // ends a wait on a lead or a freeze, and never an open question: no
+        // worker reads a lead's "resumed" as the user's yes.
+        let reply = || self.lead_reply(self.raises.get(&park.event_id)?);
+        if let Some(over) = matches!(park.on.as_str(), "lead" | "freeze")
+            .then(reply)
+            .flatten()
+        {
+            return Some(over);
         }
         match park.on.as_str() {
             "lead" => None,

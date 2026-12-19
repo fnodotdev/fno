@@ -200,6 +200,7 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
         reason: reason.into(),
         expired,
         by_session: Some("s-lead".into()),
+        duplicate_of: (!expired).then(|| "q-chat".to_string()),
     };
     let chat = Relay::Chat {
         answer: "approved".into(),
@@ -232,6 +233,7 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     let now = fold(&b.index());
     assert_eq!(now.closed["q-chat"]["data"]["answer"], "approved");
     assert!(now.closed["q-dup"]["data"]["answer"].is_null());
+    assert_eq!(now.closed["q-dup"]["data"]["duplicate_of"], "q-chat");
     assert!(!now.closed.contains_key("q-exp"), "its asker is live");
     let store = crate::backlog::api::Store::new(&b.graph);
     let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();

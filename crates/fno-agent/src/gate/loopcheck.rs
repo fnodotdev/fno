@@ -795,6 +795,17 @@ pub(crate) fn decide_with_payload(
     let question_journals = holds::question_journals(&project_events, &global_events, &cwd);
     let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
     let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+    let can_wake = || {
+        can_idle
+            && watch_lease::codex_watch_target(
+                author_harness.as_deref(),
+                &manifest_content,
+                &session_id,
+            )
+            .map_or(true, |thread| {
+                crate::codex_inject::thread_loaded(&thread) == Ok(true)
+            })
+    };
     let park_fire = person_park::Fire {
         cwd: &cwd,
         session_id: &session_id,
@@ -802,16 +813,15 @@ pub(crate) fn decide_with_payload(
         manifest: &manifest_content,
         head_sha: &head_sha,
         journals: &question_journals,
-        can_idle,
+        can_wake: &can_wake,
     };
     if session_id != "unknown" {
+        person_park::settle_repeats(&intent, &park_fire, &mut crate::burn_watch::run_command);
         let stop = person_park::person_gate(&intent, &park_fire, &emit).unwrap_or_else(|| {
             holds::question_gates(
                 &project_events,
                 &global_events,
-                &cwd,
-                &session_id,
-                node_id.as_deref().unwrap_or(""),
+                &park_fire,
                 &|id| holds::node_is_done(&cwd, id),
                 &emit,
             )
@@ -820,6 +830,9 @@ pub(crate) fn decide_with_payload(
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
                 return (0, allow_output("block", None, &reason, 0, None));
+            }
+            holds::QuestionGateStop::Park { message } => {
+                return (0, allow_output("allow", None, &message, 0, None));
             }
             holds::QuestionGateStop::Terminate { reason, message } => {
                 return (0, allow_output("allow", Some(reason), &message, 0, None));
@@ -1193,11 +1206,10 @@ pub(crate) fn decide_with_payload(
             .as_deref()
             .filter(|_| node_id.is_some())
             .and_then(|key| Some((key, fire_history::repeated_wait(fires.as_ref(), key)?)));
-        let raised = repeated.and_then(|(key, held_since)| {
+        let raised = repeated.and_then(|(_, held_since)| {
             person_park::raise_repeat(
                 blocker,
                 pr_number,
-                key,
                 &held_since,
                 &park_fire,
                 &mut crate::burn_watch::run_command,

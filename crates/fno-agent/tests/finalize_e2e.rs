@@ -875,10 +875,15 @@ fn finalize_files_outstanding_question_on_stuck_terminal() {
         "mouse-mode root cause identified; awaiting operator's terminal/mux info",
     );
 
+    // A wait on a ruling that this run finalized earlier is no end of it.
+    let out = run_finalize_with_transcript(&env, "DoneAwaitingRuling", "S-outq", &transcript);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fno_calls(&env).contains("outstanding ask"));
     let out = run_finalize_with_transcript(&env, "NoProgress", "S-outq", &transcript);
     assert!(out.status.success(), "{out:?}");
 
     let c = fno_calls(&env);
+    assert!(c.contains("--subject blocker:help:"), "{c}");
     assert!(c.contains("outstanding ask"), "{c}");
     // The rescued question records as a pin: the ask argv carries --ask,
     // which the ask port requires now that it refuses context-free asks.

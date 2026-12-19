@@ -605,6 +605,9 @@ fn route_parks_the_seat(route: &str) -> bool {
     )
 }
 
+/// How long a session is quiet before the ladder runs out of nudges.
+const HELP_QUIET_S: i64 = 2700;
+
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
     if episode.activity == 0 {
         episode.activity = tail.started_at.unwrap_or_default();
@@ -625,11 +628,12 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
     if read_confirmed {
         episode.activity = episode.activity.max(tail.activity);
     } else if tail.activity > episode.activity {
-        // The recovery turn writes the transcript too. Only activity after a
-        // quiet gap is new work, so the turn the recovery bought never earns
-        // the session a second recovery.
+        // The recovery turn writes the transcript too, and so does each later
+        // contact. Only activity after a gap as long as the whole ladder is
+        // new work, so a finished session never earns a second recovery.
         let recovery_turn = episode.recovered
-            && (episode.pending.is_some() || tail.activity.saturating_sub(episode.activity) < 900);
+            && (episode.pending.is_some()
+                || tail.activity.saturating_sub(episode.activity) < HELP_QUIET_S);
         *episode = Episode {
             activity: tail.activity,
             recovered: recovery_turn,
@@ -671,7 +675,7 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
         return Action::Nudge(1);
     }
     let quiet = now.saturating_sub(episode.activity);
-    if quiet >= 2700 && episode.read_stage >= 2 {
+    if quiet >= HELP_QUIET_S && episode.read_stage >= 2 {
         Action::Help
     } else if quiet >= 1800 && episode.read_stage == 1 {
         Action::Nudge(2)

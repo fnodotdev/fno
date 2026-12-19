@@ -658,6 +658,55 @@ fn ac1_err_gh_outage_blocks_promise() {
     a_person_wait_parks_only_a_session_the_daemon_can_wake();
 }
 
+/// The older hold, for a question another session asked on blocked work: the
+/// second stop parks a session the daemon can wake, and the answer wakes it.
+fn a_held_question_parks_on_its_second_stop() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    let manifest_path = cwd.join("target-state.md");
+    let transcript_path = cwd.join("transcript.jsonl");
+    fs::write(
+        &manifest_path,
+        "---\nsession_id: sess-held1\ncreated_at: 2026-06-05T00:00:00Z\n\
+         attended: true\ngraph_node_id: x-held\n---\n",
+    )
+    .unwrap();
+    fs::write(&transcript_path, transcript_empty()).unwrap();
+    let events_path = project_events(cwd);
+    let question = serde_json::json!({"ts": "2026-06-05T00:10:00Z",
+        "type": "operator_question", "source": "target", "data": {
+            "question_id": "q-00aa11cc", "session_id": "s-lead",
+            "question": "Approve the page?", "blocks": ["x-held"]}});
+    fs::write(&events_path, format!("{question}\n")).unwrap();
+    let mock = MockBins::failing_gh();
+    let fire_once = || {
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--author-harness",
+            "claude",
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+        .1
+    };
+    let first = fire_once();
+    assert_eq!(first.decision, "block", "{}", first.message);
+    let second = fire_once();
+    assert_eq!(second.decision, "allow", "{}", second.message);
+    assert_eq!(second.termination_reason, None);
+    assert!(event_text(&events_path).contains("person_park"));
+}
+
 /// The person tag through the whole stop gate: a session the daemon cannot
 /// wake is blocked, and one it can wake parks on the open question.
 fn a_person_wait_parks_only_a_session_the_daemon_can_wake() {
@@ -705,11 +754,11 @@ fn a_person_wait_parks_only_a_session_the_daemon_can_wake() {
     assert!(!event_text(&events_path).contains("person_park"));
     let parked = fire_as("claude");
     assert_eq!(parked.decision, "allow", "{}", parked.message);
-    assert_eq!(
-        parked.termination_reason.as_deref(),
-        Some("DoneAwaitingRuling")
-    );
+    // No terminal: the stop hook finalizes nothing, so it commits no work and
+    // marks no run as ended.
+    assert_eq!(parked.termination_reason, None);
     assert!(event_text(&events_path).contains("person_park"));
+    a_held_question_parks_on_its_second_stop();
 }
 
 /// AC1-UI: CI red -> block, message names the failing check.

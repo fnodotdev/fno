@@ -5089,6 +5089,9 @@ event_types:
         closed_by:
           type: string
           description: "Optional. Session id that closed it, which need not be the session that asked."
+        duplicate_of:
+          type: string
+          description: "Optional. The question that stands in for a withdrawn copy. A wait on the copy moves to it."
     consumers: [operator, fno-agent needs]
 
   - name: operator_question_snoozed

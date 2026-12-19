@@ -60,6 +60,11 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         serde_json::json!({"ts": "2026-12-18T23:00:00Z", "type": "operator_question_closed",
             "source": "test", "data": {"question_id": id, "answer": answer}})
     };
+    let copy_of = |id: &str, twin: &str| {
+        let mut close = closed(id, "");
+        close["data"]["duplicate_of"] = serde_json::json!(twin);
+        close
+    };
     let path = journal(
         dir.path(),
         &[
@@ -68,6 +73,12 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
             question("D3992", "x-other"),
             closed("D3991", "Use the blue one"),
             closed("D3992", ""),
+            question("D3993", "x-other"),
+            question("D3994", "x-other"),
+            question("D3995", "x-other"),
+            copy_of("D3993", "D3990"),
+            copy_of("D3994", "D3991"),
+            copy_of("D3995", "D3992"),
         ],
     );
     let asked = questions(&[path]);
@@ -88,6 +99,8 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     };
     let plain = records(false, true, false);
     assert_eq!(hold_for(Some("D3990"), "x-f24c", &plain), Ok(d3990.clone()));
+    // A wait on a withdrawn copy is a wait on the twin that stands.
+    assert_eq!(hold_for(Some("D3993"), "x-f24c", &plain), Ok(d3990.clone()));
     // The older `merge_hold` tag names nothing: the node's question answers,
     // and a live freeze answers before it.
     assert_eq!(hold_for(None, "x-f24c", &plain), Ok(d3990.clone()));
@@ -105,6 +118,8 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     for (on, world, node, names) in [
         (Some("D3991"), &plain, "x-f24c", "Use the blue one"),
         (Some("D3992"), &plain, "x-f24c", "withdrawn"),
+        (Some("D3994"), &plain, "x-f24c", "Use the blue one"),
+        (Some("D3995"), &plain, "x-f24c", "Ask again if you still"),
         (Some("D9999"), &plain, "x-f24c", "names no question"),
         (Some("freeze"), &plain, "x-f24c", "no live merge freeze"),
         (Some("lead"), &no_lead_world, "x-f24c", "no live lead"),
@@ -123,13 +138,13 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         manifest: "",
         head_sha: "abc",
         journals: &[],
-        can_idle: true,
+        can_wake: &|| true,
     };
     let stop = park(&d3990, Some(428), Some("o/b"), &fire, &|kind, row| {
         emitted.borrow_mut().push((kind.to_string(), row));
     });
-    let QuestionGateStop::Terminate { message, .. } = stop else {
-        panic!("a verified wait ends the fire");
+    let QuestionGateStop::Park { message } = stop else {
+        panic!("a verified wait parks and ends no run");
     };
     assert!(!message.contains("fno do pr wait"), "{message}");
     let emitted = emitted.into_inner();
@@ -153,7 +168,7 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
         manifest: "",
         head_sha,
         journals: &[],
-        can_idle: true,
+        can_wake: &|| true,
     };
     let key = repeat_key("review", None, &fire("abc")).unwrap();
     let row = |key: Option<&str>| {
@@ -184,8 +199,10 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
     }
 }
 
+#[allow(clippy::indexing_slicing)]
 fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
-    use super::super::person_park::{raise_repeat, repeat_key, Fire};
+    use super::super::person_park::{raise_repeat, settle_repeats, Fire};
+    use super::super::Intent;
     let root = crate::paths::DeclaredRoot::declare("repeat-raise");
     let fire = Fire {
         cwd: root.path(),
@@ -194,9 +211,8 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
         manifest: "",
         head_sha: "abc",
         journals: &[],
-        can_idle: true,
+        can_wake: &|| true,
     };
-    let key = repeat_key("review", None, &fire).unwrap();
     let mut asks: Vec<Vec<String>> = Vec::new();
     let mut landed = |argv: &[String], _: &str| {
         asks.push(argv.to_vec());
@@ -204,7 +220,7 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
     };
     // The return value is a line for the stop message. It carries no stop, so
     // the watch that the review ends keeps running.
-    let note = raise_repeat("review", Some(7), &key, "22:00", &fire, &mut landed).unwrap();
+    let note = raise_repeat("review", Some(7), "22:00", &fire, &mut landed).unwrap();
     assert!(note.contains("asks your lead"), "{note}");
     assert_eq!(asks.len(), 1);
     assert!(asks
@@ -212,9 +228,46 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
         .flatten()
         .any(|arg| arg.contains("review of PR #7")));
     let mut refused = |_: &[String], _: &str| (1, String::new(), "no door".to_string());
-    let note = raise_repeat("review", Some(7), &key, "22:00", &fire, &mut refused).unwrap();
+    let note = raise_repeat("review", Some(7), "22:00", &fire, &mut refused).unwrap();
     assert!(
         note.contains("failed") && note.contains("no door"),
         "{note}"
     );
+
+    // The row it opened closes once a stop no longer carries that wait.
+    let subject = asks[0]
+        .iter()
+        .position(|arg| arg == "--subject")
+        .map(|at| asks[0][at + 1].clone())
+        .unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    crate::provider_cap::append_questions_row(
+        &crate::provider_cap::questions_path(&home),
+        &serde_json::json!({"ts": "2026-12-18T22:00:00Z", "type": "operator_question",
+            "source": "target", "data": {"question_id": "q-aa11", "session_id": "run",
+                "question": "Request the review again?", "node": "x-1", "subject": subject,
+                "blocks": []}}),
+    )
+    .unwrap();
+    let waits = |reason: &str| Intent::Watching {
+        reason: reason.into(),
+        pr: Some("7".into()),
+        timeout: None,
+        task_id: None,
+        on: None,
+    };
+    let mut closes: Vec<Vec<String>> = Vec::new();
+    let mut clear = |argv: &[String], _: &str| {
+        closes.push(argv.to_vec());
+        (0, String::new(), String::new())
+    };
+    settle_repeats(&waits("review"), &fire, &mut clear);
+    let other_run = Fire {
+        session_id: "run-2",
+        ..fire
+    };
+    settle_repeats(&waits("ci"), &other_run, &mut clear);
+    settle_repeats(&waits("ci"), &fire, &mut clear);
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(closes[0].contains(&"q-aa11".to_string()) && closes[0].contains(&"--expired".into()));
 }

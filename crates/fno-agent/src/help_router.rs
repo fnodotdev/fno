@@ -331,9 +331,11 @@ fn deliver_off_session(
                 return;
             }
             Target::UserPage => {
-                file_user_question(
+                if !file_user_question(
                     cwd, run, node, class, reason, evidence, rung, ladder_pos, turn_key,
-                );
+                ) {
+                    hold_for_sweep(cwd, run, node, class, reason, rung, ladder_pos, turn_key);
+                }
                 return;
             }
             Target::Unresolved => match unresolved_step(to, ladder_pos) {
@@ -348,22 +350,47 @@ fn deliver_off_session(
                 // Never a skip: climb one rung and try again.
                 UnresolvedStep::Climb => ladder_pos += 1,
                 UnresolvedStep::Page => {
-                    file_user_question(
-                        cwd,
-                        run,
-                        node,
-                        class,
-                        reason,
-                        evidence,
-                        rung,
-                        LADDER_TOP + 1,
-                        turn_key,
-                    );
+                    let top = LADDER_TOP + 1;
+                    if !file_user_question(
+                        cwd, run, node, class, reason, evidence, rung, top, turn_key,
+                    ) {
+                        hold_for_sweep(cwd, run, node, class, reason, rung, top, turn_key);
+                    }
                     return;
                 }
             },
         }
     }
+}
+
+/// Leave a route whose question did not file for the sweep: a delivery that
+/// reached nobody, which climbs again on the next clock.
+#[allow(clippy::too_many_arguments)]
+fn hold_for_sweep(
+    cwd: &Path,
+    run: &str,
+    node: Option<&str>,
+    class: HelpClass,
+    reason: &str,
+    rung: u64,
+    ladder_pos: u64,
+    turn_key: &str,
+) {
+    let failed = Some(("failed", "not-filed"));
+    emit_help_route(
+        cwd,
+        run,
+        node,
+        class,
+        reason,
+        rung,
+        "off-session",
+        "",
+        failed,
+        None,
+        ladder_pos,
+        turn_key,
+    );
 }
 
 /// The top ladder position before the user page: NodeLead 0, HigherUp 1,
@@ -579,7 +606,8 @@ fn wake(sid: &str, text: &str) -> (bool, &'static str) {
 
 /// The end of the help ladder: one question row on the node. The question
 /// ladder holds it from there, and only a class the user alone rules ends on
-/// the user's board.
+/// the user's board. False when the question did not file: nothing is
+/// recorded then, and the caller leaves the route for the next sweep.
 #[allow(clippy::too_many_arguments)]
 fn file_user_question(
     cwd: &Path,
@@ -591,7 +619,7 @@ fn file_user_question(
     rung: u64,
     ladder_pos: u64,
     turn_key: &str,
-) {
+) -> bool {
     let mut because = format!("The help ({}) says: {reason}.", class.as_str());
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
         because.push_str(&format!(" Evidence: {ev}"));
@@ -613,6 +641,7 @@ fn file_user_question(
             let runner: burn_watch::Runner = &mut run_fno;
             if let Err(e) = crate::question_ladder::raise_blocker(cwd, &blocker, runner) {
                 eprintln!("help-router: {why}, but the question was not filed: {e}");
+                return false;
             }
         }
         None => eprintln!("help-router: {why}, but it names no node, so no question holds it"),
@@ -631,6 +660,7 @@ fn file_user_question(
         0,
         turn_key,
     );
+    true
 }
 
 fn parse_ts(raw: &str) -> Option<i64> {
@@ -786,11 +816,10 @@ fn climb(
             let body = route_body(run, key.class, key.turn, text, key.node, "", None);
             let _ = wake(&sid, &body);
         }
+        // The question files first: a row that says it climbed while nothing
+        // was filed would retire the help for good.
         _ => {
-            if !follow_up(home, row, "climbed", next, None) {
-                return;
-            }
-            file_user_question(
+            if file_user_question(
                 config_cwd,
                 run,
                 key.node,
@@ -800,7 +829,9 @@ fn climb(
                 0,
                 next,
                 key.turn,
-            );
+            ) {
+                follow_up(home, row, "climbed", next, None);
+            }
         }
     }
 }

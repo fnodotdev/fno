@@ -1707,13 +1707,24 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let who = crate::backlog::birth::display_name(&crate::paths::worktree_repo_root(&cwd));
     // Under the ladder the row sits with the asker's lead first; no lead with
     // a session to wake is the user rung, today's behavior.
-    let rung = (!template && crate::question_ladder::ladder_on(&cwd))
-        .then(|| {
-            let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
-            let session = ident.session_id.as_deref();
-            crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
-        })
-        .flatten();
+    let placed = (!template && crate::question_ladder::ladder_on(&cwd)).then(|| {
+        let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+        let session = ident.session_id.as_deref();
+        crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
+    });
+    let machine_blocker = subject
+        .as_deref()
+        .is_some_and(|s| s.starts_with(crate::question_ladder::BLOCKER_SUBJECT));
+    let rung = match placed {
+        // A person's ask still lands on the board. A machine's blocker waits
+        // for the leads to read: its raiser runs again on the next pass.
+        Some(Err(error)) if machine_blocker => {
+            eprintln!("outstanding: nothing was filed: {error}");
+            return (1, None);
+        }
+        Some(Ok(rung)) => rung,
+        Some(Err(_)) | None => None,
+    };
     let wake_node = node.clone();
     let wake_question = text.clone();
     // Who and why have no default on a question either. A --node ask carries

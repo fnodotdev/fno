@@ -1240,6 +1240,8 @@ fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
         if let Some(close) = closes.first() {
             assert_eq!(close["data"]["question_id"], qid);
             assert!(close["data"]["answer"].is_null(), "{close}");
+            let twin = says.contains("duplicate").then_some("q-twin");
+            assert_eq!(close["data"]["duplicate_of"].as_str(), twin);
             assert!(result.deliveries[0].body.is_some());
         }
         assert!(
