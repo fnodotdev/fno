@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 use crate::event_store::EventQuery;
-use crate::owner_ladder::{unanswered, HolderBeat, BEAT_GRACE_SECS};
+use crate::owner_ladder::{unanswered, HolderBeat};
 use crate::paths::AgentsHome;
 use crate::question_ladder::RaiseError;
 use crate::watch_expiry::{host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, WAKE_EVENT};
@@ -550,10 +550,10 @@ fn wake(
     if crate::burn_watch::wake_reached(delivered, via) {
         Ok(Receipt::Woken(delivered, via))
     } else {
-        Err(format!(
-            "park wake failed for {} via {via}",
-            park.session_id
-        ))
+        Err(SweepError::Wake {
+            session: park.session_id.clone(),
+            via,
+        })
     }
 }
 

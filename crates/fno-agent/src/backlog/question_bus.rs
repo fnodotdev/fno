@@ -812,11 +812,11 @@ ORDER BY question_id"
         ];
         // `chat:` sorts before `withdraw:`, so the user's chat answer
         // applies before a withdrawal of the same question.
-        let applied = match split_key(copy_id) {
+        let outcome = match split_key(copy_id) {
             (_, true) => apply_relay(me, answerer, &record),
             (_, false) => apply_one(me, local, answerer, &record),
         };
-        let why = match applied {
+        let why = match outcome {
             Applied::Done => {
                 applied += 1;
                 steps.push((
