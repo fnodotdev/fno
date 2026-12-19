@@ -777,6 +777,29 @@ fn model_pin_env(model: &str) -> BTreeMap<String, String> {
     env
 }
 
+/// A model the native lane can resolve: a tier alias or a `claude-` id, with
+/// or without the `[1m]` window suffix.
+fn is_native_anthropic_model(model: &str) -> bool {
+    let bare = model.strip_suffix("[1m]").unwrap_or(model);
+    crate::model_env_scrub::is_anthropic_model(bare)
+}
+
+/// The refusal for an `anthropic,<token>` route whose token is no alias and no
+/// id: the claude CLI would launch, then die on its first turn. The notice
+/// names the token and one corrected route that works.
+fn unknown_anthropic_model_notice(model: &str, fallback: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let alias = crate::model_env_scrub::TIER_ALIASES
+        .iter()
+        .find(|a| lower.contains(**a))
+        .copied()
+        .unwrap_or("opus");
+    format!(
+        "model-routing: model '{model}' is not a model the anthropic lane knows; use a tier alias ({}) or a claude-* id, for example --route anthropic,{alias}; {fallback}",
+        crate::model_env_scrub::TIER_ALIASES.join(", ")
+    )
+}
+
 /// The zai lane bills every call by the tokens it re-reads, so a worker
 /// compacts at 150K: a 200K window times a 75 percent trigger. A worker
 /// starts near 106K tokens, so a lower trigger would compact every turn. The
@@ -852,6 +875,11 @@ pub fn claude_route_with(
         // bare tier alias rides nothing here (model_pin_env answers empty for
         // one); the argv pin carries it.
         None if provider.eq_ignore_ascii_case("anthropic") && !model.is_empty() => {
+            if !is_native_anthropic_model(model) {
+                return ClaudeRoute::Skipped {
+                    notices: vec![unknown_anthropic_model_notice(model, fallback)],
+                };
+            }
             return ClaudeRoute::Routed {
                 env: model_pin_env(model),
                 provider: provider.to_string(),
