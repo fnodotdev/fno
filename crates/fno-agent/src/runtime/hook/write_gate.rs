@@ -1584,8 +1584,10 @@ fn generated_section(p: &Payload, _cwd: &Path) -> Sec {
     // operator families, code interpreters arm the write-call idioms. The
     // memo clears per call, so no root outlives the payload it served.
     TOPLEVEL_MEMO.with(|memo| memo.borrow_mut().clear());
-    for (content, shell) in invoked_script_contents(&p.command, &p.cwd) {
-        content_targets_into(&content, shell, &mut targets);
+    if p.tool != "apply_patch" {
+        for (content, shell) in invoked_script_contents(&p.command, &p.cwd) {
+            content_targets_into(&content, shell, &mut targets);
+        }
     }
     targets.sort_unstable();
     targets.dedup();
