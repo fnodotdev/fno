@@ -110,7 +110,7 @@ It is binary-direct (a Python subprocess), NOT a routable `fno agent` command: i
 
 **Daemon prerequisite (why it can be a no-op).** A default `codex` TUI runs its app-server IN-PROCESS with no socket on disk, so nothing can inject into it. The socket exists only when a codex app-server daemon is running: install the standalone codex (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and run `codex app-server daemon start` (needs a ChatGPT login) BEFORE launching the codex TUIs, which then auto-attach to it. Absent that daemon, `--harness codex` returns `no-daemon` and `fno agent mail send` writes the durable floor (drained at the recipient's next SessionStart via `mail drain-self`). End-to-end verification therefore requires the operator's daemon; the wire builders and response classifier are unit-tested correct-by-construction without one.
 
-A hosted receipt remains authoritative unless a readable transcript proves the message is absent. Recovery runs at the next prompt; it does not wake a sleeping recipient.
+A hosted receipt remains authoritative unless a readable transcript proves the message is absent. Recovery runs at the next prompt. It does not wake a sleeping recipient.
 
 ### Confirm-by-growth is best-effort
 
