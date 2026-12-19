@@ -162,7 +162,11 @@ fn a_new_worker_with_no_stamp_reads_working_once_its_transcript_appears() {
     let rows = vec![fresh];
     let mut cursors = TruthCursors::new();
     let before = resolve_payload(Some(&rows), "n1", NOW, &stores, &mut cursors);
-    assert_eq!(before["state"], "unknown", "{before}");
+    assert_eq!(
+        before.get("state").and_then(Value::as_str),
+        Some("unknown"),
+        "{before}"
+    );
 
     std::fs::write(
         project.join(format!("{sid}.jsonl")),
@@ -171,7 +175,11 @@ fn a_new_worker_with_no_stamp_reads_working_once_its_transcript_appears() {
     .unwrap();
     cursors.expire_beat_for_test();
     let after = resolve_payload(Some(&rows), "n1", NOW, &stores, &mut cursors);
-    assert_eq!(after["state"], "working", "{after}");
+    assert_eq!(
+        after.get("state").and_then(Value::as_str),
+        Some("working"),
+        "{after}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
