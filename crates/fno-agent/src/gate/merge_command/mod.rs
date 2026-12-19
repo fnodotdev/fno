@@ -648,6 +648,10 @@ pub fn run_flow(
         Ok(wt) if !wt.as_os_str().is_empty() => repo = wt,
         Ok(_) => {}
         Err(message) => {
+            let message = ceiling
+                .tripped("the authorized-merge decide hop")
+                .map(|timing| format!("{message}; {timing}"))
+                .unwrap_or(message);
             emit(&mut flow, pr, "held", &message, "none", true, None);
             flow.exit_code = 2;
             return flow;
