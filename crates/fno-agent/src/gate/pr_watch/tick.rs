@@ -1212,8 +1212,21 @@ fn stranded_cut_token(completed_roots: usize, cut_streak: u32) -> Option<&'stati
 
 /// The arm row for a sweep that paused with roots left: what landed and where
 /// the next run starts.
-fn stranded_pause_note(completed: usize, of: usize, next: &str) -> String {
-    format!("walked {completed} of {of} root(s) inside the slice; the next run starts at {next}")
+fn stranded_pause_note(walked: &[String], failed: &[String], of: usize, next: &str) -> String {
+    let names = if walked.is_empty() {
+        "no root".to_string()
+    } else {
+        walked.join(", ")
+    };
+    let failed = if failed.is_empty() {
+        String::new()
+    } else {
+        format!("; failed: {}", failed.join(", "))
+    };
+    format!(
+        "walked {} of {of} root(s) inside the slice ({names}){failed}; the next run starts at {next}",
+        walked.len()
+    )
 }
 
 /// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
@@ -1252,6 +1265,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     let roots = carry_order(t.roots(), state::stranded_swept_at);
     let (mut changed, mut stranded, mut unknown, mut acted, mut failed) = (false, 0, 0, 0, 0);
     let mut completed = 0usize;
+    let (mut walked, mut failed_roots): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     // Where the next run starts when this one paused before the last root.
     let mut next_root: Option<String> = None;
     for root in &roots {
@@ -1276,6 +1290,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         let payload = match clock::door(&args, None, 120.0) {
             Ok(payload) => {
                 completed += 1;
+                walked.push(root_text.clone());
                 state::mark_stranded_swept(root, now_secs() as i64);
                 payload
             }
@@ -1294,6 +1309,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
             }
             Err(DoorError::Failed(why)) => {
                 eprintln!("pr-watch: stranded sweep failed for {root_text}: {why}");
+                failed_roots.push(root_text);
                 continue;
             }
         };
@@ -1325,7 +1341,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         // Name what landed and where the rotate resumes, so the status
         // verdict stays healthy on routine slicing and the tick end names
         // no cut for a sweep that only paused.
-        let detail = stranded_pause_note(completed, roots.len(), next);
+        let detail = stranded_pause_note(&walked, &failed_roots, roots.len(), next);
         t.live.emitter.row(
             "stranded",
             t.arm_interval("stranded"),
