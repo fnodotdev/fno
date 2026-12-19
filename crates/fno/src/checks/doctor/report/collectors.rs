@@ -90,7 +90,12 @@ impl Report {
             );
             map.insert("orphan_files".into(), Value::Array(orphan_report()));
             map.insert("pr_watch".into(), pr_watch_liveness());
-            map.insert("control_plane_arms".into(), control_plane_arms_report());
+            let status = agent_status();
+            map.insert(
+                "control_plane_arms".into(),
+                control_plane_arms_report(&status),
+            );
+            map.insert("background_band".into(), background_band_report(&status));
             map.insert("web_bridge".into(), web_bridge_report());
             map.insert("fd_limit".into(), fd_limit_report());
             map.insert("dead_letter".into(), dead_letter_report());
@@ -479,21 +484,47 @@ fn pr_watch_liveness() -> Value {
     })
 }
 
-fn control_plane_arms_report() -> Value {
+/// The one `status --json` read that the arms and the band sections share, or
+/// the reason it has no answer.
+enum AgentStatus {
+    Read(Value),
+    Unknown(String),
+}
+
+fn agent_status() -> AgentStatus {
     let Some(binary) = resolve_binary() else {
-        return json!({"red": [], "unknown_reason": "fno-agent binary not found"});
+        return AgentStatus::Unknown("fno-agent binary not found".into());
     };
     let out = match bounded_output(Command::new(&binary).args(["status", "--json"]), 15) {
         Ok(o) => o,
-        Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
+        Err(e) => return AgentStatus::Unknown(format!("read failed: {e}")),
     };
-    let payload: Value = if out.stdout.is_empty() {
-        Value::Null
-    } else {
-        match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
-            Ok(v) => v,
-            Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
-        }
+    if out.stdout.is_empty() {
+        return AgentStatus::Read(Value::Null);
+    }
+    match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
+        Ok(v) => AgentStatus::Read(v),
+        Err(e) => AgentStatus::Unknown(format!("read failed: {e}")),
+    }
+}
+
+/// The fleet processes in the macOS background band, as fno-agent names them.
+/// An older fno-agent carries no such field.
+fn background_band_report(status: &AgentStatus) -> Value {
+    let reason: &str = match status {
+        AgentStatus::Read(payload) => match payload.pointer("/background_band") {
+            Some(band) if band.is_object() => return band.clone(),
+            _ => "status payload carries no background_band",
+        },
+        AgentStatus::Unknown(reason) => reason,
+    };
+    json!({"rows": [], "unreadable": 0, "unknown_reason": reason})
+}
+
+fn control_plane_arms_report(status: &AgentStatus) -> Value {
+    let payload = match status {
+        AgentStatus::Read(payload) => payload,
+        AgentStatus::Unknown(reason) => return json!({"red": [], "unknown_reason": reason}),
     };
     let dead_sinks: Vec<Value> = payload
         .get("stuck_work")

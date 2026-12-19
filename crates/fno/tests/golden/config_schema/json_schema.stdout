@@ -1606,7 +1606,7 @@
           "type": "integer"
         },
         "orphan_feature_rate": {
-          "default": 1.0,
+          "default": 0.3,
           "title": "Orphan Feature Rate",
           "type": "number"
         },

@@ -5,6 +5,21 @@
 use super::*;
 
 #[test]
+fn shell_quote_round_trips_shell_arguments() {
+    for value in [
+        "",
+        "plain/path",
+        "space here",
+        "a'b",
+        "$(touch nope)",
+        "line\nbreak",
+    ] {
+        let quoted = shlex_quote(value);
+        assert_eq!(shlex::split(&quoted), Some(vec![value.to_owned()]));
+    }
+}
+
+#[test]
 fn session_id_field_and_resume_argv_contract() {
     // Pin ambient dispatch dirs empty; they fold into the codex grant and
     // break the byte-identity argv pinned below.

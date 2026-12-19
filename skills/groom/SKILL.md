@@ -37,9 +37,10 @@ Each is reversible or additive, which is what makes an unattended daily pass saf
 | `fno backlog supersede <new-id> --replaces <old-id> --cause "..." --surface <path> --reason "..." --covers "..."` | A node genuinely replaced by another (dedup families, retitles). `--cause`, `--surface` and `--reason` are required. `--covers` says how the new node covers the old one's done condition. A new node that covers only part of it needs the rest filed first and named with `--leftover <id>` |
 | `fno backlog defer <id>... --reason "..."` | Work that should stop being selected, with the why recorded |
 | `fno backlog undefer <id>...` | A deferred node whose blocker is demonstrably gone |
+| `fno backlog update <id> parent=<epic>` | Group a node with no epic from the `rollup candidate` lines of `fno backlog maintain` when the titles agree on the goal |
 | `fno backlog update <id> priority=<p0..p3>` | A priority the evidence contradicts. Say the evidence in the same breath |
 | `fno backlog encounter <id> --evidence "..."` | A node that cost this pass time. One vote per voter, and it is what the drain reads |
-| `fno backlog idea "..." --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>"` | File genuinely NEW follow-up work you noticed |
+| `fno backlog idea "..." --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --parent <epic-id>` | File genuinely NEW follow-up work you noticed |
 | `fno backlog intake <plan-path>` | Promote a demonstrably blueprint-complete plan into a tracked node |
 | `fno backlog update <id> blocked_by=<ids>` | Encode the order a track must run in (see Auto-convene) |
 

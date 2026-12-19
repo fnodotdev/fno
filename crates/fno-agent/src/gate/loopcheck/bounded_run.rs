@@ -195,20 +195,20 @@ fn run_bounded_attempt(
     let pgid = child.id() as i32;
 
     let mut stdout_pipe = child.stdout.take();
-    let stdout_drain = std::thread::spawn(move || {
+    let stdout_drain = std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
             let _ = p.read_to_end(&mut buf);
         }
         buf
-    });
+    }));
     let mut stderr_pipe = child.stderr.take();
     // The tail travels over a channel, not a bare join, so the timeout arm
     // can collect it under a short bound: a kill usually ends the writer,
     // but a straggler holding the pipe write end must cost the tail, never
     // a hang on the stop path.
     let (stderr_tx, stderr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let _stderr_drain = std::thread::spawn(move || {
+    let _stderr_drain = std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         // Retain only the LAST `BOUNDED_STDERR_TAIL_CAP` bytes while still
         // draining to EOF: an unbounded write must not buy an unbounded
         // allocation, but stopping the read early would block a child that
@@ -234,7 +234,7 @@ fn run_bounded_attempt(
             }
         }
         let _ = stderr_tx.send(tail);
-    });
+    }));
 
     enum Outcome {
         Done(std::process::ExitStatus),

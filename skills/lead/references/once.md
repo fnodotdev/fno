@@ -162,7 +162,7 @@ Reach for these by need, not by reflex; most passes touch only the first group.
 
 The failure mode is structural. Mail has a discrete event id and queue, so it gets recorded. User conversation has no boundary, so it does not. A lead's recorded direction controls where work is pushed.
 
-Make capture part of each tick. Run `fno inbox operator status`. Disposition every queued user turn before the tick ends. File a user ask with `fno backlog idea --source-kind operator_request` or `fno backlog capture add`. New work follows the same rule. Record a superuser ruling with `fno inbox decisions set`. Then ack with the outcome: `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.
+Make capture part of each tick. Run `fno inbox operator status`. Disposition every queued user turn before the tick ends. File a user ask with `fno backlog idea "<user ask>" --audience internal --why "<the goal>" --parent <epic-id> --source-kind operator_request` or `fno backlog capture add`. New work follows the same rule. Record a superuser ruling with `fno inbox decisions set`. Then ack with the outcome: `fno inbox user ack <turn-id> --outcome law:<id>|capture:<fu-id>|node:<id>|nothing`.
 
 A captured decision uses `chat_attested`, never `operator`. This is honest attribution, not a downgrade. The ack records the user's request. It does not grant authority to the agent.
 
@@ -242,7 +242,7 @@ Read the user's lane before the graph.
 
 `fno outstanding` prints its count and top item at session start, in every session, and `fno inbox board` lists it as the first queue, above `undispatched`.
 
-Nothing on the lane is claimable until you file it: run `fno backlog idea "<text>" --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>"` and stamp the returned id onto that line as `-> <id>`. New work follows [A finding starts a new epic](check-in.md#a-finding-starts-a-new-epic).
+Nothing on the lane is claimable until you file it: run `fno backlog idea "<text>" --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --parent <epic-id>` and stamp the returned id onto that line as `-> <id>`. New work follows [A finding names its epic](check-in.md#a-finding-names-its-epic).
 
 An item that is not node-shaped gets `-> parked: <reason>` instead.
 

@@ -254,6 +254,7 @@ impl FleetArms {
     /// and run from the first tick: lease renewal (60 s TTL), the 5 s build
     /// marks, scheduled spawns, cross-host mail and the shared replica.
     pub(super) fn tick(&mut self, ctx: &Arc<Ctx>) {
+        let _ = crate::runtime::arm_pass::cpu_window();
         crate::daemon_memory::maybe_tick(&mut self.memory, &ctx.home, self.last_first_fired);
         let mut warm = crate::daemon_memory::Warmup::new(self.ticks);
         self.ticks = self.ticks.saturating_add(1);
@@ -261,6 +262,7 @@ impl FleetArms {
         // rung): subprocesses + file IO, so it runs off-loop under
         // spawn_blocking behind the one-in-flight gate.
         if warm.admit("scrape")
+            && crate::runtime::arm_pass::admit_on("scrape", &ctx.home)
             && !self
                 .scrape_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -270,7 +272,11 @@ impl FleetArms {
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             let notify_on_blocked = ctx.opts.notify_on_blocked;
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "scrape",
+                    std::time::Duration::from_secs(5),
+                );
                 crate::scrape::scrape_sweep(&home, &emitter, notify_on_blocked);
             });
         }
@@ -278,7 +284,9 @@ impl FleetArms {
         // join) and its transcript is quiet past `agents.retire_grace_s`.
         // The dead team sweep runs first. Throttled to
         // `agents.retire_interval_s`; off-loop.
-        if warm.admit("retirement_sweep") {
+        if warm.admit("retirement_sweep")
+            && crate::runtime::arm_pass::admit_on("retirement_sweep", &ctx.home)
+        {
             let retire_interval = crate::gc::retire_interval_snapshot(&self.retire_interval_next);
             crate::gc::maybe_retirement_sweep(
                 &mut self.last_gc_sweep,
@@ -302,7 +310,8 @@ impl FleetArms {
                 crate::gc::production_team_sweep,
             );
         }
-        if warm.admit("state_sweep") {
+        if warm.admit("state_sweep") && crate::runtime::arm_pass::admit_on("state_sweep", &ctx.home)
+        {
             crate::gc::maybe_state_sweep(
                 &mut self.last_state_sweep,
                 &self.state_sweep_in_flight,
@@ -316,6 +325,7 @@ impl FleetArms {
         // consumer of `merge_cleanup_requested` (60s floor). Both
         // off-loop; grace and stop order live in merge_reap.rs.
         if warm.admit("worktree_sweep")
+            && crate::runtime::arm_pass::admit_on("worktree_sweep", &ctx.home)
             && !self
                 .worktree_sweep_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -325,7 +335,11 @@ impl FleetArms {
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             let grace_cwd = ctx.opts.agents_config_cwd.clone();
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "worktree_sweep",
+                    std::time::Duration::from_secs(worktree_sweep::WORKTREE_SWEEP_INTERVAL_SECS),
+                );
                 let roots = worktree_sweep::registry_repo_roots(&home);
                 let now = now_epoch_secs();
                 // The orders probe and the report pass read the same repo in
@@ -420,192 +434,254 @@ impl FleetArms {
                 );
             });
         }
-        if warm.admit("orphan_reap") {
+        if warm.admit("orphan_reap") && crate::runtime::arm_pass::admit_on("orphan_reap", &ctx.home)
+        {
             crate::orphan_reap::maybe_sweep(
                 &mut self.last_orphan_sweep,
                 &self.orphan_sweep_in_flight,
                 ctx.home.events_jsonl(),
             );
         }
-        if warm.admit("machine_watch") {
+        if warm.admit("machine_watch")
+            && crate::runtime::arm_pass::admit_on("machine_watch", &ctx.home)
+        {
             crate::machine_watch::maybe_tick(&self.machine_watch, ctx.home.clone());
         }
-        if warm.admit("remote_control_watch") {
+        if warm.admit("remote_control_watch")
+            && crate::runtime::arm_pass::admit_on("remote_control_watch", &ctx.home)
+        {
             crate::remote_control_watch::maybe_tick(&self.remote_control_watch, ctx.home.clone());
         }
-        if warm.admit("battery_save") {
+        if warm.admit("battery_save")
+            && crate::runtime::arm_pass::admit_on("battery_save", &ctx.home)
+        {
             crate::battery_save::maybe_tick(&self.battery_save);
         }
-        if warm.admit("claude_restart_watch") {
+        if warm.admit("claude_restart_watch")
+            && crate::runtime::arm_pass::admit_on("claude_restart_watch", &ctx.home)
+        {
             crate::claude_restart_watch::maybe_tick(&self.claude_restart_watch, ctx.home.clone());
         }
-        if warm.admit("merge_close") {
+        if warm.admit("merge_close") && crate::runtime::arm_pass::admit_on("merge_close", &ctx.home)
+        {
             crate::merge_close::maybe_tick(&self.merge_close, ctx.home.clone());
         }
-        if warm.admit("merged_not_live") {
+        if warm.admit("merged_not_live")
+            && crate::runtime::arm_pass::admit_on("merged_not_live", &ctx.home)
+        {
             crate::runtime::merged_not_live::maybe_tick(&self.merged_not_live, ctx.home.clone());
         }
-        if warm.admit("symptom_recheck") {
+        if warm.admit("symptom_recheck")
+            && crate::runtime::arm_pass::admit_on("symptom_recheck", &ctx.home)
+        {
             crate::symptom_recheck::maybe_tick(&self.symptom_recheck, ctx.home.clone());
         }
         // Corrections become events: off-loop, byte-budgeted, one in flight.
-        if warm.admit("correction_fold") {
+        if warm.admit("correction_fold")
+            && crate::runtime::arm_pass::admit_on("correction_fold", &ctx.home)
+        {
             crate::correction_fold::maybe_tick(&self.correction_fold, ctx.home.clone());
         }
-        if warm.admit("evals_drafts") {
+        if warm.admit("evals_drafts")
+            && crate::runtime::arm_pass::admit_on("evals_drafts", &ctx.home)
+        {
             crate::evals_drafts::maybe_tick(&self.golden_drafts, ctx.home.clone());
         }
         // Refusal pairs become filed nodes: daily, one in flight, off the
         // core loop, the evals arms' own cadence.
-        if warm.admit("refusal_fold") {
+        if warm.admit("refusal_fold")
+            && crate::runtime::arm_pass::admit_on("refusal_fold", &ctx.home)
+        {
             crate::refusal_fold::maybe_tick(&self.refusal_fold, ctx.home.clone());
         }
-        if warm.admit("evals_traces") {
+        if warm.admit("evals_traces")
+            && crate::runtime::arm_pass::admit_on("evals_traces", &ctx.home)
+        {
             crate::evals_traces::maybe_tick(&self.eval_traces, ctx.home.clone());
         }
-        if warm.admit("evals_labels") {
+        if warm.admit("evals_labels")
+            && crate::runtime::arm_pass::admit_on("evals_labels", &ctx.home)
+        {
             crate::evals_labels::maybe_tick(&self.eval_labels, ctx.home.clone());
         }
         // The board render: graph.md plus every configured board target,
         // once per moved version, off every caller's write path.
-        if warm.admit("board_render_arm") {
+        if warm.admit("board_render_arm")
+            && crate::runtime::arm_pass::admit_on("board_render_arm", &ctx.home)
+        {
             crate::board_render_arm::maybe_tick(&self.board_render, ctx.home.clone());
         }
-        if warm.admit("rundown") {
+        if warm.admit("rundown") && crate::runtime::arm_pass::admit_on("rundown", &ctx.home) {
             crate::rundown::maybe_tick(&self.team_ledger, ctx.home.clone());
         }
-        if warm.admit("lead_eval") {
+        if warm.admit("lead_eval") && crate::runtime::arm_pass::admit_on("lead_eval", &ctx.home) {
             crate::lead_eval::maybe_tick(&self.lead_eval, ctx.home.clone());
         }
-        if warm.admit("fleet_beacon") {
+        if warm.admit("fleet_beacon")
+            && crate::runtime::arm_pass::admit_on("fleet_beacon", &ctx.home)
+        {
             crate::fleet_beacon::maybe_tick(&self.fleet_beacon, ctx.home.clone());
         }
-        if warm.admit("arm_watch") {
+        if warm.admit("arm_watch") && crate::runtime::arm_pass::admit_on("arm_watch", &ctx.home) {
             crate::arm_watch::maybe_tick(&self.arm_watch, ctx.home.clone());
         }
         crate::runtime::schedule_fire::maybe_tick(&self.schedule_fire, ctx.home.clone());
-        if warm.admit("provider_cap_commands") {
+        if warm.admit("provider_cap_commands")
+            && crate::runtime::arm_pass::admit_on("provider_cap_commands", &ctx.home)
+        {
             crate::provider_cap_commands::maybe_tick(&self.provider_cap, ctx.home.clone());
         }
         // Every account's usage re-measured inside the cache TTL.
-        if warm.admit("usage_refresh") {
+        if warm.admit("usage_refresh")
+            && crate::runtime::arm_pass::admit_on("usage_refresh", &ctx.home)
+        {
             crate::usage_refresh::maybe_tick(&self.usage_refresh);
         }
-        if warm.admit("slot_cutover") {
+        if warm.admit("slot_cutover")
+            && crate::runtime::arm_pass::admit_on("slot_cutover", &ctx.home)
+        {
             crate::slot_cutover::maybe_tick(&self.slot_cutover, ctx.home.clone());
         }
-        if warm.admit("attention_arm") {
+        if warm.admit("attention_arm")
+            && crate::runtime::arm_pass::admit_on("attention_arm", &ctx.home)
+        {
             crate::attention_arm::maybe_tick(&self.attention, ctx.home.clone());
         }
-        if warm.admit("otlp_export") {
+        if warm.admit("otlp_export") && crate::runtime::arm_pass::admit_on("otlp_export", &ctx.home)
+        {
             crate::otlp_export::maybe_tick(&self.otlp_export, ctx.home.clone());
         }
-        if warm.admit("eval_events") {
+        if warm.admit("eval_events") && crate::runtime::arm_pass::admit_on("eval_events", &ctx.home)
+        {
             crate::eval_events::maybe_tick(&self.eval_events, ctx.home.clone());
         }
         // Usage analytics: allowlisted journal rows leave as PostHog events
         // only from machines whose config opted in (default off).
-        if warm.admit("usage_events") {
+        if warm.admit("usage_events")
+            && crate::runtime::arm_pass::admit_on("usage_events", &ctx.home)
+        {
             crate::usage_events::maybe_tick(&self.usage_events, ctx.home.clone());
         }
         // The public daily report: nothing posts without a recorded yes.
-        if warm.admit("usage_report") {
+        if warm.admit("usage_report")
+            && crate::runtime::arm_pass::admit_on("usage_report", &ctx.home)
+        {
             crate::usage_report::maybe_tick(&self.usage_report, ctx.home.clone());
         }
-        if warm.admit("question_judge") {
+        if warm.admit("question_judge")
+            && crate::runtime::arm_pass::admit_on("question_judge", &ctx.home)
+        {
             crate::question_judge::maybe_tick(&self.question_judge, ctx.home.clone());
         }
-        if warm.admit("question_stamp") {
+        if warm.admit("question_stamp")
+            && crate::runtime::arm_pass::admit_on("question_stamp", &ctx.home)
+        {
             crate::question_stamp::maybe_tick(&self.question_stamp, ctx.home.clone());
         }
-        if warm.admit("burn_watch") {
+        if warm.admit("burn_watch") && crate::runtime::arm_pass::admit_on("burn_watch", &ctx.home) {
             crate::burn_watch::maybe_tick(&self.burn_watch, ctx.home.clone());
         }
-        if warm.admit("watch_expiry") {
+        if warm.admit("watch_expiry")
+            && crate::runtime::arm_pass::admit_on("watch_expiry", &ctx.home)
+        {
             crate::watch_expiry::maybe_tick(&self.watch_expiry, ctx.home.clone());
         }
         // The cargo build marks: every 5s the doors are read once and the
         // per-session sidecars the mux rows paint from are rewritten.
         crate::build_marks::maybe_tick(&self.build_marks);
         // Every claimed node has a live run, a wait or a recovery task.
-        if warm.admit("node_liveness") {
+        if warm.admit("node_liveness")
+            && crate::runtime::arm_pass::admit_on("node_liveness", &ctx.home)
+        {
             crate::node_liveness::maybe_tick(&self.node_liveness, ctx.home.clone());
         }
         // The post-push CI reader: each pushed head is read at 1, 15, 30
         // and 55 minutes; a real red cancels its runs and wakes the pusher.
-        if warm.admit("ci_cadence") {
+        if warm.admit("ci_cadence") && crate::runtime::arm_pass::admit_on("ci_cadence", &ctx.home) {
             crate::ci_cadence::maybe_tick(&self.ci_cadence, ctx.home.clone());
         }
         // The main repair: a red main past its window gets the culprit
         // merge reverted (opt-in, main_revert.rs).
-        if warm.admit("main_revert") {
+        if warm.admit("main_revert") && crate::runtime::arm_pass::admit_on("main_revert", &ctx.home)
+        {
             crate::main_revert::maybe_tick(&self.main_revert, ctx.home.clone());
         }
         // The CI tier: open PRs run CI six at a time (opt-in, ci_tier.rs).
-        if warm.admit("ci_tier") {
+        if warm.admit("ci_tier") && crate::runtime::arm_pass::admit_on("ci_tier", &ctx.home) {
             crate::ci_tier::maybe_tick(&self.ci_tier, ctx.home.clone());
         }
         // Restore only CI runs cancelled by the former look hold.
-        if warm.admit("look_hold") {
+        if warm.admit("look_hold") && crate::runtime::arm_pass::admit_on("look_hold", &ctx.home) {
             crate::look_hold::maybe_tick(&self.look_hold, ctx.home.clone());
         }
         // The merge queue: green PRs land in batches tested on main (opt-in,
         // merge_queue.rs).
-        if warm.admit("merge_queue") {
+        if warm.admit("merge_queue") && crate::runtime::arm_pass::admit_on("merge_queue", &ctx.home)
+        {
             crate::merge_queue::maybe_tick(&self.merge_queue, ctx.home.clone());
         }
         // A PR green, mergeable and reviewed past 2h alarms every lead and the phone.
-        if warm.admit("pr_idle") {
+        if warm.admit("pr_idle") && crate::runtime::arm_pass::admit_on("pr_idle", &ctx.home) {
             crate::pr_idle::maybe_tick(&self.pr_idle, ctx.home.clone());
         }
         // The settle waker: on CI settle it wakes the parked session
         // through its harness lane - codex turn/start, every other harness
         // the mail lane. Registered beside its expiry sibling.
-        if warm.admit("codex_watch") {
+        if warm.admit("codex_watch") && crate::runtime::arm_pass::admit_on("codex_watch", &ctx.home)
+        {
             crate::codex_watch::maybe_tick(&self.codex_watch, ctx.home.clone());
         }
         // The lead waker: a lead past its check-in beat by one minute
         // gets the daemon's wake, and its rung-up lead is told. Writes
         // the lead_wake tick row the status table read UNOBSERVED before.
-        if warm.admit("lead_wake") {
+        if warm.admit("lead_wake") && crate::runtime::arm_pass::admit_on("lead_wake", &ctx.home) {
             crate::lead_wake::maybe_tick(&self.lead_wake, ctx.home.clone());
         }
-        if warm.admit("worker_wake") {
+        if warm.admit("worker_wake") && crate::runtime::arm_pass::admit_on("worker_wake", &ctx.home)
+        {
             crate::worker_wake::maybe_tick(&self.worker_wake, ctx.home.clone());
         }
         // The pane looper: one armed schedule per session; each due tick is
         // typed into the row's pane and lands as a pane_loop_tick event.
-        if warm.admit("pane_loop") {
+        if warm.admit("pane_loop") && crate::runtime::arm_pass::admit_on("pane_loop", &ctx.home) {
             crate::pane_loop::maybe_tick(&self.pane_loop, ctx.home.clone());
         }
         // The notice router: lead-scope reconcile warnings become one
         // deduped mail to the owning lead; the hourly fold turns repeated
         // failures and banners into one owned node.
-        if warm.admit("notice_route") {
+        if warm.admit("notice_route")
+            && crate::runtime::arm_pass::admit_on("notice_route", &ctx.home)
+        {
             crate::notice_route::maybe_tick(&self.notice_route, ctx.home.clone());
         }
         // The help-router sweep: fires wait/budget timers past their
         // backoff and climbs question deliveries that handed without a
         // read inside the 10 minute lease (the help-router sweep).
-        if warm.admit("help_router") {
+        if warm.admit("help_router") && crate::runtime::arm_pass::admit_on("help_router", &ctx.home)
+        {
             crate::help_router::maybe_tick(&self.help_router, ctx.home.clone());
         }
-        if warm.admit("first_check") {
+        if warm.admit("first_check") && crate::runtime::arm_pass::admit_on("first_check", &ctx.home)
+        {
             self.first_check.tick(ctx.home.clone());
         }
         // Every launch record reaches its first turn or tells its caller
         // where it is stuck, by 5 minutes after the call.
-        if warm.admit("spawn_watch") {
+        if warm.admit("spawn_watch") && crate::runtime::arm_pass::admit_on("spawn_watch", &ctx.home)
+        {
             self.spawn_watch.tick(ctx.home.clone());
         }
         // A thread worker parked on a permission prompt past 5 minutes mails
         // its spawner and lead; it has no pane for the check-in to scrape.
-        if warm.admit("prompt_wait") {
+        if warm.admit("prompt_wait") && crate::runtime::arm_pass::admit_on("prompt_wait", &ctx.home)
+        {
             self.prompt_wait.tick(ctx.home.clone());
         }
         // A node-bound headless worker whose spawner died with it mails the
         // node's lead; the dead lane cannot.
-        if warm.admit("headless_exit") {
+        if warm.admit("headless_exit")
+            && crate::runtime::arm_pass::admit_on("headless_exit", &ctx.home)
+        {
             self.headless_exit.tick(ctx.home.clone());
         }
         // With a shared primary set, renew this machine's dispatch leases.
@@ -616,12 +692,14 @@ impl FleetArms {
         // send-side outbox, and expire rows past their TTL.
         crate::mail_arm::maybe_tick(&self.mail);
         // Mint and cache the short numbers for decisions and questions.
-        if warm.admit("numbers") {
+        if warm.admit("numbers") && crate::runtime::arm_pass::admit_on("numbers", &ctx.home) {
             crate::numbers::maybe_tick(&self.numbers, &ctx.opts.agents_config_cwd);
         }
         // Serve-only liveness tick: the served pair is the sweep's measurement,
         // refreshed every SERVED_LIVENESS_CADENCE; off-loop, one-in-flight.
-        if warm.admit("liveness_sweep") {
+        if warm.admit("liveness_sweep")
+            && crate::runtime::arm_pass::admit_on("liveness_sweep", &ctx.home)
+        {
             let codex_threads_for_liveness = Arc::clone(&ctx.codex_threads);
             crate::liveness_sweep::maybe_sweep(
                 &mut self.last_liveness_sweep,
@@ -641,7 +719,9 @@ impl FleetArms {
         // Tool-activity tail scan: the sideline activity ramp's source. The
         // 5s counting ceiling, one-in-flight, off-loop; counts land on the
         // registry row and the fold (offset) stays in daemon memory.
-        if warm.admit("tool_activity") {
+        if warm.admit("tool_activity")
+            && crate::runtime::arm_pass::admit_on("tool_activity", &ctx.home)
+        {
             crate::tool_activity::maybe_scan(
                 &mut self.last_tool_scan,
                 &self.tool_scan_in_flight,
@@ -655,6 +735,7 @@ impl FleetArms {
         // scrape sweep) so N serialized `claude stop`s never starve
         // accept()/SIGTERM. Cheap when there are no markers.
         if warm.admit("terminal_stop")
+            && crate::runtime::arm_pass::admit_on("terminal_stop", &ctx.home)
             && !self
                 .terminal_stop_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -663,13 +744,19 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::spawn(async move {
-                let _gate = SweepGate(flag);
-                terminal_stop_sweep(&home, &emitter).await;
+                let _gate = crate::runtime::arm_pass::Gate::flag_only(flag);
+                crate::runtime::arm_pass::measured(
+                    "terminal_stop",
+                    std::time::Duration::from_secs(5),
+                    terminal_stop_sweep(&home, &emitter),
+                )
+                .await;
             });
         }
         // Stale-question reconcile, the arm above `stale_sweep`: its
         // doc comment there covers the shape.
         if warm.admit("stale_sweep")
+            && crate::runtime::arm_pass::admit_on("stale_sweep", &ctx.home)
             && !self
                 .stale_sweep_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -678,7 +765,11 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "stale_sweep",
+                    std::time::Duration::from_secs(sweeps::STALE_SWEEP_INTERVAL_SECS as u64),
+                );
                 stale_sweep(&home, &emitter, now_epoch_secs(), &|| {
                     Some(crate::stale_lane::stale_escalate().to_string())
                 });
@@ -689,6 +780,7 @@ impl FleetArms {
         // every repo root the registry knows, so parked rows of other
         // repos are un-parked from THEIR checkout (the head probe resolves PR numbers against the repo).
         if warm.admit("park_sweep")
+            && crate::runtime::arm_pass::admit_on("park_sweep", &ctx.home)
             && !self
                 .park_sweep_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -697,7 +789,11 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "park_sweep",
+                    std::time::Duration::from_secs(sweeps::PARK_SWEEP_INTERVAL_SECS as u64),
+                );
                 park_sweep(&home, &emitter, now_epoch_secs(), &|| {
                     sweeps::sweep_all_roots(&home)
                 });
@@ -707,6 +803,7 @@ impl FleetArms {
         // hourly, off-loop. The claude half rides another node; the row
         // shape's harness field is the seam.
         if warm.admit("sandbox_ingest")
+            && crate::runtime::arm_pass::admit_on("sandbox_ingest", &ctx.home)
             && !self
                 .sandbox_ingest_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -715,7 +812,13 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "sandbox_ingest",
+                    std::time::Duration::from_secs(
+                        sandbox_ingest::SANDBOX_INGEST_INTERVAL_SECS as u64,
+                    ),
+                );
                 sandbox_ingest::sandbox_ingest(&home, &emitter, now_epoch_secs());
             });
         }
@@ -723,6 +826,7 @@ impl FleetArms {
         // (same one-in-flight shape, doc comment on the sweep body). The run
         // closure presses the modal's first option through the pane.
         if warm.admit("trust_sweep")
+            && crate::runtime::arm_pass::admit_on("trust_sweep", &ctx.home)
             && !self
                 .trust_sweep_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -731,7 +835,11 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "trust_sweep",
+                    std::time::Duration::from_secs(sweeps::TRUST_SWEEP_INTERVAL_SECS as u64),
+                );
                 sweeps::trust_answer_sweep(&home, &emitter, now_epoch_secs(), &|pane, key| {
                     crate::runtime::mux_client::pane_send(None, pane, key.as_bytes())
                 });
@@ -744,6 +852,7 @@ impl FleetArms {
         // One-in-flight like its siblings; the pass is one state read when
         // the gate idles.
         if warm.admit("evals_settle")
+            && crate::runtime::arm_pass::admit_on("evals_settle", &ctx.home)
             && !self
                 .evals_settle_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -752,7 +861,11 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "evals_settle",
+                    std::time::Duration::from_secs(sweeps::EVALS_SETTLE_INTERVAL_SECS as u64),
+                );
                 sweeps::evals_settle_sweep(&home, &emitter, now_epoch_secs(), &|| {
                     let history = crate::evals::history_path();
                     match crate::evals_arm::any_bank_repo() {
@@ -771,6 +884,7 @@ impl FleetArms {
         // Launches due gate and scheduled-bank runs off-loop. The one-in-flight
         // guard keeps a slow child from stacking; the child itself is bounded.
         if warm.admit("evals_arm")
+            && crate::runtime::arm_pass::admit_on("evals_arm", &ctx.home)
             && !self
                 .evals_arm_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -780,7 +894,11 @@ impl FleetArms {
             let cwd = ctx.opts.agents_config_cwd.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "evals_arm",
+                    std::time::Duration::from_secs(sweeps::EVALS_ARM_INTERVAL_SECS as u64),
+                );
                 sweeps::evals_arm_sweep(&home, &emitter, now_epoch_secs(), &|| {
                     evals_arm_receipt(&home, &cwd)
                 });
@@ -790,6 +908,7 @@ impl FleetArms {
         // owns its cadence and stamp, the siblings' shape; the residue is
         // static, so the pass is a quiet no-op on current machines.
         if warm.admit("shell_writers_sweep")
+            && crate::runtime::arm_pass::admit_on("shell_writers_sweep", &ctx.home)
             && !self
                 .shell_writers_sweep_in_flight
                 .swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -798,14 +917,24 @@ impl FleetArms {
             let home = ctx.home.clone();
             let emitter = EventEmitter::new(ctx.home.events_jsonl(), "daemon");
             tokio::task::spawn_blocking(move || {
-                let _gate = SweepGate(flag);
+                let _gate = crate::runtime::arm_pass::Gate::new(
+                    flag,
+                    "shell_writers_sweep",
+                    std::time::Duration::from_secs(
+                        shell_writers_sweep::SHELL_WRITERS_SWEEP_INTERVAL_SECS as u64,
+                    ),
+                );
                 shell_writers_sweep::shell_writers_sweep(&home, &emitter, now_epoch_secs());
             });
         }
-        if warm.admit("question_sweep") {
+        if warm.admit("question_sweep")
+            && crate::runtime::arm_pass::admit_on("question_sweep", &ctx.home)
+        {
             crate::question_sweep::daemon_tick(&ctx.home, now_epoch_secs());
         }
-        if warm.admit("question_probe") {
+        if warm.admit("question_probe")
+            && crate::runtime::arm_pass::admit_on("question_probe", &ctx.home)
+        {
             crate::question_probe::daemon_tick(&ctx.home, now_epoch_secs());
         }
         self.last_first_fired = warm.first_fired();

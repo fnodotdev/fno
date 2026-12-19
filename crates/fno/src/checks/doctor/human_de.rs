@@ -115,6 +115,31 @@ pub(crate) struct DoctorReport {
     pub(crate) pr_watch: Option<PrWatch>,
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) control_plane_arms: Option<CpaSection>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) background_band: Option<BandSection>,
+}
+
+/// Fleet processes in the macOS background band.
+#[derive(Deserialize, Default)]
+pub(crate) struct BandSection {
+    #[serde(default, deserialize_with = "opt_vec_lenient")]
+    pub(crate) rows: Option<Vec<BandRow>>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) unreadable: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct BandRow {
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) pid: Option<u64>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) command: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) kind: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) remedy: Option<String>,
 }
 
 #[derive(Deserialize, Default)]

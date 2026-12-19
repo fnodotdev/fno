@@ -1117,7 +1117,8 @@ pub(crate) fn maybe_sweep(
     *last_sweep = Instant::now();
     let flag = Arc::clone(in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag, "liveness_sweep", SERVED_LIVENESS_CADENCE);
         let emitter = crate::events::EventEmitter::new(events, "daemon");
         let _ = crate::daemon::run_reconcile_sweep(
             &home,

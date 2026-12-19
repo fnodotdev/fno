@@ -810,7 +810,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "machine_watch", interval);
         // Resume tests an expired hold paused; pause a test started mid-hold.
         if let Err(error) = crate::test_hold::reconcile(&home) {
             tracing::warn!(%error, "test hold reconcile failed");
@@ -959,8 +959,9 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                     match source {
                         crate::machine_load::LoadSource::Fleet => {
                             // fno's own load: reap its orphan test binaries
-                            // first, then demote its live workers, then
-                            // today's tests-first hold and the brake.
+                            // first, then today's tests-first hold and the
+                            // brake. Workers keep their priority: a lowered
+                            // one gets under 1 percent of a core.
                             let reaped = crate::orphan_reap::reap_sweep_once(
                                 true,
                                 crate::orphan_reap::min_elapsed_secs(&cwd),
@@ -973,27 +974,6 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                                 let emitter =
                                     crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
                                 crate::orphan_reap::emit_reap_events(&reaped, &emitter);
-                            }
-                            if let Ok(registry) = crate::state::load_registry(&home.registry_json())
-                            {
-                                let pids: Vec<u32> =
-                                    registry.entries.iter().filter_map(|row| row.pid).collect();
-                                let eligible: Vec<u32> =
-                                    crate::machine_load::runaway_candidates(&pids, &sample.procs)
-                                        .into_iter()
-                                        .filter(|pid| {
-                                            registry.entries.iter().any(|row| {
-                                                row.pid == Some(*pid)
-                                                    && crate::spawn_gate::status_is_liveish(
-                                                        &row.status,
-                                                    )
-                                                    && row.pid_start_time.is_some()
-                                                    && row.pid_start_time
-                                                        == crate::daemon::process_start_time(*pid)
-                                            })
-                                        })
-                                        .collect();
-                                crate::machine_load::demote_runaway(&cwd, &eligible, &sample.procs);
                             }
                             // Tests yield first: with no stop armed, a
                             // runaway holds tests and brakes nothing else
@@ -1087,11 +1067,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         );
         // Outside-load asks: apply each fresh answer once, and the first
         // calm tick resumes what a pause held.
-        if let Some(applied) = crate::machine_load::poll_answers(&home, &cwd) {
+        if let Some(applied) = crate::machine_load::poll_answers(&home, &cwd, &journal) {
             tracing::info!(applied = %applied, "machine-load answer applied");
         }
+        crate::machine_load::lift_background_band(&home, &journal);
         if outcome.verdict == "calm" {
-            crate::machine_load::restore_runaway();
             if let Some(resumed) = crate::machine_load::resume_paused() {
                 tracing::info!(resumed = %resumed, "paused pids resumed");
             }

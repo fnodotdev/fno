@@ -7,7 +7,7 @@
 //! The gate is READ-ONLY: the `max_live` slot cap counts the fno registry
 //! (worker provenance) and the RAM floor reads system `vm_stat`/meminfo. The
 //! claude daemon roster is consulted only as a LIVENESS ORACLE for fno bg rows
-//! that carry no local pid, and by the post-spawn QoS demotion helper — never
+//! that carry no local pid, never
 //! as a population to count (: the roster's non-work sessions must not
 //! consume worker slots; only rows that are ALSO in the fno registry count).
 //! The gate's only writes are its own claims (`spawn-gate` check→dispatch mutex,
@@ -25,7 +25,6 @@ use serde_json::Value;
 
 use crate::agents_config;
 use crate::claims;
-use crate::claude_roster::ClaudeRoster;
 use crate::footprint_cache::{footprint_cause_cached, FOOTPRINT_CACHE_FRESH};
 use crate::spawn_gate_lanes;
 use crate::spawn_gate_lanes::{
@@ -1183,7 +1182,7 @@ fn gate_claims_root() -> Option<PathBuf> {
 /// Flags the spawn arm parses for the gate.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GateFlags {
-    /// Bypass cap AND RAM floor (still QoS-demotes); prints a forced line.
+    /// Bypass cap AND RAM floor (the QoS wrap still applies); prints a forced line.
     pub force: bool,
     /// Fail immediately at cap instead of queueing.
     pub no_wait: bool,
@@ -3145,56 +3144,6 @@ pub(crate) fn spawn_not_found_after_preflight(
         cwd.display(),
         e
     )
-}
-
-/// Best-effort post-hoc demotion of a claude-daemon-owned bg worker pid
-/// (`taskpolicy -b -p` on macOS, `renice 10 -p` on Linux; same uid, so
-/// permitted). Non-fatal: failure prints one warning, the spawn stands.
-pub fn qos_demote_pid(config_cwd: &Path, pid: u32) {
-    if !agents_config::worker_qos_enabled(config_cwd) {
-        return;
-    }
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/sbin/taskpolicy")
-            .args(["-b", "-p", &pid.to_string()])
-            .status()
-    } else if cfg!(target_os = "linux") {
-        std::process::Command::new("/usr/bin/renice")
-            .args(["10", "-p", &pid.to_string()])
-            .status()
-    } else {
-        return;
-    };
-    match status {
-        Ok(s) if s.success() => {}
-        _ => eprintln!("{NOTE} QoS demotion of pid {pid} failed (non-fatal)"),
-    }
-}
-
-/// After a `--substrate bg` dispatch, poll the roster briefly for the new
-/// worker's pid and demote it post-hoc (its exec is claude's, not ours).
-/// Bounded ~10s; one warning if the pid never appears (AC3-UI).
-pub fn qos_demote_bg_worker(config_cwd: &Path, job_id: &str) {
-    if !agents_config::worker_qos_enabled(config_cwd) || job_id.is_empty() {
-        return;
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Ok(roster) = ClaudeRoster::load_default() {
-            if let Some(pid) = roster.find(job_id).and_then(|w| w.pid) {
-                qos_demote_pid(config_cwd, pid);
-                return;
-            }
-        }
-        if Instant::now() >= deadline {
-            eprintln!(
-                "{NOTE} bg worker {job_id} pid not in roster within 10s; \
-                 QoS demotion skipped (non-fatal)"
-            );
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
 }
 
 #[cfg(test)]

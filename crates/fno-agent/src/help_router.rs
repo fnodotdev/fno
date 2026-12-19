@@ -1110,18 +1110,14 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let config_cwd = arm.config_cwd.clone();
     let flag = std::sync::Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "help_router",
+            std::time::Duration::from_secs(SWEEP_INTERVAL_SECS),
+        );
         sweep(&home, &config_cwd);
         crate::question_ladder::climb_unanswered(&home, &config_cwd, now_epoch());
     });
-}
-
-/// Mirrors fleet_arms' SweepGate: releases the in-flight flag on scope exit.
-struct SweepGate(std::sync::Arc<std::sync::atomic::AtomicBool>);
-impl Drop for SweepGate {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// One sweep pass over the global log: timers past due fire their wake;

@@ -139,9 +139,22 @@ fn recancelled_after_rerun(run: &Value, now_ms: i64) -> bool {
 /// the PRs whose visual approval is pinned to the head under test: their CI
 /// cannot restart by a push, so the tier never cancels one and reruns its
 /// cancelled runs at once, outside the slot count.
-pub(crate) fn plan(ranked: &[(Rank, Head)], slots: usize, approved: &HashSet<u64>) -> Plan {
+pub(crate) fn plan(
+    ranked: &[(Rank, Head)],
+    slots: usize,
+    approved: &HashSet<u64>,
+    holders: &HashSet<u64>,
+) -> Plan {
     let mut plan = Plan::default();
-    for ((.., pr), head) in ranked {
+    let mut ordered: Vec<_> = ranked.iter().collect();
+    ordered.sort_by_key(|(rank, head)| {
+        (
+            rank.0,
+            !(holders.contains(&rank.3) && !head.in_flight.is_empty()),
+            *rank,
+        )
+    });
+    for ((.., pr), head) in ordered {
         let idle = head.in_flight.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
@@ -213,8 +226,10 @@ type Repo = (Vec<(Rank, Head)>, Vec<Value>, usize, Vec<(u64, String)>);
 /// The open PRs, ranked, each with its head's runs; the same order as
 /// `{pr, branch}` rows; and the gate runs in flight.
 fn read_repo(root: &Path) -> Result<Repo, String> {
-    let store = crate::backlog::api::Store::new(&crate::org_board::scope::graph_json_path(root));
-    let entries = crate::backlog::api::rows(&store).map_err(|e| e.0)?;
+    let entries = crate::gc_sweep::graph_snapshot::working_rows(
+        &crate::org_board::scope::graph_json_path(root),
+    )
+    .map_err(|e| e.0)?;
     let mut prs = Vec::new();
     for page in pages(root, "repos/{owner}/{repo}/pulls?state=open&per_page=100")? {
         for pull in page.as_array().into_iter().flatten() {
@@ -799,7 +814,16 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    let plan = plan(&ranked, slots, &approved);
+    let holders: HashSet<u64> = passes
+        .last()
+        .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))
+        .and_then(|row| row.pointer("/data/active"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let plan = plan(&ranked, slots, &approved, &holders);
     let cancelled = act(root, &plan.cancel, "cancel", "ci_tier");
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);
@@ -871,7 +895,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "ci_tier", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("ci-tier: {error}");
         }

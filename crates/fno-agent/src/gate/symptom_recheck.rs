@@ -132,6 +132,7 @@ pub fn file_regression(c: &Candidate, reason: &str) -> Result<String, String> {
         .map(String::from)
         .collect();
     args.extend(["--origin-evidence", &c.plan, "--details", &details].map(String::from));
+    args.extend(crate::backlog::create_cli::machine_filing_args(reason));
     let fixed = "--difficulty medium --type bug --source-kind from_observation";
     args.extend(fixed.split(' ').map(String::from));
     if !c.cwd.is_empty() {
@@ -272,7 +273,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "symptom_recheck",
+            Duration::from_secs(RECHECK_INTERVAL_S),
+        );
         let (_, body) = pass(true);
         let n = |k: &str| body[k].as_u64().unwrap_or(0);
         let detail = body["error"]
