@@ -13,6 +13,7 @@ pub mod agy_transcript;
 #[cfg(test)]
 #[path = "agy_transcript_tests.rs"]
 pub(crate) mod agy_transcript_tests;
+pub(crate) mod arm_pass;
 pub mod arm_repair;
 pub mod arm_watch;
 pub mod attach;

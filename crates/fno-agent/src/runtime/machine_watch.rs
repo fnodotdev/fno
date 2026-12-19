@@ -810,7 +810,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "machine_watch", interval);
         // Resume tests an expired hold paused; pause a test started mid-hold.
         if let Err(error) = crate::test_hold::reconcile(&home) {
             tracing::warn!(%error, "test hold reconcile failed");

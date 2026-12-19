@@ -355,7 +355,11 @@ fn bounded_status(
     let (tx, rx) = std::sync::mpsc::channel();
     let owned_cwd = cwd_str.to_string();
     let repo = session_repo.clone();
+    let inherited = crate::runtime::arm_pass::Pass::capture();
     std::thread::spawn(move || {
+        let _pass = inherited
+            .clone()
+            .map(crate::runtime::arm_pass::Pass::inherit);
         let answer = cached_status_in(&owned_cwd, pr, refresh, None, false, repo.as_deref());
         // The receiver is gone once the deadline passed; nobody reads this.
         tx.send(answer).ok();

@@ -911,7 +911,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "pr_idle", INTERVAL);
         if let Err(e) = run_pass(&home, crate::claims::now_ms()) {
             eprintln!("pr-idle: {e}");
         }

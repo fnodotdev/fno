@@ -153,7 +153,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let last_fold_gate = Arc::clone(&arm.last_fold);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "notice_route", interval);
         let outcome = match run_pass(&home, &cwd) {
             Ok(o) => o,
             Err(e) => crate::lead_wake::Outcome {
