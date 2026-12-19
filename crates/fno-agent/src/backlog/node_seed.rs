@@ -8,6 +8,7 @@
 //! Rust client's own check (`spawn_payload_command_notice`) reads the node's
 //! graph row and the blueprint floor, then asks `decide` for the answer.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -224,17 +225,21 @@ fn argv_of(payload: &Value) -> Vec<String> {
 }
 
 fn target_scope_refusal(seed: Option<&str>, node: &str, rows: &[Value]) -> Option<Value> {
-    let verb = seed?
+    let command = seed?
         .split_whitespace()
         .next()
         .and_then(parse_command_token)
-        .map(|(verb, _)| verb)?;
-    if verb != "target" {
+        .map(|(command, _)| command)?;
+    if command != "target" {
         return None;
     }
-    let row = rows
-        .iter()
-        .find(|row| row.get("id").and_then(Value::as_str) == Some(node))?;
+    #[derive(Deserialize)]
+    struct NodeId {
+        id: String,
+    }
+    let row = rows.iter().find(|row| {
+        serde_json::from_value::<NodeId>(row.clone()).is_ok_and(|entry| entry.id == node)
+    })?;
     crate::backlog::audience::scoping_refusal(row, "target start")
         .map(|message| json!({"action": "refuse", "message": message}))
 }
