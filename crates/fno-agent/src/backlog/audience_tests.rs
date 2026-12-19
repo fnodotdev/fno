@@ -56,10 +56,13 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
 
 #[test]
 fn scoping_refusal_reports_all_missing_fields_together() {
-    let row = serde_json::json!({"id": "x-missing", "audience": "customers"});
+    let row = serde_json::json!({"id": "x-missing"});
     let msg = scoping_refusal(&row, "target start").unwrap();
     assert!(msg.contains("done_means=<text>"), "{msg}");
-    assert!(msg.contains("audience=customer:<persona>"), "{msg}");
+    assert!(
+        msg.contains("audience=internal|customer:<persona>"),
+        "{msg}"
+    );
     assert!(!msg.contains("audience=internal|customers|"), "{msg}");
     assert_eq!(msg.matches(" is not scoped:").count(), 1, "{msg}");
 }

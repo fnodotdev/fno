@@ -215,6 +215,46 @@ fn an_l0_beat_seats_a_leadless_epics_children() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn unscoped_node_is_skipped_and_never_offered_for_pick() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-unscoped-{}", std::process::id()));
+    let row = json!({"id":"x-unscoped", "project":"fno", "difficulty":"low"});
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board_tagged(&[row], Some(0)),
+        Some("sess-unscoped"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![],
+        &[],
+        &[json!({"id":"x-unscoped"})],
+        "",
+    )
+    .unwrap();
+    assert!(
+        reading["target_ready"].as_array().unwrap().is_empty(),
+        "{reading}"
+    );
+    let reason = reading["skips"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("done_means=<text>"), "{reason}");
+    assert!(
+        reason.contains("audience=internal|customer:<persona>"),
+        "{reason}"
+    );
+    let mut data = serde_json::Map::new();
+    crate::lead_checkin_pick::annotate(&mut data, Some(&reading), None, None, None, &[]);
+    assert!(
+        data.get("pick_offered").is_none_or(Value::is_null),
+        "{data:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A p2 planned node in scope prints its plan-ready line and counts in
 /// `plans ready`, so the beat names work the board's p2 rows used to hide.
 fn a_p2_plan_in_scope_prints_plan_ready() {
