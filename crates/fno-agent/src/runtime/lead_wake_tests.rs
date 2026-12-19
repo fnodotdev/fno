@@ -307,26 +307,25 @@ fn a_lead_with_no_readable_beat_is_named_not_none_overdue() {
     let outcome = outcome.unwrap();
     assert_eq!(outcome.skip_reason.as_deref(), Some("beat_unread"));
     assert!(outcome.detail.contains("alpha"), "{}", outcome.detail);
-}
-
-#[test]
-fn work_due_reads_the_id_lists_a_real_beat_row_stamps() {
-    let view = |data: &serde_json::Map<String, Value>| {
-        crate::runtime::lead_checkin::de::BeatData::snapshot(data)
-    };
-    let quiet = serde_json::json!({
-        "open_prs": 0, "free_claim_no_driver": 0, "blocked": 0,
-        "blueprint_starts": [], "blueprint_target_ready": [], "blueprint_plan_ready": null,
-    });
-    let quiet = quiet.as_object().unwrap();
-    assert!(!beat_work_due(quiet, &view(quiet)));
-    for key in [
-        "blueprint_starts",
-        "blueprint_target_ready",
-        "blueprint_plan_ready",
-    ] {
-        let mut busy = quiet.clone();
-        busy.insert(key.to_string(), serde_json::json!(["x-aaaa"]));
-        assert!(beat_work_due(&busy, &view(&busy)), "{key}");
+    // work due reads the id lists a real beat row stamps
+    {
+        let view = |data: &serde_json::Map<String, Value>| {
+            crate::runtime::lead_checkin::de::BeatData::snapshot(data)
+        };
+        let quiet = serde_json::json!({
+            "open_prs": 0, "free_claim_no_driver": 0, "blocked": 0,
+            "blueprint_starts": [], "blueprint_target_ready": [], "blueprint_plan_ready": null,
+        });
+        let quiet = quiet.as_object().unwrap();
+        assert!(!beat_work_due(quiet, &view(quiet)));
+        for key in [
+            "blueprint_starts",
+            "blueprint_target_ready",
+            "blueprint_plan_ready",
+        ] {
+            let mut busy = quiet.clone();
+            busy.insert(key.to_string(), serde_json::json!(["x-aaaa"]));
+            assert!(beat_work_due(&busy, &view(&busy)), "{key}");
+        }
     }
 }
