@@ -8,7 +8,8 @@ This document describes the pattern introduced in PR 1 (8 new commands) and the 
 
 The pipeline executes from inside skill bodies that source canonical bash scripts directly:
 
-```
+```bash
+bash scripts/lib/set-gate.sh --invoked-by canonical-skill .fno/target-state.md \
      quality_check_passed true review agents_dispatched='[...]'
 ```
 
@@ -70,6 +71,7 @@ The wrapper validates `script_path.is_file()` before the subprocess so a missing
 
 | Command | Wraps | Notes |
 |------|-------|-------|
+| `fno do pr rebase` | rebase-resolve.sh | conflict-delegation rebase protocol |
 | `fno do pr verify --kind merged\|reviews` | `verify-pr-merged.sh` OR `verify-review-replies.sh` | enum dispatches to the right script |
 | `fno do phase verify PHASE_NAME [--session-id]` | `phase-verifier.sh::pv_run` (sourceable) | per-phase postcondition verifier |
 | `fno do phase kill-check [PLAN_PATH]` | `fno agent loop kill-check` (binary; logic folded out of the deleted `kill-criteria.sh` in US1) | plan kill-criteria evaluator |
