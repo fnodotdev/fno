@@ -716,6 +716,7 @@ pub fn run_flow(
         LockOutcome::Held(reason) => {
             let reason = ceiling
                 .tripped("the authorized-merge decide hop")
+                .map(|timing| format!("{reason}; {timing}"))
                 .unwrap_or_else(|| reason.clone());
             emit(&mut flow, pr, "held", &reason, "none", false, None);
             flow.exit_code = 2;
