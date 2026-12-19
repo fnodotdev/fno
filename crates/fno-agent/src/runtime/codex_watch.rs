@@ -368,6 +368,7 @@ pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
         .map_err(|error| error.to_string())
         .and_then(|registry| {
             settle_rows::read(&crate::gc_sweep::graph_path(home), &registry)
+                .map_err(|error| error.to_string())
                 .map(|rows| (registry, rows))
         }) {
         Ok((registry, rows)) => {

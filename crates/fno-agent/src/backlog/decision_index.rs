@@ -1509,10 +1509,8 @@ mod closure_cache_tests {
         let path = Path::new("first");
         cache.nodes(path, now).insert("node".into(), false);
         assert_eq!(
-            cache
-                .nodes(path, now + std::time::Duration::from_secs(59))
-                .get("node"),
-            Some(&false)
+            cache.nodes(path, now + std::time::Duration::from_secs(59)),
+            &std::collections::HashMap::from([("node".to_string(), false)])
         );
         assert!(cache.nodes(Path::new("second"), now).is_empty());
         assert!(cache

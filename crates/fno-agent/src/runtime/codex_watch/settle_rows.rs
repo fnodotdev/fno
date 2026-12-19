@@ -1,7 +1,10 @@
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn read(graph: &Path, registry: &crate::state::Registry) -> Result<Vec<Value>, String> {
+pub(super) fn read(
+    graph: &Path,
+    registry: &crate::state::Registry,
+) -> Result<Vec<Value>, crate::graph_store::StoreError> {
     let ids = registry
         .entries
         .iter()
@@ -31,5 +34,4 @@ pub(super) fn read(graph: &Path, registry: &crate::state::Registry) -> Result<Ve
             ..Default::default()
         },
     )
-    .map_err(|error| error.to_string())
 }
