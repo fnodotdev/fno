@@ -428,16 +428,36 @@ async fn run(argv: &[&str], deadline: tokio::time::Instant) -> Option<(bool, Str
     crate::dispatch_launch::run_fno_captured(argv, READ_TIMEOUT, deadline).await
 }
 
+/// One counted `fno` read (15 s limit inside the door) off the async thread,
+/// under the lookup's deadline. `None` on a failure or timeout.
+async fn fno_read(args: &[&str], deadline: tokio::time::Instant) -> Option<String> {
+    let owned: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let read = tokio::task::spawn_blocking(move || {
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        crate::plugins_feed::fno_read_json(&refs)
+    });
+    let bytes = tokio::time::timeout_at(deadline, read)
+        .await
+        .ok()?
+        .ok()?
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// Occupancy facts only: worktrees, live agents, live node claims.
-async fn read_occupancy(cwd: &str, fno: &str, deadline: tokio::time::Instant) -> SourceRead {
+async fn read_occupancy(cwd: &str, deadline: tokio::time::Instant) -> SourceRead {
     let wt = ["git", "-C", cwd, "worktree", "list", "--porcelain"];
-    let ag = [fno, "agent", "session", "list", "--json"];
-    let cl = [fno, "agent", "claim", "list", "--prefix", "node:", "--json"];
-    let (wt, ag, cl) = tokio::join!(run(&wt, deadline), run(&ag, deadline), run(&cl, deadline));
-    let ok = |r: Option<(bool, String, String)>| r.filter(|r| r.0).map(|r| r.1);
-    let worktrees = ok(wt).map(|s| parse_worktrees(&s));
-    let agents = ok(ag).and_then(|s| parse_agents(&s));
-    let claims = ok(cl).and_then(|s| parse_claims(&s));
+    let (wt, ag, cl) = tokio::join!(
+        run(&wt, deadline),
+        fno_read(&["agent", "session", "list", "--json"], deadline),
+        fno_read(
+            &["agent", "claim", "list", "--prefix", "node:", "--json"],
+            deadline
+        )
+    );
+    let worktrees = wt.filter(|r| r.0).map(|r| parse_worktrees(&r.1));
+    let agents = ag.and_then(|s| parse_agents(&s));
+    let claims = cl.and_then(|s| parse_claims(&s));
     SourceRead {
         prs: Ok(Vec::new()),
         unchecked: worktrees.is_none() || agents.is_none() || claims.is_none(),
@@ -450,7 +470,6 @@ async fn read_occupancy(cwd: &str, fno: &str, deadline: tokio::time::Instant) ->
 /// The full lookup the picker shows: open PRs from `gh` in the project
 /// checkout, plus occupancy.
 pub(crate) async fn read(cwd: String) -> SourceRead {
-    let fno = crate::server::fno_bin().to_string_lossy().into_owned();
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     // `gh` has no `-C`: `sh` enters the checkout, then execs it.
     let gh = [
@@ -469,7 +488,7 @@ pub(crate) async fn read(cwd: String) -> SourceRead {
         "--json",
         "number,title,headRefName,headRefOid,isCrossRepository",
     ];
-    let (prs, mut read) = tokio::join!(run(&gh, deadline), read_occupancy(&cwd, &fno, deadline));
+    let (prs, mut read) = tokio::join!(run(&gh, deadline), read_occupancy(&cwd, deadline));
     read.prs = match prs {
         Some((true, out, _)) => parse_prs(&out),
         Some((false, _, err)) => Err(SourceError::Prs(
@@ -546,9 +565,8 @@ pub(crate) async fn admit(
     pr: Option<&PullRequest>,
     node: Option<&str>,
 ) -> Result<Option<String>, SourceError> {
-    let fno = crate::server::fno_bin().to_string_lossy().into_owned();
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-    let read = read_occupancy(cwd, &fno, deadline).await;
+    let read = read_occupancy(cwd, deadline).await;
     if let Some(id) = node {
         if let Some(who) = read.node_user(id) {
             return Err(SourceError::InUse {
