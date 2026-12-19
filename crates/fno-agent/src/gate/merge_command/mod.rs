@@ -782,9 +782,13 @@ struct DecisionTiming {
 }
 
 fn record_stage_times(flow: &mut FlowResult, ceiling: &FlowCeiling) {
-    let stages: Map<String, Value> = ceiling.stages.iter().map(|(name, duration)|
-        ((*name).to_owned(), json!(duration.as_secs_f64()))).collect();
-    flow.timing.insert("stage_seconds".into(), Value::Object(stages));
+    let stages: Map<String, Value> = ceiling
+        .stages
+        .iter()
+        .map(|(name, duration)| ((*name).to_owned(), json!(duration.as_secs_f64())))
+        .collect();
+    flow.timing
+        .insert("stage_seconds".into(), Value::Object(stages));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -825,7 +829,8 @@ fn do_merge(
     let decision = authorized_merge(pr, repo, &ask, true, decide_budget);
     ceiling.record("decide", stage_start.elapsed());
     let timing: DecisionTiming = serde_json::from_value(decision.clone()).unwrap_or_default();
-    flow.timing.insert("decide_steps".into(), json!(timing.step_seconds));
+    flow.timing
+        .insert("decide_steps".into(), json!(timing.step_seconds));
     record_stage_times(flow, ceiling);
     if decision.get("outcome").and_then(Value::as_str) != Some("authorized") {
         if let Some(reason) = ceiling.tripped("the authorized-merge effect hop") {
@@ -840,23 +845,9 @@ fn do_merge(
     // Best-effort: the durable verdict is the event row, and a failed POST
     // leaves the status absent, which the ruleset reads as not-passing.
     let stage_start = Instant::now();
-    let publish_head = match pr_head_receipt(&repo, pr) {
-        Ok(v) => v
-            .get("head")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        Err(_) => String::new(),
-    };
-    let (posted, note) = if publish_head.is_empty() {
-        (false, "no PR head to publish a status on".to_string())
-    } else {
-        match u64::try_from(pr) {
-            Ok(pr_u64) => {
-                crate::loopcheck::coverage_gate::publish::publish(repo, pr_u64, Some(&publish_head))
-            }
-            Err(_) => (false, format!("pr number {pr} is not a u64")),
-        }
+    let (posted, note) = match u64::try_from(pr) {
+        Ok(pr_u64) => crate::loopcheck::coverage_gate::publish::publish(repo, pr_u64, None),
+        Err(_) => (false, format!("pr number {pr} is not a u64")),
     };
     ceiling.record("status post", stage_start.elapsed());
     record_stage_times(flow, ceiling);
@@ -1121,7 +1112,9 @@ fn emit_authorized_outcome(flow: &mut FlowResult, pr: i64, receipt: &Value, stra
     }
     if let Ok(timing) = serde_json::from_value::<Timing>(receipt.clone()) {
         if !timing.step_seconds.is_empty() {
-            flow.timing.entry("step_seconds").or_insert_with(|| json!(timing.step_seconds));
+            flow.timing
+                .entry("step_seconds")
+                .or_insert_with(|| json!(timing.step_seconds));
         }
     }
     emit(
@@ -1555,7 +1548,9 @@ pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
 
 fn acquire_flow_claim(cwd: &Path, pr: i64) -> LockOutcome {
     let key = format!("merge-flow:{}:{pr}", lock_repo_root(cwd).display());
-    let holder = format!("pr-flow:pr{pr}:pid{}", std::process::id());
+    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let holder = format!("pr-flow:pr{pr}:pid{}:{attempt}", std::process::id());
     match crate::claims::acquire(
         &key,
         &holder,

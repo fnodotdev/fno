@@ -103,11 +103,23 @@ fn receipt_carries_stage_and_nested_step_seconds() {
     ceiling.record("decide", Duration::from_millis(2500));
     let mut flow = FlowResult::new();
     record_stage_times(&mut flow, &ceiling);
-    let decision = json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
+    let decision =
+        json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
     emit_authorized_outcome(&mut flow, 7, &decision, "squash");
     let receipt = flow.receipt.unwrap();
     assert_eq!(receipt["stage_seconds"]["decide"], json!(2.5));
     assert_eq!(receipt["step_seconds"][0]["seconds"], json!(1.5));
     let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
     assert_eq!(printed, receipt);
+}
+
+#[test]
+fn lock_wait_preserves_work_budget() {
+    let mut ceiling = FlowCeiling::start(120);
+    ceiling.start = Instant::now() - Duration::from_secs(75);
+    ceiling.excluded = Duration::from_secs(70);
+    assert!(!ceiling.spent());
+    let budget = ceiling.clamp(Duration::from_secs(120));
+    assert!(budget >= Duration::from_secs(114));
+    assert!(budget <= Duration::from_secs(115));
 }

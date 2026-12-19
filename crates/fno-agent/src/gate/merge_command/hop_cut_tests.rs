@@ -90,3 +90,32 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
         "the guard drop must release the merge lock in process"
     );
 }
+
+#[test]
+fn one_flow_per_pr_releases_on_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let _root = SandboxClaimRoot::at(dir.path());
+    let first = acquire_flow_claim(dir.path(), 7);
+    assert!(matches!(&first, LockOutcome::Acquired(_)));
+    match acquire_flow_claim(dir.path(), 7) {
+        LockOutcome::Held(reason) => {
+            assert!(reason.contains(&format!("pid{}", std::process::id())));
+        }
+        LockOutcome::Acquired(_) => panic!("duplicate flow admitted"),
+    }
+    assert!(matches!(acquire_flow_claim(dir.path(), 8), LockOutcome::Acquired(_)));
+    drop(first);
+    assert!(matches!(acquire_flow_claim(dir.path(), 7), LockOutcome::Acquired(_)));
+}
+
+#[test]
+fn dead_flow_holder_is_taken_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let _root = SandboxClaimRoot::at(dir.path());
+    let key = format!("merge-flow:{}:7", lock_repo_root(dir.path()).display());
+    let old = crate::claims::acquire(&key, "dead-flow", crate::claims::AcquireOpts {
+        pid: Some(99_999_999), root: configured_claim_root(), ..Default::default()
+    });
+    assert!(matches!(old, crate::claims::AcquireOutcome::Acquired(_)));
+    assert!(matches!(acquire_flow_claim(dir.path(), 7), LockOutcome::Acquired(_)));
+}
