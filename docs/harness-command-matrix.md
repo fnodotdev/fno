@@ -236,7 +236,7 @@ You rarely type these by hand - hooks and drivers do - but they live under `fno 
 | `drive` | `fno mux pane send <pane> --raw ...`, or type into the pane in `fno mux`. `--raw` sends keystrokes verbatim; without it the payload is wrapped in an `<fno_mail>` envelope. `--text` fills the composer without submitting - see [Submitting a pane send](#submitting-a-pane-send). |
 | `host` | `fno agent spawn --name <n> --as pane`. |
 | `promote` | Same - the mux hosts agent panes now. |
-| `send` / `inbox` / `ack` | The `fno agent mail` namespace (`fno agent mail send`, `fno agent mail inbox`, ...). |
+| `send` / `inbox` / `ack` | The `fno agent mail` namespace (`fno agent mail send`, `fno agent mail unread`, ...). |
 
 Retired commands print these pointers and exit non-zero, so scripts fail loud rather than silently succeeding.
 

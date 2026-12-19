@@ -44,7 +44,7 @@ The reader decided to try it. The question: how do I install it on my harness, a
 
 Touchpoints: `README.md:13` `## Install`, the `/fno:setup` wizard, `fno config setup run`, `fno doctor`.
 
-Docs that answer today: `docs/getting-started.md` (its `## Install` at line 40), `docs/deployment-guide.md`, `docs/auth.md`, `docs/HARNESSES.md`, `docs/harnesses/codex.md`, `docs/guide/opencode.md`, `docs/SETUP-HERMES.md`, `docs/SETUP-OPENCLAW.md`.
+Docs that answer today: `docs/install.md`, `docs/auth.md`, `docs/HARNESSES.md`, `docs/harnesses/codex.md`, `docs/guide/opencode.md`, `docs/SETUP-HERMES.md`, `docs/SETUP-OPENCLAW.md`.
 
 Pain points: install steps live in three places (`README.md:13`, `getting-started.md:40`, and `deployment-guide.md`). The opencode guide is the only file in `docs/guide/`, while the codex guide sits in `docs/harnesses/`.
 
@@ -56,7 +56,7 @@ The reader has fno installed. The question: how do I ship my first PR with it, a
 
 Touchpoints: `/fno:target`, the stop-hook block message, `fno do pr status`.
 
-Docs that answer today: `docs/getting-started.md` (its `## Your first feature` at line 184), `docs/guides/target.md`, `docs/guides/how-done-is-decided.md`, `docs/troubleshooting.md`, `docs/best-practices.md`.
+Docs that answer today: `docs/guides/target.md`, `docs/guides/how-done-is-decided.md`, `docs/troubleshooting.md`, `docs/best-practices.md`.
 
 Pain points: the first run starts 184 lines into a 17 KB page that also covers install and daily commands. `docs/README.md` sends a reader to the same page for both install and first run.
 
@@ -70,7 +70,6 @@ Touchpoints: `/fno:think`, `/fno:blueprint`, `/fno:review`, `/fno:ship`, `/fno:f
 
 Docs that answer today: `docs/backlog-usage.md`, `docs/guides/pr-lifecycle.md`, `docs/guides/review.md`, `docs/guides/fix.md`, `docs/guides/think-and-plan.md`, `docs/configuration-guide.md`, `docs/path-config.md`, `docs/env-vars.md`.
 
-Pain points: `docs/guides/execution-modes.md` names "do" and "operator" modes, and `skills/` has neither. `docs/guides/utilities.md` names a debug skill, and `skills/` has `fix`, not `debug`. `docs/README.md` links `architecture/megawalk-pipeline.md` as "the multi-feature loop", while `docs/guides/megawalk-walker.md` says that walker is deleted. `docs/api-reference.md` says 24 skills and 17 agents. Two pages a daily user opens often are long: `configuration-guide.md` is 76 KB and `backlog-usage.md` is 47 KB.
 
 Entry page: `docs/workflows.md`. It lists the task, the command, and the guide, in the style of the Claude Code "Common workflows" page.
 
@@ -90,11 +89,10 @@ Entry page: `docs/fleet.md`. It starts from `docs/guides/agents-quickstart.md` a
 
 The reader changes fno itself, as a person or as an agent. The question: how is this built, which rules and gates apply, and where does my new doc go?
 
-Touchpoints: `CONTRIBUTING.md`, `AGENTS.md:183` `## Deep-dive docs`, `fno lint style`, the CI guards.
+Touchpoints: `CONTRIBUTING.md`, `AGENTS.md:183` `## Deep-dive docs`, `fno doctor lint style`, the CI guards.
 
 Docs that answer today: `docs/style-rules.md`, `docs/code-standards.md`, `docs/testing-guide.md`, `docs/state-root-inventory.md`, 166 pages under `docs/architecture/`, 15 under `docs/test-audit/`.
 
-Pain points: `docs/README.md` links 6 of the 166 architecture pages. `CONTRIBUTING.md:91` links `docs/architecture/skill-encapsulation.md`, which does not exist. No rule says where a new page goes, so each one lands where its author guessed.
 
 Entry page: `docs/contributing/README.md`. It links `CONTRIBUTING.md`, the house rules, and the architecture index, and it states the slot rule below.
 
@@ -184,10 +182,7 @@ Inside `docs/`, pages carry 357 links that end in `.md` and 103 links that start
 
 ### Dead links found
 
-Code and skills cite 197 distinct `docs/*.md` paths. 56 do not exist. Most are test fixtures (`docs/a.md`, `docs/PLAN.md`), examples in templates (`docs/architecture/chat-ux.md`), or paths in other tools' doc trees. `docs/PRODUCT.md` is an optional file that `scripts/check-product-md.sh` probes for, not a link. Two are real dead links:
 
-- `CONTRIBUTING.md:91` links `docs/architecture/skill-encapsulation.md`.
-- `skills/target/references/pre-promise.md:279` names `docs/triage.md`. The page is `docs/backlog-triage.md`.
 
 The move PR fixes both.
 
@@ -200,7 +195,6 @@ These choices belong to the user. Nothing moves until they are made.
    - `docs/changelog.md`: says last updated 2026-03-31.
    - `docs/codebase-summary.md`: a hand-kept inventory that says 26 skills.
    - `docs/guides/memory-auto-distillation.md`: marks itself historical.
-   - `docs/architecture/megawalk-pipeline.md`: design of a deleted walker.
    - `docs/architecture/megaspec.md`: no megaspec skill exists.
    - The "Bounded-Iteration Pattern Incorporation" page under `docs/architecture/`: it describes two skills that `skills/` does not hold.
 3. One unplaced page needs an owner's call:

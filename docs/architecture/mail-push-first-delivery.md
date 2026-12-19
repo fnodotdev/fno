@@ -15,10 +15,12 @@ Before the push boundary existed, `queued (durable)` was the last thing a sender
 
 ## `fno agent internal mail notify-self` (native hook-output command)
 
+<!-- docs-drift-ok -->
 The first implementation shelled from the hook to the Python `fno agent mail notify-self`.
 
 The interpreter start alone outran the hook budget on a loaded machine: 46 of 46 recorded runs were cancelled at the budget and nothing ever delivered.
 The command is native Rust now (`crates/fno-agent/src/runtime/mail_notify_self.rs`), dispatched from `client.rs` before the tokio runtime builds, so a fire answers in microseconds; the shell layer is a cheap gate around it.
+<!-- docs-drift-ok -->
 The Python leg is deleted with the boundary it served: `fno agent mail notify-self` is no longer a command, so the Rust command is the only renderer for this payload and the two can no longer drift.
 
 The command reuses `drain-self`'s identity path (`canonical_handle` -> unread scan) and the same forward-only consume cursor.
