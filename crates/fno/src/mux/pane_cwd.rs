@@ -33,6 +33,11 @@ pub fn listed(child_pid: Option<u32>, spawn_cwd: &str) -> Option<String> {
     Some(live_or_spawn(child_pid, spawn_cwd))
 }
 
+/// A live process's own directory, with no fallback.
+pub(crate) fn live(pid: u32) -> Option<String> {
+    process_cwd(pid)
+}
+
 /// A pane's cwd at capture: the live process cwd when `child_pid` still
 /// resolves, else `spawn_cwd` (the pane's own recorded spawn cwd).
 pub fn live_or_spawn(child_pid: Option<u32>, spawn_cwd: &str) -> String {

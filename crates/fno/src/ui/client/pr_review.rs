@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::backlog_write::{self, ReviewComment};
+use crate::client::file_viewer::clean;
 use crate::client::input_field::{FieldEvent, InputField};
 use crate::pr_diff::{self, DiffRow, FileStatus, PrDiff, PrRef, RowKind};
 use std::collections::BTreeMap;
@@ -13,8 +14,6 @@ use std::collections::BTreeMap;
 const FETCH_BOUND: Duration = Duration::from_secs(20);
 const CLAIM_BOUND: Duration = Duration::from_secs(5);
 const COMMENT_CHARS: usize = 500;
-/// Below this width the gutter keeps one line number.
-const WIDE_GUTTER_AT: usize = 80;
 /// The header rows above the diff and the hint row under it.
 const HEADER_ROWS: usize = 2;
 const NO_HOLDER: &str = "no live holder: the finding waits for the next worker";
@@ -661,9 +660,11 @@ pub(crate) fn keys(view: &mut View, bytes: &[u8]) {
 }
 
 const HINT: &str =
-    "j/k move - PgUp/PgDn page - n/p file - c comment - x remove - S send - esc close";
+    "j/k move \u{b7} PgUp/PgDn page \u{b7} n/p file \u{b7} c comment \u{b7} x remove \u{b7} S send \u{b7} esc close";
+/// The foot row's share of [`HINT`]; `?` tells the rest.
+const FOOT_HINT: &str = "c comment \u{b7} n/p file \u{b7} S send \u{b7} esc close";
 
-fn status_word(status: FileStatus) -> &'static str {
+pub(crate) fn status_word(status: FileStatus) -> &'static str {
     match status {
         FileStatus::Modified => "modified",
         FileStatus::Added => "added",
@@ -677,17 +678,14 @@ fn num(n: Option<u32>, width: usize) -> String {
     n.map_or_else(|| " ".repeat(width), |n| format!("{n:>width$}"))
 }
 
-/// One diff row's styled line, at this width's gutter.
-fn row_line(row: &DiffRow, marked: bool, cols: usize) -> TLine {
+/// One diff row's styled line. The gutter holds the old and the new line number
+/// at every width, so a number never reads as the other side's.
+pub(crate) fn row_line(row: &DiffRow, marked: bool) -> TLine {
     let mark = if marked { "\u{25cf}" } else { " " };
     if row.kind == RowKind::Hunk {
-        return TLine::meta(row.text.clone());
+        return TLine::line(TextStyle::Help, clean(&row.text));
     }
-    let gutter = if cols >= WIDE_GUTTER_AT {
-        format!("{} {}", num(row.old, 6), num(row.new, 6))
-    } else {
-        num(row.new.or(row.old), 6)
-    };
+    let gutter = format!("{} {}", num(row.old, 5), num(row.new, 5));
     let (sign, role) = match row.kind {
         RowKind::Added => ("+", TextStyle::Added),
         RowKind::Removed => ("-", TextStyle::Removed),
@@ -703,7 +701,7 @@ fn row_line(row: &DiffRow, marked: bool, cols: usize) -> TLine {
             role: TextStyle::Meta,
         },
         TSeg {
-            text: format!("{sign}{}", row.text),
+            text: format!("{sign}{}", clean(&row.text)),
             role,
         },
     ])
@@ -757,7 +755,8 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
             }
             Flat::Row(f, r) => {
                 let draft = review.drafts.get(&at);
-                out.push(row_line(&diff.files[*f].rows[*r], draft.is_some(), cols));
+                let row = diff.files.get(*f).and_then(|file| file.rows.get(*r));
+                out.extend(row.map(|row| row_line(row, draft.is_some())));
                 if let Some(text) = draft {
                     out.push(TLine::of(&[TSeg {
                         text: format!("  \u{25cf} {}", text.lines().next().unwrap_or("")),
@@ -787,10 +786,38 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
         let band = at == review.cursor;
         for (i, mut line) in line_at(at, flat).into_iter().enumerate() {
             line.band = band && i == 0;
-            lines.push(line.trunc(cols));
+            lines.push(line.inset(cols));
         }
     }
     (lines, cursor_line)
+}
+
+/// Draw the split's drag edge down the left of `rect`, in the accent while it
+/// is dragged, and return the rect that is left. `None` draws nothing.
+pub(crate) fn divide(
+    cells: &mut [Cell],
+    cols: usize,
+    rect: (usize, usize, usize, usize),
+    divider: Option<bool>,
+    theme: &Theme,
+) -> (usize, usize, usize, usize) {
+    let (top, left, h, w) = rect;
+    let Some(active) = divider else {
+        return rect;
+    };
+    let (fg, flags) = match active {
+        true => (theme.brand, crate::proto::cell_flags::BOLD),
+        false => (crate::proto::Color::Indexed(8), 0),
+    };
+    for r in top..top + h {
+        cells[r * cols + left] = Cell {
+            c: '\u{2502}',
+            fg,
+            bg: crate::proto::Color::Default,
+            flags,
+        };
+    }
+    (top, left + 1, h, w - 1)
 }
 
 /// Paint into `rect` (top, left, h, w): the header, the diff window and the foot
@@ -808,26 +835,11 @@ pub(crate) fn paint(
     divider: Option<bool>,
     theme: &Theme,
 ) {
-    let (top, mut left, h, mut w) = rect;
+    let (top, left, h, w) = rect;
     if h < HEADER_ROWS + 2 || w < 2 || top + h > rows || left + w > cols {
         return;
     }
-    if let Some(active) = divider {
-        let (fg, flags) = match active {
-            true => (theme.brand, crate::proto::cell_flags::BOLD),
-            false => (crate::proto::Color::Indexed(8), 0),
-        };
-        for r in top..top + h {
-            cells[r * cols + left] = Cell {
-                c: '\u{2502}',
-                fg,
-                bg: crate::proto::Color::Default,
-                flags,
-            };
-        }
-        left += 1;
-        w -= 1;
-    }
+    let (top, left, h, w) = divide(cells, cols, rect, divider, theme);
     let (title, to) = header(review);
     backlog_style::paint_title_row(
         cells,
@@ -836,18 +848,21 @@ pub(crate) fn paint(
         top,
         left,
         w,
-        &title,
+        &format!("  {title}"),
         review.focused,
         theme,
     );
     let body_h = h - HEADER_ROWS - 1;
     let (body, follow) = match &review.phase {
-        Phase::Loading => (vec![TLine::meta("reading the diff")], None),
-        Phase::Failed(why) => (vec![TLine::plain(format!("diff not read: {why}"))], None),
-        Phase::NoPr(why) => (vec![TLine::plain(why.clone())], None),
+        Phase::Loading => (vec![TLine::meta("reading the diff").inset(w)], None),
+        Phase::Failed(why) => {
+            let words = TLine::plain(format!("diff not read: {why}"));
+            (vec![words.inset(w)], None)
+        }
+        Phase::NoPr(why) => (vec![TLine::plain(why.clone()).inset(w)], None),
         Phase::Loaded { .. } => window(review, body_h, w),
     };
-    let to = [TLine::meta(to).trunc(w)];
+    let to = [TLine::meta(to).inset(w)];
     let panel = |cells: &mut [Cell], at: usize, lines: &[TLine], height, follow| {
         backlog_style::paint_panel_at(cells, rows, cols, left, at, w, height, lines, follow, theme)
     };
@@ -857,9 +872,12 @@ pub(crate) fn paint(
         Some((_, field)) => TLine::plain(format!("comment: {}", field.display())),
         None if notice.is_some() => TLine::plain(notice.unwrap_or_default()),
         None if review.sending => TLine::meta("sending the review"),
-        None => TLine::meta(format!("{} staged - {HINT}", review.drafts.len())),
+        None => TLine::line(
+            TextStyle::Help,
+            format!("{} staged \u{b7} {FOOT_HINT}", review.drafts.len()),
+        ),
     };
-    panel(cells, top + h - 1, &[foot.trunc(w)], 1, None);
+    panel(cells, top + h - 1, &[foot.inset(w)], 1, None);
 }
 
 /// The `review-diff` snapshot: the fixture diff with two staged comments and no

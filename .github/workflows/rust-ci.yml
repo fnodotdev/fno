@@ -384,6 +384,14 @@ jobs:
           done
           # The review's gutter narrows below 80 columns: shoot it at the edge.
           bash scripts/ops/mux-demo-snapshot.sh --out shots/review-diff-80x24.png --format png --view review-diff --size 80x24 --fit
+          # The Changes view in each state, and at 80 columns, where it takes
+          # the whole content area.
+          for theme in dark light; do
+            for view in changes changes-commit changes-failed changes-empty changes-branch changes-files; do
+              bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-${theme}.png" --format png --view "$view" --theme "$theme" --size 200x56 --fit
+            done
+            bash scripts/ops/mux-demo-snapshot.sh --out "shots/changes-80x24-${theme}.png" --format png --view changes --theme "$theme" --size 80x24 --fit
+          done
           # The whole mux with no view open: the card sideline at two widths.
           for size in 200x56 120x40; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/sideline-${size}.png" --format png --size "$size" --fit

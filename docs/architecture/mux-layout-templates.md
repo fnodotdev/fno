@@ -66,7 +66,6 @@ These are deliberately exempt, because their leaf-count change is not a plain co
 - A hand-drawn split (`SplitDir`) lands on the side it asked for. It does not reflow.
 - A close does not reflow. The survivors keep their proportional share of the closed pane.
 
-- The diff-pane toggle (`ToggleDiffPane`) pairs two panes in a fixed relationship for comparison. Reflowing it grid-shuffles a relationship the operator built on purpose, so it stays out of scope.
 - Portal reseat (moving a worker pane into a portal seat) targets a portal, not a grid-shaped tab. It is a specialized subsystem outside this vocabulary.
 - Strict placement (`--at <pane>` with the refuse fallback) commits the exact split it asked for. It does not reflow. A reflow re-tiles that split and makes room, and then a second strict spawn that must refuse fits.
 

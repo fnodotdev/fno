@@ -114,7 +114,7 @@ pub(super) enum MenuAction {
     Focus,
     /// Open the read-only peek overlay.
     Peek,
-    /// Toggle the git working-diff pane for this row's worktree.
+    /// Open the Changes view on this row's worktree.
     Diff,
     /// Stop a live row (StopAgent, or StopExternal for a daemon-roster row).
     Stop,
@@ -1357,18 +1357,11 @@ pub(super) async fn execute_row_menu_action(
             (None, None) => view.set_notice("agent has no pane here".into()),
         },
         MenuAction::Diff => {
-            // Send the pane too: the server prefers it, which keeps the diff on
-            // the row that was clicked when two share a name, and reaches a row
-            // the registry never had.
-            write_msg(
-                sock_w,
-                &ClientMsg::Command(Command::ToggleDiffPane {
-                    agent: Some(a.name.clone()),
-                    pane: a.pane_id,
-                }),
-            )
-            .await
-            .map_err(|e| format!("diff send failed: {e}"))?;
+            for msg in super::changes_view::open_row(view, &a) {
+                write_msg(sock_w, &msg)
+                    .await
+                    .map_err(|e| format!("changes send failed: {e}"))?;
+            }
         }
         MenuAction::RenameAgent => {
             // The CURRENT label, re-resolved at execute above (a rename

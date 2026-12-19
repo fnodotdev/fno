@@ -154,7 +154,7 @@ impl Core {
     }
 
     /// The one live claude row this argv attaches to.
-    fn attached_row(&self, argv: &[String]) -> Option<&RegistryAgent> {
+    pub(super) fn attached_row(&self, argv: &[String]) -> Option<&RegistryAgent> {
         let mut rows = self.agents.iter().filter(|row| {
             !row.exited
                 && row.harness.as_deref().map(Harness::parse) == Some(Harness::Claude)
@@ -213,7 +213,7 @@ impl Core {
         self.portal_seat_refusal(pane, agents, self.child_argv(pane))
     }
 
-    fn child_argv(&self, pane: u64) -> Option<Vec<String>> {
+    pub(super) fn child_argv(&self, pane: u64) -> Option<Vec<String>> {
         self.panes
             .get(&pane)
             .and_then(|e| e.pty.child_pid())

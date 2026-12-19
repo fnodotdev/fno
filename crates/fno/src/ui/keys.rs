@@ -688,6 +688,8 @@ pub enum Event {
     /// Toggle the PR review split beside the focused chat pane (I): that
     /// session's PR diff and line comments, with the chat live on the left.
     OpenReview,
+    /// Toggle the Changes view on the focused agent's worktree (D).
+    OpenChanges,
     /// Focus the activity feed panel, opening it first when it is closed.
     /// Distinct from `OpenFeed`: the panel consumes no keys until this fires.
     FocusFeed,
@@ -1575,12 +1577,9 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
         b(
             b'D',
             "diff-pane",
-            Cmd(C::ToggleDiffPane {
-                agent: None,
-                pane: None,
-            }),
+            OpenChanges,
             Panes,
-            "toggle git diff pane",
+            "changes: diff, files, commit",
         ),
         // workspaces & tabs
         b(b'c', "new-tab", Cmd(C::NewTab), WorkspacesTabs, "new tab"),
@@ -2043,7 +2042,7 @@ pub const MENU_BINDINGS: &[MenuKeyBinding] = &[
     // `s` stop (the sideline spends `x` on stop-then-remove and `X` on bulk
     // reap, so the menu's own free mnemonic takes Stop), `p` peek (the
     // sideline's attach/peek neighbour), `y` copy session id (yank), `d`
-    // diff (the prefix-chord diff-pane letter, now a menu byte too), `o` open-here, `r` resume (peek `r` resumes), and `l` label
+    // diff (the Changes chord's letter, now a menu byte too), `o` open-here, `r` resume (peek `r` resumes), and `l` label
     // (the row rename renames the registry LABEL).
     MenuKeyBinding {
         action: "stop-row",

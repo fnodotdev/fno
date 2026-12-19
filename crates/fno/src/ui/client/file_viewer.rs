@@ -301,7 +301,7 @@ fn render_page(doc: &PdfDoc, idx: usize, px: (u32, u32)) -> Option<Picture> {
 /// One source line made safe to paint: a tab becomes four spaces and any
 /// other control character a dot, so file bytes can never reach the terminal
 /// as an escape sequence.
-fn clean(line: &str) -> String {
+pub(super) fn clean(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     for c in line.chars() {
         match c {
@@ -322,11 +322,32 @@ pub(crate) struct ViewerState {
     pct: u16,
     /// The PR review split beside the chat pane. It takes the panel's place.
     pub(super) review: Option<super::backlog_board::pr_review::Review>,
+    /// The Changes view, in the same place. A file its tree opened sits over
+    /// it, and closing that file shows it again.
+    pub(super) changes: Option<super::changes_view::ChangesView>,
     /// A press on the panel's left edge is dragging it.
     drag: bool,
 }
 
 impl ViewerState {
+    /// Empty the panel: whatever opens next has it alone.
+    pub(super) fn clear(&mut self) {
+        self.open = None;
+        self.review = None;
+        self.changes = None;
+    }
+
+    /// The Changes view, when no file covers it.
+    fn changes_on_top(&self) -> Option<&super::changes_view::ChangesView> {
+        self.changes.as_ref().filter(|_| self.open.is_none())
+    }
+
+    /// Whether the review or the Changes view is what the panel shows. Both
+    /// read an Esc themselves, so typed text warns before it is dropped.
+    pub(super) fn split_on_top(&self) -> bool {
+        self.review.is_some() || self.changes_on_top().is_some()
+    }
+
     /// The `review-panel-drag` snapshot: the split mid-drag at `pct`.
     pub(super) fn dragging_at(&mut self, pct: u16) {
         self.pct = pct;
@@ -403,7 +424,8 @@ impl View {
     /// viewer then shows as a modal).
     pub(super) fn viewer_panel_w(&self) -> u16 {
         let file = self.viewer.open.as_ref();
-        if self.viewer.review.is_none() && file.is_none_or(|v| v.shape != ViewerShape::Panel) {
+        let split = self.viewer.review.is_some() || self.viewer.changes.is_some();
+        if !split && file.is_none_or(|v| v.shape != ViewerShape::Panel) {
             return 0;
         }
         let cols = self.term.1;
@@ -418,15 +440,22 @@ impl View {
     /// Whether the viewer is open and holds the keyboard.
     pub(super) fn viewer_focused(&self) -> bool {
         let review = self.viewer.review.as_ref().is_some_and(|r| r.focused);
-        review || self.viewer.open.as_ref().is_some_and(|v| v.focused)
+        let changes = self.viewer.changes_on_top().is_some_and(|c| c.focused);
+        review || changes || self.viewer.open.as_ref().is_some_and(|v| v.focused)
+    }
+
+    /// Whether the focused pane gets what is typed: no region and no side
+    /// panel holds the keyboard. Only then does the pane wear the focus mark.
+    pub(super) fn pane_has_keys(&self) -> bool {
+        self.input_owner() == super::region_focus::RegionOwner::Pane && !self.viewer_focused()
     }
 
     pub(super) fn viewer_open(&self) -> bool {
-        self.viewer.open.is_some() || self.viewer.review.is_some()
+        self.viewer.open.is_some() || self.viewer.split_on_top()
     }
 
-    /// The review split's rect (top, left, h, w) and whether it sits beside
-    /// the panes. A terminal too narrow for a split gets the whole content.
+    /// The rect of the review or the Changes view (top, left, h, w), and
+    /// whether it sits beside the panes. A terminal too narrow for a split gets the whole content.
     fn review_rect(&self) -> (usize, usize, usize, usize, bool) {
         let panel = self.viewer_panel_w() as usize;
         let rows = self.content_dims().0 as usize;
@@ -694,6 +723,13 @@ pub(super) fn draw(view: &View, cells: &mut [Cell], rows: usize, cols: usize) {
         );
         return;
     }
+    if let Some(changes) = view.viewer.changes_on_top() {
+        let (top, left, h, w, beside) = view.review_rect();
+        let divider = beside.then_some(view.viewer.drag);
+        let rect = (top, left, h, w);
+        super::changes_view::paint(changes, cells, rows, cols, rect, divider, &view.theme);
+        return;
+    }
     let Some(v) = &view.viewer.open else {
         return;
     };
@@ -767,12 +803,17 @@ fn page(view: &View) -> isize {
     })
 }
 
+/// The content area the panel leaves the panes, for the server to tile.
+pub(super) fn resized(view: &View) -> ClientMsg {
+    let (rows, cols) = view.content_dims();
+    ClientMsg::Resize { rows, cols }
+}
+
 async fn send_resize(
     view: &View,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<(), String> {
-    let (rows, cols) = view.content_dims();
-    write_msg(sock_w, &ClientMsg::Resize { rows, cols })
+    write_msg(sock_w, &resized(view))
         .await
         .map_err(|e| format!("resize send failed: {e}"))
 }
@@ -783,14 +824,18 @@ pub(super) async fn open_review(
     review: super::backlog_board::pr_review::Review,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<(), String> {
-    view.viewer.open = None;
+    if super::changes_view::holds(view) {
+        return Ok(());
+    }
+    view.viewer.clear();
     view.viewer.review = Some(review);
     view.region_owner = region_focus::RegionOwner::Pane;
     send_resize(view, sock_w).await
 }
 
-/// The split's keys go to the review. A close gives the columns back.
-async fn review_keys(
+/// The split's keys go to the review or the Changes view. A close gives the
+/// columns back.
+async fn split_keys(
     view: &mut View,
     bytes: &[u8],
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -799,7 +844,9 @@ async fn review_keys(
         .viewer
         .review
         .as_ref()
-        .is_some_and(|r| r.input.is_some());
+        .is_some_and(|r| r.input.is_some())
+        || view.viewer.changes.as_ref().is_some_and(|c| c.typing());
+    let mut chosen = None;
     match bytes {
         b"-" if !typing => {
             return resize(view, -STEP_PCT, sock_w)
@@ -811,12 +858,33 @@ async fn review_keys(
                 .await
                 .map(|_| StdinFlow::Continue)
         }
-        _ => super::backlog_board::pr_review::keys(view, bytes),
+        _ if view.viewer.review.is_some() => super::backlog_board::pr_review::keys(view, bytes),
+        _ => chosen = super::changes_view::keys(view, bytes),
     }
-    if view.viewer.review.is_none() {
+    if let Some(path) = chosen {
+        let name = path.display().to_string();
+        let read = move || load(path, None, ViewerShape::Panel);
+        match tokio::task::spawn_blocking(read).await {
+            Ok(loaded) => open(view, loaded, sock_w).await?,
+            Err(_) => view.set_notice(format!("the read of {name} stopped")),
+        }
+    }
+    if !view.viewer_open() {
         send_resize(view, sock_w).await?;
     }
     Ok(StdinFlow::Continue)
+}
+
+/// Whether staged review comments stop something else from taking the panel,
+/// with the notice that says so.
+pub(super) fn unsent_comments(view: &mut View) -> bool {
+    let unsent = view.viewer.review.as_ref().map_or(0, |r| r.drafts.len());
+    if unsent > 0 {
+        view.set_notice(format!(
+            "{unsent} unsent comments in the review: send or close it first"
+        ));
+    }
+    unsent > 0
 }
 
 /// Open a loaded file, replacing any viewer already open. A panel takes
@@ -826,16 +894,18 @@ pub(super) async fn open(
     loaded: Loaded,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<(), String> {
-    // Staged review comments are never dropped by a file open.
-    let unsent = view.viewer.review.as_ref().map_or(0, |r| r.drafts.len());
-    if unsent > 0 {
-        view.set_notice(format!(
-            "{unsent} unsent comments in the review: send or close it first"
-        ));
+    let from_tree = match view.viewer.changes.as_mut() {
+        Some(changes) => std::mem::take(&mut changes.opening),
+        None => false,
+    };
+    if unsent_comments(view) || (!from_tree && super::changes_view::holds(view)) {
         return Ok(());
     }
     let was_panel = view.viewer_panel_w() > 0;
     view.viewer.review = None;
+    if !from_tree {
+        view.viewer.changes = None;
+    }
     // A rendered markdown doc has no source rows, so a `path:line` hint on a
     // `.md` click cannot name a row to highlight.
     let target = match &loaded.body {
@@ -870,14 +940,18 @@ pub(super) async fn open(
     Ok(())
 }
 
-/// Close the viewer and give the panel's columns back to the panes.
+/// Close the viewer and give the panel's columns back to the panes. A file
+/// the Changes view opened goes back to that view.
 pub(super) async fn close(
     view: &mut View,
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<(), String> {
+    if view.viewer.open.is_some() && view.viewer.changes.is_some() {
+        view.viewer.open = None;
+        return Ok(());
+    }
     let was_panel = view.viewer_panel_w() > 0;
-    view.viewer.open = None;
-    view.viewer.review = None;
+    view.viewer.clear();
     if was_panel {
         send_resize(view, sock_w).await?;
     }
@@ -992,8 +1066,8 @@ pub(super) async fn keys(
     bytes: &[u8],
     sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
 ) -> Result<StdinFlow, String> {
-    if view.viewer.review.is_some() {
-        return review_keys(view, bytes, sock_w).await;
+    if view.viewer.split_on_top() {
+        return split_keys(view, bytes, sock_w).await;
     }
     let Some(v) = view.viewer.open.as_mut() else {
         return Ok(StdinFlow::Continue);
@@ -1065,13 +1139,23 @@ pub(super) async fn drag_mouse(
 /// a click inside focuses it, a click anywhere else hands the keyboard back
 /// and falls through to what is under the pointer.
 pub(super) fn mouse(view: &mut View, rep: crate::mouse::MouseReport) -> bool {
-    if view.viewer.review.is_some() {
+    if view.viewer.split_on_top() {
         let (top, left, h, w, _) = view.review_rect();
         let (row, col) = (rep.row as usize, rep.col as usize);
         let inside = row >= top && row < top + h && col >= left && col < left + w;
         if matches!(rep.kind, MouseKind::Press(MouseButton::Left)) {
             if let Some(review) = view.viewer.review.as_mut() {
                 review.focused = inside;
+            }
+            if let Some(changes) = view.viewer.changes.as_mut() {
+                changes.refocus(inside);
+            }
+        }
+        if let Some(changes) = view.viewer.changes.as_mut().filter(|_| inside) {
+            match rep.kind {
+                MouseKind::WheelUp => changes.step(-WHEEL_ROWS),
+                MouseKind::WheelDown => changes.step(WHEEL_ROWS),
+                _ => {}
             }
         }
         return inside;

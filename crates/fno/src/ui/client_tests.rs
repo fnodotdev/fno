@@ -4052,17 +4052,13 @@ async fn row_menu_keys_run_the_same_execute_path_as_enter() {
         "the stop key armed the stop confirm"
     );
 
-    // d sends the diff toggle for this row.
+    // d opens the Changes view on this row.
     assert!(v.open_row_menu(1, Anchor::Center));
     let d = crate::keys::menu_byte_for("diff-row").unwrap();
     let mut buf: Vec<u8> = Vec::new();
     row_menu_keys(&mut v, &[d], &mut buf).await.unwrap();
-    assert!(
-        decode_cmds(buf)
-            .iter()
-            .any(|c| matches!(c, Command::ToggleDiffPane { .. })),
-        "the diff key toggled the diff pane"
-    );
+    assert!(v.viewer.changes.is_some() && !buf.is_empty());
+    v.viewer.clear();
 
     // p opens the peek (the fetch rides the wire).
     assert!(v.open_row_menu(1, Anchor::Center));

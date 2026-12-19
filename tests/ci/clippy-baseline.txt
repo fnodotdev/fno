@@ -12401,7 +12401,6 @@ crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	cells[r * cols + 
 crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	diff.files[*f].rows[*r].kind,
 crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	let file = &diff.files[*f];
 crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	let row = &file.rows[*r];
-crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	out.push(row_line(&diff.files[*f].rows[*r], draft.is_some(), cols));
 crates/fno/src/ui/client/pr_review.rs	clippy::indexing_slicing	used += line_at(start, &review.flat[start]).len();
 crates/fno/src/ui/client/pr_review.rs	clippy::let_underscore_must_use	let _ = tx.send((gen, BoardMsg::ReviewLoaded(Box::new(landed))));
 crates/fno/src/ui/client/pr_review.rs	clippy::let_underscore_must_use	let _ = tx.send((gen, BoardMsg::ReviewSent { ok, notice }));

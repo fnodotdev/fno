@@ -2144,6 +2144,9 @@ impl Root {
                     self.peek = Some((name, lines));
                     cx.notify();
                 }
+                Event::ChangesDir { agent, dir, why } => {
+                    right_pane::open_diff_for(self, agent, dir, why, cx);
+                }
                 Event::OpenLink(url) => {
                     if fno::link::is_openable(&url) {
                         cx.open_url(&url);
@@ -2153,17 +2156,7 @@ impl Root {
                     pane,
                     total,
                     current,
-                } => {
-                    // The initiator-only reply lands in the bar while its
-                    // pane is still the target; a stale reply drops.
-                    if let Some(f) = &mut self.find {
-                        if matches!(f.target, find::Target::Pane(p) if p == pane) {
-                            f.total = total;
-                            f.current = current;
-                            cx.notify();
-                        }
-                    }
-                }
+                } => self.apply_search_result(pane, total, current, cx),
                 Event::Closed(reason) => {
                     self.closed = Some(reason);
                     self.link = None;
@@ -2194,6 +2187,18 @@ impl Root {
             self.sync_panes(cx);
             self.sync_chat(cx);
             cx.notify();
+        }
+    }
+
+    /// The initiator-only reply lands in the bar while its pane is still
+    /// the target; a stale reply drops.
+    fn apply_search_result(&mut self, pane: u64, total: u32, current: u32, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.find {
+            if matches!(f.target, find::Target::Pane(p) if p == pane) {
+                f.total = total;
+                f.current = current;
+                cx.notify();
+            }
         }
     }
 

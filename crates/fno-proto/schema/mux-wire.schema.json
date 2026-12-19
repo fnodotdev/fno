@@ -2658,7 +2658,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v38) Toggle the git working-diff pane for one source worktree.\n\nThe menu path sends the clicked row's pinned identity: `pane` when the\nrow has one, `agent` as its name. `pane` is what the server resolves\nfirst - it carries its own cwd, so it reaches a row synthesized from the\ntree rather than the registry, and it separates two rows sharing a name\n(the server refuses an ambiguous name rather than pick one). Both `None`\nis the keybind path: the focused pane's own spawn cwd.\n\nAt most one diff pane is live at a time: a press on the same source\ncloses it, a press on a different one closes the old and opens the new.\nRead-only - the pane only renders a diff, never writes.",
+          "description": "(v38) The retired diff pane. An older client still sends it, and the\nserver answers with a notice to update; [`Self::ChangesDir`] replaced it.",
           "properties": {
             "ToggleDiffPane": {
               "properties": {
@@ -2684,6 +2684,45 @@
           },
           "required": [
             "ToggleDiffPane"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "(v140) Ask which directory one row's changes live in, answered by\n[`ServerMsg::ChangesDir`] to the asking client only. `pane` outranks\n`agent`, so it separates two rows sharing a name; a shared name with no\npane is refused. Both `None` is the key: the focused pane. Read-only.",
+          "properties": {
+            "ChangesDir": {
+              "properties": {
+                "agent": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pane": {
+                  "default": null,
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "seq"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ChangesDir"
           ],
           "type": "object"
         },
@@ -6761,6 +6800,47 @@
         },
         {
           "additionalProperties": false,
+          "description": "(v140) The answer to a [`Command::ChangesDir`]: the directory, or why\nthere is none. `seq` and `agent` echo the request. Reliable.",
+          "properties": {
+            "ChangesDir": {
+              "properties": {
+                "agent": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "dir": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "why": {
+                  "default": "",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "seq"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "ChangesDir"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "(v83, ) Progress for one sideline launch attempt, sent only to\nthe requesting client. `Starting` may be followed by at most one\nterminal state per request; a duplicate submission is answered with\nthe SAME attempt, never a second spawn.",
           "properties": {
             "AgentLaunch": {
@@ -8192,7 +8272,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 139,
+  "proto_version": 140,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"
