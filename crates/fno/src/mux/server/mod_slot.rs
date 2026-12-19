@@ -57,8 +57,8 @@ fn mod_targets(spec: &AnchoredLayoutSpec) -> Vec<&str> {
 /// through the plugins feed's one read. Blocking subprocess: call from
 /// `spawn_blocking`.
 fn read_switches(targets: &[&str]) -> ModVerdicts {
-    use crate::plugins_feed::{fno_json, parse_installed, LS};
-    let installed = match parse_installed(fno_json(&LS)) {
+    use crate::plugins_feed::{fno_read_json, parse_installed, LS};
+    let installed = match parse_installed(fno_read_json(&LS)) {
         Ok(rows) => rows,
         Err(e) => {
             let why = first_line_or(&e.to_string(), "unreadable listing");
