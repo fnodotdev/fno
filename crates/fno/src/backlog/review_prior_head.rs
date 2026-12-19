@@ -4,7 +4,7 @@
 //! prior round with one command instead of shipping a jq filter file.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The answer for one branch/head question.
 pub(crate) struct PriorHead {
@@ -64,17 +64,25 @@ pub(crate) fn resolve_prior_head(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum BranchReadError {
+    #[error(transparent)]
+    Store(#[from] crate::event_store::EventStoreError),
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+}
+
 fn branch_row(
-    journal: &PathBuf,
+    journal: &Path,
     branch: &str,
     head: &str,
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<Option<serde_json::Value>, BranchReadError> {
     let store = crate::event_store::store_path(journal);
     if !journal.exists() && !store.exists() {
         return Ok(None);
     }
-    crate::event_store::import_all(journal).map_err(|e| e.to_string())?;
-    let conn = crate::event_store::open_read(&store).map_err(|e| e.to_string())?;
+    crate::event_store::import_all(journal)?;
+    let conn = crate::event_store::open_read(&store)?;
     let mut stmt = conn.prepare(
         "SELECT line FROM events WHERE seq IN (SELECT seq FROM events WHERE type IN ('review_attestation', '') AND reject_reason IS NULL \
          AND CASE WHEN json_type(line, '$.branch') IS NOT NULL THEN \
@@ -84,13 +92,11 @@ fn branch_row(
            WHEN json_type(line, '$.payload.branch') IS NOT NULL THEN \
              json_type(line, '$.payload.branch') != 'text' OR json_extract(line, '$.payload.branch') = ?1 \
            ELSE 0 END) ORDER BY seq"
-    ).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([branch], |row| row.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
+    )?;
+    let rows = stmt.query_map([branch], |row| row.get::<_, String>(0))?;
     let mut last = None;
     for line in rows {
-        let line = line.map_err(|e| e.to_string())?;
+        let line = line?;
         let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
@@ -284,8 +290,9 @@ mod tests {
             1,
             true,
         );
-        let expected = expected["matching_rows"]
-            .as_array()
+        let expected = expected
+            .get("matching_rows")
+            .and_then(serde_json::Value::as_array)
             .unwrap()
             .last()
             .unwrap();
@@ -298,7 +305,13 @@ mod tests {
                 .as_str()
                 .unwrap()
         );
-        assert_eq!(got.ts, expected["ts"].as_str().unwrap());
+        assert_eq!(
+            got.ts,
+            expected
+                .get("ts")
+                .and_then(serde_json::Value::as_str)
+                .unwrap()
+        );
         assert_eq!(got.sha, "bbbb");
     }
 
