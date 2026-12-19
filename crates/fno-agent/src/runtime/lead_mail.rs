@@ -92,7 +92,8 @@ pub fn send_at(
     match holders.len() {
         0 => Err(format!("lead mail: no live team answers {scope:?}")),
         1 => {
-            append_mail(bus_live, chats_dir, sender, &holders[0], text, false)?;
+            let holder = holders.first().map(String::as_str).unwrap_or_default();
+            append_mail(bus_live, chats_dir, sender, holder, text, false)?;
             Ok(holders)
         }
         n => Err(format!(
@@ -165,7 +166,7 @@ pub(crate) fn store_routine_at(
     };
     let Some(row) = rows.iter().find(|row| {
         !crate::row_verdict::finished_json(row)
-            && !row["role_level"].is_null()
+            && row.pointer("/role_level").is_some_and(|v| !v.is_null())
             && [
                 crate::announce::row_str(row, "name"),
                 crate::announce::row_str(row, "harness_session_id"),

@@ -687,16 +687,6 @@ pub fn effective_command_for_row(entry: &Value) -> Result<(Option<String>, Strin
     effective_command_with_floor(entry, &blueprint_floor_for(&root))
 }
 
-/// The ported lifecycle table (`harness_map.resolve_effective_command`):
-/// `(command, note)` per node row, or a refusal string. Order: refusals fire
-/// BEFORE the declared command; a declared target-family command WINS and is
-/// returned as declared; an out-of-family command abstains (`None`) to declared
-/// precedence, so the command still routes through the allowlist-checked
-/// `command` rung. The word "reconciled" never appears.
-/// The table under the operator's blueprint floor. `floor` reads
-/// "high" (lean default), "medium" (pre-lean: blueprint for medium and up),
-/// "low" (blueprint every plan-less node), or "never" (target everything);
-/// any other value degrades to the default.
 /// The lifecycle table's refusal, as a typed error rather than a string
 /// (rust-style R6): the rung and difficulty that answered nothing, plus the
 /// plan path when the unreadable-rung case could name one.
@@ -814,6 +804,16 @@ fn lifecycle_answer(entry: &Value, floor: &str) -> Result<(&'static str, String)
     }
 }
 
+/// The ported lifecycle table (`harness_map.resolve_effective_command`):
+/// `(command, note)` per node row, or a refusal string. Order: refusals fire
+/// BEFORE the declared command; a declared target-family command WINS and is
+/// returned as declared; an out-of-family command abstains (`None`) to declared
+/// precedence, so the command still routes through the allowlist-checked
+/// `command` rung. The word "reconciled" never appears.
+/// The table under the operator's blueprint floor. `floor` reads
+/// "high" (lean default), "medium" (pre-lean: blueprint for medium and up),
+/// "low" (blueprint every plan-less node), or "never" (target everything);
+/// any other value degrades to the default.
 pub fn effective_command_with_floor(
     entry: &Value,
     floor: &str,

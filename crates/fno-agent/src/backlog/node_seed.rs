@@ -418,7 +418,10 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
                 // A build worker never starts on a node that owes a plan: the
                 // table answered /blueprint, so the plan comes first.
                 if first == "target" && node_command == "/blueprint" {
-                    let note = payload["effective_note"].as_str().unwrap_or("");
+                    let note = payload
+                        .pointer("/effective_note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     return json!({"action": "refuse", "message": owes_plan_message(&node, note)});
                 }
                 let notice = if from_payload {
