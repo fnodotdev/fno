@@ -19,6 +19,7 @@
 
 use serde_json::{json, Value};
 use std::io::BufRead as _;
+use std::io::Seek as _;
 use std::path::{Path, PathBuf};
 
 pub(crate) use crate::bus_read::{
@@ -93,6 +94,24 @@ pub(crate) fn unread_messages_excluding<'a>(
     name: &str,
     exclude_from: &[String],
 ) -> Vec<&'a Value> {
+    scan_messages(bus_dir, msgs, name, exclude_from, false)
+}
+
+pub(crate) fn unconfirmed_messages<'a>(
+    bus_dir: &Path,
+    msgs: &'a [Value],
+    name: &str,
+) -> Vec<&'a Value> {
+    scan_messages(bus_dir, msgs, name, &[], true)
+}
+
+fn scan_messages<'a>(
+    bus_dir: &Path,
+    msgs: &'a [Value],
+    name: &str,
+    exclude_from: &[String],
+    include_hosted: bool,
+) -> Vec<&'a Value> {
     let cursor = std::fs::read_to_string(bus_dir.join("cursors").join(format!("{name}.json")))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -101,8 +120,14 @@ pub(crate) fn unread_messages_excluding<'a>(
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    // Keep the staged row until the transcript confirms it. A hosted receipt
-    // proves acceptance, not that the text survived a host restart.
+    let superseded: std::collections::HashSet<&str> = if include_hosted {
+        std::collections::HashSet::new()
+    } else {
+        msgs.iter()
+            .filter(|m| crate::bus_read::str_field(m, "delivery") == "hosted")
+            .map(|m| crate::bus_read::str_field(m, "id"))
+            .collect()
+    };
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let deduped: Vec<&Value> = msgs
         .iter()
@@ -124,9 +149,9 @@ pub(crate) fn unread_messages_excluding<'a>(
             after.is_none_or(|pos| *i > pos)
                 && m.get("to").and_then(Value::as_str) == Some(name)
                 && deliverable(m)
-                && m.get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| !id.is_empty() && !withdrawn.contains(id))
+                && m.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    !id.is_empty() && !withdrawn.contains(id) && !superseded.contains(id)
+                })
                 && !excluded_sender(m, exclude_from)
         })
         .map(|(_, m)| *m)
@@ -187,8 +212,29 @@ pub(crate) fn present_mail_ids(
     // whole. The prompt-boundary leg runs under a 4s budget, and a full
     // read plus its escaped-quote copy blew it on the largest transcript:
     // every line without a marker prefix is skipped after one byte scan.
+    #[derive(serde::Deserialize)]
+    struct TranscriptRecord {
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        payload: Option<TranscriptPayload>,
+        #[serde(default)]
+        attachment: Option<TranscriptPayload>,
+    }
+    #[derive(serde::Deserialize)]
+    struct TranscriptPayload {
+        #[serde(rename = "type", default)]
+        kind: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+    }
+    let offset = file.metadata().ok()?.len().saturating_sub(4 * 1024 * 1024);
     let mut reader = std::io::BufReader::new(file);
+    reader.seek(std::io::SeekFrom::Start(offset)).ok()?;
     let mut bytes = Vec::new();
+    if offset > 0 {
+        reader.read_until(b'\n', &mut bytes).ok()?;
+    }
     loop {
         bytes.clear();
         let read = reader.read_until(b'\n', &mut bytes).ok()?;
@@ -196,6 +242,23 @@ pub(crate) fn present_mail_ids(
             break;
         }
         let line = String::from_utf8_lossy(&bytes);
+        let record: TranscriptRecord = match serde_json::from_str(&line) {
+            Ok(record) => record,
+            Err(_) => continue,
+        };
+        let reached_model = record.kind == "user"
+            || (record.kind == "attachment"
+                && record.attachment.as_ref().is_some_and(|attachment| {
+                    attachment.kind.as_deref() == Some("hook_additional_context")
+                }))
+            || (matches!(record.kind.as_str(), "response_item" | "event_msg")
+                && record.payload.as_ref().is_some_and(|payload| {
+                    payload.role.as_deref() == Some("user")
+                        || payload.kind.as_deref() == Some("user_message")
+                }));
+        if !reached_model {
+            continue;
+        }
         let tag_line = line.contains("<fno_mail");
         // Three delivered shapes: the rendered `--- from ... id: ... ---`
         // header, the legacy open tag, and the typed law header
@@ -428,7 +491,7 @@ pub(crate) fn tool_boundary(
     // A control row this pass already landed is not rendered twice.
     let landed: Vec<String> = control.iter().flat_map(|c| c.ids.clone()).collect();
     let pending = live.then(|| notify::pending(bus_dir, &msgs, session, projects_base, &landed));
-    let mut parts: Vec<String> = control.into_iter().map(|c| c.context).collect();
+    let mut parts: Vec<String> = control.iter().map(|c| c.context.clone()).collect();
     let mut system = None;
     if let Some(p) = pending.as_ref().filter(|p| !p.lines.is_empty()) {
         parts.push(notify::context(&p.lines));
@@ -438,6 +501,12 @@ pub(crate) fn tool_boundary(
         let payload = notify::envelope("PreToolUse", &parts.join("\n"), system);
         if notify::write_flushed(out, &payload).is_err() {
             return;
+        }
+    }
+    if let Some(control) = &control {
+        for (form, id) in &control.after_flush {
+            write_cursor(bus_dir, form, id);
+            let _ = std::fs::remove_file(flag_path(bus_dir, form));
         }
     }
     if let Some(p) = &pending {
@@ -458,6 +527,7 @@ pub(crate) fn tool_boundary(
 pub struct Landed {
     pub context: String,
     pub ids: Vec<String>,
+    after_flush: Vec<(String, String)>,
 }
 
 /// One control pass over the bus for one session. `None` is a clean no-op.
@@ -479,6 +549,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
 
     let mut rendered: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
+    let mut after_flush = Vec::new();
     for form in &forms {
         let cursor = read_cursor(bus_dir, form);
         let mut controls: Vec<&Value> = msgs
@@ -537,7 +608,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             .take_while(|m| {
                 serde_json::from_value::<ControlIdentity>(Value::clone(**m))
                     .ok()
-                    .is_some_and(|row| present.as_ref().is_some_and(|p| p.contains(&row.id)))
+                    .is_some_and(|row| present.as_ref().is_none_or(|p| p.contains(&row.id)))
             })
             .count();
         let last_id = confirmed
@@ -548,9 +619,13 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             .unwrap_or("")
             .to_string();
         if !last_id.is_empty() {
-            write_cursor(bus_dir, form, &last_id);
+            if present.is_none() {
+                after_flush.push((form.clone(), last_id));
+            } else {
+                write_cursor(bus_dir, form, &last_id);
+            }
         }
-        if confirmed == controls.len() {
+        if present.is_some() && confirmed == controls.len() {
             let _ = std::fs::remove_file(flag_path(bus_dir, form));
         }
     }
@@ -562,7 +637,11 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let context = format!(
         "<system-reminder>\n[fno agent mail] CONTROL delivery (tool boundary):{defanged}\n</system-reminder>"
     );
-    Some(Landed { context, ids })
+    Some(Landed {
+        context,
+        ids,
+        after_flush,
+    })
 }
 
 #[cfg(test)]

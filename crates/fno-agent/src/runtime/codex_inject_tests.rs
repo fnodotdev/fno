@@ -548,11 +548,22 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
     restarted_behavior.thread_id = sid.to_string();
     let restarted = crate::codex_fake_daemon::FakeDaemon::start(restarted_behavior);
     let bus = tempfile::tempdir().unwrap();
+    let projects = bus.path().join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let transcript = projects.join("p").join(format!("{sid}.jsonl"));
+    std::fs::write(
+        &transcript,
+        format!("{}\n", json!({"type":"queue-operation", "message":text})),
+    )
+    .unwrap();
+    assert!(crate::mail_control_drain::present_mail_ids(&projects, sid)
+        .unwrap()
+        .is_empty());
     let rows = vec![
         json!({"id":"fmail-abcdef123456", "to":sid, "from":"lead", "kind":"send", "body":text}),
         json!({"id":"fmail-abcdef123456", "to":sid, "delivery":"hosted"}),
     ];
-    let unread = crate::mail_control_drain::unread_messages(bus.path(), &rows, sid);
+    let unread = crate::mail_control_drain::unconfirmed_messages(bus.path(), &rows, sid);
     assert_eq!(unread.len(), 1);
     assert_eq!(unread[0]["body"], text);
     assert!(
@@ -567,17 +578,15 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
         .collect();
     assert_eq!(turns.len(), 1);
     assert!(turns[0].to_string().contains("recover this message"));
-    let projects = bus.path().join("projects");
-    std::fs::create_dir_all(projects.join("p")).unwrap();
     std::fs::write(
-        projects.join("p").join(format!("{sid}.jsonl")),
-        format!("{}\n", json!({"message":text})),
+        transcript,
+        format!("{}\n", json!({"type":"user", "message":text})),
     )
     .unwrap();
     let pending = crate::mail_notify_self::pending(bus.path(), &rows, sid, &projects, &[]);
     assert!(pending.lines.is_empty());
     crate::mail_notify_self::acknowledge(bus.path(), &rows, &pending);
-    assert!(crate::mail_control_drain::unread_messages(bus.path(), &rows, sid).is_empty());
+    assert!(crate::mail_control_drain::unconfirmed_messages(bus.path(), &rows, sid).is_empty());
 }
 
 /// A registry row recording full access re-asserts it: the turn carries

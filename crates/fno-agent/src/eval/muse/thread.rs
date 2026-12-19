@@ -345,12 +345,6 @@ where
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if answered == sid {
-                if message.is_some_and(|text| !text.is_empty()) {
-                    eprintln!(
-                        "fno agent resume: {row_name}: host is live; message remains undelivered"
-                    );
-                    return 1;
-                }
                 println!(
                     "fno agent resume: {row_name} is already live on its host at {}; \
                      nothing was launched",
@@ -424,11 +418,11 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
             return 13;
         }
     };
-    revive_with(
+    let code = revive_with(
         home,
         &row,
         probe_host,
-        |row, message| {
+        |row, _message| {
             let sid = row
                 .harness_session_id
                 .as_deref()
@@ -476,23 +470,28 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
                 // code split stays in dispatch_thread.
                 Err((_code, why)) => return Err(why),
             };
-            if let Some(text) = message.filter(|m| !m.is_empty()) {
-                let envelope = crate::mail_header::delivered_msg_id(text);
-                let reply = host_call(
-                    &socket,
-                    &json!({"op": "prompt", "text": text, "envelope_id": envelope}),
-                )
-                .map_err(|error| format!("host started but message delivery failed: {error}"))?;
-                if reply["delivered"] != true {
-                    return Err(format!(
-                        "host started but message was not confirmed: {reply}"
-                    ));
-                }
-            }
             Ok(pid)
         },
         message,
-    )
+    );
+    if code != 0 {
+        return code;
+    }
+    if let Some(text) = message.filter(|m| !m.is_empty()) {
+        let Some(entry) = load_registry(&home.registry_json())
+            .ok()
+            .and_then(|registry| registry.entries.into_iter().find(|e| e.name == row_name))
+        else {
+            eprintln!("fno agent resume: {row_name}: host is live but its registry row is missing");
+            return 1;
+        };
+        let reply = deliver(&entry, text);
+        if reply["delivered"] != true {
+            eprintln!("fno agent resume: {row_name}: message was not delivered: {reply}");
+            return 1;
+        }
+    }
+    0
 }
 
 /// `agent.deliver` for a muse thread row: submit the wrapped mail as a turn

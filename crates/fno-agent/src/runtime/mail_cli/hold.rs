@@ -311,7 +311,7 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
     let msgs = read_bus(&bus);
     let mut merged: Vec<Value> = Vec::new();
     for form in &forms {
-        for m in crate::mail_control_drain::unread_messages(&bus, &msgs, form) {
+        for m in crate::mail_control_drain::unconfirmed_messages(&bus, &msgs, form) {
             merged.push(m.clone());
         }
     }
@@ -345,8 +345,20 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
                         let (delivered, reason) = deliver_live(sid, &framed);
                         if delivered {
                             outcome = "delivered".to_string();
+                            let present = crate::mail_control_drain::present_mail_ids(
+                                &crate::claude_drive::claude_projects_dir(),
+                                sid,
+                            );
+                            let confirmed: Vec<_> = merged
+                                .iter()
+                                .take_while(|m| {
+                                    present
+                                        .as_ref()
+                                        .is_none_or(|ids| ids.contains(&str_field(m, "id", "?")))
+                                })
+                                .collect();
                             for form in &forms {
-                                for m in &merged {
+                                for m in &confirmed {
                                     crate::mail_notify_self::advance_main_cursor(
                                         &bus,
                                         &msgs,
@@ -355,7 +367,7 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
                                     );
                                 }
                             }
-                            for m in &merged {
+                            for m in &confirmed {
                                 crate::mail_notify_self::emit_marker(handle, m, "printed");
                             }
                         } else {

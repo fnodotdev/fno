@@ -165,7 +165,7 @@ pub(crate) fn pending<'a>(
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut collected: Vec<&Value> = Vec::new();
     for form in &forms {
-        for m in crate::mail_control_drain::unread_messages(bus_dir, msgs, form) {
+        for m in crate::mail_control_drain::unconfirmed_messages(bus_dir, msgs, form) {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             if form_by_id.insert(id.to_string(), form.clone()).is_none() {
                 collected.push(m);
@@ -211,11 +211,16 @@ pub(crate) fn pending<'a>(
                 .to_string(),
         );
     }
+    let confirmed = present.unwrap_or_else(|| {
+        rows.iter()
+            .map(|(m, _)| crate::bus_read::str_field(m, "id").to_owned())
+            .collect()
+    });
     Pending {
         handle,
         rows,
         form_by_id,
-        confirmed: present.unwrap_or_default(),
+        confirmed,
         lines,
     }
 }
@@ -439,6 +444,38 @@ mod tests {
         });
         a_rotated_row_drains_at_the_next_boundary();
         a_live_cursor_target_keeps_the_segments_off();
+        unresolved_transcript_acknowledges_after_flush();
+    }
+
+    fn unresolved_transcript_acknowledges_after_flush() {
+        crate::mail_hold::tests::with_hold_env(|home| {
+            let projects = home.join("empty-projects");
+            std::fs::create_dir_all(&projects).unwrap();
+            let _projects = crate::claims::EnvVarGuard::set(
+                "FNO_CLAUDE_PROJECTS_DIR",
+                projects.to_str().unwrap(),
+            );
+            let (_dir, bus) = bus_fixture("unresolved");
+            for session in ["ses_pi_mail", "ses_omp_mail"] {
+                append_ts(
+                    &bus,
+                    "lead",
+                    session,
+                    "fallback delivery",
+                    "2026-12-19T00:00:00Z",
+                );
+                let mut first = Vec::new();
+                notify_to(&bus, session, &mut first);
+                assert!(String::from_utf8(first)
+                    .unwrap()
+                    .contains("fallback delivery"));
+                let mut second = Vec::new();
+                notify_to(&bus, session, &mut second);
+                assert!(!String::from_utf8(second)
+                    .unwrap()
+                    .contains("fallback delivery"));
+            }
+        });
     }
 
     /// A row the cursor never judged that landed in a retained segment
@@ -448,7 +485,14 @@ mod tests {
     /// (never call from inside one: the test env lock is not reentrant).
     fn a_rotated_row_drains_at_the_next_boundary() {
         let session = "d9daf3e8-1111-2222-3333-444455556666";
-        crate::mail_hold::tests::with_hold_env(|_home| {
+        crate::mail_hold::tests::with_hold_env(|home| {
+            let projects = home.join("projects");
+            std::fs::create_dir_all(projects.join("p")).unwrap();
+            std::fs::write(projects.join("p").join(format!("{session}.jsonl")), "").unwrap();
+            let _projects = crate::claims::EnvVarGuard::set(
+                "FNO_CLAUDE_PROJECTS_DIR",
+                projects.to_str().unwrap(),
+            );
             let (_dir, bus) = bus_fixture("rotated-drain");
             // The older segment holds the judged rows and the stranded
             // unread row; the live log holds a newer row. The cursor names

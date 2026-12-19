@@ -138,12 +138,20 @@ pub fn read_cursor_file(path: &std::path::Path) -> (Option<String>, Vec<String>)
 }
 
 /// Rows addressed to `name` after `cursor`, in log order. The scan keeps the
-/// first row per id and drops retracted and non-deliverable rows. The cursor row itself never lists, and a
+/// first row per id, drops retracted (withdraw), superseded (a hosted-delivery
+/// twin) and non-deliverable rows. The cursor row itself never lists, and a
 /// cursor that rotated out of the retained log rescans every retained row
 /// rather than silently skipping unprocessed mail.
 pub fn unread_listing<'a>(msgs: &'a [Value], name: &str, cursor: Option<&str>) -> Vec<&'a Value> {
-    // Dedupe keeps the staged row before any later delivery receipt.
+    // The withdrawal and hosted-twin sets come off the RAW rows (a twin may
+    // share its id with an earlier deliverable row); dedupe keeps the first
+    // row per id in log order and drops id-less rows.
     let retracted = withdrawn_ids(msgs);
+    let superseded: HashSet<&str> = msgs
+        .iter()
+        .filter(|m| text(m, "delivery") == Some("hosted"))
+        .filter_map(|m| text(m, "id"))
+        .collect();
 
     let mut seen: HashSet<&str> = HashSet::new();
     let mut deduped: Vec<&Value> = Vec::new();
@@ -160,7 +168,10 @@ pub fn unread_listing<'a>(msgs: &'a [Value], name: &str, cursor: Option<&str>) -
         let Some(id) = text(m, "id") else {
             return false;
         };
-        text(m, "to") == Some(name) && deliverable(m) && !retracted.contains(id)
+        text(m, "to") == Some(name)
+            && deliverable(m)
+            && !retracted.contains(id)
+            && !superseded.contains(id)
     };
 
     let mut unread: Vec<&Value> = Vec::new();

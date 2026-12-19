@@ -84,6 +84,21 @@ fn drain_contract() {
     )
     .unwrap();
     assert_eq!(unread_count(&bus, &msgs, name), 1);
+    let hosted = vec![
+        json!({"id":"one", "from":"lead", "to":name, "kind":"send", "body":"repeat"}),
+        json!({"id":"one", "from":"lead", "to":name, "delivery":"hosted"}),
+    ];
+    let (_dir, fresh_bus) = bus_fixture("hosted-reading");
+    assert!(crate::lead_wake_triggers::has_wake_mail(
+        &fresh_bus,
+        &hosted[..1],
+        name
+    ));
+    assert!(!crate::lead_wake_triggers::has_wake_mail(
+        &fresh_bus, &hosted, name
+    ));
+    assert!(unread_messages(&fresh_bus, &hosted, name).is_empty());
+    assert_eq!(unconfirmed_messages(&fresh_bus, &hosted, name).len(), 1);
 }
 
 fn control_lands_contract() {
@@ -183,6 +198,7 @@ fn ordinary_lane_contract() {
 
         // Key on, with a control row landing in the same pass: one payload,
         // each body once, one person-facing line, cursor on the last row.
+        let ctl = msg_id("lead", session, "control: freeze");
         append(&bus, "lead", session, "control: freeze");
         flag(&bus, session);
         let v: Value = serde_json::from_str(run(&bus, true).trim()).unwrap();
@@ -193,7 +209,7 @@ fn ordinary_lane_contract() {
         assert!(ctx.contains(&format!("id:{id}")) && ctx.contains("status please"));
         assert_eq!(ctx.matches("control: freeze").count(), 1);
         assert_eq!(v["systemMessage"], "mail: 1 message(s) from lead");
-        assert_eq!(cursor(&bus), "");
+        assert!(cursor(&bus).contains(&ctl));
         assert_eq!(
             mtime(stamp_path(&bus, session)),
             mtime(bus.join("messages.jsonl"))
@@ -204,7 +220,7 @@ fn ordinary_lane_contract() {
         let (_d, bus) = bus_fixture("ordinary-dup");
         let dup = msg_id("lead", session, "seen already");
         append(&bus, "lead", session, "seen already");
-        let record = json!({"attachment": {"type": "hook_additional_context",
+        let record = json!({"type":"attachment", "attachment": {"type": "hook_additional_context",
                 "content": [format!("<system-reminder>\n--- from lead (t)  id:{dup} ---\nseen already")]}});
         std::fs::write(
             projects.join("p").join(format!("{session}.jsonl")),
@@ -220,7 +236,7 @@ fn ordinary_lane_contract() {
         let short = msg_id("lead", session, "seen by number");
         append(&bus, "lead", session, "seen by number");
         let token = crate::numbers::mail_token(&short);
-        let record = json!({"attachment": {"type": "hook_additional_context",
+        let record = json!({"type":"attachment", "attachment": {"type": "hook_additional_context",
                 "content": [format!("<system-reminder>\n--- from lead (t)  id:{token} ---\nseen by number")]}});
         std::fs::write(
             projects.join("p").join(format!("{session}.jsonl")),
@@ -239,10 +255,14 @@ fn legacy_tag_ids_still_dedup() {
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("p")).unwrap();
     let raw = "<fno_mail id=\"tag-raw\" from=\"lead\">body</fno_mail>";
-    let escaped = "{\"content\":\"<fno_mail id=\\\"tag-escaped\\\" from=\\\"lead\\\">\"}";
+    let escaped = "<fno_mail id=\"tag-escaped\" from=\"lead\">";
     std::fs::write(
         projects.join("p").join(format!("{session}.jsonl")),
-        format!("{raw}\n{escaped}\n"),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"user", "content":raw}),
+            json!({"type":"user", "content":escaped})
+        ),
     )
     .unwrap();
     let present = present_mail_ids(&projects, session).expect("transcript readable");
@@ -263,7 +283,8 @@ fn typed_header_ids_still_dedup() {
     let dir = tempfile::tempdir().unwrap();
     let projects = dir.path().join("projects");
     std::fs::create_dir_all(projects.join("p")).unwrap();
-    let record = "{\"prompt\":\"`@lead · msg-typed-header`\\nbody the lane typed\"}";
+    let record =
+        "{\"type\":\"user\",\"prompt\":\"`@lead · msg-typed-header`\\nbody the lane typed\"}";
     std::fs::write(
         projects.join("p").join(format!("{session}.jsonl")),
         format!("{record}\n"),

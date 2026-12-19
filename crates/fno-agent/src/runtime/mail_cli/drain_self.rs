@@ -15,7 +15,7 @@
 //!   the call site, because the shared `scan_manifest_field` only rejects
 //!   empty values where the Python field reader rejects both.
 
-use crate::mail_control_drain::{present_mail_ids, unread_messages};
+use crate::mail_control_drain::{present_mail_ids, unconfirmed_messages as unread_messages};
 use crate::mail_notify_self::advance_main_cursor;
 use crate::paths::AgentsHome;
 use crate::spawn_context::{resolve_self_identity, OwnedDisposition};
@@ -84,7 +84,6 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     // log-order, so without this a legacy (pre-flip) message would render
     // after a newer canonical one. Cursor advance below is per-form and
     // unaffected. `sort_by_key` is stable, matching the Python leg.
-    drained.sort_by_key(|m| str_field(m, "ts", ""));
 
     // Job mail: also drain mail addressed to the node THIS session holds.
     let (job_addr, job_msgs) = scan_held_job_mail(&sid, &bus, &msgs);
@@ -101,12 +100,13 @@ pub fn run_drain_self(args: &[String]) -> i32 {
         if let Some(last) = drained
             .iter()
             .filter(|m| form_of(&form_by_id, m, &handle) == form.as_str())
-            .take_while(|m| landed(m))
+            .take_while(|m| present.is_none() || landed(m))
             .last()
         {
             last_by_form.push((form.clone(), str_field(last, "id", "?")));
         }
     }
+    drained.sort_by_key(|m| str_field(m, "ts", ""));
     // The filter closure sees `&&Value`; `landed` takes `&Value`, and closure
     // calls do not deref-coerce, so every hand-off goes through `*m`.
     let to_print: Vec<&Value> = drained.iter().filter(|m| !landed(*m)).collect();
@@ -184,11 +184,10 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     if !drained.is_empty() || !job_msgs.is_empty() {
         for (form, last_id) in &last_by_form {
             advance_main_cursor(&bus, &msgs, form, last_id);
-            for m in to_print
-                .iter()
-                .chain(skipped.iter())
-                .filter(|m| form_of(&form_by_id, m, &handle) == form.as_str() && landed(m))
-            {
+            for m in to_print.iter().chain(skipped.iter()).filter(|m| {
+                form_of(&form_by_id, m, &handle) == form.as_str()
+                    && (present.is_none() || landed(m))
+            }) {
                 let reason = if landed(*m) {
                     "skipped-duplicate"
                 } else {
@@ -203,15 +202,19 @@ pub fn run_drain_self(args: &[String]) -> i32 {
                 );
             }
         }
-        if let (Some(job), Some(last)) =
-            (&job_addr, job_msgs.iter().take_while(|m| landed(m)).last())
-        {
+        if let (Some(job), Some(last)) = (
+            &job_addr,
+            job_msgs
+                .iter()
+                .take_while(|m| present.is_none() || landed(m))
+                .last(),
+        ) {
             advance_main_cursor(&bus, &msgs, job, &str_field(last, "id", "?"));
             let recipient = job_addr.as_deref().unwrap_or(&handle);
             for m in job_to_print
                 .iter()
                 .chain(job_skipped.iter())
-                .filter(|m| landed(m))
+                .filter(|m| present.is_none() || landed(m))
             {
                 let reason = if landed(*m) {
                     "skipped-duplicate"
