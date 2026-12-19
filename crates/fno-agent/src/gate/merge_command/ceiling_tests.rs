@@ -60,6 +60,7 @@ fn a_spent_ceiling_trips_and_its_lines_stream_live_to_the_sink() {
         Some("held"),
         "the trip receipt reads held: {receipt}"
     );
+    assert_eq!(receipt["stage_seconds"], json!({}));
     let reason = receipt.get("reason").and_then(Value::as_str).unwrap_or("");
     assert!(
         reason.contains("ceiling"),
@@ -92,6 +93,12 @@ fn ceiling_message_names_finished_stage_times() {
     let reason = ceiling.tripped("decide").expect("ceiling spent");
     assert!(reason.contains("worktree resolve: 0.250s"), "{reason}");
     assert!(reason.contains("merge lock wait: 0.500s"), "{reason}");
+    let mut flow = FlowResult::new();
+    record_stage_times(&mut flow, &ceiling);
+    assert_eq!(emit_ceiling_trip(&mut flow, 7, &reason), 2);
+    let receipt = flow.receipt.unwrap();
+    assert_eq!(receipt["stage_seconds"]["worktree resolve"], json!(0.25));
+    assert_eq!(receipt["stage_seconds"]["merge lock wait"], json!(0.5));
 }
 
 // The ceiling read ladder (flag > env > config > default, env 0 genuine) is

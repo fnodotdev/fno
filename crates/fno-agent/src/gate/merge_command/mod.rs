@@ -632,6 +632,7 @@ pub fn run_flow(
     // checks it: a spent ceiling trips held with the stage it guarded, so a
     // flow that cannot advance answers instead of hanging.
     let mut ceiling = FlowCeiling::start(crate::agents_config::merge_flow_ceiling_secs(cwd));
+    record_stage_times(&mut flow, &ceiling);
     if let Some(reason) = ceiling.tripped("the pr-worktree resolve") {
         flow.exit_code = emit_ceiling_trip(&mut flow, pr, &reason);
         return flow;
@@ -666,6 +667,7 @@ pub fn run_flow(
     let stage_start = Instant::now();
     let worktree = resolve_pr_worktree(pr, &repo);
     ceiling.record("worktree resolve", stage_start.elapsed());
+    record_stage_times(&mut flow, &ceiling);
     match worktree {
         Ok(wt) if !wt.as_os_str().is_empty() => repo = wt,
         Ok(_) => {}
@@ -740,6 +742,7 @@ pub fn run_flow(
     let waited = stage_start.elapsed();
     ceiling.record("merge lock wait", waited);
     ceiling.excluded += waited;
+    record_stage_times(&mut flow, &ceiling);
     match &lock {
         LockOutcome::Held(reason) => {
             let reason = ceiling
