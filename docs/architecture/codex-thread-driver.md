@@ -222,7 +222,7 @@ Each of those lines prints the command that answers that one request: `fno agent
 
 The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
 
-fno refuses a grant when the request does not say what it allows. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text.
+If a request does not say what it allows, fno refuses a grant. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text.
 
 When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it.
 
