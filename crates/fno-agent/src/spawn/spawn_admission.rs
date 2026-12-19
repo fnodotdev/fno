@@ -450,22 +450,36 @@ pub fn scan_projection(tail: &[String]) -> Value {
     })
 }
 
-/// The `agents.naming.worker` name of a node-driven or `/target` spawn, with
-/// the `-2`..`-5` suffix loop the deleted leg ran. Any failure returns None
-/// and the caller refuses with a named line: a spawn with no node slug and no
-/// prompt has nothing to name a worker from, and it never launches under an
-/// invented one.
+/// Mint a worker name and try the `-2`..`-5` suffixes on collisions.
 fn mint_node_name(
     cwd: &Path,
     node: Option<&str>,
     seed: Option<&str>,
     slug_flag: Option<&str>,
+    harness: Option<&str>,
     existing: &HashSet<String>,
 ) -> Option<String> {
-    if node.filter(|n| !n.is_empty()).is_none() && seed.filter(|s| !s.is_empty()).is_none() {
-        return None;
-    }
-    let name = crate::naming::worker_mint(node, seed, slug_flag, cwd).1?;
+    let name = if node.filter(|n| !n.trim().is_empty()).is_none()
+        && seed.filter(|s| !s.trim().is_empty()).is_none()
+    {
+        let harness = crate::naming::slug_component(harness, 20);
+        let folder = crate::naming::slug_component(cwd.file_name().and_then(|n| n.to_str()), 30);
+        format!(
+            "{}-{}",
+            if harness.is_empty() {
+                "agent"
+            } else {
+                &harness
+            },
+            if folder.is_empty() {
+                "workspace"
+            } else {
+                &folder
+            }
+        )
+    } else {
+        crate::naming::worker_mint(node, seed, slug_flag, cwd).1?
+    };
     for n in 1..=5 {
         let candidate = if n == 1 {
             name.clone()
@@ -663,11 +677,21 @@ pub fn normalize(
     let toks = if !hand_off && !named {
         let names: HashSet<String> = existing_names.cloned().unwrap_or_default();
         let seed = seed_of(head);
+        let spawn_cwd = flag_value(head, &["--cwd", "-c"]);
+        let node = flag_value(head, &["--node"]);
+        let naming_cwd = if node.as_deref().is_none_or(|s| s.trim().is_empty())
+            && seed.as_deref().is_none_or(|s| s.trim().is_empty())
+        {
+            spawn_cwd.as_deref().map(Path::new).unwrap_or(cwd)
+        } else {
+            cwd
+        };
         let minted = mint_node_name(
-            cwd,
-            flag_value(head, &["--node"]).as_deref(),
+            naming_cwd,
+            node.as_deref(),
             seed.as_deref(),
             flag_value(head, &["--slug"]).as_deref(),
+            dispatch_harness(head).as_deref(),
             &names,
         );
         // A promoted spawn makes a lead, and a lead carries a person name.

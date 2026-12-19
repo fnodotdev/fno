@@ -560,6 +560,14 @@ pub(crate) struct LaunchDraft {
 }
 
 impl LaunchDraft {
+    fn effective_placement(&self) -> Placement {
+        if self.harness() == "claude" && self.message.trim().is_empty() {
+            Placement::PaneActiveTab
+        } else {
+            self.placement
+        }
+    }
+
     fn bump(&mut self) {
         self.revision += 1;
     }
@@ -616,7 +624,7 @@ impl LaunchDraft {
         // EMPTY substrate = the door's thread default. A picked thread
         // placement names the lane, and `prepare` adds it typed. The one
         // pane entry pins the pane lane and its tab.
-        let (substrate, placement): (&str, Option<&str>) = match self.placement {
+        let (substrate, placement): (&str, Option<&str>) = match self.effective_placement() {
             Placement::LastPortal => ("", None),
             Placement::PaneActiveTab => ("pane", Some("active")),
             _ => ("thread", None),
@@ -1435,7 +1443,7 @@ pub(crate) fn prepare_for(
     let mut request = l.draft.request(request_id);
     // Read fresh, so a tab or portal that closed since the pick refuses here.
     request.open_as = placement::Places::read(view, l.squad)
-        .open_as(l.squad, l.draft.placement)
+        .open_as(l.squad, l.draft.effective_placement())
         .map_err(|e| e.to_string())?;
     request.extra_flags = extra_flags;
     request.worktree = worktree;
@@ -1495,7 +1503,7 @@ async fn submit(
         return Ok(());
     }
     if !matches!(
-        l.draft.placement,
+        l.draft.effective_placement(),
         Placement::LastPortal | Placement::NewTab | Placement::PaneActiveTab
     ) && !crate::mux_rows::wire_at_least(&view.session, crate::proto::LAUNCH_PLACEMENT_PROTO)
     {
@@ -4611,7 +4619,11 @@ impl Launcher {
             Focus::Opens if self.shell && d.placement == Placement::LastPortal => {
                 shell_box::default_word(self).to_string()
             }
-            Focus::Opens => self.places.label(d.placement),
+            Focus::Opens => self.places.label(if self.shell {
+                d.placement
+            } else {
+                d.effective_placement()
+            }),
             Focus::Project => d
                 .cwd()
                 .rsplit('/')

@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn empty_prompt_mints_a_harness_and_directory_name_with_collision_retry() {
+    let argv = [
+        "spawn",
+        "--harness",
+        "codex",
+        "--cwd",
+        "/tmp/project",
+        "--message=",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let existing = HashSet::from(["codex-project".to_string()]);
+    let result = normalize(&argv, Some(&existing), Path::new("/tmp"));
+    assert_eq!(result.exit, None, "{:?}", result.stderr);
+    let at = result.argv.iter().position(|arg| arg == "--name").unwrap();
+    assert_eq!(result.argv[at + 1], "codex-project-2");
+}
+
 /// A resume spawn is marked in the scan, so the slot walk can stand down
 /// and leave the model to the resumed session's own pin.
 #[test]

@@ -105,6 +105,38 @@ fn type_message(v: &mut View, text: &str) {
         let _ = super::agent_launcher::launcher_keys(v, &bytes, &mut sock).await;
     });
 }
+
+#[test]
+fn empty_claude_composer_shows_and_launches_a_pane() {
+    let mut v = view_with_launcher();
+    v.launcher_catalog = catalog(&[("claude", true, true), ("codex", true, true)]);
+    sync_catalog(&mut v);
+    let launcher = v.launcher.as_mut().unwrap();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "claude")
+        .unwrap();
+    let request = launcher.draft.request(1);
+    assert_eq!(request.substrate, "pane");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "pane in active tab"
+    );
+    let argv = crate::dispatch_launch::launch_spawn_argv("fno", &request, "s");
+    assert!(argv.windows(2).any(|pair| pair == ["--as", "pane"]));
+    launcher.draft.message = "hello".into();
+    assert_ne!(launcher.draft.request(2).substrate, "pane");
+    launcher.draft.message.clear();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "codex")
+        .unwrap();
+    assert_ne!(launcher.draft.request(3).substrate, "pane");
+}
 #[allow(clippy::indexing_slicing)]
 #[test]
 fn dock_lifecycle_rows() {
