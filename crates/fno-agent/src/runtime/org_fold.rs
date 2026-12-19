@@ -707,7 +707,14 @@ pub fn org_fold(
         let source = crate::gc_sweep::graph_snapshot::working_rows(graph_path)
             .map_err(|e| format!("graph unreadable: {}", e.0))?;
         let entries = projected_rows(&source);
-        return fold_entries(&entries, graph_path, cwd, claims_dir, registry_path, teams);
+        return Ok(fold_entries(
+            &entries,
+            graph_path,
+            cwd,
+            claims_dir,
+            registry_path,
+            teams,
+        ));
     }
     let entries: Vec<Value> = {
         crate::graph_store::read_rows_where(
@@ -738,7 +745,14 @@ pub fn org_fold_entries(
     teams: &[Value],
 ) -> Result<Value, String> {
     crate::graph_store::apply_readiness_overlay(&mut entries);
-    fold_entries(&entries, graph_path, cwd, claims_dir, registry_path, teams)
+    Ok(fold_entries(
+        &entries,
+        graph_path,
+        cwd,
+        claims_dir,
+        registry_path,
+        teams,
+    ))
 }
 
 fn fold_entries(
@@ -748,7 +762,7 @@ fn fold_entries(
     claims_dir: Option<&PathBuf>,
     registry_path: &std::path::Path,
     teams: &[Value],
-) -> Result<Value, String> {
+) -> Value {
     let projects = crate::org_board::project_map(cwd);
     let now_secs = (crate::claims::now_ms() / 1000).max(0) as u64;
     // One owner read for the whole answer: the registry's live teams, never
@@ -847,12 +861,12 @@ fn fold_entries(
         Ok((map, _)) => json!(map),
         Err(_) => Value::Null,
     };
-    Ok(json!({
+    json!({
         "scope_nodes": folds,
         "stuck": stuck,
         "stuck_line": line,
         "owned_scopes": owned_scopes,
-    }))
+    })
 }
 
 /// `fno-agent org-fold`: print the fold JSON, exit 0.
