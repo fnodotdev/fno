@@ -21,6 +21,7 @@
 //! binary with the argv intact (the `do pr` handover); the arm in
 //! bin/client.rs strips `do docs` and lands here.
 
+use crate::bounded_cmd::output_with_timeout;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -290,17 +291,16 @@ fn web_root(cwd: &Path, flag: Option<&str>) -> Result<PathBuf, DocsError> {
 /// best-effort fetch. None when git cannot answer (no remote, no repo):
 /// an unreadable freshness never blocks.
 fn commits_behind(web: &Path) -> Option<u64> {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
+    let git = |args: &[&str], secs: u64| {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
             .arg(web)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .ok()
+            .env("GIT_TERMINAL_PROMPT", "0");
+        output_with_timeout(cmd, secs)
     };
-    let _ = git(&["fetch", "--quiet", "origin", "main"]);
-    let out = git(&["rev-list", "--count", "HEAD..origin/main"])?;
+    let _ = git(&["fetch", "--quiet", "origin", "main"], 30);
+    let out = git(&["rev-list", "--count", "HEAD..origin/main"], 10)?;
     if !out.status.success() {
         return None;
     }
