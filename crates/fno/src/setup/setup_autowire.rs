@@ -521,6 +521,14 @@ fn pi_asset_path() -> PathBuf {
     root.join("install/assets/pi/footnote.ts")
 }
 
+/// The two fields of the pi door's `--status` receipt this wire decides on.
+#[derive(serde::Deserialize)]
+struct PiStatus {
+    installed: bool,
+    #[serde(default)]
+    skills: String,
+}
+
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
 /// file from its own agent dir). `tree` is the Claude leg's plugin copy.
 pub fn pi_wire(
@@ -544,8 +552,11 @@ pub fn pi_wire(
         src,
         "--json",
     ]) {
-        if let Ok(v) = serde_json::from_str::<Value>(out.trim()) {
-            if v.get("installed").and_then(Value::as_bool) == Some(true) {
+        if let Ok(s) = serde_json::from_str::<PiStatus>(out.trim()) {
+            // An install whose skills do not resolve runs again once a tree
+            // can supply them.
+            let fixable = tree.is_some() && s.skills.starts_with("unresolved");
+            if s.installed && !fixable {
                 return Outcome::Already(String::new());
             }
         }

@@ -324,6 +324,25 @@ fn auto_wire_pure_contracts_hold() {
         &pi_record,
     );
     pi_wire("omp", agents, Some("/e.ts"), None, &pi_record);
+
+    // An installed extension with unresolved skills installs again only when a
+    // tree can resolve them.
+    let no_skills = |argv: &[&str]| {
+        if argv.contains(&"--status") {
+            Ok(r#"{"installed":true,"skills":"unresolved: none"}"#.to_string())
+        } else {
+            Err("reinstalled".to_string())
+        }
+    };
+    let tree = Some(std::path::Path::new("/t"));
+    assert!(matches!(
+        pi_wire("pi", agents, Some("/e.ts"), tree, &no_skills),
+        Outcome::Failed(_)
+    ));
+    assert_eq!(
+        pi_wire("pi", agents, Some("/e.ts"), None, &no_skills),
+        Outcome::Already(String::new())
+    );
     let pi_seen = pi_seen.into_inner();
     assert_eq!(
         pi_seen[1],

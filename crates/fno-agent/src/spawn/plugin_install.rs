@@ -3000,14 +3000,7 @@ fn run_pi_arm(harness: &str, status: bool, json: bool, extension_src: Option<&st
     };
     if !status {
         if let Some(hint) = std::env::var_os("CLAUDE_PLUGIN_ROOT").filter(|h| !h.is_empty()) {
-            let anchor = match std::env::var_os("FNO_HOME") {
-                Some(home) if !home.is_empty() => PathBuf::from(home),
-                _ => state_root(),
-            };
-            adopt_plugin_root_hint(
-                Path::new(&hint),
-                &crate::state_layout::place(&anchor, "plugin-root"),
-            );
+            adopt_plugin_root_hint(Path::new(&hint), &plugin_root_pointer());
         }
     }
     let skills = match crate::provider::plugin_root() {
@@ -3300,11 +3293,15 @@ fn install_harness(
 /// install. The stage is a self-contained copy (no `.git`), so unlike a
 /// worktree root it is safe as the machine-global value.
 fn prime_plugin_root_pointer(stage: &Path) {
+    prime_plugin_root_pointer_at(stage, &plugin_root_pointer());
+}
+
+fn plugin_root_pointer() -> PathBuf {
     let anchor = match std::env::var_os("FNO_HOME") {
-        Some(home) if !home.is_empty() => std::path::PathBuf::from(home),
+        Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => state_root(),
     };
-    prime_plugin_root_pointer_at(stage, &crate::state_layout::place(&anchor, "plugin-root"));
+    crate::state_layout::place(&anchor, "plugin-root")
 }
 
 fn prime_plugin_root_pointer_at(stage: &Path, ptr: &Path) {
@@ -4679,9 +4676,6 @@ mod tests {
         assert_eq!(muse_pack_status(&ledger), Some("ok".to_string()));
     }
 
-    /// A CLI-only install (release tarball) has no stage and no plugin root,
-    /// so the resolver's last fallback names the install-asset copy the
-    /// `fno` wire materializes, at exactly that path and nowhere else.
     #[test]
     fn a_plugin_root_hint_fills_a_missing_pointer_and_never_moves_a_valid_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -4711,6 +4705,9 @@ mod tests {
         );
     }
 
+    /// A CLI-only install (release tarball) has no stage and no plugin root,
+    /// so the resolver's last fallback names the install-asset copy the
+    /// `fno` wire materializes, at exactly that path and nowhere else.
     #[test]
     fn pi_extension_falls_back_to_the_install_assets_copy() {
         let dir = tempfile::tempdir().unwrap();
