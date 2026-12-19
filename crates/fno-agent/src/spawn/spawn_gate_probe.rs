@@ -115,14 +115,6 @@ pub(crate) fn lanes_rpc<C>(_ctx: &C, req: &Request) -> Response {
     Response::ok(req.id, json!({"answer": answer, "cached_s": cached_s}))
 }
 
-pub(crate) fn rpc<C>(ctx: &C, req: &Request) -> Response {
-    if req.method == "agent.lanes" {
-        lanes_rpc(ctx, req)
-    } else {
-        gate_probe_rpc(ctx, req)
-    }
-}
-
 /// One cwd-keyed answer cache with a single compute. `serve` returns the
 /// answer and its age in seconds (0 for a fresh compute).
 pub(crate) struct GateProbeCache {

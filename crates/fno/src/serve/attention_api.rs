@@ -535,43 +535,50 @@ pub struct RealIo;
 
 impl ApiIo for RealIo {
     fn items(&mut self) -> Result<(String, Vec<Value>), String> {
-        let started = std::time::Instant::now();
-        let v = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()?;
-                runtime
-                    .block_on(crate::agents_view::needs_rpc(
-                        &crate::agents_view::supervisor_sock_path(),
-                        &cwd,
-                        "items",
-                        None,
-                        ITEMS_TIMEOUT,
-                    ))
-                    .ok()
-            })
-            .map_or_else(
-                || {
-                    let remaining = ITEMS_TIMEOUT.saturating_sub(started.elapsed());
-                    if remaining.is_zero() {
-                        return Err(format!("timed out after {}ms", ITEMS_TIMEOUT.as_millis()));
+        let cwd = std::env::current_dir().ok();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let read = runtime.block_on(crate::agents_view::daemon_first(
+            ITEMS_TIMEOUT,
+            async {
+                match &cwd {
+                    Some(cwd) => {
+                        crate::agents_view::needs_rpc(
+                            &crate::agents_view::supervisor_sock_path(),
+                            cwd,
+                            "items",
+                            None,
+                        )
+                        .await
                     }
-                    let (success, text) = run_bounded(
-                        crate::digest_overlay::fno_agent_bin(),
-                        &["needs", "--items", "--json"],
-                        remaining,
-                    )?;
-                    if !success {
-                        return Err("needs --items exited non-zero".to_string());
-                    }
-                    serde_json::from_str(&text)
-                        .map_err(|e| format!("needs --items returned malformed JSON: {e}"))
-                },
-                Ok,
-            )?;
+                    None => Err(crate::agents_view::DaemonReadError::Fallback(
+                        "needs --items request has no cwd".to_string(),
+                    )),
+                }
+            },
+            |remaining| async move {
+                let (success, text) = run_bounded(
+                    crate::digest_overlay::fno_agent_bin(),
+                    &["needs", "--items", "--json"],
+                    remaining,
+                )?;
+                if !success {
+                    return Err("needs --items exited non-zero".to_string());
+                }
+                let answer = serde_json::from_str(&text)
+                    .map_err(|e| format!("needs --items returned malformed JSON: {e}"))?;
+                Ok(crate::agents_view::NeedsRead {
+                    answer,
+                    error: None,
+                })
+            },
+        ))?;
+        if let Some(error) = read.error {
+            return Err(error);
+        }
+        let v = read.answer;
         let as_of = v
             .get("as_of")
             .and_then(Value::as_u64)

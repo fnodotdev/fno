@@ -294,38 +294,57 @@ pub struct FoldOutcome {
 /// failure (timeout, nonzero exit, unparseable JSON) - the caller shows the
 /// degraded notice; `Some(vec)` (possibly empty) is a clean fold.
 pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
-    let started = tokio::time::Instant::now();
-    if let (Ok(cwd), Ok(since)) = (std::env::current_dir(), since_epoch.parse::<u64>()) {
-        if let Ok(answer) = crate::agents_view::needs_rpc(
-            &crate::agents_view::supervisor_sock_path(),
-            &cwd,
-            "window",
-            Some(since),
-            SHELLOUT_TIMEOUT,
-        )
-        .await
-        {
-            if let Ok(items) = serde_json::from_value(answer) {
-                return Some(items);
+    let cwd = std::env::current_dir().ok();
+    let since = since_epoch.parse::<u64>();
+    let read = crate::agents_view::daemon_first(
+        SHELLOUT_TIMEOUT,
+        async {
+            match (&cwd, since) {
+                (Some(cwd), Ok(since)) => {
+                    crate::agents_view::needs_rpc(
+                        &crate::agents_view::supervisor_sock_path(),
+                        cwd,
+                        "window",
+                        Some(since),
+                    )
+                    .await
+                }
+                _ => Err(crate::agents_view::DaemonReadError::Fallback(
+                    "needs window request has no usable cwd or timestamp".to_string(),
+                )),
             }
-        }
-    }
-    let mut command =
-        crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
-    command
-        .args(["needs", "--since-epoch", since_epoch, "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Dropped on timeout; kill_on_drop reaps the child so a slow fold can't
-        // orphan a process on each overlay open.
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let remaining = SHELLOUT_TIMEOUT.saturating_sub(started.elapsed());
-    let output = tokio::time::timeout(remaining, fut).await.ok()?.ok()?;
-    if !output.status.success() {
+        },
+        |remaining| async move {
+            let mut command =
+                crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
+            command
+                .args(["needs", "--since-epoch", since_epoch, "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                remaining,
+                crate::process_admission::tokio_output(&mut command),
+            )
+            .await
+            .map_err(|_| "needs window fallback timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err("needs window fallback exited nonzero".to_string());
+            }
+            let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+            Ok(crate::agents_view::NeedsRead {
+                answer,
+                error: None,
+            })
+        },
+    )
+    .await
+    .ok()?;
+    if read.error.is_some() {
         return None;
     }
-    parse(&output.stdout)
+    serde_json::from_value(read.answer).ok()
 }
 
 /// Fold the operator-owned lane through the installed/current `fno` binary.
@@ -353,52 +372,58 @@ pub async fn mine_now() -> Option<Vec<MineItem>> {
 /// read measured 4.99 s before it). A failure carries a reason: the bell
 /// names it over the last good fold instead of blanking the board.
 pub async fn questions_now() -> Result<QuestionsFold, String> {
-    let started = tokio::time::Instant::now();
-    if let Ok(cwd) = std::env::current_dir() {
-        if let Ok(answer) = crate::agents_view::needs_rpc(
-            &crate::agents_view::supervisor_sock_path(),
-            &cwd,
-            "items",
-            None,
-            QUESTIONS_TIMEOUT,
-        )
-        .await
-        {
-            if let Some(fold) =
-                parse_questions(&serde_json::to_vec(&answer).map_err(|e| e.to_string())?)
-            {
-                return Ok(fold);
+    let cwd = std::env::current_dir().ok();
+    let read = crate::agents_view::daemon_first(
+        QUESTIONS_TIMEOUT,
+        async {
+            match &cwd {
+                Some(cwd) => {
+                    crate::agents_view::needs_rpc(
+                        &crate::agents_view::supervisor_sock_path(),
+                        cwd,
+                        "items",
+                        None,
+                    )
+                    .await
+                }
+                None => Err(crate::agents_view::DaemonReadError::Fallback(
+                    "needs --items request has no cwd".to_string(),
+                )),
             }
-        }
-    }
-    let mut command =
-        crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
-    command
-        .args(["needs", "--items", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let remaining = QUESTIONS_TIMEOUT.saturating_sub(started.elapsed());
-    let output = match tokio::time::timeout(remaining, fut).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(_) => {
-            return Err(format!(
-                "timed out after {}ms",
-                QUESTIONS_TIMEOUT.as_millis()
-            ))
-        }
-    };
-    if !output.status.success() {
-        return Err(questions_reason(&output.stdout).unwrap_or_else(|| {
-            match output.status.code() {
-                Some(code) => format!("needs --items exited {code}"),
-                None => "needs --items was killed by a signal".to_string(),
+        },
+        |remaining| async move {
+            let mut command =
+                crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
+            command
+                .args(["needs", "--items", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                remaining,
+                crate::process_admission::tokio_output(&mut command),
+            )
+            .await
+            .map_err(|_| "needs --items timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(questions_reason(&output.stdout).unwrap_or_else(|| {
+                    format!("needs --items exited {:?}", output.status.code())
+                }));
             }
-        }));
+            let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+            Ok(crate::agents_view::NeedsRead {
+                answer,
+                error: None,
+            })
+        },
+    )
+    .await?;
+    if let Some(error) = read.error {
+        return Err(error);
     }
-    parse_questions(&output.stdout).ok_or_else(|| "unreadable output".to_string())
+    parse_questions(&serde_json::to_vec(&read.answer).map_err(|e| e.to_string())?)
+        .ok_or_else(|| "unreadable output".to_string())
 }
 
 /// The first unreadable source the payload names. A failed projection still

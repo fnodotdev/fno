@@ -2470,11 +2470,58 @@ pub fn supervisor_sock_path() -> PathBuf {
 /// [`watch_registry`] and [`agent_list_rpc`] bound their own round trips
 /// and read their own result shapes. The 16 MiB cap mirrors the daemon's
 /// MAX_FRAME_BYTES, so an oversize answer is refused, not read.
-async fn daemon_rpc(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DaemonReadError {
+    Fallback(String),
+    Terminal(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NeedsRead {
+    pub answer: serde_json::Value,
+    pub error: Option<String>,
+}
+
+impl DaemonReadError {
+    fn message(self) -> String {
+        match self {
+            Self::Fallback(message) | Self::Terminal(message) => message,
+        }
+    }
+}
+
+/// Try the daemon for half the read budget, then give the fallback the time
+/// that remains. Only retryable socket failures enter the fallback closure.
+pub(crate) async fn daemon_first<T, D, F, Fut>(
+    budget: std::time::Duration,
+    socket: D,
+    fallback: F,
+) -> Result<T, String>
+where
+    D: std::future::Future<Output = Result<T, DaemonReadError>>,
+    F: FnOnce(std::time::Duration) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let started = tokio::time::Instant::now();
+    let socket_budget = budget / 2;
+    match tokio::time::timeout(socket_budget, socket).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(DaemonReadError::Terminal(reason))) => Err(reason),
+        Ok(Err(DaemonReadError::Fallback(_))) | Err(_) => {
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err("read budget exhausted before fallback".to_string());
+            }
+            fallback(remaining).await
+        }
+    }
+}
+
+async fn daemon_rpc_classified(
     sock: &std::path::Path,
     method: &str,
     params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, DaemonReadError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
     let body = serde_json::to_vec(&serde_json::json!({
@@ -2482,36 +2529,52 @@ async fn daemon_rpc(
         "method": method,
         "params": params,
     }))
-    .map_err(|e| format!("encode: {e}"))?;
+    .map_err(|e| DaemonReadError::Terminal(format!("encode: {e}")))?;
     let mut conn = tokio::net::UnixStream::connect(sock)
         .await
-        .map_err(|e| format!("connect: {e}"))?;
+        .map_err(|e| DaemonReadError::Fallback(format!("connect: {e}")))?;
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
     frame.extend_from_slice(&body);
     conn.write_all(&frame)
         .await
-        .map_err(|e| format!("write: {e}"))?;
+        .map_err(|e| DaemonReadError::Fallback(format!("write: {e}")))?;
     let mut len_buf = [0u8; 4];
     conn.read_exact(&mut len_buf)
         .await
-        .map_err(|e| format!("read: {e}"))?;
+        .map_err(|e| DaemonReadError::Fallback(format!("read: {e}")))?;
     let len = u32::from_le_bytes(len_buf);
     if len > MAX_FRAME_BYTES {
-        return Err(format!("{method}: answer frame too large: {len}"));
+        return Err(DaemonReadError::Terminal(format!(
+            "{method}: answer frame too large: {len}"
+        )));
     }
     let mut answer = vec![0u8; len as usize];
     conn.read_exact(&mut answer)
         .await
-        .map_err(|e| format!("read: {e}"))?;
-    let resp: serde_json::Value =
-        serde_json::from_slice(&answer).map_err(|e| format!("decode: {e}"))?;
+        .map_err(|e| DaemonReadError::Fallback(format!("read: {e}")))?;
+    let resp: serde_json::Value = serde_json::from_slice(&answer)
+        .map_err(|e| DaemonReadError::Terminal(format!("decode: {e}")))?;
     if let Some(err) = resp.get("error") {
-        return Err(format!("{method} error: {err}"));
+        let message = format!("{method} error: {err}");
+        if err.get("code").and_then(serde_json::Value::as_str) == Some("unknown_method") {
+            return Err(DaemonReadError::Fallback(message));
+        }
+        return Err(DaemonReadError::Terminal(message));
     }
-    resp.get("result")
-        .cloned()
-        .ok_or_else(|| format!("{method}: answer carried neither result nor error"))
+    resp.get("result").cloned().ok_or_else(|| {
+        DaemonReadError::Fallback(format!("{method}: answer carried neither result nor error"))
+    })
+}
+
+async fn daemon_rpc(
+    sock: &std::path::Path,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    daemon_rpc_classified(sock, method, params)
+        .await
+        .map_err(DaemonReadError::message)
 }
 
 /// One `agent.watch` round trip against the daemon, if one
@@ -2631,43 +2694,36 @@ pub async fn needs_rpc(
     cwd: &std::path::Path,
     leg: &str,
     since_epoch: Option<u64>,
-    budget: std::time::Duration,
-) -> Result<serde_json::Value, String> {
+) -> Result<NeedsRead, DaemonReadError> {
     let mut params = serde_json::json!({"cwd": cwd.to_string_lossy(), "leg": leg});
     if let Some(since) = since_epoch {
         params["since_epoch"] = serde_json::json!(since);
     }
-    let result = tokio::time::timeout(budget, daemon_rpc(sock, "agent.needs", params))
-        .await
-        .map_err(|_| "agent.needs: round trip exceeded the budget".to_string())??;
-    if let Some(error) = result.get("error").and_then(serde_json::Value::as_str) {
-        return Err(error.to_string());
-    }
-    result
-        .get("answer")
-        .cloned()
-        .ok_or_else(|| "agent.needs: answer carried no projection payload".to_string())
+    let result = daemon_rpc_classified(sock, "agent.needs", params).await?;
+    let error = result
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let answer = result.get("answer").cloned().ok_or_else(|| {
+        DaemonReadError::Fallback("agent.needs: answer carried no projection payload".to_string())
+    })?;
+    Ok(NeedsRead { answer, error })
 }
 
 /// Read the caller-scoped lane snapshot through the daemon cache.
 pub async fn lanes_rpc(
     sock: &std::path::Path,
     cwd: &std::path::Path,
-) -> Result<serde_json::Value, String> {
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(8),
-        daemon_rpc(
-            sock,
-            "agent.lanes",
-            serde_json::json!({"cwd": cwd.to_string_lossy()}),
-        ),
+) -> Result<serde_json::Value, DaemonReadError> {
+    let result = daemon_rpc_classified(
+        sock,
+        "agent.lanes",
+        serde_json::json!({"cwd": cwd.to_string_lossy()}),
     )
-    .await
-    .map_err(|_| "agent.lanes: round trip exceeded 8s".to_string())??;
-    result
-        .get("answer")
-        .cloned()
-        .ok_or_else(|| "agent.lanes: answer carried no lane reading".to_string())
+    .await?;
+    result.get("answer").cloned().ok_or_else(|| {
+        DaemonReadError::Fallback("agent.lanes: answer carried no lane reading".to_string())
+    })
 }
 
 /// One probe compute costs ~2s of blocking-pool work daemon-side; the
@@ -3098,6 +3154,7 @@ mod tests {
     use super::*;
 
     // Test families live in their own modules; this file is shrink-only.
+    mod daemon_read_tests;
     mod lineage_kind_tests;
     mod liveness_rule_tests;
     mod parked_child_tests;
