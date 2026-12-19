@@ -27,7 +27,7 @@ def test_stale_skill_warns_and_continues(tmp_path: Path) -> None:
     fake.write_text("#!/bin/sh\necho 'PLUGIN_FILE_STALE active_sha256=old source_sha256=new'\nexit 3\n", encoding="utf-8")
     fake.chmod(0o755)
     result = subprocess.run(
-        ["sh", "-c", preflight + '\nprintf "review continued\\n"'],
+        ["/bin/sh", "-c", preflight + '\nprintf "review continued\\n"'],
         env={"PATH": str(tmp_path), "SKILL_DIR": str(tmp_path)},
         capture_output=True,
         text=True,
