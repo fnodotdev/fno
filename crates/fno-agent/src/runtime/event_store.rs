@@ -1348,11 +1348,11 @@ fn prune_telemetry_due(conn: &mut Connection, now_ms: i64) -> Result<(), EventSt
     stamp_meta(&tx, TELEMETRY_PRUNED_KEY, now_ms)?;
     stamp_meta(&tx, TELEMETRY_BACKLOG_KEY, 1)?;
     tx.commit().map_err(|e| EventStoreError::sql(e))?;
-    let top = max_seq(conn)?;
+    let top = top_seq(conn)?;
     let drained = prune_telemetry(conn, now_ms, TELEMETRY_PRUNE_BUDGET)?;
     // SQLite hands a deleted top rowid out again. A maxima cache stamped at
     // the old top would read the next rows as already folded, so it goes.
-    if max_seq(conn)? < top {
+    if top_seq(conn)? < top {
         conn.execute(
             "DELETE FROM events_meta WHERE key = ?1",
             params![ARM_MAXIMA_CACHE_KEY],
@@ -1365,7 +1365,7 @@ fn prune_telemetry_due(conn: &mut Connection, now_ms: i64) -> Result<(), EventSt
     Ok(())
 }
 
-fn max_seq(conn: &Connection) -> Result<i64, EventStoreError> {
+fn top_seq(conn: &Connection) -> Result<i64, EventStoreError> {
     conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
         .map_err(|e| EventStoreError::sql(e))
 }
@@ -2227,9 +2227,7 @@ fn session_row_sql(
 /// The newest committed seq, or 0 for an empty store: the high-water mark an
 /// incremental reader bounds one pass by and stores as its next cursor.
 pub fn max_seq(journal: &Path) -> Result<i64, EventStoreError> {
-    let conn = open_read(&store_path(journal))?;
-    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get(0))
-        .map_err(|e| EventStoreError::sql(e))
+    store_max_seq(&store_path(journal))
 }
 
 fn has_recovery_history(conn: &Connection) -> Result<bool, EventStoreError> {
@@ -2772,7 +2770,7 @@ fn skip_ok_sql(failure_skips: &[&str]) -> String {
 /// The store's max rowid (`seq` is the rowid), or 0 when the store is empty
 /// or unreadable. O(1): the rowid max is the last row of the main btree.
 pub fn store_max_seq(store: &Path) -> Result<i64, EventStoreError> {
-    max_seq(&open_read(store)?)
+    top_seq(&open_read(store)?)
 }
 
 /// The rows of `types` past a seq boundary: `(seq, line)` in seq order,

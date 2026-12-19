@@ -1193,7 +1193,8 @@ pub fn refresh_arm_fold(
     now_unix: u64,
 ) -> bool {
     for j in journal_list {
-        let _ = crate::event_store::import_all(&crate::event_store::live_journal(j));
+        let live = crate::event_store::live_journal(j);
+        let _ = crate::event_store::import_all(&live);
     }
     if state.prune_marks != collect_prune_marks(journal_list) {
         let Some((seeded, boundaries)) = seed_arm_fold(journal_list, now_unix) else {

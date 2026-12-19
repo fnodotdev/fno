@@ -189,7 +189,8 @@ fn read_held(history: &str, held: Option<HeldHistory>) -> std::io::Result<HeldHi
         .iter()
         .rposition(|b| *b == b'\n')
         .map_or(0, |at| at + 1);
-    if serde_json::from_slice::<Value>(&added[whole..]).is_err() {
+    let last = added.get(whole..).unwrap_or_default();
+    if serde_json::from_slice::<Value>(last).is_err() {
         added.truncate(whole);
     }
     let fresh = parse_rows(&String::from_utf8_lossy(&added), Some("baseline"));
@@ -197,8 +198,9 @@ fn read_held(history: &str, held: Option<HeldHistory>) -> std::io::Result<HeldHi
         Arc::make_mut(&mut base.rows).extend(fresh);
     }
     base.parsed += added.len() as u64;
+    let end = added.len().saturating_sub(HISTORY_MARK_BYTES);
     base.mark
-        .extend_from_slice(&added[added.len().saturating_sub(HISTORY_MARK_BYTES)..]);
+        .extend_from_slice(added.get(end..).unwrap_or_default());
     let excess = base.mark.len().saturating_sub(HISTORY_MARK_BYTES);
     base.mark.drain(..excess);
     base.stamp = stamp;
