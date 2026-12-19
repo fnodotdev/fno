@@ -19,14 +19,20 @@ fn key_cells() -> usize {
         .unwrap_or(0)
 }
 
-/// The index of a group's heading among the sheet body's children, the
-/// target a scroll-to-item lands on.
-pub(super) fn group_child(title: &str) -> usize {
-    SHEET
+/// The index of a group's last row among the sheet body's children. A
+/// scroll-to-item only reveals a child that is out of view, so the last row
+/// is the target that brings the whole group on screen.
+pub(super) fn group_last_child(title: &str) -> usize {
+    let before: usize = SHEET
         .iter()
         .take_while(|(t, _)| *t != title)
         .map(|(_, rows)| rows.len() + 1)
-        .sum()
+        .sum();
+    let rows = SHEET
+        .iter()
+        .find(|(t, _)| *t == title)
+        .map_or(0, |(_, rows)| rows.len());
+    before + rows
 }
 
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {

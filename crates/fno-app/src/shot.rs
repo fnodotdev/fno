@@ -1047,7 +1047,7 @@ impl crate::window::Root {
             crate::UiShot::KeySheet => {
                 self.sheet = true;
                 self.sheet_to
-                    .set(Some(crate::sheet::group_child("mux prefix")));
+                    .set(Some(crate::sheet::group_last_child("mux prefix")));
                 cx.notify();
             }
         }
@@ -1067,7 +1067,7 @@ impl crate::window::Root {
         // The first frame has no layout to scroll against; ask again.
         if ui == crate::UiShot::KeySheet {
             self.sheet_to
-                .set(Some(crate::sheet::group_child("mux prefix")));
+                .set(Some(crate::sheet::group_last_child("mux prefix")));
         }
     }
 }
