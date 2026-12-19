@@ -389,6 +389,18 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
 
     let masked_out = mask_text(&String::from_utf8_lossy(&output.stdout), case_dir);
     let masked_err = mask_text(&String::from_utf8_lossy(&output.stderr), case_dir);
+    if label == "merge lock held" {
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            masked_out.contains("merge serialized: held by peer-merge"),
+            "{masked_out}"
+        );
+        assert!(masked_out.contains("merge flow ceiling"), "{masked_out}");
+        assert!(masked_out.contains("worktree resolve:"), "{masked_out}");
+        assert!(masked_out.contains("merge lock wait:"), "{masked_out}");
+        compare_calls(label, case_dir);
+        return;
+    }
     // The driver freezes .out always and .err only when the masked stderr is
     // nonempty; assert_golden reads the same shape back.
     let mut streams = vec![masked_out];

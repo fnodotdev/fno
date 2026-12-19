@@ -84,5 +84,15 @@ fn a_spent_ceiling_trips_and_its_lines_stream_live_to_the_sink() {
     );
 }
 
+#[test]
+fn ceiling_message_names_finished_stage_times() {
+    let mut ceiling = FlowCeiling::start(0);
+    ceiling.record("worktree resolve", Duration::from_millis(250));
+    ceiling.record("merge lock wait", Duration::from_millis(500));
+    let reason = ceiling.tripped("decide").expect("ceiling spent");
+    assert!(reason.contains("worktree resolve: 0.250s"), "{reason}");
+    assert!(reason.contains("merge lock wait: 0.500s"), "{reason}");
+}
+
 // The ceiling read ladder (flag > env > config > default, env 0 genuine) is
 // owned by the agents_config tests beside merge_gh_read_secs's own ladder.
