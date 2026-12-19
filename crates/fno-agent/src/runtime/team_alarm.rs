@@ -49,9 +49,9 @@ pub fn evaluate(
         );
     }
     let teams = payload
-        .get("teams")
+        .get("roles")
         .and_then(Value::as_array)
-        .ok_or_else(|| "the org payload carries no teams list".to_string())?;
+        .ok_or_else(|| "the org payload carries no roles list".to_string())?;
     let mut findings = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

@@ -524,23 +524,33 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
     // scope -> the journal the beat was read from, so the receipt can say
     // where the beat came from and a miskeyed read is visible in the log.
     let mut beat_journals: BTreeMap<String, Option<String>> = BTreeMap::new();
+    // scope -> why its last beat could not be read (an error, or no row).
+    let mut unread: Vec<String> = Vec::new();
     for team in &teams {
         let workspace_root = scope_members(&team.scope)
             .next()
             .and_then(|key| workspace_roots.get(key))
             .map(|root| Path::new(root.as_str()));
-        let beat = crate::lead_history::previous_beat_with_source(
+        let beat = match crate::lead_history::previous_beat_with_source(
             &team_beat_journals(home, &registry, team, workspace_root),
             &team.scope,
             team.holder_session.as_deref(),
             false,
-        )
-        .ok();
+        ) {
+            Ok(beat) => Some(beat),
+            Err(error) => {
+                unread.push(format!("{} beat unread: {error}", short_scope(&team.scope)));
+                None
+            }
+        };
         let ts = beat
             .as_ref()
             .and_then(|b| b.row.as_ref())
             .and_then(|r| r.get("ts").and_then(Value::as_str))
             .and_then(parse_ts);
+        if ts.is_none() && beat.is_some() {
+            unread.push(format!("{} has no beat row", short_scope(&team.scope)));
+        }
         beats.insert(team.scope.clone(), ts);
         if let Some(data) = beat
             .as_ref()
@@ -592,10 +602,17 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
     let mut notes: Vec<String> = Vec::new();
     let mut skip_reason: Option<String> = None;
     if plans.is_empty() {
-        skip_reason = Some("none_overdue".to_string());
+        // A lead whose beat cannot be read is never "not overdue": it is
+        // counted and named so a blind arm cannot read as a quiet one.
+        if unread.is_empty() {
+            skip_reason = Some("none_overdue".to_string());
+        } else {
+            skip_reason = Some("beat_unread".to_string());
+        }
         notes.push(format!(
-            "{} lead(s) observed; none past the {}m line",
+            "{} lead(s) observed, {} beat unread; none past the {}m line among the rest",
             teams.len(),
+            unread.len(),
             mins(beat_secs)
         ));
     } else {
@@ -643,6 +660,9 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     }
+    // Named in both branches: a pass that wakes one lead still reports
+    // the lead it could not read.
+    notes.extend(unread.iter().cloned());
     let swept = withdraw_stale_rows(home);
     let reconciled = !swept.is_empty();
     notes.extend(swept);

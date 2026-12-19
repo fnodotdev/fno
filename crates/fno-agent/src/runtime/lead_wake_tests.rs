@@ -226,3 +226,46 @@ fn the_beat_resume_gate_admits_only_this_codex_sessions_manifest() {
         beat_resume_target("s-l2a", &manifest_path).expect("admits the woken codex lead");
     assert_eq!(manifest.scope, "x-aaa");
 }
+
+/// A daemon whose spaces dir points at an empty temp tree cannot read any
+/// beat. The pass names each lead it cannot read, never "none overdue".
+#[test]
+fn a_lead_with_no_readable_beat_is_named_not_none_overdue() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let base = tempfile::tempdir().unwrap();
+    let keys = ["FNO_AGENT_HOME", "FNO_SPACES_DIR", "FNO_CONFIG"];
+    let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+    std::env::set_var("FNO_AGENT_HOME", base.path().join("agents"));
+    std::env::set_var("FNO_SPACES_DIR", base.path().join("empty-spaces"));
+    std::env::set_var("FNO_CONFIG", base.path().join("config.toml"));
+    std::fs::create_dir_all(base.path().join("agents")).unwrap();
+    std::fs::write(base.path().join("config.toml"), "").unwrap();
+    let home = AgentsHome::from_env();
+    let repo = base.path().join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        reg.entries.push(crate::state::RegistryEntry {
+            name: "lead-one".into(),
+            cwd: repo.display().to_string(),
+            harness: Some("claude".into()),
+            harness_session_id: Some("1234567a-9bcd-4eef-8a12-3456789abcde".into()),
+            role_scope: Some("alpha".into()),
+            role_level: Some(1),
+            status: crate::AgentStatus::Live,
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let outcome = run_pass(&home, base.path());
+    for (key, value) in saved {
+        match value {
+            Some(old) => std::env::set_var(key, old),
+            None => std::env::remove_var(key),
+        }
+    }
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.skip_reason.as_deref(), Some("beat_unread"));
+    assert!(outcome.detail.contains("alpha"), "{}", outcome.detail);
+}

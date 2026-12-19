@@ -24,7 +24,7 @@ fn manifest_team(scope: &str, fold: Value) -> Value {
 
 fn payload(teams: Value) -> Value {
     json!({
-        "teams": teams, "conflicts": [], "registry_readable": true,
+        "roles": teams, "conflicts": [], "registry_readable": true,
         "graph_readable": true,
         "summary": {"sweep_ran": true, "total": 1, "manifest_only": 1},
     })
@@ -81,5 +81,19 @@ fn a_sweep_that_did_not_run_reads_unreadable_never_clear() {
     p["summary"]["sweep_ran"] = json!(false);
     let err = evaluate(&p, &store, NOW).unwrap_err();
     assert!(err.contains("sweep"), "{err}");
+    std::fs::remove_file(&store).ok();
+}
+
+/// The org payload names its per-scope list `roles`; a payload keyed
+/// `teams` reads as unreadable, never as an empty org.
+#[test]
+fn a_payload_keyed_teams_is_unreadable_not_empty() {
+    let store = temp_store("teams-key");
+    let mut p = payload(json!([]));
+    let map = p.as_object_mut().unwrap();
+    let roles = map.remove("roles").unwrap();
+    map.insert("teams".to_string(), roles);
+    let err = evaluate(&p, &store, NOW).unwrap_err();
+    assert!(err.contains("no roles list"), "{err}");
     std::fs::remove_file(&store).ok();
 }

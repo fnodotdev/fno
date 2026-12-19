@@ -61,7 +61,7 @@ fn covered_node(id: &str, pr: i64, owned: Value) -> Value {
 #[test]
 fn a_green_settle_mails_once_and_the_second_pass_is_quiet() {
     let store = temp_store("ac1");
-    let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+    let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
     let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
     let rows = vec![listed_row(
         7,
@@ -88,7 +88,7 @@ fn a_green_settle_mails_once_and_the_second_pass_is_quiet() {
 #[test]
 fn a_failed_send_retries_the_next_pass() {
     let store = temp_store("ac6");
-    let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+    let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
     let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
     let rows = vec![listed_row(
         7,
@@ -119,7 +119,7 @@ fn a_failed_send_retries_the_next_pass() {
 #[test]
 fn a_red_row_mails_nothing() {
     let store = temp_store("red");
-    let payload = json!({"teams": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+    let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
     let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
     let rows = vec![listed_row(
         7,
