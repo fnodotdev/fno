@@ -197,15 +197,26 @@ pub struct MailTurn {
     pub at_ms: Option<i64>,
 }
 
-/// The mail body without its delivered header line: the open card's body
-/// and the summary cut read past the header, never paint it.
+/// The mail body without its delivered header: the open card's body and the
+/// summary cut read past the header, never paint it. Some harnesses take the
+/// whole turn on one line, so the body can start on the header's own line. A
+/// mail with only a subject reads as that subject.
 pub(crate) fn body_without_header(text: &str) -> &str {
-    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    if fno_mail::delivered::is_header_line(first) {
-        rest
-    } else {
-        text
+    use fno_mail::delivered::{header_fields, is_header_line, split_header_span};
+    let text = text.trim();
+    let first = text.lines().next().unwrap_or("").trim_end();
+    if !is_header_line(first) {
+        return text;
     }
+    let Some((inner, tail)) = split_header_span(first) else {
+        return text;
+    };
+    let after = text.get(first.len() - tail.len()..).unwrap_or("");
+    let body = after.trim_start().trim_start_matches('⏎').trim_start();
+    if body.is_empty() {
+        return header_fields(inner).and_then(|f| f.2).unwrap_or("");
+    }
+    body
 }
 
 /// The first words of a mail body, for its folded one-line card. Bodies are
@@ -642,6 +653,15 @@ mod tests {
             "3 messages from workers: zenobia 2, candor 1"
         );
         assert_eq!(first_words("line one\nline two"), "line one");
+        for (turn, body) in [
+            ("`@z · fmail-1a2b3c4d5e6f`\none\ntwo", "one\ntwo"),
+            ("`@z · fmail-1a2b3c4d5e6f` one two", "one two"),
+            ("`z · msg-9 · held` ⏎ one\ntwo", "one\ntwo"),
+            ("`@z · msg-9 · held ping`", "held ping"),
+            ("no header\nhere", "no header\nhere"),
+        ] {
+            assert_eq!(body_without_header(turn), body, "{turn:?}");
+        }
         assert!(matches!(&conv.items[1], Item::User { meta: false, .. }));
         assert!(matches!(&conv.items[2], Item::MailBand { turns } if turns.len() == 1));
     }

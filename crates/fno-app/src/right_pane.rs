@@ -192,7 +192,8 @@ fn mail_threads(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
         .pb_3()
         .gap_2();
     match root.mail_unread.as_ref() {
-        None => col.child(ui::quiet("mail: reading…", &p)),
+        // Not read yet, or the last read broke: the next poll tries again.
+        None => col.child(ui::quiet("mail not loaded, retrying each minute", &p)),
         Some(rows) if rows.is_empty() => col.child(ui::quiet("no unread mail", &p)),
         Some(rows) => {
             // One section per addressee, thread order stable.
