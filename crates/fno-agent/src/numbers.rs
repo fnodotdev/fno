@@ -931,7 +931,7 @@ fn inside_command_context(text: &str, span: std::ops::Range<usize>) -> bool {
     !between.contains(&b';')
         && !between
             .windows(2)
-            .any(|pair| matches!(pair[0], b'.' | b'?' | b'!') && pair[1] == b' ')
+            .any(|pair| matches!(pair, [b'.' | b'?' | b'!', b' ']))
 }
 
 fn annotate_with(text: &str, held: &HashMap<String, String>) -> String {
