@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const READ: Duration = Duration::from_secs(30);
+/// The one network read, ls-remote. A slow GitHub must not hold a stop.
+const REMOTE_READ: Duration = Duration::from_secs(5);
 const PROTECTED: [&str; 5] = ["main", "master", "develop", "dev", "HEAD"];
 
 fn git(cwd: &Path, args: &[&str]) -> Option<(bool, String)> {
@@ -36,8 +38,24 @@ pub(super) fn gate(cwd: &Path, message: &str) -> Option<String> {
     if !ok || head.is_empty() {
         return None;
     }
+    // The local tracking ref answers the common case with no network: a push
+    // that landed left it at HEAD. Only a difference is worth asking GitHub.
+    let tracking = format!("refs/remotes/origin/{branch}");
+    if git(cwd, &["rev-parse", "--verify", "--quiet", &tracking])
+        .is_some_and(|(ok, tip)| ok && tip == head)
+    {
+        return None;
+    }
     let refname = format!("refs/heads/{branch}");
-    let (ok, listing) = git(cwd, &["ls-remote", "origin", &refname])?;
+    let (ok, listing) = crate::pr_push::run_labeled(
+        "stop-unpushed",
+        "git",
+        &["ls-remote", "origin", &refname],
+        cwd,
+        REMOTE_READ,
+    )
+    .ok()
+    .map(|(ok, out, _)| (ok, out.trim().to_string()))?;
     let tip = listing.split_whitespace().next().unwrap_or("");
     // No remote branch: nothing was ever pushed, so no PR branch holds a lie.
     if !ok || tip.is_empty() || tip == head {
