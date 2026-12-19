@@ -421,15 +421,49 @@ pub fn run(args: &[String]) -> i32 {
     // transcript, where the injected <fno_mail id=...> envelope already
     // carries `from`, and reply to that handle by identity.
     match resolve_live_sender(&to_msg) {
-        Some(live_sender) => reply_ladder(
-            &live_sender,
-            false,
-            parsed.sender_session.as_deref(),
-            &body_text,
-            parsed.from_project.as_deref(),
-            &to_msg,
-            mail_origin,
-        ),
+        Some(live_sender) => {
+            let target = if live_sender == crate::help_router::SENDER {
+                let query = crate::chats::ShowQuery {
+                    thread: false,
+                    json: true,
+                    all: true,
+                    limit: 1,
+                    caller: None,
+                };
+                let asker = crate::chats::show_at(
+                    &crate::chats::chats_dir(),
+                    &crate::chats::index_path(),
+                    &to_msg,
+                    &query,
+                )
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|row| row.get("body").and_then(Value::as_str).and_then(help_asker));
+                match asker {
+                    Some(asker) => asker,
+                    None => {
+                        return floor_to(
+                            &live_sender,
+                            &body_text,
+                            parsed.from_project.as_deref(),
+                            &to_msg,
+                            mail_origin,
+                        )
+                    }
+                }
+            } else {
+                live_sender
+            };
+            reply_ladder(
+                &target,
+                false,
+                parsed.sender_session.as_deref(),
+                &body_text,
+                parsed.from_project.as_deref(),
+                &to_msg,
+                mail_origin,
+            )
+        }
         // AC1-ERR / LD4: the name lane cannot invent a target from nothing.
         // An id absent from BOTH the bus and the transcript is genuinely
         // unknown: hard error, never a silent self-note.
@@ -443,6 +477,15 @@ pub fn run(args: &[String]) -> i32 {
 /// The directed lanes (to_kind name/session/node). A stored sender predating
 /// the address flip carries the retired `<harness>-<short8>` form: migrate it
 /// and deliver. Refusing here would invent a wall at a knowledge boundary.
+fn help_asker(body: &str) -> Option<String> {
+    crate::mail_header::strip_reply_trailer(body)
+        .lines()
+        .last()?
+        .strip_prefix("asker: ")
+        .filter(|id| is_full_session_id(id))
+        .map(str::to_string)
+}
+
 fn directed_lane_reply(
     orig: &Value,
     to_kind: &str,
@@ -474,13 +517,7 @@ fn directed_lane_reply(
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
         let asker = if target == crate::help_router::SENDER {
-            str_field("body").and_then(|body| {
-                body.lines()
-                    .last()?
-                    .strip_prefix("asker: ")
-                    .filter(|id| is_full_session_id(id))
-                    .map(str::to_string)
-            })
+            str_field("body").and_then(|body| help_asker(&body))
         } else {
             None
         };
