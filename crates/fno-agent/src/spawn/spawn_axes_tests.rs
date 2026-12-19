@@ -42,6 +42,27 @@ fn reentry_mechanism_answers_the_plan_mechanism() {
     // An unnamed row refuses the same shape - never a mechanism.
     let unnamed = reentry_mechanism_decide(&json!({}));
     assert!(unnamed.get("refused").is_some(), "{unnamed}");
+
+    let home = crate::paths::AgentsHome::from_env();
+    std::fs::create_dir_all(home.root()).unwrap();
+    let uuid = "12345678-cccc-dddd-eeee-ffff00001111";
+    crate::wake_name::record_at(
+        &home.root().join("wake_names.json"),
+        uuid,
+        &crate::wake_name::Carried::named("t-recorded"),
+        1,
+    )
+    .unwrap();
+    crate::state::update_registry(&home.registry_json(), |registry| {
+        registry.entries.push(crate::state::RegistryEntry {
+            name: "12345678".into(),
+            harness_session_id: Some(uuid.into()),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let wake = wake_name_decide(&json!({"session_id": uuid}));
+    assert_eq!(wake["name"], "t-recorded");
 }
 
 #[test]
