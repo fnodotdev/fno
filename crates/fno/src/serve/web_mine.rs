@@ -256,6 +256,49 @@ pub(crate) fn mine_json(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) u16, pub(crate) String);
 
+/// Prepare the stored view, without live-filled rows, for the feedback redactor.
+pub(crate) fn proposal_text(
+    root: &Path,
+    person: &str,
+    project: &str,
+    index: usize,
+) -> Result<String, Refused> {
+    let dir = login_dir(root, person)
+        .ok_or_else(|| Refused(403, "personal views need a login".into()))?;
+    if !safe_project(project) {
+        return Err(Refused(400, "invalid project".into()));
+    }
+    let doc = read_doc(&dir.join(format!("{project}.json")))
+        .map_err(|e| Refused(409, format!("the store file does not parse: {e}")))?;
+    let view = doc
+        .views
+        .get(index)
+        .ok_or_else(|| Refused(404, "no such personal view".into()))?;
+    let mut reads = Vec::new();
+    for block in &view.blocks {
+        match block {
+            fno_proto::pack::Block::List {
+                live: Some(live), ..
+            }
+            | fno_proto::pack::Block::Table {
+                live: Some(live), ..
+            } => reads.push(live.argv.join(" ")),
+            _ => {}
+        }
+    }
+    let recipe = if reads.is_empty() {
+        "No live reads.".to_string()
+    } else {
+        reads
+            .iter()
+            .map(|r| format!("- `{r}`"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let view_json = serde_json::to_string_pretty(view).map_err(|e| Refused(500, e.to_string()))?;
+    Ok(format!("Propose a personal view for everyone\n\n## View JSON\n```json\n{view_json}\n```\n\n## RECIPE.md\n\nReads used by this view:\n{recipe}"))
+}
+
 /// Store `look` for the caller's `project`. The prior version goes onto the
 /// history, which keeps the newest [`HISTORY`]. A file that does not parse
 /// stays as it is, so a hand edit is never lost.
@@ -419,6 +462,18 @@ mod tests {
         view.title = Some("my two".into());
         let doc = json!({"look": {"theme": "dark"}, "views": [view]});
         std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
+
+        let proposal = proposal_text(&root, "a@example.com", "fno", 0).unwrap();
+        assert!(proposal.contains("fno backlog list --json"));
+        assert!(proposal.contains("declared"));
+        assert!(!proposal.contains("\"two\""));
+        assert_eq!(proposal_text(&root, "token", "fno", 0).unwrap_err().0, 403);
+        assert_eq!(
+            proposal_text(&root, "b@example.com", "fno", 0)
+                .unwrap_err()
+                .0,
+            404
+        );
 
         let a = mine_json(&root, &rows, Some(&inv), "a@example.com");
         assert_eq!(a["person"], "login");

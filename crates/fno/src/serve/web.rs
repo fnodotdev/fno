@@ -727,6 +727,7 @@ fn router(state: AppState) -> Router {
         .route("/hq/answer/{id}", post(hq_answer))
         .route("/hq/mine.json", get(hq_mine))
         .route("/hq/mine/look", post(hq_mine_look))
+        .route("/hq/mine/propose", post(hq_mine_propose))
         .route("/hq/mine/do", post(hq_mine_do))
         .route("/command", get(command_redirect))
         .route("/command/model.json", get(command_model_redirect))
@@ -1395,6 +1396,74 @@ async fn hq_mine(
     match out {
         Ok(v) => json_response(&v),
         Err(_) => plain_status(StatusCode::INTERNAL_SERVER_ERROR, "the Mine read failed"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposalBody {
+    project: String,
+    index: usize,
+}
+
+async fn hq_mine_propose(
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+    Extension(grants): Extension<Grants>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !token_ok(q.t.as_deref(), &st.token) {
+        return unauthorized();
+    }
+    if let Err(msg) = crate::web_answer::same_origin(&headers) {
+        return plain_status(StatusCode::FORBIDDEN, msg);
+    }
+    let person = match mine_person(&headers, &st, &grants) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body: ProposalBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(_) => return plain_status(StatusCode::BAD_REQUEST, "expected project and view index"),
+    };
+    if let Err(r) = viewer(&headers, &st, &st.invites.read()) {
+        return refused(&r);
+    }
+    let text = match crate::web_mine::proposal_text(
+        &crate::web_mine::store_root(),
+        &person,
+        &body.project,
+        body.index,
+    ) {
+        Ok(text) => text,
+        Err(crate::web_mine::Refused(code, text)) => {
+            return plain_status(
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &text,
+            )
+        }
+    };
+    let args = vec![
+        "do".into(),
+        "feedback".into(),
+        "--text".into(),
+        text,
+        "--kind".into(),
+        "feature".into(),
+        "--json".into(),
+        "--offline".into(),
+    ];
+    let (ok, output) = crate::backlog_write::run_command(&args, None).await;
+    if !ok {
+        return plain_status(StatusCode::UNPROCESSABLE_ENTITY, &output);
+    }
+    match serde_json::from_str::<serde_json::Value>(&output) {
+        Ok(draft) => json_response(&draft),
+        Err(_) => plain_status(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the feedback draft could not be read",
+        ),
     }
 }
 
