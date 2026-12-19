@@ -70,7 +70,7 @@ esac
 
 ## The cite check (customers-scope nodes)
 
-When the node behind the PR carries a customers or customer:<persona> scope, run `fno do pr cite-check --node <node-id> --body-file <body-path>` before the first review post. Each internal-scope D number the body cites is one finding: a product ruling never cites a private house rule as its reason. CI cannot read the private store, so this check runs here, in the lane that can.
+When the node behind the PR carries a customers or customer:<persona> scope, run `fno agent internal pr cite-check --node <node-id> --body-file <body-path>` before the first review post. Each internal-scope D number the body cites is one finding: a product ruling never cites a private house rule as its reason. CI cannot read the private store, so this check runs here, in the lane that can.
 
 ## Step 1: Resolve the mode (ALWAYS announce it)
 
