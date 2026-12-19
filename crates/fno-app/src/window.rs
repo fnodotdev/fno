@@ -2487,6 +2487,23 @@ impl Root {
         }
     }
 
+    /// prefix+`<` / `>`: one `ReorderTab` for the active tab.
+    fn move_tab(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let squad = self
+            .layout
+            .squads
+            .iter()
+            .find(|s| s.id == self.layout.active_squad);
+        match squad.and_then(|s| s.tabs.get(s.active_tab).map(|t| (s.id, t.id))) {
+            Some((squad, tab)) => self.send(ClientMsg::Command(Command::ReorderTab {
+                squad,
+                tab,
+                delta,
+            })),
+            None => self.say("no active tab to move".into(), cx),
+        }
+    }
+
     /// prefix+P opens the focused agent's menu beside the pane's own edge.
     fn row_menu_open(&mut self, cx: &mut Context<Self>) {
         let mut menu = mux_modes::RowMenu::open(&self.layout.agents, self.layout.focus);
@@ -3519,6 +3536,7 @@ impl Root {
             keys::MuxAction::RowMenu => self.row_menu_open(cx),
             keys::MuxAction::NextWaiting => self.focus_next_waiting(cx),
             keys::MuxAction::Overlay(overlay) => self.open_overlay(overlay, window, cx),
+            keys::MuxAction::MoveTab(delta) => self.move_tab(delta, cx),
             keys::MuxAction::Bell => {
                 alerts::beep();
                 let name = String::from_utf8_lossy(key).escape_debug().to_string();
@@ -3541,6 +3559,46 @@ impl Root {
                 cx.notify();
                 if self.goto.is_none() {
                     self.toggle_goto(&GoTo, window, cx);
+                }
+            }
+            keys::Overlay::Review => {
+                self.goto = None;
+                self.sheet = false;
+                let saved = &mut self.right.saved;
+                saved.open = true;
+                saved.folded.remove("fno.changes");
+                if !saved.cards.iter().any(|c| c == "fno.changes") {
+                    saved.cards.push("fno.changes".into());
+                }
+                record_ui_state(self, cx);
+                cx.notify();
+            }
+            keys::Overlay::Settings => {
+                if self.settings.is_none() {
+                    let fonts = settings::mono_fonts(window);
+                    self.open_settings_with(fonts, cx);
+                }
+            }
+            keys::Overlay::Keys => {
+                self.goto = None;
+                self.sheet = true;
+                cx.notify();
+            }
+            keys::Overlay::Find => self.find_open(cx),
+            keys::Overlay::TabMenu => {
+                let squad = self
+                    .layout
+                    .squads
+                    .iter()
+                    .find(|s| s.id == self.layout.active_squad);
+                match squad.and_then(|s| s.tabs.get(s.active_tab)) {
+                    Some(tab) => {
+                        let id = tab.id;
+                        let at =
+                            gpui::point(gpui::px(self.left_w + 12.0), gpui::px(ui::TITLE_H + 8.0));
+                        self.tab_menu_open(id, at, cx);
+                    }
+                    None => self.say("no active tab".into(), cx),
                 }
             }
             keys::Overlay::Inbox | keys::Overlay::Board => {
