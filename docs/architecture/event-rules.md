@@ -240,7 +240,7 @@ The source prose carried 55 if-then rules across skills/lead, using-fno, target 
 | 17 | Start only nodes the check-in lists (lead:115) | guard: blueprint ceiling + spawn gate |
 | 18 | A lever that needs the user goes through `outstanding ask`, never chat (lead:115) | row: chat_ask_unfiled |
 | 19 | Never steer a worker with `fno agent session stop` (lead:117) | row (later): PreToolUse Bash, titled |
-| 20 | Never parent new work into a running epic (lead:121) | guard: `epic_max_open_children` + role-linked rollup |
+| 20 | Never parent new work into a running epic (lead:121) | guard: `epic_max_open_children` + team-linked rollup |
 | 21 | Rank is the user's (lead:123) | guard: `fno backlog rank` refuses agent sessions |
 | 22 | Verdict stalled, degraded or unknown: escalate (lead:131) | row (later): event lead_checkin verdict, action nudge |
 | 23 | A role clears its own question, or a lead holding the node's scope clears a non-deny-class one (lead:137, D3744) | guard: clear refuses a role outside the scope and any deny class |
