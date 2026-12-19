@@ -283,6 +283,24 @@ pub fn cut(t: &str, chars: usize) -> String {
     out
 }
 
+/// `cut`, but a cut lands after the last whole word that fits, so a title
+/// never ends in half a word. A first word wider than the cells is cut
+/// mid-word: an ellipsis alone says nothing.
+pub fn cut_words(t: &str, chars: usize) -> String {
+    let plain = cut(t, chars);
+    if plain == t {
+        return plain;
+    }
+    let kept: String = t.chars().take(chars.saturating_sub(1)).collect();
+    // A space on either side of the cut means the kept text ends on a word.
+    let ends_whole = kept.ends_with(' ') || t.chars().nth(kept.chars().count()) == Some(' ');
+    match kept.trim_end().rfind(' ') {
+        _ if ends_whole => format!("{}…", kept.trim_end()),
+        Some(at) => format!("{}…", kept.get(..at).unwrap_or_default().trim_end()),
+        None => plain,
+    }
+}
+
 /// One SF Mono advance at `size`: the width of a cell in the chrome's grid.
 pub fn advance(window: &gpui::Window, size: f32) -> Pixels {
     let text = window.text_system();
@@ -399,6 +417,12 @@ mod tests {
         // A cut text keeps its cell count, with the ellipsis in the last.
         assert_eq!(cut("Keep the mail store", 8), "Keep th…");
         assert_eq!(cut("short", 8), "short");
+        // The word cut ends on a whole word, or mid-word for a lone long one.
+        assert_eq!(cut_words("Keep the mail store", 8), "Keep…");
+        assert_eq!(cut_words("Keep the mail store", 9), "Keep the…");
+        assert_eq!(cut_words("Keep the mail store", 10), "Keep the…");
+        assert_eq!(cut_words("Optimization", 5), "Opti…");
+        assert_eq!(cut_words("short", 8), "short");
     }
 
     #[test]

@@ -17,14 +17,27 @@ use fno::app_api::client::org_seats::Machine;
 use fno::app_api::lattice::{lattice_glyph, LatticeState};
 use fno::app_api::web_hq::Board;
 
-/// A node id's width in advances: an 11-character id shows whole.
+/// The widest node id cell in advances: an 11-character id shows whole.
+/// Cells size to the widest id on the board, down to `NODE_MIN_W`.
 const NODE_W: usize = 11;
+const NODE_MIN_W: usize = 6;
 /// The questions column's width.
-pub(crate) const QUESTIONS_W: f32 = 440.0;
+pub(crate) const QUESTIONS_W: f32 = 280.0;
 /// The next queue's column width.
-pub(crate) const NEXT_W: f32 = 300.0;
+pub(crate) const NEXT_W: f32 = 340.0;
 /// The planning column's width.
-const PLANS_W: f32 = 340.0;
+const PLANS_W: f32 = 320.0;
+/// The floors Next, Planning and Questions shrink to in a short window.
+/// Planning's keeps its id, a `blocked` state word, its wave cell and open
+/// arrow whole.
+const NEXT_MIN: f32 = 180.0;
+const PLANS_MIN: f32 = 270.0;
+const QUESTIONS_MIN: f32 = 180.0;
+/// The gap between board columns, and a seam's width.
+const GAP: f32 = 16.0;
+const SEAM: f32 = 6.0;
+/// What the board row spends outside its columns: five gaps, two seams.
+const CHROME: f32 = GAP * 5.0 + SEAM * 2.0;
 
 /// A failed read in the error color. Before the first read the body says
 /// "reading…" instead, so this shows nothing.
@@ -69,14 +82,18 @@ struct Widths {
     hosts: bool,
     host_w: usize,
     seat_w: usize,
+    node_w: usize,
     title_w: usize,
-    /// The narrowest the table column may get: its side padding, the fixed
-    /// cells with their gaps, and room for the Title heading. Under it the
-    /// column's own clip would cut a heading short.
+    /// Node and Title show. A row too short for four title cells drops
+    /// both whole, so no heading cuts mid-glyph.
+    work: bool,
+    /// The narrowest the table column may get: its side padding, the glyph,
+    /// Machine, Seat and Status. Next, Planning and Questions outrank the
+    /// table, so in a short row its own clip cuts Node and Title first.
     min_w: Pixels,
 }
 
-fn widths(root: &Root, machines: &[Machine]) -> Widths {
+fn widths(root: &Root, machines: &[Machine], node_w: usize) -> Widths {
     let adv = root.adv;
     // Count only hosts with a seat row: a seatless host shows no row. One
     // host in view: a machine column would repeat one name.
@@ -103,50 +120,117 @@ fn widths(root: &Root, machines: &[Machine]) -> Widths {
         .max()
         .unwrap_or(0)
         .clamp(4, 18);
-    // The title column takes the rest of the row. Mono cells measure exactly,
-    // so the title is cut whole to that many cells: the sidebar, the
-    // questions column, the gaps, the glyph and the fixed columns come off.
-    let fixed = 2 + seat_w + 9 + NODE_W + if hosts { host_w } else { 0 };
-    // One gap between each pair of cells, and the row's own side padding.
-    let gaps = if hosts { 5.0 } else { 4.0 };
-    let gap = px(8.0) * gaps;
-    let min_w = px(24.0) + adv * (fixed + 5) as f32 + gap;
-    let rest =
-        root.width - px(root.left_w) - px(root.board_next_w) - px(root.board_feed_w) - px(48.0);
-    let rest = rest - adv * fixed as f32 - gap;
-    let title_w = (rest / adv).floor().max(4.0) as usize;
     Widths {
         hosts,
         host_w,
         seat_w,
-        title_w,
-        min_w,
+        node_w,
+        title_w: 0,
+        work: true,
+        min_w: px(24.0)
+            + adv * (2 + seat_w + 9 + if hosts { host_w } else { 0 }) as f32
+            + px(8.0) * if hosts { 3.0 } else { 2.0 },
     }
 }
 
-fn table(root: &Root, w: Widths) -> Div {
-    let p = root.palette;
-    let adv = root.adv;
-    let mut out = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .child(ui::section("Seats", &p).px_3());
-    if let Some(e) = root.board.fleet_error() {
-        out = out.children(error_line(e, root));
-    }
-    let machines = root
+/// The seat row's width without its title: side padding, the glyph and
+/// fixed cells, and one 8pt gap between each pair of cells.
+fn seat_fixed(hosts: bool, host_w: usize, seat_w: usize, node_w: usize, adv: Pixels) -> Pixels {
+    let cells = 2 + seat_w + 9 + node_w + if hosts { host_w } else { 0 };
+    let gaps = if hosts { 5.0 } else { 4.0 };
+    px(24.0) + adv * cells as f32 + px(8.0) * gaps
+}
+
+/// The node cell's width: the widest id the board shows, so a short id
+/// leaves its advances to the titles.
+fn node_w(root: &Root, machines: &[Machine]) -> usize {
+    let seats = machines
+        .iter()
+        .flat_map(|m| m.leads.iter().flat_map(|l| &l.seats))
+        .filter_map(|s| s.work.as_ref().map(|w| w.id.chars().count()));
+    let rows = root
         .board
-        .fleet()
-        .map(|f| f.machines.as_slice())
-        .unwrap_or_default();
-    let Widths {
-        hosts,
-        host_w,
-        seat_w,
-        title_w,
-        ..
-    } = w;
+        .next()
+        .iter()
+        .chain(root.board.plans())
+        .filter_map(|r| r["id"].as_str().map(|id| id.chars().count()));
+    seats
+        .chain(rows)
+        .max()
+        .unwrap_or(0)
+        .clamp(NODE_MIN_W, NODE_W)
+}
+
+/// Next, Planning and Questions widths, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Side {
+    next: f32,
+    plans: f32,
+    feed: f32,
+}
+
+/// The side columns' widths in `room` points, what the row holds beside the
+/// seats table at its minimum. Each asks for its stored width. A short row
+/// takes from Planning and Questions first, in proportion to how far each
+/// sits above its floor, so a seam drag still moves its column. Next titles
+/// carry the queue, so Next gives width only once both sit at their floors.
+/// None goes under its floor; under all three floors the row overflows.
+fn side_widths(room: f32, want: Side) -> Side {
+    let w = Side {
+        next: want.next.max(NEXT_MIN),
+        plans: want.plans.max(PLANS_MIN),
+        feed: want.feed.max(QUESTIONS_MIN),
+    };
+    let short = w.next + w.plans + w.feed - room;
+    if short <= 0.0 {
+        return w;
+    }
+    let slack = (w.plans - PLANS_MIN) + (w.feed - QUESTIONS_MIN);
+    if short > slack {
+        return Side {
+            next: (w.next - (short - slack)).max(NEXT_MIN),
+            plans: PLANS_MIN,
+            feed: QUESTIONS_MIN,
+        };
+    }
+    let keep = 1.0 - short / slack;
+    Side {
+        next: w.next,
+        plans: PLANS_MIN + (w.plans - PLANS_MIN) * keep,
+        feed: QUESTIONS_MIN + (w.feed - QUESTIONS_MIN) * keep,
+    }
+}
+
+/// The board's column widths for this frame. Seats take the flex rest, so
+/// the seat title gets what the side columns leave.
+fn layout(root: &Root, machines: &[Machine]) -> (Widths, Side) {
+    let mut seats = widths(root, machines, node_w(root, machines));
+    let avail = root.width - px(root.left_w) - px(SEAM);
+    let side = side_widths(
+        (avail - seats.min_w) / px(1.0) - CHROME,
+        Side {
+            next: root.board_next_w,
+            plans: PLANS_W,
+            feed: root.board_feed_w,
+        },
+    );
+    let seats_w = avail - px(CHROME + side.next + side.plans + side.feed);
+    let fixed = seat_fixed(
+        seats.hosts,
+        seats.host_w,
+        seats.seat_w,
+        seats.node_w,
+        root.adv,
+    );
+    let title_w = ((seats_w - fixed) / root.adv).floor();
+    seats.work = title_w >= 4.0;
+    seats.title_w = title_w.max(4.0) as usize;
+    (seats, side)
+}
+
+/// The column names over the agent rows, for the columns `layout` kept.
+fn column_heads(root: &Root, w: &Widths) -> Div {
+    let adv = root.adv;
     let head = |t: &str, chars: usize| col(t.to_string(), chars, Role::Hint, root, adv);
     let mut heads = div()
         .flex()
@@ -156,16 +240,56 @@ fn table(root: &Root, w: Widths) -> Div {
         .h(px(20.0))
         .px_3()
         .child(div().w(adv * 2.0).flex_none());
-    if hosts {
-        heads = heads.child(head("Machine", host_w));
+    if w.hosts {
+        heads = heads.child(head("Machine", w.host_w));
     }
-    out = out.child(
-        heads
-            .child(head("Seat", seat_w))
-            .child(head("Status", 9))
-            .child(head("Node", NODE_W))
-            .child(head("Title", 0)),
-    );
+    heads = heads
+        .child(head("Agent", w.seat_w))
+        .child(head("Status", 9));
+    if w.work {
+        heads = heads.child(head("Node", w.node_w)).child(head("Title", 0));
+    }
+    heads
+}
+
+fn table(root: &Root, w: Widths) -> Div {
+    let p = root.palette;
+    let adv = root.adv;
+    let machines = root
+        .board
+        .fleet()
+        .map(|f| f.machines.as_slice())
+        .unwrap_or_default();
+    // The heading counts the agents at work, the same words the status
+    // glyph paints as working.
+    let working = machines
+        .iter()
+        .flat_map(|m| m.leads.iter().flat_map(|l| &l.seats))
+        .filter(|s| matches!(s.status, "writing" | "working"))
+        .count();
+    let mut out =
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(ui::section("Agents", &p).px_3().child(ui::text(
+                format!("{working} working"),
+                Role::Meta,
+                &p,
+            )));
+    if let Some(e) = root.board.fleet_error() {
+        out = out.children(error_line(e, root));
+    }
+    let Widths {
+        hosts,
+        host_w,
+        seat_w,
+        node_w,
+        title_w,
+        work: show_work,
+        ..
+    } = w;
+    out = out.child(column_heads(root, &w));
     if !root.board.read_yet() {
         return out.child(ui::quiet("reading…", &p).px_3());
     }
@@ -184,26 +308,31 @@ fn table(root: &Root, w: Widths) -> Div {
             if hosts {
                 row = row.child(col(host.clone(), host_w, Role::Meta, root, adv));
             }
+            row = row
+                .child(col(seat.name.clone(), seat_w, Role::Name, root, adv))
+                .child(col(seat.status.to_string(), 9, Role::Meta, root, adv));
+            if !show_work {
+                out = out.child(row);
+                continue;
+            }
             out = out.child(
-                row.child(col(seat.name.clone(), seat_w, Role::Name, root, adv))
-                    .child(col(seat.status.to_string(), 9, Role::Meta, root, adv))
-                    .child(col(
-                        work.map(|w| w.id.clone()).unwrap_or_default(),
-                        NODE_W,
-                        Role::Meta,
-                        root,
-                        adv,
-                    ))
-                    .child(col(
-                        ui::cut(
-                            &work.and_then(|w| w.title.clone()).unwrap_or_default(),
-                            title_w,
-                        ),
-                        0,
-                        Role::Body,
-                        root,
-                        adv,
-                    )),
+                row.child(col(
+                    work.map(|w| w.id.clone()).unwrap_or_default(),
+                    node_w,
+                    Role::Meta,
+                    root,
+                    adv,
+                ))
+                .child(col(
+                    ui::cut(
+                        &work.and_then(|w| w.title.clone()).unwrap_or_default(),
+                        title_w,
+                    ),
+                    0,
+                    Role::Body,
+                    root,
+                    adv,
+                )),
             );
         }
     }
@@ -211,7 +340,7 @@ fn table(root: &Root, w: Widths) -> Div {
         .iter()
         .any(|m| m.leads.iter().any(|l| !l.seats.is_empty()));
     if !any_seat && root.board.fleet_error().is_none() {
-        out = out.child(ui::quiet("no seats", &p).px_3());
+        out = out.child(ui::quiet("no agents", &p).px_3());
     }
     out
 }
@@ -261,6 +390,7 @@ fn options(q: &fno::needs_overlay::QuestionItem, root: &Root, cx: &mut Context<R
                 .id(id)
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .px_2()
@@ -280,9 +410,11 @@ fn options(q: &fno::needs_overlay::QuestionItem, root: &Root, cx: &mut Context<R
                         .child(if pick { "●" } else { "○" }),
                 )
                 .child(
+                    // A narrow Questions column wraps the tag onto its own
+                    // line before the option text gives up its words.
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(root.adv * 12.0)
                         .font_family(ui::PROSE)
                         .text_size(px(13.0))
                         .child(o.text.clone()),
@@ -398,7 +530,7 @@ fn empty_state(root: &Root) -> Div {
 /// The Next column: ready, unclaimed rows in keeper order, one line each in
 /// the app's one-line density. A failed read shows its error above the last good
 /// rows, as the seats and questions do.
-fn next_column(root: &Root) -> Div {
+fn next_column(root: &Root, width: f32, node_w: usize) -> Div {
     let p = root.palette;
     let adv = root.adv;
     let mut out = div().flex().flex_col().child(ui::section("Next", &p));
@@ -412,10 +544,10 @@ fn next_column(root: &Root) -> Div {
     if rows.is_empty() && root.board.next_error().is_none() {
         out = out.child(ui::quiet("nothing queued", &p));
     }
-    let fixed = 2 + NODE_W + 4;
-    let rest =
-        root.width - px(root.left_w) - px(root.board_next_w) - px(root.board_feed_w) - px(48.0);
-    let title_w = ((rest / adv) - fixed as f32 - 24.0).floor().max(4.0) as usize;
+    // The row's side padding and three gaps come off the column, then the
+    // glyph, id and priority cells.
+    let fixed = adv * (2 + node_w + 2) as f32 + px(24.0 + 8.0 * 3.0);
+    let title_w = ((px(width) - fixed) / adv).floor().max(4.0) as usize;
     for row in rows.iter() {
         let id = row["id"].as_str().unwrap_or_default();
         let title = row["title"].as_str().unwrap_or_default();
@@ -434,9 +566,9 @@ fn next_column(root: &Root) -> Div {
                     .text_color(rgb(p.faint))
                     .child(lattice_glyph(LatticeState::Unmeasured).0.to_string()),
             )
-            .child(col(id.to_string(), NODE_W, Role::Meta, root, adv))
-            .child(col(priority.to_string(), 4, Role::Hint, root, adv))
-            .child(col(ui::cut(title, title_w), 0, Role::Body, root, adv));
+            .child(col(id.to_string(), node_w, Role::Meta, root, adv))
+            .child(col(priority.to_string(), 2, Role::Hint, root, adv))
+            .child(col(ui::cut_words(title, title_w), 0, Role::Body, root, adv));
         out = out.child(line);
     }
     out
@@ -474,7 +606,7 @@ fn wave_cell(waves: Option<u64>) -> String {
 /// The Planning column: live plans a node binds, in keeper order, two lines
 /// each: glyph, node, the in-flight cell, the wave cell and the open arrow,
 /// then the title. A failed read shows its error above the last good rows.
-fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
+fn plans_column(root: &Root, width: f32, node_w: usize, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let adv = root.adv;
     let mut out = div().flex().flex_col().child(ui::section("Planning", &p));
@@ -495,7 +627,11 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
             .child(ui::quiet("no active plans", &p))
             .child(ui::text("plans appear here when a node binds one", Role::Hint, &p).px_3());
     }
-    let title_w = ((px(PLANS_W - 48.0) / adv).floor() as usize).max(4);
+    // The title sits under the id: the side padding and the glyph's indent
+    // come off the column.
+    let title_w = ((px(width - 24.0 - 8.0) / adv).floor() as usize)
+        .saturating_sub(2)
+        .max(4);
     for row in rows.iter() {
         let id = row["id"].as_str().unwrap_or_default();
         let status = row["status"].as_str().unwrap_or_default();
@@ -523,7 +659,7 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
                     .text_color(rgb(color))
                     .child(plan_glyph(status).to_string()),
             )
-            .child(col(id.to_string(), NODE_W, Role::Meta, root, adv))
+            .child(col(id.to_string(), node_w, Role::Meta, root, adv))
             .child(div().flex_1().min_w_0().child(col(
                 plan_state(status, row["holder"].as_str()),
                 0,
@@ -543,9 +679,11 @@ fn plans_column(root: &Root, cx: &mut Context<Root>) -> Div {
             );
         }
         let line = div().flex().flex_col().px_3().pb_1().child(head).child(
-            div()
-                .pl(adv * 2.0 + px(8.0))
-                .child(ui::text(ui::cut(title, title_w), Role::Body, &p)),
+            div().pl(adv * 2.0 + px(8.0)).child(ui::text(
+                ui::cut_words(title, title_w),
+                Role::Body,
+                &p,
+            )),
         );
         out = out.child(line);
     }
@@ -669,15 +807,15 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .fleet()
         .map(|f| f.machines.as_slice())
         .unwrap_or_default();
-    let w = widths(root, machines);
-    let table_min = w.min_w;
+    let (w, side) = layout(root, machines);
+    let (table_min, node_w) = (w.min_w, w.node_w);
     let columns = div()
         .flex()
         .flex_row()
         .flex_1()
         .min_h_0()
         .w_full()
-        .gap_6()
+        .gap(px(GAP))
         .child(
             column("board-table")
                 .flex_1()
@@ -694,15 +832,15 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         )
         .child(
             column("board-next")
-                .w(px(root.board_next_w))
+                .w(px(side.next))
                 .flex_none()
-                .child(next_column(root)),
+                .child(next_column(root, side.next, node_w)),
         )
         .child(
             column("board-plans")
-                .w(px(PLANS_W))
+                .w(px(side.plans))
                 .flex_none()
-                .child(plans_column(root, cx)),
+                .child(plans_column(root, side.plans, node_w, cx)),
         )
         .child(
             pane_seam::seam(pane_seam::SeamKind::BoardFeed, &p).on_mouse_down(
@@ -714,7 +852,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         )
         .child(
             column("board-feed")
-                .w(px(root.board_feed_w))
+                .w(px(side.feed))
                 .flex_none()
                 .pr_4()
                 .child(feed(root, cx)),
@@ -818,6 +956,41 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[test]
+    fn a_short_board_row_shrinks_planning_and_questions_before_next() {
+        let want = Side {
+            next: NEXT_W,
+            plans: PLANS_W,
+            feed: QUESTIONS_W,
+        };
+        assert_eq!(side_widths(2000.0, want), want, "a roomy row keeps them");
+        // A 1360pt window: a 300pt sidebar, its seam, the seats minimum and
+        // the row chrome leave about 800.
+        let w = side_widths(800.0, want);
+        assert!((w.next + w.plans + w.feed - 800.0).abs() < 0.01, "{w:?}");
+        assert_eq!(w.next, NEXT_W, "{w:?}");
+        assert!(w.plans > PLANS_MIN && w.feed > QUESTIONS_MIN, "{w:?}");
+        // Past both floors Next gives the rest.
+        let tight = side_widths(690.0, want);
+        assert_eq!((tight.plans, tight.feed), (PLANS_MIN, QUESTIONS_MIN));
+        assert!((tight.next - (690.0 - PLANS_MIN - QUESTIONS_MIN)).abs() < 0.01);
+        // A wider Questions want still widens Questions: its seam drag moves.
+        let wider = side_widths(
+            800.0,
+            Side {
+                feed: 400.0,
+                ..want
+            },
+        );
+        assert!(wider.feed > w.feed, "{wider:?} vs {w:?}");
+        let floors = Side {
+            next: NEXT_MIN,
+            plans: PLANS_MIN,
+            feed: QUESTIONS_MIN,
+        };
+        assert_eq!(side_widths(100.0, want), floors, "never under a floor");
     }
 
     #[test]

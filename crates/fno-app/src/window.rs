@@ -4893,7 +4893,9 @@ pub(super) fn root_for_shot(
         // The warmed driver attach carried a stub grid, not this window's:
         // an unequal size makes the first render send the real Resize.
         root.sent_size = (0, 0);
-        root.toast_on_first_read = true;
+        // HQ lists every question in its own column, and the toast would
+        // cover Planning; the other views shoot the toast.
+        root.toast_on_first_read = mode != MainView::Orchestration;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
             crate::UpdateShot::Ready => UpdateCard::Ready(super::update::Ready {
