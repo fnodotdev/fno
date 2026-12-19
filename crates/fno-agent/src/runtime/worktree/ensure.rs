@@ -414,16 +414,85 @@ fn ensure_reuse_arm(
             }
         });
         if cur_branch.as_deref() == Some(branch) {
-            reuse_receipt(wt, pol, out, err);
-            return 0;
+            return reuse_receipt(wt, pol, out, err);
         }
         return ensure_checkout_arm(top, wt, branch, pol, out, err);
     }
-    reuse_receipt(wt, pol, out, err);
-    0
+    reuse_receipt(wt, pol, out, err)
 }
 
-fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) {
+/// A `git worktree add` that timed out mid-checkout leaves the branch
+/// registered with an empty index, so every file reads as a staged deletion
+/// and a later `git add -A` ships a nuked tree. The repair rebuilds the index
+/// from HEAD and writes back only the files the tree lacks, so an edit made
+/// under the empty index survives. A failed index read skips the repair, and
+/// a live `index.lock` or a repair that leaves files missing returns the
+/// refusal text.
+fn heal_half_checkout(wt: &Path, err: &mut String) -> Option<String> {
+    let stdout_of = |args: &[&str]| {
+        git_out(wt, args)
+            .filter(|o| o.status.success())
+            .map(|o| o.stdout)
+    };
+    if !stdout_of(&["ls-files"]).is_some_and(|s| s.is_empty())
+        || !stdout_of(&["ls-tree", "HEAD"]).is_some_and(|s| !s.is_empty())
+    {
+        return None;
+    }
+    let wt_s = wt.to_string_lossy();
+    let lock = stdout_of(&["rev-parse", "--git-path", "index.lock"])
+        .map(|s| String::from_utf8_lossy(&s).trim().to_string())
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let p = PathBuf::from(p);
+            if p.is_absolute() {
+                p
+            } else {
+                wt.join(p)
+            }
+        });
+    if let Some(lock) = lock.filter(|l| l.exists()) {
+        return Some(format!(
+            "worktree ensure: {wt_s} has an empty index under HEAD and {} exists; \
+             remove it once no git process holds it, then rerun\n",
+            lock.to_string_lossy()
+        ));
+    }
+    // checkout-index without --force skips files that exist, which is the
+    // point; its exit code reads 1 for each skip, so the verdict is the
+    // deleted-file list after it.
+    let rebuilt = git_out(wt, &["read-tree", "HEAD"]).is_some_and(|o| o.status.success());
+    let _ = git_out(wt, &["checkout-index", "-q", "-a"]);
+    let complete = rebuilt && stdout_of(&["ls-files", "--deleted"]).is_some_and(|s| s.is_empty());
+    if !complete {
+        return Some(format!(
+            "worktree ensure: {wt_s} has an empty index under HEAD and the repair did not finish; \
+             inspect it with git status\n"
+        ));
+    }
+    // A cut-off file reads like an edit, so the line names every file that
+    // differs from HEAD for the operator to judge.
+    let differ = stdout_of(&["diff", "--name-only", "HEAD"])
+        .map(|s| {
+            String::from_utf8_lossy(&s)
+                .lines()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    err.push_str(&format!(
+        "worktree ensure: {wt_s} had an empty index under HEAD (interrupted checkout); \
+         rebuilt it from HEAD and restored the missing files; differing from HEAD: {}\n",
+        if differ.is_empty() { "none" } else { &differ }
+    ));
+    None
+}
+
+fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) -> i32 {
+    if let Some(msg) = heal_half_checkout(wt, err) {
+        err.push_str(&msg);
+        return 1;
+    }
     err.push_str(&format!(
         "worktree ensure: {}; reusing worktree at {} created=false\n",
         policy_receipt(pol),
@@ -431,6 +500,7 @@ fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) 
     ));
     out.push_str(&wt.to_string_lossy());
     out.push('\n');
+    0
 }
 
 fn ensure_checkout_arm(
@@ -491,6 +561,10 @@ fn ensure_create_arm(
         let wt_r = resolve_lenient(wt);
         let top_r = resolve_lenient(top);
         if existing_r != wt_r && existing_r != top_r && existing.exists() {
+            if let Some(msg) = heal_half_checkout(&existing, err) {
+                err.push_str(&msg);
+                return 1;
+            }
             err.push_str(&format!(
                 "worktree ensure: {}; reusing {br} at {} (policy resolves {}; \
                  a branch has one checkout) created=false\n",
