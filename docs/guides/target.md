@@ -64,12 +64,11 @@ To change one step, add its word or flag:
 | `--no-external` | Skip the wait for an external review. |
 | `--no-browser` | Skip the browser checks. |
 | `--no-ship` | Keep the work local and open no PR. |
-| `--max-iterations N` | Stop after N tries. `config.target.defaults.max_iterations` sets the default, which is 40. |
 | `--budget N` | Stop when the run has spent N US dollars. |
 
 ## How a run ends
 
-The agent cannot end a run by saying that it is done. Each time the session tries to stop, a stop hook reads the PR, its CI and its review. If something is missing, the hook names it and the session continues. At the budget or the try limit, the run ends and says so, and the work is not done. [How done is decided](how-done-is-decided.md) lists each check.
+The agent cannot end a run by saying that it is done. Each time the session tries to stop, a stop hook reads the PR, its CI and its review. If something is missing, the hook names it and the session continues. At the cost or the time limit, the run ends as `Budget`, and the work is not done. [How done is decided](how-done-is-decided.md) lists each check.
 
 Target opens the PR and leaves the merge to you. If `config.auto_merge.enabled` is `true`, target can also merge the PR after the review and CI pass.
 

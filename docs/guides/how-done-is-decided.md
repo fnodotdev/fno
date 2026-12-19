@@ -82,11 +82,12 @@ The agent's own text is not evidence. "Almost done" in the transcript does not m
 
 ## Stop it yourself
 
-A run continues until it is done, until it reaches its budget or try limit, or until you cancel it. In the session, type `/fno:target cancel`.
+A run continues until it is done, until it reaches its cost or time limit, or until you cancel it. In the session, type `/fno:target cancel`.
 
 From another terminal, run `fno agent workspace worktree status` to find the worktree of the run. Go to that folder and write the cancel file:
 
 ```bash
+mkdir -p .fno
 printf 'author: operator\nreason: stopping the run\n' > .fno/.target-cancelled
 ```
 
