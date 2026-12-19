@@ -720,9 +720,7 @@ fn events_path() -> Option<PathBuf> {
 /// canonical root under the caller's timeout: a self call, not a seam
 /// crossing.
 fn run_ritual_command(pr: i64, cwd: &Path, timeout: f64) -> (bool, String) {
-    let Ok(exe) = std::env::current_exe() else {
-        return (false, "command-error: no current exe".to_string());
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = Command::new(&exe);
     cmd.args(["pr-watch", "ritual", &pr.to_string(), "--autonomous"])
         .current_dir(cwd)

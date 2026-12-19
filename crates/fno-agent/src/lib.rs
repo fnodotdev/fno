@@ -44,6 +44,7 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
 #[path = "birth_guard_tests.rs"]
