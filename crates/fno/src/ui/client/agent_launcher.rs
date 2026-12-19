@@ -546,6 +546,7 @@ pub(crate) struct LaunchDraft {
     pub effort: String,
     pub permission: String,
     pub placement: Placement,
+    pub placement_explicit: bool,
     pub host: Option<String>,
     /// Typed launch flags as pills: each is one flag plus its value, joined
     /// into `extra_flags` argv in order at submit.
@@ -561,7 +562,11 @@ pub(crate) struct LaunchDraft {
 
 impl LaunchDraft {
     fn effective_placement(&self) -> Placement {
-        if self.harness() == "claude" && self.message.trim().is_empty() {
+        if self.harness() == "claude"
+            && self.message.trim().is_empty()
+            && !self.placement_explicit
+            && self.placement == Placement::LastPortal
+        {
             Placement::PaneActiveTab
         } else {
             self.placement
@@ -1225,6 +1230,7 @@ fn fresh_draft(view: &View, squad: u64) -> LaunchDraft {
         effort: String::new(),
         permission: String::new(),
         placement: Placement::default(),
+        placement_explicit: false,
         host: None,
         pills: Vec::new(),
         pill_value_capture: false,
@@ -1352,6 +1358,15 @@ pub(crate) fn prepare_for(
         .launcher
         .as_ref()
         .ok_or_else(|| "no composer is open".to_string())?;
+    if l.draft.harness() == "claude"
+        && l.draft.message.trim().is_empty()
+        && l.draft.effective_placement() != Placement::PaneActiveTab
+    {
+        return Err(
+            "an empty Claude session needs a pane; choose pane in active tab or enter a prompt"
+                .to_string(),
+        );
+    }
     if !l.draft.provider.is_empty() && l.draft.model.is_empty() {
         return Err("choose a model for the selected provider".to_string());
     }
@@ -4439,6 +4454,7 @@ pub(crate) fn apply_picker_action(
         }
         PickerAction::Place(p) => {
             l.draft.placement = p;
+            l.draft.placement_explicit = true;
             l.draft.bump();
         }
         PickerAction::Clear => {

@@ -126,6 +126,17 @@ fn empty_claude_composer_shows_and_launches_a_pane() {
     );
     let argv = crate::dispatch_launch::launch_spawn_argv("fno", &request, "s");
     assert!(argv.windows(2).any(|pair| pair == ["--as", "pane"]));
+    launcher.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
+    launcher.draft.placement_explicit = true;
+    assert_eq!(launcher.draft.request(2).substrate, "thread");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "split right"
+    );
+    assert!(super::agent_launcher::prepare_for(&v, 2, false)
+        .unwrap_err()
+        .contains("needs a pane"));
+    let launcher = v.launcher.as_mut().unwrap();
     launcher.draft.message = "hello".into();
     assert_ne!(launcher.draft.request(2).substrate, "pane");
     launcher.draft.message.clear();

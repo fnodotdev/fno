@@ -418,6 +418,10 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
         ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::NoPick),
     ),
     (
+        "composer-empty",
+        ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::Empty),
+    ),
+    (
         "composer-shell-running",
         ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::ShellRunning),
     ),
@@ -2792,13 +2796,27 @@ fn composer_shot(view: &mut View, kind: Option<&ViewKind>) {
     }
     if let Some(l) = view.launcher.as_mut() {
         l.draft.message = "fix the mux composer cursor and paste".to_string();
+        if matches!(
+            kind,
+            Some(ViewKind::ComposerOpens(
+                super::agent_launcher::placement::Shot::Empty
+            ))
+        ) {
+            l.draft.harnesses = vec!["claude".to_string()];
+            l.draft.harness_idx = 0;
+            l.draft.message.clear();
+        }
         l.draft.cursor_chars = if matches!(
             kind,
             Some(ViewKind::ComposerChip(_) | ViewKind::ComposerComplete)
         ) {
             l.draft.message.chars().count()
         } else {
-            "fix the mux composer ".chars().count()
+            l.draft
+                .message
+                .chars()
+                .count()
+                .min("fix the mux composer ".chars().count())
         };
         if matches!(kind, Some(ViewKind::ComposerRefused)) {
             l.phase = super::agent_launcher::Phase::Refused {

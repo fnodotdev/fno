@@ -216,6 +216,7 @@ pub(crate) fn apply(
     } else {
         placement
     };
+    d.placement_explicit = !unpicked;
     d.bump();
     l.draft = d;
     Ok(())
