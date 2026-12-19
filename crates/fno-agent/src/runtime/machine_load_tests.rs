@@ -181,3 +181,49 @@ fn leave_and_unknown_answers_act_on_nothing() {
         "unrecognized answer: rewrite the kernel"
     );
 }
+
+#[test]
+fn runaway_demotions_skip_shared_pids_and_harness_servers() {
+    let processes = vec![
+        row(10, 1, 0.0, 0, "codex app-server"),
+        row(20, 1, 0.0, 0, "opencode serve"),
+        row(30, 1, 0.0, 0, "claude"),
+        row(40, 1, 0.0, 0, "claude"),
+    ];
+    assert_eq!(
+        runaway_candidates(&[10, 20, 30, 30, 40], &processes),
+        vec![40]
+    );
+}
+
+#[test]
+fn runaway_restore_keeps_failures_and_discards_recycled_pids() {
+    let mut restored = Vec::new();
+    let remaining = restore_runaway_records(
+        &[(10, 100), (20, 200), (30, 300), (40, 400), (50, 500)],
+        |pid| match pid {
+            10 => Some(100),
+            20 => Some(201),
+            30 => Some(300),
+            _ => None,
+        },
+        |pid| pid == 40,
+        |pid| {
+            restored.push(pid);
+            pid == 10
+        },
+    );
+    assert_eq!(restored, vec![10, 30]);
+    assert_eq!(remaining, vec![(30, 300), (50, 500)]);
+}
+
+#[test]
+fn user_priority_choice_cancels_automatic_restore() {
+    let mut state = RunawayPriorities {
+        automatic: vec![(10, 100)],
+        ..Default::default()
+    };
+    state.preserve_user_choice((10, 100));
+    assert!(state.automatic.is_empty());
+    assert_eq!(state.user_selected, vec![(10, 100)]);
+}

@@ -1125,9 +1125,7 @@ fn bind_node_plan_path(node: &serde_json::Value, plan_path: &str) {
         }
         return;
     }
-    let Ok(self_exe) = std::env::current_exe() else {
-        return;
-    };
+    let self_exe = crate::agent_binary::resolve();
     let result = Command::new(self_exe)
         .args([
             "backlog",

@@ -299,20 +299,7 @@ fn fno_dir_of(home: &AgentsHome) -> PathBuf {
 }
 
 pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> String {
-    let mut raw = String::new();
-    for path in crate::needs::question_journals(fno_dir, cwd) {
-        let content = crate::event_store::journal_text(
-            &path,
-            &[
-                "operator_question",
-                "operator_question_closed",
-                "question_sweep",
-            ],
-        );
-        raw.push_str(&content);
-        raw.push('\n');
-    }
-    crate::event_store::activity_text(&raw)
+    crate::needs::question_journals_raw(&crate::needs::question_journals(fno_dir, cwd))
 }
 /// Move each held question to its node's lead and wake that lead. A row whose
 /// repo turns the ladder off stays where it sits.

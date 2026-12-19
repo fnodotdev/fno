@@ -1101,7 +1101,7 @@ fn phase_notify(t: &mut Tick, slice: f64) -> Result<(), DoorError> {
         argv.push("--root".to_string());
         argv.push(root.display().to_string());
     }
-    let exe = std::env::current_exe().map_err(|e| DoorError::Failed(e.to_string()))?;
+    let exe = crate::agent_binary::resolve();
     let bound = (slice - 2.0).max(1.0);
     // launchd starts this daemon in `/`, where a board read would read nothing.
     let answer = clock::run(Call {

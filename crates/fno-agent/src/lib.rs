@@ -44,6 +44,7 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
 #[path = "birth_guard_tests.rs"]
@@ -157,6 +158,10 @@ pub use gate::{
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
+/// How a permission question spells a command. Public for the mux page's test,
+/// which proves the page shows every character of it.
+#[doc(hidden)]
+pub use runtime::thread_permission::quoted as permission_quoted;
 pub use runtime::{
     acp_stdio, agent_ref, agents_seam, agents_top, agy_hooks, agy_transcript, arm_repair,
     arm_watch, attach, attention, attention_arm, attention_chat, attention_file, attention_http,
@@ -206,10 +211,11 @@ pub use runtime::{
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, fnod, fnod_tags, footprint_cache, keeper_revival, lead_checkin_batch,
-    lead_checkin_beat_budget, lead_checkin_pick, ledger_register, ledger_workers,
-    opencode_permission, prompt_wait, reap_evidence, resume_reroute, resume_route, retired_lead,
-    served_liveness, session_receipt, shot_save, thread_dialog, thread_permission,
+    claude_restart_watch, codex_approval, fnod, fnod_tags, footprint_cache, keeper_revival,
+    lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick, ledger_register,
+    ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence, resume_reroute,
+    resume_route, retired_lead, served_liveness, session_receipt, shot_save, thread_dialog,
+    thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,

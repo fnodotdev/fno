@@ -33,7 +33,7 @@ fn a_live_ruling_on_the_node_holds_the_route() {
 }
 
 /// The sweep marks a ruled escalation instead of climbing it: the store
-/// holds a live ruling on the row's node, so the lease expiry writes
+/// holds a live ruling on the row's node, so the passed clock writes
 /// one `ruled` row and no `climbed` row lands behind it.
 #[test]
 fn the_sweep_marks_a_ruled_escalation_instead_of_climbing() {
@@ -343,7 +343,7 @@ fn a_proven_read_records_read_and_never_climbs() {
 }
 
 /// The read proof, withhold arm: the same handed route climbs once its
-/// lease passes while its own proof is missing from the recipient's
+/// holder's beat passes while its own proof is missing from the recipient's
 /// transcript. The climbed row keeps the node, so it takes the row's key
 /// and the next sweep leaves it alone.
 #[test]
@@ -397,9 +397,9 @@ fn an_unread_route_climbs_once_on_its_own_key() {
 
 /// A recipient on a harness with no readable per-session file (opencode,
 /// agy) has no transcript to prove a read, so its handed route climbs once
-/// at lease expiry instead of holding the lease.
+/// when the clock passes instead of holding the route.
 #[test]
-fn a_recipient_with_no_readable_transcript_climbs_at_lease_expiry() {
+fn a_recipient_with_no_readable_transcript_climbs_when_the_clock_passes() {
     let _lock = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());

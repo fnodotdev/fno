@@ -104,8 +104,7 @@ fn xml_escape(value: &str) -> String {
 /// door only forwards that argv here), so the agent needs no porcelain
 /// lookup.
 pub(crate) fn default_tick_binary() -> String {
-    std::env::current_exe()
-        .map_or_else(|_| "fno-agent".to_string(), |exe| exe.display().to_string())
+    crate::agent_binary::resolve().display().to_string()
 }
 
 /// The fixed PATH an agent runs with: the fno binary's own dir when it carries

@@ -196,6 +196,12 @@ pub(super) fn merge_slot_reason(
 /// The watchdog is reaped once the wait returns - left alive, it wakes 15m
 /// later and kills whatever now holds that recycled pid (codex P1).
 pub(super) fn arm_watch_hint(pr_number: i64, blocker: &str) -> String {
+    // A freeze ends when a person lifts it, so a timer buys only empty turns.
+    if blocker == "merge_hold" {
+        return format!(
+            " Arm no watcher: end your turn with `<watching reason=\"person\" on=\"freeze\" pr=\"{pr_number}\">` and nothing else. The lift wakes this session."
+        );
+    }
     // The watcher must WAIT on the actual blocker (codex P2): a review wait
     // has CI already green, so a checks watcher returns instantly and the
     // session just re-blocks. Both waits are the sanctioned `fno do pr wait`
@@ -227,15 +233,6 @@ pub(super) fn arm_watch_hint(pr_number: i64, blocker: &str) -> String {
         // bound only covers a read that never answers.
         format!(
             "background Bash `fno do pr wait {pr_number} --until slot --timeout=15m` (wakes the moment the merge slot and the merge lock are free, or after ~15m)"
-        )
-    } else if blocker == "merge_hold" {
-        // No checks are pending on THIS PR, so a settled watcher would exit
-        // instantly and the session would just re-block (codex P2, the same
-        // trap the review arm dodges). A freeze lifts by a user ruling, so
-        // the review watcher's 15m bound is the honest heartbeat: each wake
-        // re-evaluates the hold and re-arms while it lasts.
-        format!(
-            "background Bash `fno do pr wait {pr_number} --until review --timeout=15m` (wakes when a new review posts, or after ~15m; the hold frees outside this PR, so the bound is the heartbeat)"
         )
     } else {
         format!(

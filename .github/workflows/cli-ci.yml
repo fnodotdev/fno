@@ -55,6 +55,13 @@ on:
       - docs/env-vars.md
       # The cargo job runs the gate that reads this boundary inventory.
       - docs/architecture/product-boundaries.md
+      - docs/architecture/activity-feed.md
+      - docs/architecture/background-processes.md
+      - docs/architecture/decision-record.md
+      - docs/config.example.toml
+      - docs/configuration-guide.md
+      - docs/reaping-faq.md
+      - docs/state-root-layout.tsv
       - scripts/**
       # The installers and the brew formula are exercised by install-channels
       # and install-script-portability; no cli-ci job reads them.

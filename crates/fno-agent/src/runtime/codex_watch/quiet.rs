@@ -41,28 +41,12 @@ pub(super) fn watch_shielded(
     evidence: &[crate::watch_expiry::Evidence],
     now_ms: i64,
 ) -> bool {
-    let ring = wake_ring(watch, evidence)
+    let ring = watch
+        .wakes(evidence)
+        .max()
         .unwrap_or(watch.expires_at_ms)
         .min(watch.expires_at_ms);
     now_ms < ring + WATCH_LINGER_MS && crate::watch_expiry::is_current_watch(watch, evidence)
-}
-
-/// The newest wake row stamped for this watch, when one exists. The same
-/// identity `woken_already` matches: session plus `watch_event_id`.
-fn wake_ring(
-    watch: &crate::watch_expiry::Watch,
-    evidence: &[crate::watch_expiry::Evidence],
-) -> Option<i64> {
-    evidence
-        .iter()
-        .filter(|row| {
-            row.session_id.as_deref() == Some(watch.session_id.as_str())
-                && row.kind == crate::watch_expiry::WAKE_EVENT
-                && row.data.get("watch_event_id").and_then(Value::as_str)
-                    == Some(watch.event_id.as_str())
-        })
-        .map(|row| row.ts_ms)
-        .max()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -489,8 +473,14 @@ fn on_closed(decision: Action, closed: Option<&'static str>) -> Action {
 /// again and lifts the hold; the intent field alone is no terminal test (a
 /// plain stop pass carries a non-watching intent). Codex native threads key
 /// rows by thread id in either field, the same dual join the watch shield
-/// uses at the settle check below.
-fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option<String> {
+/// uses at the settle check below. A `DoneAwaitingRuling` row is a park and no
+/// finish: once a turn followed it (`worked_ms`), the session works again, so
+/// its death recovers like any other.
+fn terminal_run(
+    evidence: &[crate::watch_expiry::Evidence],
+    sid: &str,
+    worked_ms: Option<i64>,
+) -> Option<String> {
     let mut best: Option<((i64, i64), String)> = None;
     for row in evidence.iter().filter(|row| {
         row.session_id.as_deref() == Some(sid)
@@ -506,7 +496,9 @@ fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option
                     .filter(|reason| !reason.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| row.kind.clone());
-                if best.as_ref().map_or(true, |(k, _)| key >= *k) {
+                if reason == "DoneAwaitingRuling" && worked_ms.is_some_and(|at| at > row.ts_ms) {
+                    best = None;
+                } else if best.as_ref().map_or(true, |(k, _)| key >= *k) {
                     best = Some((key, reason));
                 }
             }
@@ -613,6 +605,9 @@ fn route_parks_the_seat(route: &str) -> bool {
     )
 }
 
+/// How long a session is quiet before the ladder runs out of nudges.
+const HELP_QUIET_S: i64 = 2700;
+
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
     if episode.activity == 0 {
         episode.activity = tail.started_at.unwrap_or_default();
@@ -633,8 +628,16 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
     if read_confirmed {
         episode.activity = episode.activity.max(tail.activity);
     } else if tail.activity > episode.activity {
+        // The recovery turn writes the transcript too, and so does each later
+        // contact. Only activity after a gap as long as the whole ladder is
+        // new work, so a finished session never earns a second recovery.
+        let recovery_turn = episode.recovered
+            && (episode.pending.is_some()
+                || tail.activity.saturating_sub(episode.activity) < HELP_QUIET_S);
         *episode = Episode {
             activity: tail.activity,
+            recovered: recovery_turn,
+            recovery_reason: episode.recovery_reason.take().filter(|_| recovery_turn),
             ..Default::default()
         };
     }
@@ -672,7 +675,7 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
         return Action::Nudge(1);
     }
     let quiet = now.saturating_sub(episode.activity);
-    if quiet >= 2700 && episode.read_stage >= 2 {
+    if quiet >= HELP_QUIET_S && episode.read_stage >= 2 {
         Action::Help
     } else if quiet >= 1800 && episode.read_stage == 1 {
         Action::Nudge(2)
@@ -1036,6 +1039,14 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
     let dir = home.root().join("quiet-recovery");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let settle_watches = super::settle_watches(&watches);
+    // A wait on a person has no age limit, so the park sweep owns its wake.
+    let person_parks: std::collections::HashSet<String> =
+        crate::park_sweep::current_parks(home, now * 1000)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|park| park.session_id)
+            .collect();
+    let hosts = crate::watch_expiry::host_facts(home, now * 1000).map_err(|e| e.to_string())?;
     let mut owners = None;
     let mut vendor_listing_memo: Option<crate::claude_roster::ClaudeAgentsSnapshot> = None;
     let mut acted = 0;
@@ -1081,6 +1092,9 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 (w.watch.session_id == sid || w.codex_thread_id.as_deref() == Some(sid))
                     && watch_shielded(&w.watch, &watches, now * 1000)
             }) {
+                return Ok(());
+            }
+            if closed.is_none() && person_parks.contains(sid) {
                 return Ok(());
             }
             let (claim_state, claim) = crate::claims::status(&format!("node:{node}"), None);
@@ -1207,7 +1221,8 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // or help against finished work - while the closed-node stop
             // still passes through, freeing a finished seat is not a request
             // against the pool.
-            let terminal = terminal_run(&watches, sid);
+            let worked_ms = hosts.get(sid).and_then(|host| host.worked_ms);
+            let terminal = terminal_run(&watches, sid, worked_ms);
             let (decision, skip_reason) =
                 terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
             if let Some(reason) = skip_reason {

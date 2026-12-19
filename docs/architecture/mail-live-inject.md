@@ -82,7 +82,7 @@ Once a session read it as "the session is busy with my turn, so mail-inject cann
 A source comment warning about the misnomer was already in place for the second one, which is why the name changed instead of the comment growing.
 The binary now also prints a one-line explanation on stderr whenever it returns this reason, so a human reading the terminal gets the sentence and not just the token.
 
-For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list` (`cli/src/fno/agents/reachability.py`), never this string.
+For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list`, never this string.
 
 ### `--probe`: does a path exist, without injecting
 
@@ -109,6 +109,8 @@ It is binary-direct (a Python subprocess), NOT a routable `fno agent` command: i
 `fno agent internal mail inject --harness codex --session <threadId>` (`crates/fno-agent/src/runtime/codex_inject.rs`) is the codex sibling of the claude path, called by Python's `_mail_inject_codex`. It connects to the codex app-server daemon socket `$CODEX_HOME/app-server-control/app-server-control.sock`, speaks JSON-RPC text frames over a WebSocket over that Unix socket (the same transport as `logs_client.rs`), does the `initialize`/`initialized` handshake, then sends `turn/start` with the `<fno_mail>` text injected verbatim. Unlike the claude path there is no growth-poll: the `turn/start` RESPONSE is the confirmation. `.result.turn.id` present -> `delivered`; a "thread not found" error -> `thread-not-loaded` (session embedded / not attached) -> durable fallback; socket absent -> `no-daemon`.
 
 **Daemon prerequisite (why it can be a no-op).** A default `codex` TUI runs its app-server IN-PROCESS with no socket on disk, so nothing can inject into it. The socket exists only when a codex app-server daemon is running: install the standalone codex (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and run `codex app-server daemon start` (needs a ChatGPT login) BEFORE launching the codex TUIs, which then auto-attach to it. Absent that daemon, `--harness codex` returns `no-daemon` and `fno agent mail send` writes the durable floor (drained at the recipient's next SessionStart via `mail drain-self`). End-to-end verification therefore requires the operator's daemon; the wire builders and response classifier are unit-tested correct-by-construction without one.
+
+A hosted receipt remains authoritative unless a readable transcript proves the message is absent. Recovery runs at the next prompt. It does not wake a sleeping recipient.
 
 ### Confirm-by-growth is best-effort
 

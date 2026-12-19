@@ -400,9 +400,7 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if fresh {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }
@@ -584,7 +582,11 @@ pub(crate) fn cached_status_in(
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
     let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
-        Ok(lock) => lock,
+        Ok(MissLock::Acquired(lock)) => Some(lock),
+        Ok(MissLock::RefreshUnlocked) => None,
+        Ok(MissLock::Unavailable) => {
+            return live_through(cwd, pr, None, &slug, &dir, "", Some(&pulls), hold_state);
+        }
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
     let prior = read_row(&dir, &key)
@@ -617,6 +619,13 @@ pub(crate) fn cached_status_in(
 /// retry bound. `tries` is None for the real bound. A busy lock under
 /// `refresh` yields no lock rather than a wait row: the flag bought one live
 /// read, so the caller runs its own.
+#[derive(Debug)]
+enum MissLock {
+    Acquired(crate::gh_budget::FileLock),
+    RefreshUnlocked,
+    Unavailable,
+}
+
 fn miss_lock(
     dir: &Path,
     key: &str,
@@ -624,15 +633,16 @@ fn miss_lock(
     pr: u64,
     refresh: bool,
     tries: Option<u32>,
-) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
+) -> Result<MissLock, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
     match locked {
-        Ok(lock) => Ok(Some(lock)),
-        Err(_) if refresh => Ok(None),
+        Ok(lock) => Ok(MissLock::Acquired(lock)),
+        Err(why) if why.starts_with("cannot open ") => Ok(MissLock::Unavailable),
+        Err(_) if refresh => Ok(MissLock::RefreshUnlocked),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }
@@ -808,6 +818,40 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
     crate::merge_gates::repo_slug_from_origin(&url)
+}
+
+/// What the newest stored answer says about a PR, with no network read.
+pub(crate) struct CachedFacts {
+    pub head: String,
+    /// A red this PR can fix: a red made only of outside holds is not one.
+    pub red: bool,
+    /// The facts two stops are compared on.
+    pub world: String,
+}
+
+pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
+    let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let out = row.pointer("/output")?;
+    let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
+    let failed: Vec<String> = out["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
+        .collect();
+    let head = out["head"].as_str().unwrap_or_default().to_string();
+    Some(CachedFacts {
+        red: out["verdict"].as_str() == Some("red")
+            && !crate::outside_holds::all_outside_holds(&failed),
+        world: format!(
+            "{head}|{}|{}|{}",
+            fact("/pr_state"),
+            fact("/verdict"),
+            fact("/review_coverage/reviewed_count")
+        ),
+        head,
+    })
 }
 
 pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> {

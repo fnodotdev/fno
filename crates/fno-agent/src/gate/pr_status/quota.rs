@@ -143,17 +143,7 @@ pub(crate) fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static st
 /// The `fno-agent` client: this process when it is the client, else its
 /// sibling (the daemon and worker ship beside it), else the PATH name.
 fn client_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if exe.file_name().and_then(|n| n.to_str()) == Some("fno-agent") {
-            return exe;
-        }
-        if let Some(sibling) = exe.parent().map(|dir| dir.join("fno-agent")) {
-            if sibling.is_file() {
-                return sibling;
-            }
-        }
-    }
-    PathBuf::from("fno-agent")
+    crate::agent_binary::resolve()
 }
 
 /// `Command::new(program)`, except a bare helper name runs the matching
