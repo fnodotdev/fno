@@ -71,6 +71,7 @@ impl Drop for ClearCeilingFlag {
 struct FlowCeiling {
     start: std::time::Instant,
     secs: u64,
+    excluded: Duration,
     stages: Vec<(&'static str, Duration)>,
 }
 
@@ -79,6 +80,7 @@ impl FlowCeiling {
         FlowCeiling {
             start: std::time::Instant::now(),
             secs,
+            excluded: Duration::ZERO,
             stages: Vec::new(),
         }
     }
@@ -96,7 +98,7 @@ impl FlowCeiling {
     }
 
     fn elapsed_s(&self) -> u64 {
-        self.start.elapsed().as_secs()
+        self.start.elapsed().saturating_sub(self.excluded).as_secs()
     }
 
     fn spent(&self) -> bool {
@@ -117,7 +119,10 @@ impl FlowCeiling {
     /// The wall a hop may still spend: its own budget, never past the
     /// ceiling's remaining wall.
     fn clamp(&self, hop: Duration) -> Duration {
-        hop.min(Duration::from_secs(self.secs).saturating_sub(self.start.elapsed()))
+        hop.min(
+            Duration::from_secs(self.secs)
+                .saturating_sub(self.start.elapsed().saturating_sub(self.excluded)),
+        )
     }
 
     /// The stderr fact for a ceiling that spent while the effect hop ran:
@@ -148,6 +153,7 @@ pub struct FlowResult {
     pub lines: Vec<(bool, String)>,
     pub receipt: Option<Value>,
     pub observed_head: Option<Value>,
+    timing: Map<String, Value>,
     /// A live line sink the caller owns: `push` mirrors every emitted line to
     /// it as the flow produces it, so a run killed mid-flow leaves the lines
     /// it already produced on the caller's writer.
@@ -161,6 +167,7 @@ impl FlowResult {
             lines: Vec::new(),
             receipt: None,
             observed_head: None,
+            timing: Map::new(),
             sink: None,
         }
     }
@@ -641,6 +648,14 @@ pub fn run_flow(
         return flow;
     }
 
+    let _flow_claim = match acquire_flow_claim(&repo, pr) {
+        LockOutcome::Acquired(guard) => guard,
+        LockOutcome::Held(reason) => {
+            emit(&mut flow, pr, "held", &reason, "none", false, None);
+            flow.exit_code = 2;
+            return flow;
+        }
+    };
     let stage_start = Instant::now();
     let worktree = resolve_pr_worktree(pr, &repo);
     ceiling.record("worktree resolve", stage_start.elapsed());
@@ -715,7 +730,9 @@ pub fn run_flow(
     // a peer merge cannot land between that read and this merge.
     let stage_start = Instant::now();
     let lock = acquire_merge_lock(&repo, pr);
-    ceiling.record("merge lock wait", stage_start.elapsed());
+    let waited = stage_start.elapsed();
+    ceiling.record("merge lock wait", waited);
+    ceiling.excluded += waited;
     match &lock {
         LockOutcome::Held(reason) => {
             let reason = ceiling
@@ -758,6 +775,18 @@ pub fn run_flow(
     flow
 }
 
+#[derive(Default, serde::Deserialize)]
+struct DecisionTiming {
+    #[serde(default)]
+    step_seconds: Vec<crate::authorized_merge::step_timer::FinishedStep>,
+}
+
+fn record_stage_times(flow: &mut FlowResult, ceiling: &FlowCeiling) {
+    let stages: Map<String, Value> = ceiling.stages.iter().map(|(name, duration)|
+        ((*name).to_owned(), json!(duration.as_secs_f64()))).collect();
+    flow.timing.insert("stage_seconds".into(), Value::Object(stages));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn do_merge(
     flow: &mut FlowResult,
@@ -795,6 +824,9 @@ fn do_merge(
     let stage_start = Instant::now();
     let decision = authorized_merge(pr, repo, &ask, true, decide_budget);
     ceiling.record("decide", stage_start.elapsed());
+    let timing: DecisionTiming = serde_json::from_value(decision.clone()).unwrap_or_default();
+    flow.timing.insert("decide_steps".into(), json!(timing.step_seconds));
+    record_stage_times(flow, ceiling);
     if decision.get("outcome").and_then(Value::as_str) != Some("authorized") {
         if let Some(reason) = ceiling.tripped("the authorized-merge effect hop") {
             flow.push((true, format!("{reason}\n")));
@@ -827,6 +859,7 @@ fn do_merge(
         }
     };
     ceiling.record("status post", stage_start.elapsed());
+    record_stage_times(flow, ceiling);
     if !posted {
         flow.push((
             true,
@@ -841,7 +874,10 @@ fn do_merge(
     if let Some(reason) = ceiling.tripped("the authorized-merge effect hop") {
         return emit_ceiling_trip(flow, pr, &reason);
     }
+    let effect_start = Instant::now();
     let receipt = authorized_merge(pr, repo, &ask, false, timeout_s);
+    ceiling.record("effect", effect_start.elapsed());
+    record_stage_times(flow, ceiling);
     if let Some(note) = ceiling.honesty_note() {
         flow.push((true, format!("{note}\n")));
     }
@@ -1078,6 +1114,16 @@ fn emit_authorized_outcome(flow: &mut FlowResult, pr: i64, receipt: &Value, stra
         Some(v) => py_str(v),
     }
     .pipe_if_empty("no detail");
+    #[derive(serde::Deserialize)]
+    struct Timing {
+        #[serde(default)]
+        step_seconds: Vec<crate::authorized_merge::step_timer::FinishedStep>,
+    }
+    if let Ok(timing) = serde_json::from_value::<Timing>(receipt.clone()) {
+        if !timing.step_seconds.is_empty() {
+            flow.timing.entry("step_seconds").or_insert_with(|| json!(timing.step_seconds));
+        }
+    }
     emit(
         flow,
         pr,
@@ -1197,7 +1243,10 @@ fn emit(
     err: bool,
     warnings: Option<&Value>,
 ) {
-    let row = receipt_row(pr, outcome, reason, strategy, warnings);
+    let mut row = receipt_row(pr, outcome, reason, strategy, warnings);
+    if let Some(object) = row.as_object_mut() {
+        object.extend(flow.timing.clone());
+    }
     flow.receipt = Some(row.clone());
     flow.push((err, format!("{}\n", row)));
 }
@@ -1373,7 +1422,8 @@ fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Val
             Ok(Some(status)) => {
                 let stdout = stdout_reader.join().unwrap_or_default();
                 let _ = stderr_reader.join();
-                let stderr = trace_free(&stderr_so_far());
+                let trace = stderr_so_far();
+                let stderr = trace_free(&trace);
                 let rc = status.code().unwrap_or(-1);
                 if rc != 0 {
                     return Err(CommandErr {
@@ -1384,22 +1434,34 @@ fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Val
                         returncode: Some(rc),
                     });
                 }
-                return serde_json::from_str(stdout.trim()).map_err(|e| CommandErr {
-                    message: format!("fno-agent {command} bad output: {e}"),
-                    returncode: None,
-                });
+                return serde_json::from_str::<Value>(stdout.trim())
+                    .map(|mut row| {
+                        if let Some(object) = row.as_object_mut() {
+                            object.insert(
+                                "step_seconds".into(),
+                                json!(crate::authorized_merge::step_timer::finished(&trace)),
+                            );
+                        }
+                        row
+                    })
+                    .map_err(|e| CommandErr {
+                        message: format!("fno-agent {command} bad output: {e}"),
+                        returncode: None,
+                    });
             }
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let at = crate::authorized_merge::step_timer::unfinished(&stderr_so_far())
+                    let trace = stderr_so_far();
+                    let finished = crate::authorized_merge::step_timer::finished(&trace);
+                    let at = crate::authorized_merge::step_timer::unfinished(&trace)
                         .map(|step| format!(" inside step {step}"))
                         .unwrap_or_default();
                     return Err(CommandErr {
                         message: format!(
-                            "fno-agent {command} failed: timed out after {}s{at}",
-                            timeout.as_secs()
+                            "fno-agent {command} failed: timed out after {}s{at}; finished steps: {}",
+                            timeout.as_secs(), json!(finished)
                         ),
                         returncode: None,
                     });
@@ -1489,6 +1551,30 @@ pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
         crate::claims::status(&merge_lock_key(cwd), None).0,
         ClaimState::Free | ClaimState::Stale
     )
+}
+
+fn acquire_flow_claim(cwd: &Path, pr: i64) -> LockOutcome {
+    let key = format!("merge-flow:{}:{pr}", lock_repo_root(cwd).display());
+    let holder = format!("pr-flow:pr{pr}:pid{}", std::process::id());
+    match crate::claims::acquire(
+        &key,
+        &holder,
+        crate::claims::AcquireOpts {
+            pid: Some(std::process::id()),
+            root: configured_claim_root(),
+            ..Default::default()
+        },
+    ) {
+        crate::claims::AcquireOutcome::Acquired(_) => {
+            LockOutcome::Acquired(MergeLockGuard { key, holder })
+        }
+        crate::claims::AcquireOutcome::HeldByOther { holder, .. } => {
+            LockOutcome::Held(format!("merge flow held by {holder}; wait for that flow"))
+        }
+        crate::claims::AcquireOutcome::Error(error) => {
+            LockOutcome::Held(format!("merge flow claim unavailable: {error:?}"))
+        }
+    }
 }
 
 fn acquire_merge_lock(cwd: &Path, pr: i64) -> LockOutcome {

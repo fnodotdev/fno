@@ -96,3 +96,18 @@ fn ceiling_message_names_finished_stage_times() {
 
 // The ceiling read ladder (flag > env > config > default, env 0 genuine) is
 // owned by the agents_config tests beside merge_gh_read_secs's own ladder.
+
+#[test]
+fn receipt_carries_stage_and_nested_step_seconds() {
+    let mut ceiling = FlowCeiling::start(120);
+    ceiling.record("decide", Duration::from_millis(2500));
+    let mut flow = FlowResult::new();
+    record_stage_times(&mut flow, &ceiling);
+    let decision = json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
+    emit_authorized_outcome(&mut flow, 7, &decision, "squash");
+    let receipt = flow.receipt.unwrap();
+    assert_eq!(receipt["stage_seconds"]["decide"], json!(2.5));
+    assert_eq!(receipt["step_seconds"][0]["seconds"], json!(1.5));
+    let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
+    assert_eq!(printed, receipt);
+}
