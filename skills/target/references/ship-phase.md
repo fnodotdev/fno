@@ -1,7 +1,6 @@
-# Ship Phase: Rebase + Conflict Resolution
+# Ship Phase: Merge + Conflict Resolution
 
-Reference for the target ship phase. Describes when and how to invoke
-`fno do pr rebase` and dispatch the conflict-resolver agent on exit 42.
+Reference for the target ship phase. If GitHub reports a conflict, merge origin/main.
 
 ## Preconditions (before entering the ship phase)
 
@@ -88,11 +87,11 @@ if [[ "$pf_required" == "true" && -x scripts/ci/preflight.sh ]]; then
          0) : ;;
          3) echo "preflight gave up waiting again - do NOT loop; re-run once with a longer --wait-timeout or set FNO_SKIP_PREFLIGHT=1 and let CI verify"; exit 1 ;;
          5) echo "preflight VOID twice - shared worktree contention, retry later"; exit 1 ;;
-         6) echo "preflight refused a stale base - git fetch origin main && git rebase origin/main, then re-run"; exit 1 ;;
+         6) echo "preflight refused a stale base - report the stale-base refusal to the lead, then re-run after it is resolved"; exit 1 ;;
          *) echo "preflight RED - fix before pushing"; exit 1 ;;
        esac ;;
     3) echo "preflight gave up waiting for the lock - do NOT write a retry loop (loops are the contention); re-run once with a longer --wait-timeout or set FNO_SKIP_PREFLIGHT=1 and let CI verify"; exit 1 ;;
-    6) echo "preflight refused a stale base - git fetch origin main && git rebase origin/main, then re-run"; exit 1 ;;
+    6) echo "preflight refused a stale base - report the stale-base refusal to the lead, then re-run after it is resolved"; exit 1 ;;
     *) echo "preflight RED - fix before pushing"; exit 1 ;;
   esac
 fi
@@ -115,12 +114,7 @@ flight. Without this, a `no-merge` worker opens the PR, exits, its PID-based
 `node:<id>` claim goes stale, and the node reads as fresh `ready` work again -
 a duplicate dispatch then rebuilds the already-shipped work into a conflicting PR.
 
-This link is the linchpin of the promise-to-merge window: `pr-watch` discovery,
-`fno backlog reconcile`, and merge-triggered auto-continue all find the PR via
-`node.pr_number`. A dropped link blinds the whole chain for exactly that window,
-so the step is **verified, not fire-and-forget**: write, read back, retry once,
-and **refuse to promise** if it still did not stick. Do this BEFORE the
-optional rebase/merge step below, so the link lands even when no merge happens:
+This link lets `pr-watch`, `fno backlog reconcile`, and merge-triggered auto-continue find the PR via `node.pr_number`. Write it, read it back, and retry once. If the link still does not stick, refuse to promise. Do this before the optional merge step below:
 
 ```bash
 # graph_node_id lives in the target-state.md manifest BODY (below the closing
@@ -174,121 +168,24 @@ not persist (graph-lock contention, a partial write) is caught by re-reading
 `pr_number` - the verified retry never fights it (the different-value branch
 above defers to it), and the same-value race converges benignly.
 
-## When to Invoke fno do pr rebase
+## Resolve conflicts before merge
 
-Before every `fno do pr merge` call, run:
-
-```bash
-fno do pr rebase --base=origin/main
-```
-
-This ensures the feature branch is rebased onto fresh `origin/main` before
-attempting merge. Without rebase, `gh pr merge` fails when another PR has
-already merged to main.
-
-## Exit Code Contract
-
-| Exit | JSON status | Meaning | Action |
-|------|-------------|---------|--------|
-| 0 | `clean` | Rebase succeeded, no conflicts | Proceed to `fno do pr merge` |
-| 0 | `resolved` | Rebase complete after conflict resolution | Proceed to `fno do pr merge` |
-| 1 | `failed` | Conflict with `conflict_resolution: fail` | Abort; report to user |
-| 1 | `refused` | Guardrail blocked auto-resolve | Abort; report files to user |
-| 2 | `dirty` | Working tree has uncommitted changes | Abort; stash or commit first |
-| 3 | `refused` | Called on main/master/develop/dev | Bug in caller; abort |
-| 42 | `needs_resolver` | Conflicts present, guardrails passed | Dispatch conflict-resolver agent (see below) |
-
-Parse the JSON from stdout to get the `status` field and the `files` list.
-All human-readable messages from git go to stderr.
-
-## Exit 42 Protocol: Dispatch conflict-resolver Agent
-
-When `fno do pr rebase` exits 42, the rebase is paused mid-flight with
-conflict markers in the working tree. The caller must:
-
-1. Parse stdout JSON to get `files` (list of conflicting paths) and `diff_preview`
-2. Dispatch the `conflict-resolver` agent via the Task tool with a prompt like:
-
-```
-Resolve git rebase conflicts.
-
-Conflicting files:
-<files list from JSON>
-
-Diff preview:
-<diff_preview from JSON>
-
-PR context:
-<title and description from target-state.md if available>
-
-Instructions:
-- Read each conflicting file
-- Resolve conflicts preserving both sides where semantically independent
-- Stage each resolved file with `git add <file>`
-- Commit each file separately: `git commit -m "resolve: <file> conflicts from rebase onto origin/main"`
-- Do NOT run git rebase --continue or git rebase --abort
-- Emit JSON summary on the last line of stdout
-```
-
-3. After the agent completes, call back:
+A PR GitHub reports as mergeable needs no branch update before merging. Being behind main alone is not a reason to update it. If GitHub reports a conflict, fetch and merge the base:
 
 ```bash
-fno do pr rebase --continue
+git fetch origin main
+git merge origin/main
 ```
 
-4. Repeat from step 1 if exit is 42 again (multi-patch rebase can surface
-   conflicts in successive commits)
+If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit. After the merge succeeds, push once with a plain `git push`. If Git resolves the merge without conflicts, push once as well. Review and CI must cover the resulting head before merge. A sandboxed worker unable to write `.codex` or `.agents` reports the refusal to its lead.
 
-## Full Loop (Skill Pseudocode)
+Do not delegate automatic resolution of these paths. Report them to the lead.
 
-```bash
-fno do pr rebase --base=origin/main
-exit_code=$?
-stdout=$(...)  # capture stdout
-
-while [[ $exit_code -eq 42 ]]; do
-    files=$(echo "$stdout" | jq -r '.files[]')
-    diff_preview=$(echo "$stdout" | jq -r '.diff_preview')
-
-    # Dispatch via Task tool - wait for agent to complete
-    dispatch_conflict_resolver "$files" "$diff_preview"
-
-    fno do pr rebase --continue
-    exit_code=$?
-    stdout=$(...)
-done
-
-if [[ $exit_code -ne 0 ]]; then
-    report_failure "$(echo "$stdout" | jq -r '.status')" \
-                   "$(echo "$stdout" | jq -r '.reason')"
-    return
-fi
-
-# exit 0 - proceed to merge
-fno do pr merge --invoker=target "$PR_NUMBER"
-```
-
-## Guardrails (refuse list)
-
-`fno do pr rebase` refuses auto-resolution for these file types:
-
-- Migration files: `**/migrations/**`, `schema.prisma`, `supabase/migrations/**`
-- Secret / env files: `.env`, `*.env.*`, `**/secrets/**`
-- Lock files: `package-lock.json`, `yarn.lock`, `Cargo.lock`, `Gemfile.lock`,
-  `uv.lock`, `poetry.lock`
-- Git config: `.gitattributes`, `.gitignore`
-- Mass conflicts: any file with more than 3 `<<<<<<<` markers
-
-When refused, `status` is `"refused"` and `files` lists the problem paths.
-Report these to the user; do not retry.
-
-## Design Note: No Standalone Agent Runner
-
-The `conflict-resolver` agent is defined in `agents/conflict-resolver.md` and
-is only invokable via the Claude Code Task tool from within a running skill
-context. There is no standalone shell wrapper (`run-conflict-resolver.sh`).
-`fno do pr rebase` is intentionally mechanical - it detects the conflict state
-and hands off via exit 42. The skill layer owns the Task dispatch.
+- Migrations: `**/migrations/**`, `schema.prisma`, `supabase/migrations/**`
+- Secrets: `.env`, `*.env.*`, `**/secrets/**`
+- Lock files: `package-lock.json`, `yarn.lock`, `Cargo.lock`, `Gemfile.lock`, `uv.lock`, `poetry.lock`
+- Git configuration: `.gitattributes`, `.gitignore`
+- Any file with more than three conflict markers
 
 ## Moved from SKILL.md: validate
 
