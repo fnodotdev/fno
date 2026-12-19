@@ -139,14 +139,7 @@ instead of naming what each one is waiting on.
 
 ## _joined_open_candidates (formerly at line 4307)
 
-: How long an external selector's `node:<id>` claim protects the node it just
-: handed out. It is a SELECTION window, not a work lease: the winner is handed
-: to a caller that has yet to launch anything, and the worker replaces this
-: hold with its own the moment `fno do target init` runs. Sized to match the spawn
-: handover window for the same reason - both cover launch-to-init, and the
-: selector's caller has strictly less to do before init than a spawn does. Short
-: on purpose: a selector that never dispatches must not wedge the node, and an
-: expired claim is provably dead so the node self-heals.
+: How long an external selector's `node:<id>` claim protects the node it just handed out. It is a SELECTION window, not a work lease: the winner is handed to a caller that has yet to launch anything, and the worker replaces this hold with its own the moment `fno do target init` runs. Sized to match the spawn handover window for the same reason - both cover launch-to-init, and the selector's caller has strictly less to do before init than a spawn does. Short on purpose: a selector that never dispatches must not wedge the node, and an expired claim is provably dead so the node self-heals.
 
 ## cmd_next (formerly at line 4424)
 

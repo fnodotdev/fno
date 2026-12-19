@@ -57,8 +57,7 @@ The defect is the value under the name, not the name alone.
 
 **Name rule.** A directory named for one axis must not hold another axis's implementation.
 This is the rule the first two cannot reach.
-Both read the contents of files, and a path is only a traversal input.
-The harness docs live in `docs/harnesses/`.
+Both read the contents of files, and a path is only a traversal input. The harness docs live in `docs/harnesses/`.
 
 ## Named exception: the `agents.defaults.provider` config key
 

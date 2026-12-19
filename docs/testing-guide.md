@@ -245,7 +245,7 @@ Where `AC<N>` = acceptance criterion number, `HP` = happy path (or `EP` for erro
 <!-- docs-drift-ok -->
 The target pipeline has no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse.
 
-A session is done when external reality agrees, decided by the read-only `fno agent loop check` command:
+When external reality agrees, the session is done. The read-only `fno agent loop check` command decides this:
 
 | Read | What it checks |
 |------|----------------|

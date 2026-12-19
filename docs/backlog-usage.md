@@ -380,7 +380,7 @@ fno backlog idea "co-delivered work" --audience customers --why "the goal" --don
 fno backlog update x-aaaa related=null            # clears both sides
 ```
 
-Not to be confused with `fno backlog link relatedness`, which builds a *computed* similarity sidecar from token overlap and shared domain/epic. That sidecar is regenerable and rebuilt from scratch on every `relatedness build`; `related` is an assertion and lives on the node so it survives.
+`fno backlog link relatedness` builds a similarity sidecar from token overlap and shared domain or epic. Each `relatedness build` rebuilds it. By contrast, `related` is an assertion stored on the node.
 
 ### Reading the edges back
 

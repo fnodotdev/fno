@@ -178,8 +178,7 @@ rather than chasing a confusing megawalk block downstream.
 
 #### Consumer
 
-The retired megawalk hook read `provenance_nonce` from the prior
-target session and dispatched as follows:
+The retired megawalk hook read `provenance_nonce` from the prior target session and dispatched as follows:
 
 | Helper available? | PREV_NONCE | Path |
 |---|---|---|
@@ -193,11 +192,7 @@ the operator's signal of substrate degradation.
 
 #### Helpers
 
-- **fno-agent (canonical)**: `fno agent loop verify-evidence child-promise
-  SESSION_ID NONCE [EVENTS_FILE]`, implemented in
-  `crates/fno-agent/src/gate/verify_evidence.rs`.
-  Returns rc=0 (match), rc=1 (missing OR nonce mismatch),
-  rc=2 (substrate failure). Diagnostics go to stderr.
+- **fno-agent (canonical)**: `fno agent loop verify-evidence child-promise SESSION_ID NONCE [EVENTS_FILE]` is implemented in `crates/fno-agent/src/gate/verify_evidence.rs`. It returns rc=0 for a match, rc=1 for missing or mismatched nonce, and rc=2 for substrate failure. Diagnostics go to stderr.
 - **The door**: `fno agent loop verify-evidence child-promise` is the one reader (the Python in-package parallel deleted with the events package residue). The error keys `child_promise_missing`, `child_promise_nonce_mismatch`, and `events_unreadable` map one-to-one to the door's stderr substrings.
 
 ### `verification_receipt`

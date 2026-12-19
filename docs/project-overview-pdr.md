@@ -98,7 +98,7 @@ Target is the autonomous delivery pipeline for one feature or backlog node. The 
 <!-- docs-drift-ok -->
 There are no completion-gate booleans, no `fno gate` surface, and no `current_phase` state - the pre-wedge gate machinery was removed in the control-plane collapse.
 
-`loop-check` writes nothing; terminal side-effects (ledger record, plan stamp, handoff) are written by the separate `fno agent loop finalize` command.
+`loop-check` writes nothing. Terminal side-effects (ledger record, plan stamp, handoff) are written by the separate `fno agent loop finalize` command.
 
 A green PR that nobody reviewed ends as `DoneUnreviewed`, not as `DonePRGreen`. [How done is decided](guides/how-done-is-decided.md) explains the difference.
 

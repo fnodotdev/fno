@@ -161,8 +161,7 @@ recreate.
 
 ### Audit trail
 
-Seven event types route through the existing `events.jsonl` validator
-(see `crates/fno-agent/src/runtime/event_store/schema.yaml`):
+Seven event types route through the existing `events.jsonl` validator (see `crates/fno-agent/src/runtime/event_store/schema.yaml`):
 
 | Event | When |
 |-------|------|
@@ -452,8 +451,7 @@ The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` c
 
 ## Reference implementation
 
-PID-liveness + `O_CREAT|O_EXCL` + idempotent re-acquire is a standard
-file-locking pattern for single-host mutual exclusion.
+PID-liveness + `O_CREAT|O_EXCL` + idempotent re-acquire is a standard file-locking pattern for single-host mutual exclusion.
 
 ## Coordination today
 
