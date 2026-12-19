@@ -351,6 +351,12 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
             _ => panic!("tail must parse to args"),
         }
     };
+    let mut machine = vec!["machine finding".to_string()];
+    machine.extend(machine_filing_args("repair the observed failure"));
+    match parse_idea(&machine) {
+        ParsedIdea::Args(args) => assert!(check_filing_flags(&args.add).is_ok()),
+        _ => panic!("machine filing facts must parse"),
+    }
     let bad = parse(&["--audience", "user"]);
     assert!(check_filing_flags(&bad).is_ok());
     let r = check_audience_word(&bad).unwrap_err();
