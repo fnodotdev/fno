@@ -19,8 +19,8 @@ fn a_fleet_tail_streak_counts_only_runs_that_ended_cut() {
     ];
     assert_eq!(
         cut_streak(&ends, "watchdog"),
-        2,
-        "the off-cadence tick is no run"
+        3,
+        "the off-cadence tick is no run, so it neither counts nor breaks the streak"
     );
     let ends = vec![
         end(&["watchdog"], &[]),
