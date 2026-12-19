@@ -593,7 +593,7 @@ pub(crate) fn premises_missing(plan: &str) -> bool {
 fn unknowns_gate_refusal(a: &Args) -> Option<i32> {
     crate::target_orient::read_manifest(&a.cwd)?;
     let Some(plan_path) = crate::target_orient::manifest_plan_path(&a.cwd) else {
-        eprintln!("pr-create: warning: this run has no bound plan, so nothing recorded its premises; /fno:blueprint writes one");
+        eprintln!("pr-create: warning: this run has no bound plan, so nothing recorded its premises; /fno:blueprint writes one on opus, fable, gpt-5.6-sol or gpt-6-astra");
         return None;
     };
     let cwd = a.cwd.to_string_lossy();

@@ -345,7 +345,7 @@ pub(crate) fn wake_receipts(
                 row.get("data")
                     .and_then(|d| d.get("scope"))
                     .and_then(Value::as_str),
-                row.get("ts").and_then(Value::as_str).and_then(parse_ts),
+                row["ts"].as_str().and_then(parse_ts),
             ) else {
                 continue;
             };
@@ -377,7 +377,7 @@ pub(crate) fn quiet_wake_receipts(
             }
             let (Some(scope), Some(ts)) = (
                 row.pointer("/data/scope").and_then(Value::as_str),
-                row.get("ts").and_then(Value::as_str).and_then(parse_ts),
+                row["ts"].as_str().and_then(parse_ts),
             ) else {
                 continue;
             };

@@ -166,8 +166,7 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
         "events-push",
         "lead-a",
         "[fno:run_summary] run=r1",
-    )
-    .unwrap();
+    );
     assert!(stored);
     let rows = read_bus(tmp.path());
     assert_eq!(rows[0]["to"], json!("sess-lead-a"));
@@ -180,8 +179,7 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
         "events-push",
         "worker-1",
         "[fno:run_summary] run=r2",
-    )
-    .unwrap();
+    );
     assert!(!stored);
     assert_eq!(read_bus(tmp.path()).len(), 1);
 }

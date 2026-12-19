@@ -405,8 +405,8 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
             .map_err(|e| format!("the open-PR listing did not parse: {e}"))
     };
     let mut mail = |scope: &str, text: &str, routine: bool| -> bool {
-        if routine {
-            crate::lead_mail::send_routine(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
+        if routine && crate::lead_mail::send_routine(crate::lead_mail::SETTLE_SENDER, scope, text) {
+            true
         } else {
             crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
         }

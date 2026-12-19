@@ -158,12 +158,8 @@ pub async fn run(args: &[String]) -> i32 {
         let sender = current_session_id()
             .map(|s| crate::identity::canonical_handle(&s))
             .unwrap_or_else(|| request.arm.fallback_from().to_string());
-        match crate::lead_mail::store_routine(&sender, &request.recipient, &request.body) {
-            Ok(true) => return 0,
-            Ok(false) => {}
-            Err(error) => {
-                eprintln!("machine-mail-send: routine store failed, sending live: {error}")
-            }
+        if crate::lead_mail::store_routine(&sender, &request.recipient, &request.body) {
+            return 0;
         }
     }
     let argv = mail_argv(

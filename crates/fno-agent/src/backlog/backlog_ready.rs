@@ -667,16 +667,6 @@ fn has_tag(entry: &Value, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The ported lifecycle table (`harness_map.resolve_effective_command`):
-/// `(command, note)` per node row, or a refusal string. Order: refusals fire
-/// BEFORE the declared command; a declared target-family command WINS and is
-/// returned as declared; an out-of-family command abstains (`None`) to declared
-/// precedence, so the command still routes through the allowlist-checked
-/// `command` rung. The word "reconciled" never appears.
-pub fn effective_command(entry: &Value) -> Result<(Option<String>, String), String> {
-    effective_command_with_floor(entry, DEFAULT_BLUEPRINT_FLOOR)
-}
-
 /// The operator's `dispatch.blueprint_floor` for the project rooted at `root`:
 /// trimmed, and the lean default when unset, blank or unreadable. Every site
 /// that asks which command a node runs reads the floor through here.
@@ -687,25 +677,23 @@ pub fn blueprint_floor_for(root: &std::path::Path) -> String {
         .unwrap_or_else(|| DEFAULT_BLUEPRINT_FLOOR.to_string())
 }
 
-/// [`effective_command`] under the floor configured at `root`.
-pub fn effective_command_at(
-    entry: &Value,
-    root: &std::path::Path,
-) -> Result<(Option<String>, String), String> {
-    effective_command_with_floor(entry, &blueprint_floor_for(root))
-}
-
-/// [`effective_command_at`] rooted at the row's own project checkout, the
-/// current directory when the row names none.
+/// The lifecycle table's answer under the floor configured at the row's own
+/// project checkout, the current directory when the row names none.
 pub fn effective_command_for_row(entry: &Value) -> Result<(Option<String>, String), String> {
     let root = crate::backlog::settings::node_row_checkout(entry)
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    effective_command_at(entry, &root)
+    effective_command_with_floor(entry, &blueprint_floor_for(&root))
 }
 
-/// [`effective_command`] with the operator's blueprint floor. `floor` reads
+/// The ported lifecycle table (`harness_map.resolve_effective_command`):
+/// `(command, note)` per node row, or a refusal string. Order: refusals fire
+/// BEFORE the declared command; a declared target-family command WINS and is
+/// returned as declared; an out-of-family command abstains (`None`) to declared
+/// precedence, so the command still routes through the allowlist-checked
+/// `command` rung. The word "reconciled" never appears.
+/// The table under the operator's blueprint floor. `floor` reads
 /// "high" (lean default), "medium" (pre-lean: blueprint for medium and up),
 /// "low" (blueprint every plan-less node), or "never" (target everything);
 /// any other value degrades to the default.
@@ -904,7 +892,7 @@ pub(crate) fn is_cold_dispatchable(e: &Value) -> bool {
     get_str(e, "status") == Some("idea") && plan_rung(e) == "none"
 }
 
-/// The ported lifecycle table ([`effective_command`]) answers a planless node
+/// The ported lifecycle table ([`effective_command_with_floor`]) answers a planless node
 /// only from these bands, trimmed and lowercased; any other value refuses.
 fn has_intake_difficulty(e: &Value) -> bool {
     matches!(
