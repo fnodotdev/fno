@@ -312,7 +312,13 @@ pub(crate) fn proposal_text(
             .join("\n")
     };
     let view_json = serde_json::to_string_pretty(view).map_err(|e| Refused(500, e.to_string()))?;
-    Ok(format!("Propose a personal view for everyone\n\n## View JSON\n```json\n{view_json}\n```\n\n## RECIPE.md\n\nReads used by this view:\n{recipe}"))
+    let title = view
+        .title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Untitled view");
+    let title = title.lines().next().unwrap_or("Untitled view");
+    Ok(format!("Share the view: {title}\n\n## View JSON\n```json\n{view_json}\n```\n\n## RECIPE.md\n\nReads used by this view:\n{recipe}"))
 }
 
 /// Store `look` for the caller's `project`. The prior version goes onto the
@@ -481,6 +487,7 @@ mod tests {
 
         let id = view_fingerprint(&serde_json::from_value(doc["views"][0].clone()).unwrap());
         let proposal = proposal_text(&root, "a@example.com", "fno", &id, &id).unwrap();
+        assert!(proposal.starts_with("Share the view: my two\n"));
         assert!(proposal.contains("fno backlog list --json"));
         assert!(proposal.contains("declared"));
         assert!(!proposal.contains("\"two\""));

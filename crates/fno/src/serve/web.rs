@@ -4623,7 +4623,7 @@ console.log("backlog page helpers: 25 cases ok");
         assert_eq!(doc["look"]["theme"], "dark");
         assert_eq!(doc["history"].as_array().unwrap().len(), 3);
         let mut doc = doc;
-        doc["views"] = serde_json::json!([{"title": "example", "blocks": [{"kind": "text", "text": "private@example.com"}]}]);
+        doc["views"] = serde_json::json!([{"title": "Delivery private@example.com", "blocks": [{"kind": "text", "text": "private@example.com"}]}]);
         std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
         let head = format!("GET /hq/mine.json?t=right HTTP/1.1\r\nHost: machine.tail1.ts.net\r\nTailscale-User-Login: {login}\r\nConnection: close\r\n\r\n");
         let response = raw_request(addr, &head, b"").await;
@@ -4649,6 +4649,14 @@ console.log("backlog page helpers: 25 cases ok");
             );
         }
         assert!(draft["body"].as_str().unwrap().contains("[email]"));
+        assert!(draft["title"]
+            .as_str()
+            .unwrap()
+            .contains("Share the view: Delivery [email]"));
+        assert!(!draft["title"]
+            .as_str()
+            .unwrap()
+            .contains("private@example.com"));
         assert_eq!(draft["url_has_body"], true);
         assert!(draft["url"].as_str().unwrap().contains("%5Bemail%5D"));
         let reply = post(

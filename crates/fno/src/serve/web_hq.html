@@ -1044,7 +1044,7 @@ async function loadMine() {
     if (p.broken) { box.append(el("p", p.project + ": the store file does not parse, so nothing draws: " + p.broken)); continue; }
     for (const [index, v] of (p.views || []).entries()) {
       box.append(el("h3", (v.title || "view") + " · " + p.project));
-      const propose = el("button", "Propose for everyone");
+      const propose = el("button", "Propose for everyone"); propose.className = "chip"; propose.style.alignSelf = "flex-start";
       const draft = el("div");
       propose.addEventListener("click", async () => {
         propose.disabled = true;
@@ -1054,8 +1054,9 @@ async function loadMine() {
           if (!res.ok) { draft.replaceChildren(el("p", "Draft refused: " + await res.text())); return; }
           const d = await res.json();
           const pre = el("pre", d.body);
-          const link = el("a", "Review on GitHub"); link.href = d.url; link.target = "_blank"; link.rel = "noopener noreferrer";
-          draft.replaceChildren(el("p", "Review the redacted draft before submitting. Nothing has been filed."), el("h4", d.title), pre, link);
+          const link = el("a", "Review on GitHub"); link.className = "chip"; link.href = d.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          const notice = el("div"); notice.className = "mhead"; notice.append(el("p", "Review the redacted draft before submitting. Nothing has been filed."), link);
+          draft.replaceChildren(notice, el("h4", d.title), pre);
           if (!d.url_has_body) draft.append(el("p", "The draft is too long for the link. Copy the body into the issue."));
         } catch (e) { draft.replaceChildren(el("p", "Could not prepare the draft: " + e.message)); }
         finally { propose.disabled = false; }
