@@ -777,7 +777,14 @@ fn resolve_live_sender(msg_id: &str) -> Option<String> {
                         .find(|header| {
                             header.line_start && header.id == msg_id && header.sender == sender
                         })
-                        .and_then(|header| help_asker(&header.body))
+                        .and_then(|header| {
+                            let mut lines = header.body.lines().rev();
+                            let asker = lines.find_map(|line| line.strip_prefix("asker: "))?;
+                            lines
+                                .next()
+                                .filter(|line| line.starts_with("read-proof: "))?;
+                            is_full_session_id(asker).then(|| asker.to_string())
+                        })
                 }) {
                     return Some(asker);
                 }
