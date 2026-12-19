@@ -94,6 +94,23 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
     assert_eq!(rerun.active, vec![3]);
     assert_eq!(rerun.rerun, vec![(3, vec![31])]);
 
+    let aggregate_with_failed_and_cancelled = head_of(
+        &[
+            run(50, "ci-required", "in_progress", ""),
+            run(51, "rust-ci", "completed", "failure"),
+            run(52, "cli-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let failed = plan(
+        &[(pr(5, 0), aggregate_with_failed_and_cancelled)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(failed.active, vec![5]);
+    assert!(failed.rerun.is_empty());
+
     let code_with_cancelled = head_of(
         &[
             run(40, "ci-required", "in_progress", ""),
