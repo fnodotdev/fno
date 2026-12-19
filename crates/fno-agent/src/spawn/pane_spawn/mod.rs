@@ -302,8 +302,8 @@ pub enum ArmBind {
         reason: String,
     },
     /// The pane was confirmed dead before any id bound (the arm's death
-    /// oracle saw it absent from a non-empty listing): the row records the
-    /// failure the Python leg records, never a still-spawning pane.
+    /// oracle saw it absent from a non-empty listing): the spawn fails with
+    /// the reason and writes no registry row.
     Died {
         reason: String,
     },

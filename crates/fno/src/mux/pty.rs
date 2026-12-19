@@ -2480,7 +2480,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 5];
-            stream.read(&mut request).unwrap();
+            stream.read_exact(&mut request).unwrap();
             stream
                 .write_all(&keeper_encode(
                     KEEPER_TAG_IDENTIFY_REPLY,
@@ -2495,7 +2495,7 @@ mod tests {
                 .unwrap();
         });
         let Some((stream, _, ring, seed)) =
-            keeper_handshake(&path, Duration::from_millis(100), true).unwrap()
+            keeper_handshake(&path, std::time::Duration::from_millis(100), true).unwrap()
         else {
             panic!("listener did not accept the handshake");
         };
@@ -2504,9 +2504,9 @@ mod tests {
         let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
         let keeper = wire_keeper(stream, Some(123), path.clone(), 9, seed, out_tx, exit_tx);
         let pane = PtyShell::Keeper(keeper);
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         while pane.exit_note().is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
         server.join().unwrap();
