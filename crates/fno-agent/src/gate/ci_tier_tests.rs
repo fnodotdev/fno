@@ -68,12 +68,18 @@ fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry
         (pr(6, 2), head(&[60], &[], false, 1, 5)),
         (pr(7, 3), head(&[], &[90], false, 0, 1)),
     ];
-    let plan = plan(&ranked, 2, &HashSet::new());
+    let result = plan(&ranked, 2, &HashSet::new(), &HashSet::new());
+    let holders = HashSet::from([6]);
+    let retained = plan(&ranked, 2, &HashSet::new(), &holders);
+    assert_eq!(retained.active, vec![6, 2]);
+    let mut repair = ranked.clone();
+    repair[1].0 .0 = false;
+    assert_eq!(plan(&repair, 1, &HashSet::new(), &holders).active, vec![2]);
     // Green 1 and idle red 4 hold no slot.
-    assert_eq!(plan.active, vec![2, 3]);
-    assert_eq!(plan.rerun, vec![(3, vec![70])]);
+    assert_eq!(result.active, vec![2, 3]);
+    assert_eq!(result.rerun, vec![(3, vec![70])]);
     // 5 has 80 percent passed; 7 waits with nothing to cancel.
-    assert_eq!(plan.cancel, vec![(6, vec![60])]);
+    assert_eq!(result.cancel, vec![(6, vec![60])]);
     // The rerun ledger: a cancel no hold row names reruns wherever it
     // was made; a hold-named run stays owned by its hold.
     let named: HashSet<u64> = [70u64].into();
@@ -134,11 +140,12 @@ fn a_push_waits_only_below_a_full_fresh_tier() {
     let full = row(5, 2, &[1, 3]);
     let (pr, sentence) = hold_reason(&full, "b4", now).unwrap();
     assert_eq!(pr, 4);
-    // The held session must see the promote escape; the wake text is the
-    // only other message it is guaranteed to read.
-    assert!(sentence.contains("fno do ci tier promote 4"), "{sentence}");
-    // 2 outranks member 3; 3 is a member; b9 has no open PR.
-    for branch in ["b2", "b3", "b9"] {
+    assert!(sentence.contains("does not hold a slot"), "{sentence}");
+    assert!(hold_reason(&full, "b2", now).is_some());
+    let mut repair = full.clone();
+    repair["data"]["ranked"][1]["main_repair"] = json!(true);
+    assert!(hold_reason(&repair, "b2", now).is_none());
+    for branch in ["b3", "b9"] {
         assert_eq!(hold_reason(&full, branch, now), None, "{branch}");
     }
     assert_eq!(hold_reason(&row(5, 3, &[1, 3]), "b4", now), None);

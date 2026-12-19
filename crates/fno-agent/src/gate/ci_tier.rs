@@ -139,9 +139,22 @@ fn recancelled_after_rerun(run: &Value, now_ms: i64) -> bool {
 /// the PRs whose visual approval is pinned to the head under test: their CI
 /// cannot restart by a push, so the tier never cancels one and reruns its
 /// cancelled runs at once, outside the slot count.
-pub(crate) fn plan(ranked: &[(Rank, Head)], slots: usize, approved: &HashSet<u64>) -> Plan {
+pub(crate) fn plan(
+    ranked: &[(Rank, Head)],
+    slots: usize,
+    approved: &HashSet<u64>,
+    holders: &HashSet<u64>,
+) -> Plan {
     let mut plan = Plan::default();
-    for ((.., pr), head) in ranked {
+    let mut ordered: Vec<_> = ranked.iter().collect();
+    ordered.sort_by_key(|(rank, head)| {
+        (
+            rank.0,
+            !(holders.contains(&rank.3) && !head.in_flight.is_empty()),
+            *rank,
+        )
+    });
+    for ((.., pr), head) in ordered {
         let idle = head.in_flight.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
@@ -437,7 +450,7 @@ fn stays_on_ledger(
 
 /// The PR a push of `branch` must wait for, and the refusal sentence. A
 /// push waits only when the pass row is under 20 minutes old, its tier is
-/// full, and the branch's PR ranks below every PR in the tier.
+/// full, and the branch is neither a slot holder nor a main-repair PR.
 pub(crate) fn hold_reason(pass_row: &Value, branch: &str, now_ms: i64) -> Option<(u64, String)> {
     let ts = crate::ci_cadence::ts_ms(pass_row)?;
     if now_ms - ts >= FRESH_MS {
@@ -450,25 +463,29 @@ pub(crate) fn hold_reason(pass_row: &Value, branch: &str, now_ms: i64) -> Option
         .iter()
         .filter_map(Value::as_u64)
         .collect();
-    let ranked: Vec<(u64, &str)> = data["ranked"]
+    let ranked: Vec<(u64, &str, bool)> = data["ranked"]
         .as_array()?
         .iter()
-        .map(|r| (r["pr"].as_u64().unwrap_or(0), word(r, "/branch")))
+        .map(|r| {
+            (
+                r["pr"].as_u64().unwrap_or(0),
+                word(r, "/branch"),
+                r["main_repair"].as_bool().unwrap_or(false),
+            )
+        })
         .collect();
-    let at = ranked.iter().position(|(_, b)| *b == branch)?;
+    let at = ranked.iter().position(|(_, b, _)| *b == branch)?;
     let pr = ranked[at].0;
-    let last_member = ranked.iter().rposition(|(n, _)| active.contains(n));
-    if active.len() < slots || active.contains(&pr) || last_member.is_some_and(|m| at < m) {
+    if active.len() < slots || active.contains(&pr) || ranked[at].2 {
         return None;
     }
     let tier: Vec<String> = active.iter().map(|n| format!("#{n}")).collect();
     Some((
         pr,
         format!(
-            "refusing: the CI tier is full ({}) and PR #{pr} ranks below every PR in it. \
+            "refusing: the CI tier is full ({}) and PR #{pr} does not hold a slot. \
              Nothing pushed. The daemon wakes this session when a slot frees; then run \
-             fno do pr push again. To move PR #{pr} up the rank now, run \
-             fno do ci tier promote {pr}.",
+             fno do pr push again. Wait for a slot to free.",
             tier.join(", ")
         ),
     ))
@@ -787,7 +804,7 @@ fn approved_heads(
 }
 
 fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
-    let (mut ranked, order, gates, shas) = read_repo(root)?;
+    let (mut ranked, mut order, gates, shas) = read_repo(root)?;
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(path, PASS_EVENT, slug, now - DAY_MS)?;
     let ours = ours(&passes);
@@ -799,7 +816,19 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    let plan = plan(&ranked, slots, &approved);
+    for (row, (rank, _)) in order.iter_mut().zip(&ranked) {
+        row["main_repair"] = json!(!rank.0);
+    }
+    let holders: HashSet<u64> = passes
+        .last()
+        .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))
+        .and_then(|row| row.pointer("/data/active"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let plan = plan(&ranked, slots, &approved, &holders);
     let cancelled = act(root, &plan.cancel, "cancel", "ci_tier");
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);
