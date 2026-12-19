@@ -148,7 +148,11 @@ claim=pathlib.Path({claim})
 with open({marker},'a') as f: f.write(op+'\n')
 if op=='merge-preflight':
     assert claim.exists()
-    print(json.dumps({{'outcome':'judgment_needed','warnings':[],'facts':{{}}}}))
+    calls=pathlib.Path({marker}).read_text().splitlines()
+    if len(calls)==1:
+        print(json.dumps({{'outcome':'judgment_needed','warnings':[],'facts':{{}}}}))
+    else:
+        print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
 elif op=='merge-judgment':
     assert not claim.exists(), 'judgment still holds merge lock'
     print(json.dumps({{'outcome':'judged'}}))
@@ -176,7 +180,7 @@ else:
     assert_eq!(result["outcome"], "refused");
     assert_eq!(
         std::fs::read_to_string(marker).unwrap(),
-        "merge-preflight\nmerge-judgment\ndecide\n"
+        "merge-preflight\nmerge-judgment\nmerge-preflight\n"
     );
     assert!(ceiling.stages.iter().any(|(name, _)| *name == "judgment"));
     assert!(!ceiling.excluded.is_zero());
