@@ -2773,30 +2773,29 @@ pub fn store_max_seq(store: &Path) -> Result<i64, EventStoreError> {
     top_seq(&open_read(store)?)
 }
 
-/// The rows of `types` past a seq boundary: `(seq, line)` in seq order,
-/// empty when the store is unreadable. The unary plus keeps the type index
-/// out of the plan, so this is a rowid range scan that costs the tail alone.
-pub fn store_tail_rows(store: &Path, last: i64, types: &[&str]) -> Vec<(i64, String)> {
-    let Ok(conn) = open_read(store) else {
-        return Vec::new();
-    };
+/// The rows of `types` past a seq boundary: `(seq, line)` in seq order. The
+/// unary plus keeps the type index out of the plan, so this is a rowid range
+/// scan that costs the tail alone. A failed read is an error, never an empty
+/// tail: the caller moves its boundary past what it read.
+pub fn store_tail_rows(
+    store: &Path,
+    last: i64,
+    types: &[&str],
+) -> Result<Vec<(i64, String)>, EventStoreError> {
+    let conn = open_read(store)?;
     let slots = vec!["?"; types.len()].join(", ");
-    let Ok(mut stmt) = conn.prepare(&format!(
-        "SELECT seq, line FROM events WHERE seq > ? AND +type IN ({slots}) ORDER BY seq"
-    )) else {
-        return Vec::new();
-    };
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT seq, line FROM events WHERE seq > ? AND +type IN ({slots}) ORDER BY seq"
+        ))
+        .map_err(|e| EventStoreError::sql(e))?;
     let mut args: Vec<&dyn rusqlite::ToSql> = vec![&last];
     args.extend(types.iter().map(|t| t as &dyn rusqlite::ToSql));
-    let mut rows = Vec::new();
-    if let Ok(mut walk) = stmt.query(args.as_slice()) {
-        while let Ok(Some(row)) = walk.next() {
-            if let (Ok(seq), Ok(line)) = (row.get::<_, i64>(0), row.get::<_, String>(1)) {
-                rows.push((seq, line));
-            }
-        }
-    }
-    rows
+    let rows = stmt
+        .query_map(args.as_slice(), |row| Ok((row.get(0)?, row.get(1)?)))
+        .and_then(|rows| rows.collect::<Result<Vec<(i64, String)>, _>>())
+        .map_err(|e| EventStoreError::sql(e))?;
+    Ok(rows)
 }
 
 /// The store's telemetry-prune stamp (`events_meta` key

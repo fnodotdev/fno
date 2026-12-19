@@ -1692,7 +1692,7 @@ fn a_prune_rebuilds_the_fold_from_the_window_and_a_tail_read_skips_other_types()
     let (mut state, mut last) = seed_arm_fold(&journal_list, now).expect("a store seeds");
 
     let store = crate::event_store::store_path(journal);
-    let fold_rows = crate::event_store::store_tail_rows(&store, 0, ARM_ROW_TYPES);
+    let fold_rows = crate::event_store::store_tail_rows(&store, 0, ARM_ROW_TYPES).unwrap();
     assert_eq!(
         fold_rows.len(),
         1,

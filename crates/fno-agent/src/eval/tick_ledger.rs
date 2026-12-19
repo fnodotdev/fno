@@ -1208,9 +1208,15 @@ pub fn refresh_arm_fold(
     for (j, last) in last_seqs.iter_mut() {
         let store = crate::event_store::store_path(j);
         // Read before the rows, so the rows of other types below it are
-        // never walked again and a row landing after it still is.
-        let top = crate::event_store::store_max_seq(&store).unwrap_or(*last);
-        let rows = crate::event_store::store_tail_rows(&store, *last, &types);
+        // never walked again and a row landing after it still is. A store
+        // that cannot answer keeps its boundary, and the next refresh reads
+        // the same tail.
+        let Ok(top) = crate::event_store::store_max_seq(&store) else {
+            continue;
+        };
+        let Ok(rows) = crate::event_store::store_tail_rows(&store, *last, &types) else {
+            continue;
+        };
         *last = top.max(*last);
         for (seq, line) in rows {
             *last = seq.max(*last);
