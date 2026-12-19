@@ -301,7 +301,7 @@ fn annotate_replaces_the_hash_with_the_number() {
 }
 
 #[test]
-fn a_node_number_beside_a_path_or_branch_is_left_alone() {
+fn a_node_number_in_a_path_branch_or_backticked_command_is_left_alone() {
     let held = HashMap::from([("x-aaaa".to_string(), "x-12".to_string())]);
     assert_eq!(
         annotate_with("take x-aaaa, then x-aaaa.", &held),
@@ -310,9 +310,27 @@ fn a_node_number_beside_a_path_or_branch_is_left_alone() {
     for kept in [
         "worktrees/footnote/x-aaaa/crates",
         "feature/x-aaaa-numbers",
-        "run `fno backlog get x-aaaa`",
+        "run `fno backlog get x-aaaa --json`",
     ] {
         assert_eq!(annotate_with(kept, &held), kept);
+    }
+}
+
+#[test]
+fn a_node_number_in_an_unquoted_fno_command_is_left_alone() {
+    let held = HashMap::from([("x-aaaa".to_string(), "x-12".to_string())]);
+    let command = "run fno backlog get x-aaaa --json";
+    assert_eq!(annotate_with(command, &held), command);
+}
+
+#[test]
+fn prose_after_a_command_sentence_still_gets_a_node_number() {
+    let held = HashMap::from([("x-aaaa".to_string(), "x-12".to_string())]);
+    for sentence_end in [". ", "? ", "! ", ";"] {
+        let input = format!("run fno backlog get x-aaaa --json{sentence_end}Then copy x-aaaa.");
+        let expected =
+            format!("run fno backlog get x-aaaa --json{sentence_end}Then copy x-12 (x-aaaa).");
+        assert_eq!(annotate_with(&input, &held), expected);
     }
 }
 
