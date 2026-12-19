@@ -638,16 +638,6 @@ fn plain_unrecoverable(msg: String) -> KillOutcome {
     }
 }
 
-/// POSIX single-quote a path for the copy-pasteable recovery command below:
-/// wraps it in `'...'`, escaping any embedded `'` as `'\''`. A session name
-/// only refuses `/` and NUL (`proto::socket_path`), so a name (and the mux
-/// dir it sits under) can legally carry spaces or shell metacharacters that
-/// would otherwise split the command or run unintended syntax when copied
-/// into a shell.
-fn shell_quote(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
-}
-
 /// The refusal: what failed, why, and the exact commands to run next. A
 /// failure here leaves no working mux, so it must carry the chain the
 /// operator was trying to run - the recorded incident is a dead `&&` chain
@@ -659,7 +649,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
     // that actually recovers - the remedy must work in the state it names.
     let rm = proto::session_files(sock)
         .iter()
-        .map(|p| shell_quote(p))
+        .map(|p| fno_agent::client_commands::shlex_quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ");
     KillOutcome {
@@ -667,7 +657,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
         note: format!(
             "fno: {context}\nfno: {reason}\n     next: kill -9 $(lsof -t -U {}) 2>/dev/null; \
              rm -f {rm}\n     then: fno doctor update && fno agent restart && fno",
-            shell_quote(sock),
+            fno_agent::client_commands::shlex_quote(&sock.to_string_lossy()),
         ),
     }
 }
