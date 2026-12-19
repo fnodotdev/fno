@@ -89,9 +89,12 @@ fn crates_paths_route_to_cargo_and_the_rest_to_pytest() {
     );
     match route_paths(&s(&["./crates/fno-agent", "--lib", "gate::", "--", "case"])) {
         PathRoute::Rust(a) => {
-            assert_eq!(a[0], "--manifest-path");
-            assert!(a[1].ends_with("crates/fno-agent/Cargo.toml"));
-            assert_eq!(&a[2..], &s(&["--lib", "gate::", "--", "case"])[..]);
+            let [flag, manifest, tail @ ..] = a.as_slice() else {
+                panic!("short argv {a:?}");
+            };
+            assert_eq!(flag, "--manifest-path");
+            assert!(manifest.ends_with("crates/fno-agent/Cargo.toml"));
+            assert_eq!(tail, &s(&["--lib", "gate::", "--", "case"])[..]);
         }
         other => panic!("{other:?}"),
     }

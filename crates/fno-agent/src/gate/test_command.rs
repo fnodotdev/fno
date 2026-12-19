@@ -910,9 +910,10 @@ fn looks_like_python_path(arg: &str) -> bool {
 /// path, or two different crates, refuse: one run is one suite.
 fn route_paths(rest: &[String]) -> PathRoute {
     let end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    let (before_sep, _) = rest.split_at(end);
     let mut crates: Vec<String> = Vec::new();
     let mut python = false;
-    for a in &rest[..end] {
+    for a in before_sep {
         match crate_dir(a) {
             CratePath::Dir(dir) => {
                 if !crates.contains(&dir) {
@@ -935,16 +936,16 @@ fn route_paths(rest: &[String]) -> PathRoute {
             "a crates/ path and a Python path in one run; run them as two commands (the Python path through fno doctor test, the crate through fno doctor test crates/<name>)".into(),
         );
     }
-    if crates.len() > 1 {
+    let [krate] = crates.as_slice() else {
         return PathRoute::Refuse(format!(
             "{} crates in one run ({}); run one crate per command",
             crates.len(),
             crates.join(", ")
         ));
-    }
+    };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let root = repo_root(&cwd).unwrap_or(cwd);
-    let manifest = root.join(&crates[0]).join("Cargo.toml");
+    let manifest = root.join(krate).join("Cargo.toml");
     let mut out = vec![
         "--manifest-path".to_string(),
         manifest.to_string_lossy().to_string(),
