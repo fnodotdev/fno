@@ -26,6 +26,24 @@ pub(crate) struct SnapshotToken {
     version: i64,
     files: Vec<FileStamp>,
     claims: u64,
+    source: Option<SourceRows>,
+}
+
+#[derive(Clone)]
+struct SourceRows(Arc<Vec<serde_json::Value>>);
+
+impl PartialEq for SourceRows {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for SourceRows {}
+
+impl SnapshotToken {
+    pub(crate) fn with_source(mut self, rows: Arc<Vec<serde_json::Value>>) -> Self {
+        self.source = Some(SourceRows(rows));
+        self
+    }
 }
 
 fn stamp(path: &Path) -> FileStamp {
@@ -66,6 +84,7 @@ pub(crate) fn token(graph: &Path, extra: &[PathBuf]) -> Option<SnapshotToken> {
         version,
         files,
         claims: claims_fingerprint()?,
+        source: None,
     })
 }
 
@@ -170,8 +189,15 @@ pub(crate) fn shared_rows(
     if background() {
         return read().map(Arc::new).ok();
     }
-    ROWS.read_with_age(token(graph, extra), false, || read().map(Arc::new))
-        .ok()
+    // Hold the source Arc in the token: a source refresh invalidates every
+    // derived cache without extending the working rows' freshness window.
+    let source = working_rows(graph).ok()?;
+    ROWS.read_with_age(
+        token(graph, extra).map(|t| t.with_source(source)),
+        false,
+        || read().map(Arc::new),
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -184,7 +210,29 @@ mod tests {
             version: 1,
             files: vec![None],
             claims,
+            source: None,
         }
+    }
+
+    #[test]
+    fn a_source_refresh_invalidates_derived_rows_at_the_same_store_version() {
+        let snap = Snapshot::<u32>::new();
+        let source = Arc::new(Vec::new());
+        assert_eq!(
+            snap.get_or_read(Some(tok(1).with_source(source.clone())), || Ok::<_, ()>(1)),
+            Ok(1)
+        );
+        assert_eq!(
+            snap.get_or_read(Some(tok(1).with_source(source)), || Ok::<_, ()>(2)),
+            Ok(1)
+        );
+        assert_eq!(
+            snap.get_or_read(
+                Some(tok(1).with_source(Arc::new(Vec::new()))),
+                || Ok::<_, ()>(3)
+            ),
+            Ok(3)
+        );
     }
 
     #[test]

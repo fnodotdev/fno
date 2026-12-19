@@ -576,7 +576,8 @@ fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
 
 fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     let (graph, extra) = snapshot_inputs(home);
-    graph_snapshot::token(&graph, &extra)
+    let rows = graph_snapshot::working_rows(&graph).ok()?;
+    graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {

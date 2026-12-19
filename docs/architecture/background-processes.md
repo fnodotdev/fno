@@ -115,7 +115,7 @@ An arm that runs each minute never reads the whole graph, a whole journal or a w
 
 A cache in front of a graph read keys on `graph_snapshot::token`, never on the time of a store file or its WAL. The WAL time moved every 3 to 5 seconds, and the content version about every 14 seconds. A cache over one table can key on that table's own version, as `decisions::content_stamp` does for rulings. A correct key still misses every few seconds on a busy fleet, so narrow the read first and cache it second.
 
-Each daemon pass enters `arm_pass::Gate` with its arm name and interval. The gate measures thread CPU and records the pass in one ledger. Helper threads inherit the pass with the module's thread wrapper.
+Each daemon pass enters `arm_pass::Gate` with its arm name and interval. The gate measures thread CPU and records the pass in one ledger. Helper threads capture the pass context before spawning and restore it in their CPU guard.
 
 Choose the lane in `runtime/arm_pass.rs` before adding an arm. Wake arms never wait for a CPU share and keep exact graph reads. Background arms wait for their share and can accept graph rows held for 180 seconds. Exact background arms wait for their share but keep exact reads. An arm that deletes, stops, merges or reverts belongs in the exact lane. Unknown names default to exact background until their effects are reviewed.
 
