@@ -789,38 +789,65 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
             lane.push(named(arm, row));
         }
     }
-    for (arm, row) in &tail {
-        if cut_streak(&marks.recent_ends, arm) >= FLEET_TAIL_CUT_STREAK {
-            return Verdict {
-                word: "unhealthy".into(),
-                detail: format!(
-                    "{} ({} runs in a row)",
-                    named(arm, row),
-                    FLEET_TAIL_CUT_STREAK
-                ),
-                fix: Some("fno agent status".into()),
-                ..base
-            };
-        }
-    }
-    let tail_named: Vec<String> = tail.iter().map(|(arm, row)| named(arm, row)).collect();
-    if !lane.is_empty() {
-        let all: Vec<String> = lane.into_iter().chain(tail_named).collect();
-        return Verdict {
+    let tail_cuts: Vec<(String, usize)> = tail
+        .iter()
+        .map(|(arm, row)| (named(arm, row), cut_streak(&marks.recent_ends, arm)))
+        .collect();
+    match cut_report(lane, tail_cuts) {
+        CutReport::Unhealthy { detail, pr_lane } => Verdict {
             word: "unhealthy".into(),
-            detail: all.join("; ").chars().take(400).collect(),
+            detail,
             fix: Some("fno agent status".into()),
-            pr_lane_cut: true,
+            pr_lane_cut: pr_lane,
             ..base
+        },
+        CutReport::Tail(fleet_tail) => Verdict {
+            word: "healthy".into(),
+            detail: format!("last tick {}s ago", age as i64),
+            fleet_tail,
+            ..base
+        },
+    }
+}
+
+/// What the cut arm rows say about the verdict.
+#[derive(Debug, PartialEq)]
+enum CutReport {
+    /// A PR-lane cut, or a fleet-tail streak: unhealthy, naming every cut arm.
+    Unhealthy { detail: String, pr_lane: bool },
+    /// Only isolated fleet-tail cuts: healthy, with the tail named.
+    Tail(Option<String>),
+}
+
+/// Fold the cut arms into one answer. A PR-lane cut reads unhealthy at once.
+/// A fleet-tail arm reads unhealthy only after `FLEET_TAIL_CUT_STREAK` cut runs
+/// in a row. Either way the detail names every cut arm, so a lane cut is never
+/// hidden behind a tail streak.
+fn cut_report(lane: Vec<String>, tail: Vec<(String, usize)>) -> CutReport {
+    let streaked = tail
+        .iter()
+        .any(|(_, streak)| *streak >= FLEET_TAIL_CUT_STREAK);
+    let tail_named: Vec<String> = tail
+        .into_iter()
+        .map(|(name, streak)| {
+            if streak >= FLEET_TAIL_CUT_STREAK {
+                format!("{name} ({FLEET_TAIL_CUT_STREAK} runs in a row)")
+            } else {
+                name
+            }
+        })
+        .collect();
+    let pr_lane = !lane.is_empty();
+    if pr_lane || streaked {
+        let all: Vec<String> = lane.into_iter().chain(tail_named).collect();
+        return CutReport::Unhealthy {
+            detail: all.join("; ").chars().take(400).collect(),
+            pr_lane,
         };
     }
-    Verdict {
-        word: "healthy".into(),
-        detail: format!("last tick {}s ago", age as i64),
-        fleet_tail: (!tail_named.is_empty())
-            .then(|| tail_named.join("; ").chars().take(400).collect()),
-        ..base
-    }
+    CutReport::Tail(
+        (!tail_named.is_empty()).then(|| tail_named.join("; ").chars().take(400).collect()),
+    )
 }
 
 #[cfg(test)]
