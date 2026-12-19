@@ -29,7 +29,7 @@ CLI flags always take precedence over config values.
 After loading config, resolve the size profile:
 
 1. Check arguments for `-S`, `-M`, or `-L` (mutually exclusive, last wins)
-2. If no size flag: read `default_size` from config.toml (`get_config "default_size" "M"`)
+2. If no size flag: use M. No config key sets a default size.
 3. Load [size-profiles.md](size-profiles.md) and apply the resolved profile's flag template
 4. Individual CLI flags and config values override profile values (CLI > config > profile > size default)
 

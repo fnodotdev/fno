@@ -65,7 +65,7 @@ Markdown body with instructions, process steps, templates, and rules.
 - Use `<FORBIDDEN>` markers for actions that must never be taken
 - Document the process as numbered steps
 - Include tables for decision matrices and agent routing
-- Reference supporting docs via relative paths within the skill: `[Label](references/topic.md)`
+- Reference supporting docs via relative paths within the skill: `[Label](references/topic.md)` <!-- doc-claims-ok: a literal example, not a link -->
 - Keep total skill size under 20k tokens (including references)
 
 ## Agent Structure
@@ -183,13 +183,12 @@ UNBLOCKS_AFTER: User adds STRIPE_SECRET_KEY to .env
 
 | Scope | Convention | Examples |
 |-------|-----------|----------|
-| Skill directories | kebab-case | `sigma-review/`, `target/`, `check-pr/` |
+| Skill directories | kebab-case | `review/`, `target/`, `verify-footnotes/` |
 | Agent files | kebab-case | `code-reviewer.md`, `silent-failure-hunter.md` |
 | Shell scripts | kebab-case | `target-stop-hook.sh`, `validate-test-first.sh` |
 | Python scripts | kebab-case (files), snake_case (variables/functions) | `sync-codex-agents.py` |
 | JSON configs | kebab-case | `hooks-gemini.json` |
 | State files | UPPER_CASE | `STATE.md`, `SUMMARY.md`, `CONTEXT.md` |
-| Index files | 00-prefixed | `00-INDEX.md` |
 
 ### Code Identifiers
 
@@ -476,7 +475,7 @@ disallowedTools: ["Task", ...]      # Optional: blocked tools
 ---
 ```
 
-### Wave Index (00-INDEX.md)
+### Execution Strategy (in the plan file)
 
 ```yaml
 execution_mode: mixed               # sequential | parallel | mixed
@@ -494,16 +493,7 @@ waves:
 
 ## Code Review Standards
 
-When the `/review sigma` skill runs, it dispatches 6 specialized agents. Code should be written to pass all of them:
-
-| Agent | What It Checks |
-|-------|---------------|
-| **code-reviewer** | CLAUDE.md compliance, obvious bugs, code quality, naming |
-| **type-design-analyzer** | Type invariants, encapsulation, proper use of generics/interfaces |
-| **integration-test-analyzer** | End-to-end journey tests, database state verification |
-| **silent-failure-hunter** | Swallowed errors, empty catch blocks, missing error handlers |
-| **ux-flow-tester** | User journey simulation, UI state correctness |
-| **multi-device-checker** | Responsive behavior, cross-device compatibility |
+`/fno:review` runs one reviewer that reads the diff from several angles. It looks for wrong behavior, swallowed errors, missing tests, weak types and broken project rules. Each finding names a source line. See [review](guides/review.md).
 
 ### Writing Code That Passes Review
 

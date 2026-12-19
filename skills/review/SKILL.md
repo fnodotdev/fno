@@ -223,7 +223,7 @@ Head-pinning is mandatory: the helper stamps `git rev-parse HEAD`, and loop-chec
 A PR whose session ended still has a certification path: `fno doctor event emit -t review_coverage -d '{...}'` is a sanctioned surface, not a loophole, and the merge-path reader accepts its row. The emit reaches BOTH the project log and the machine-global log (the type rides `GLOBAL_MIRROR_TYPES`), so a row emitted inside a worktree whose journal is not linked to canonical is still found by a canonical merge. Two preconditions keep it honest: `head_sha` in the payload must equal the PR's live `headRefOid` (a row pinned to a stale head is refused by the gate's staleness conjunct, not honored), and a required `code-review` reviewer still needs its own `local_attestation` verdict entry - the coverage row records the state of the world, it does not substitute for the review a configured reviewer owes. Nobody may read this command as a way to hand-clear the gate.
 
 
-Each reviewer also declares what it NEEDS in order to run - `code-review` needs only the plugin itself (the lane runs inline on every harness), `declare` needs nothing - in `_RESOLVABLE_REVIEWERS` (`cli/src/fno/config/__init__.py`). `fno do target init` resolves that against the running session and refuses a gate nothing here can satisfy; `fno config doctor --review` reports the same read-only. A reviewer that cannot run is never quietly swapped for `declare`: that would clear the gate with no review behind it.
+Each reviewer also declares what it needs in order to run, in `BUILTIN_REVIEWERS` (`crates/fno/src/config/config_doctor/reporters.rs`). `code-review` needs only the plugin itself, because the lane runs inline on every harness. `declare` needs nothing. `fno do target init` checks that against the running session and refuses a gate that nothing here can satisfy. `fno config doctor --review` reports the same, read-only. A reviewer that cannot run is never swapped for `declare`, because that clears the gate with no review behind it.
 
 ## Your skill can be someone's ship gate
 
@@ -255,7 +255,7 @@ When the probe cannot answer - a harness footnote does not know, an unreadable r
 
 The target side of this door, for a person who reads target first, is [own-skills.md](../target/references/own-skills.md).
 
-A registered reviewer never enters `_RESOLVABLE_REVIEWERS`; the two are unioned at lookup time, and a built-in wins a name collision, so no project can redefine `sigma` into something weaker.
+A registered reviewer never enters `BUILTIN_REVIEWERS`. The two lists join at lookup time, and a built-in wins a name collision, so no project can redefine `sigma` into something weaker.
 
 For a guardrail that has an exit code, skip all of this and use a probe: top-level `done_probes` in `config.toml` is run by loop-check itself (60s each, cap 3 per source) and is the strongest rung available, because footnote verifies it rather than witnessing it.
 Both the project's list and any a plan declares must pass; a plan can add probes and can never silence the project's.
