@@ -295,6 +295,16 @@ fn stall_evidence(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum EpisodeError {
+    #[error("{0}")]
+    SavedState(String),
+    #[error("graph unreadable")]
+    GraphUnavailable,
+    #[error("{0}")]
+    Event(String),
+}
+
 fn handle_episode(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -303,7 +313,7 @@ fn handle_episode(
     now: i64,
     mut episode: Episode,
     owners: &mut Option<std::collections::HashMap<String, String>>,
-) -> Result<(), String> {
+) -> Result<(), EpisodeError> {
     let Some((sid, node)) = entry
         .harness_session_id
         .as_deref()
@@ -321,7 +331,7 @@ fn handle_episode(
         // Observed then cleared before the fire: reset the window.
         if !episode.nudged {
             episode.first_seen = 0;
-            save_episode(&dir, sid, &episode)?;
+            save_episode(&dir, sid, &episode).map_err(EpisodeError::SavedState)?;
         }
         return Ok(());
     };
@@ -330,7 +340,7 @@ fn handle_episode(
         episode.first_seen = now;
     }
     if !fire_due(&episode, &stall, now) {
-        save_episode(&dir, sid, &episode)?;
+        save_episode(&dir, sid, &episode).map_err(EpisodeError::SavedState)?;
         if fresh_episode {
             emitter
                 .emit(
@@ -338,7 +348,7 @@ fn handle_episode(
                     &json!({"session_id": sid, "node": node, "kind": stall.kind,
                                 "basis": stall.basis, "stage": "observed"}),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| EpisodeError::Event(e.to_string()))?;
         }
         return Ok(());
     }
@@ -351,7 +361,7 @@ fn handle_episode(
                     &json!({"session_id": sid, "node": node, "kind": stall.kind,
                                 "basis": stall.basis, "stage": "nudged"}),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| EpisodeError::Event(e.to_string()))?;
         }
     }
     if !episode.lead_notified {
@@ -359,7 +369,7 @@ fn handle_episode(
             Path::new(&entry.cwd),
             &home.registry_json(),
             &crate::gc_sweep::read_graph_rows(home)
-                .ok_or_else(|| "graph unreadable".to_string())?
+                .ok_or(EpisodeError::GraphUnavailable)?
                 .as_slice(),
             owners,
             node,
@@ -372,11 +382,11 @@ fn handle_episode(
                         &json!({"session_id": sid, "node": node, "kind": stall.kind,
                                     "basis": stall.basis, "stage": "lead-notified", "lead": scope}),
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| EpisodeError::Event(e.to_string()))?;
             }
         }
     }
-    save_episode(&dir, sid, &episode)?;
+    save_episode(&dir, sid, &episode).map_err(EpisodeError::SavedState)?;
     Ok(())
 }
 
@@ -463,6 +473,7 @@ pub(super) fn run(
             };
             let stall = stall_evidence(entry, sid, node, now, &cwds, &claims);
             handle_episode(home, &emitter, entry, stall, now, episode, &mut owners)
+                .map_err(|error| error.to_string())
         })();
         if let Err(error) = result {
             emitter
