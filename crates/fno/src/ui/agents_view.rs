@@ -2500,11 +2500,6 @@ where
     }
 }
 
-/// One daemon RPC round trip: connect, write one length-prefixed request
-/// frame, read one length-prefixed answer frame, and decode the envelope.
-/// The framing (a 4-byte little-endian body length, then the body, no newline
-/// anywhere) is the daemon's wire contract. The 16 MiB cap mirrors the
-/// daemon's MAX_FRAME_BYTES, so an oversize answer is refused, not read.
 #[derive(serde::Deserialize)]
 struct DaemonRpcResponse {
     result: Option<serde_json::Value>,
@@ -2517,6 +2512,11 @@ struct DaemonRpcError {
     message: String,
 }
 
+/// One daemon RPC round trip: connect, write one length-prefixed request
+/// frame, read one length-prefixed answer frame, and decode the envelope.
+/// The framing (a 4-byte little-endian body length, then the body, no newline
+/// anywhere) is the daemon's wire contract. The 16 MiB cap mirrors the
+/// daemon's MAX_FRAME_BYTES, so an oversize answer is refused, not read.
 async fn daemon_rpc(
     sock: &std::path::Path,
     method: &str,

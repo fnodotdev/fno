@@ -19,8 +19,8 @@ fn unchanged_mark_serves_cached_items_without_refolding() {
         (json!({"as_of": 1, "items": []}), None)
     };
 
-    let (_, first_age) = cache.items(&home, &cwd, compute).unwrap();
-    let (_, second_age) = cache
+    let (_, _, first_age) = cache.items(&home, &cwd, compute).unwrap();
+    let (_, _, second_age) = cache
         .items(&home, &cwd, || {
             calls.set(calls.get() + 1);
             (json!({"as_of": 2, "items": []}), None)
