@@ -22,6 +22,12 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[derive(serde::Deserialize)]
+struct SubstrateSelection {
+    #[serde(default)]
+    implicit_substrate: bool,
+}
+
 /// The harness passthrough flags that never refuse post-prompt: they are the
 /// harness's own vocabulary (law d-00122536's "no harness flag is retired"),
 /// so the pair rides the argv verbatim wherever it stands. The daemon-side
@@ -521,11 +527,9 @@ pub fn thread_refusal(
         None if seatable => return None,
         None => "is not seatable".to_string(),
     };
-    // The remediation names a lane that seats. A seatable harness's pane lane
-    // carries what its thread fence cannot; a not-seatable one (footnote, muse)
-    // has no proven thread, so the resolver's own fallback lane is the answer
-    // (muse has no pane lane, and "add --as pane" would dead-end there). An
-    // unknown harness has no lane at all, so the roster is the remediation.
+    // A default-seatable harness can fall back to a pane for uncarried flags.
+    // Other harnesses use headless; Muse has no pane lane. Unknown harnesses
+    // get the roster instead.
     if caps.is_err() {
         let roster: Vec<&str> = contract.harness.keys().map(String::as_str).collect();
         return Some(format!(
@@ -586,8 +590,15 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
             .unwrap_or_default();
         let contract =
             HarnessContract::packaged().map_err(|e| (format!("fno agent spawn: {e}"), 2))?;
+        let selection: SubstrateSelection = serde_json::from_value(Value::Object(params.clone()))
+            .map_err(|e| {
+            (
+                format!("fno agent spawn: invalid substrate selection: {e}"),
+                2,
+            )
+        })?;
         let explicit_muse = harness == "muse"
-            && params.get("implicit_substrate").and_then(Value::as_bool) != Some(true)
+            && !selection.implicit_substrate
             && fence_uncarried(&contract, &harness, &fenced).is_none();
         if let Some(line) = thread_refusal(&contract, &harness, &fenced).filter(|_| !explicit_muse)
         {
