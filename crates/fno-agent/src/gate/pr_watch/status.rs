@@ -124,10 +124,9 @@ impl EndRec {
                     })
                     .collect()
             }),
-            cut: data.get("cut").map(string_list).unwrap_or_default(),
-            ran: data
-                .get("phase_s")
-                .and_then(Value::as_object)
+            cut: string_list(&data["cut"]),
+            ran: data["phase_s"]
+                .as_object()
                 .map(|phases| {
                     phases
                         .iter()
