@@ -32,6 +32,9 @@ pub enum Reply {
     /// The composer's send verdict: the porcelain's own line, or why the
     /// send never left.
     Mailed { ok: bool, text: String },
+    /// The user's unread rows, `None` when the read broke: the badge hides
+    /// on a broken read rather than showing a lying zero.
+    MailUnread(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
 }
 
 /// The machine the app runs on, then its first lead: who the composer's
@@ -45,6 +48,7 @@ enum Ask {
     Refresh,
     Answer { id: String, pick: AnswerPick },
     Mail { text: String },
+    MailReply { id: String, text: String },
 }
 
 /// Read the fleet and the questions, and the backlog unless `backlog` is
@@ -116,6 +120,18 @@ impl Poller {
                             if out.send(Reply::Board(Box::new(board.clone()))).is_err() {
                                 return;
                             }
+                            // The user's unread mail rides the same beat; a
+                            // broken read sends None and the badge hides.
+                            let unread = fno::app_api::mail_door::unread(None).await;
+                            if out
+                                .send(Reply::MailUnread(match unread {
+                                    Ok(rows) => Some(rows),
+                                    Err(_) => None,
+                                }))
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
                         due = match tokio::time::timeout(POLL_EVERY, ask_rx.recv()).await {
                             Ok(None) => return,
@@ -156,6 +172,26 @@ impl Poller {
                                                 ok: false,
                                                 text: reason,
                                             },
+                                        }
+                                    }
+                                };
+                                if out.send(reply).is_err() {
+                                    return;
+                                }
+                                true
+                            }
+                            Ok(Some(Ask::MailReply { id, text })) => {
+                                let reply = match fno::app_api::mail_door::reply(&id, &text).await {
+                                    fno::app_api::mail_door::MailVerdict::Sent(receipt) => {
+                                        Reply::Mailed {
+                                            ok: true,
+                                            text: receipt,
+                                        }
+                                    }
+                                    fno::app_api::mail_door::MailVerdict::Refused(reason) => {
+                                        Reply::Mailed {
+                                            ok: false,
+                                            text: reason,
                                         }
                                     }
                                 };
@@ -209,5 +245,16 @@ impl Poller {
     /// receipt that never lands.
     pub fn mail(&self, text: String) -> bool {
         self.asks.send(Ask::Mail { text }).is_ok()
+    }
+
+    /// Route one card reply through the reply door, off the UI thread. Same
+    /// refusal posture as [`Poller::mail`].
+    pub fn mail_reply(&self, id: &str, text: String) -> bool {
+        self.asks
+            .send(Ask::MailReply {
+                id: id.to_string(),
+                text,
+            })
+            .is_ok()
     }
 }
