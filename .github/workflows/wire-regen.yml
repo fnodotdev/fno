@@ -57,6 +57,6 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          echo "::error::Wire-derived files are stale. From the PR checkout, run:"
-          echo 'dir=$(mktemp -d) && gh run download '"$RUN_ID"' --repo '"$REPO"' --name wire-regen-patch --dir "$dir" && git apply "$dir/wire-regen.patch" && rm -r "$dir"'
+          echo "::error::Wire-derived files are stale. Run the command below, then commit and push the changes:"
+          echo 'dir=$(mktemp -d) && gh run download '"$RUN_ID"' --repo '"$REPO"' --name wire-regen-patch --dir "$dir" && git -C "$(git rev-parse --show-toplevel)" apply --index "$dir/wire-regen.patch" && rm -r "$dir"'
           exit 1

@@ -6,6 +6,7 @@
 # version in crates/fno-proto/Cargo.toml.
 #
 #   crates/fno-proto/schema/mux-wire.schema.json   gen-schema
+#   crates/fno-proto/schema/pack-ui.schema.json    gen-pack-schema
 #   crates/fno-proto/schema/ts/*                   gen-ts
 #   crates/{fno,fno-agent,fno-app,fno-proto}/Cargo.lock   the fno-proto version line
 #
@@ -23,6 +24,10 @@ trap 'rm -rf "$tmp"' EXIT
 cargo run --quiet --manifest-path "$proto/Cargo.toml" --features schema \
     --example gen-schema > "$tmp/mux-wire.schema.json"
 cp "$tmp/mux-wire.schema.json" "$proto/schema/mux-wire.schema.json"
+
+cargo run --quiet --manifest-path "$proto/Cargo.toml" --features schema \
+    --example gen-pack-schema > "$tmp/pack-ui.schema.json"
+cp "$tmp/pack-ui.schema.json" "$proto/schema/pack-ui.schema.json"
 
 cargo run --quiet --manifest-path "$proto/Cargo.toml" --features ts \
     --example gen-ts -- "$proto/schema/ts" > /dev/null
