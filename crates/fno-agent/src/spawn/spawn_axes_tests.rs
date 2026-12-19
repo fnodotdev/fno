@@ -62,7 +62,10 @@ fn reentry_mechanism_answers_the_plan_mechanism() {
     })
     .unwrap();
     let wake = wake_name_decide(&json!({"session_id": uuid}));
-    assert_eq!(wake["name"], "t-recorded");
+    assert_eq!(
+        wake.pointer("/name").and_then(Value::as_str),
+        Some("t-recorded")
+    );
 }
 
 #[test]
