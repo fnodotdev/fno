@@ -56,7 +56,7 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | "Wait for external review" | `/fno:ship pr check` |
 | "Is this PR ready to merge?" | `fno do pr status <n>` |
 | "Merge an approved PR" | `fno do pr merge` |
-| "Rebase before merge" | `fno do pr rebase --base=origin/main` |
+| "Resolve a PR conflict" | Fetch and merge `origin/main`; see the target ship-phase conflict procedure |
 
 Skills run inline by default. When a skill's instructions require dispatch, it dispatches work.
 

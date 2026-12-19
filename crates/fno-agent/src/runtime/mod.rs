@@ -13,6 +13,7 @@ pub mod agy_transcript;
 #[cfg(test)]
 #[path = "agy_transcript_tests.rs"]
 pub(crate) mod agy_transcript_tests;
+pub(crate) mod arm_pass;
 pub mod arm_repair;
 pub mod arm_watch;
 pub mod attach;
@@ -228,6 +229,7 @@ pub mod pi_transcript;
 #[path = "pi_transcript_tests.rs"]
 pub(crate) mod pi_transcript_tests;
 pub mod pid;
+pub mod priority_band;
 pub mod process_owner;
 pub mod process_probe;
 pub mod project;

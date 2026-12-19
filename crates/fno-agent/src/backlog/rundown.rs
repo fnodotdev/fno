@@ -1001,7 +1001,7 @@ fn maybe_tick_with(
     let flag = std::sync::Arc::clone(&arm.in_flight);
     let last_page = std::sync::Arc::clone(&arm.last_page);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "rundown", interval);
         // Option A: nobody served the page since the last render, so the
         // tick stands down with one journal row - a standing-down arm is
         // never told from a dead one.

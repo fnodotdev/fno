@@ -1546,7 +1546,7 @@
       "type": "integer"
      },
      "orphan_feature_rate": {
-      "default": 1.0,
+      "default": 0.3,
       "title": "Orphan Feature Rate",
       "type": "number"
      }
@@ -8627,11 +8627,11 @@
    "path": "health_monitor.thresholds.orphan_feature_rate",
    "label": "Alarm: features with no mission",
    "type": "float",
-   "default": 1.0,
+   "default": 0.3,
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Breach threshold: fraction of open features with no mission edge (1.0 = off).",
+   "doc": "Breach threshold: fraction of open features with no mission edge (default 0.30).",
    "edit": "editor"
   },
   {

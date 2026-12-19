@@ -2157,6 +2157,13 @@ async fn mission_drain_loop(
             continue;
         };
         let journal = journal_for(&cfg.cwd);
+        if !crate::runtime::arm_pass::admit_on(
+            "active_backlog",
+            &crate::paths::AgentsHome::from_env(),
+        ) {
+            sleep_interruptible(interval, &shutdown).await;
+            continue;
+        }
 
         // Take a converge slot before the tick shells `advance --epic`. A
         // mission that must wait SAYS so first and then waits its turn: a
@@ -2190,6 +2197,7 @@ async fn mission_drain_loop(
         let taken_b = std::mem::take(&mut breaker);
         let taken_p = std::mem::take(&mut pending);
         let handle = tokio::task::spawn_blocking(move || {
+            let _pass = crate::runtime::arm_pass::Pass::enter("active_backlog", interval);
             let mut b = taken_b;
             let mut p = taken_p;
             let outcome = mission_drain_tick(&cfg, &mut b, &mut p, &journal);

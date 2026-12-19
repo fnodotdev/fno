@@ -105,7 +105,7 @@ Apply the first matching lever to each row, in this order:
 
 1. Mail the stalled worker.
 2. Run `fno backlog encounter <node> --evidence "what it cost"` to vote the node up. When evidence contradicts the filed priority, use `fno backlog update <node> priority=p1`. `p0` needs `--blocks-everything` and means the fleet is down.
-3. If no role covers a row, start a new small epic. Do not grow a running epic. A vote or priority does not dispatch. See [A finding starts a new epic](references/check-in.md#a-finding-starts-a-new-epic).
+3. If no role covers a row, start a new small epic. Do not grow a running epic. A vote or priority does not dispatch. See [A finding names its epic](references/check-in.md#a-finding-names-its-epic).
 4. If the row is the problem, run `fno backlog undefer` or `supersede`.
 5. Keep a worker on the top unplanned node. Run the `seat-lead`, `start`, `target-ready` or `plan-ready` command, without `--name`.
 

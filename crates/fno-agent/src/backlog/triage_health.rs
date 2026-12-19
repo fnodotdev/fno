@@ -364,46 +364,6 @@ pub(crate) fn stranded_dependents(entries: &[Value]) -> BTreeMap<String, Vec<Str
     out
 }
 
-/// OPEN feature/task work with no epic ancestor and no opt-out (rollup.py
-/// is_orphan); the ancestry walk reaches through the full parent chain
-/// with a seen-set bounding a malformed cycle.
-fn is_orphan(entry: &Value, index: &BTreeMap<String, &Value>) -> bool {
-    let ev: de::NodeTail = parse(entry);
-    if !matches!(ev.type_.as_deref(), Some("feature") | Some("task")) {
-        return false;
-    }
-    let exempt = ev
-        .orphan_ok
-        .as_ref()
-        .map(|v| !v.is_null() && v != &Value::Bool(false))
-        .unwrap_or(false);
-    if exempt {
-        return false;
-    }
-    if matches!(
-        ev.status.as_ref().and_then(Value::as_str),
-        Some("done") | Some("superseded") | Some("deferred")
-    ) {
-        return false;
-    }
-    let mut seen: Vec<String> = Vec::new();
-    let mut current = ev.parent;
-    while let Some(pid) = current {
-        if seen.contains(&pid) {
-            break;
-        }
-        seen.push(pid.clone());
-        let Some(parent) = index.get(&pid) else {
-            return false;
-        };
-        let pv: de::NodeTail = parse(parent);
-        if pv.type_.as_deref() == Some("epic") {
-            return true;
-        }
-        current = pv.parent;
-    }
-    false
-}
 /// The orphan fold (triage.py section 10): every open feature/task with no
 /// mission edge, over the UNFILTERED index; the rate is project-scoped.
 pub(crate) fn orphan_fold(entries: &[Value], all_entries: &[Value]) -> (Option<f64>, Vec<String>) {
@@ -436,7 +396,7 @@ pub(crate) fn orphan_fold(entries: &[Value], all_entries: &[Value]) -> (Option<f
         .filter_map(|e| parse::<de::NodeTail>(e).id)
         .filter(|id| {
             e_str_map_lookup(entries, id)
-                .map(|e| is_orphan(e, &index))
+                .map(|e| super::autolink::is_orphan(e, &index))
                 .unwrap_or(false)
         })
         .collect();
@@ -613,7 +573,7 @@ pub(crate) fn hm_config() -> Value {
             "failure_prone_attempts": 2,
        "collision_count": 3,
             "project_cwd_mismatch": 0,
-            "orphan_feature_rate": 1.0,
+            "orphan_feature_rate": 0.30,
         },
         "notifications": { "surfaces": ["terminal"], "throttle_minutes": 60 },
         "history": { "enabled": true, "retain_days": 90 },
@@ -778,7 +738,7 @@ pub(crate) fn evaluate_thresholds(report: &Value, config: &Value) -> Vec<Value> 
         ));
     }
     if let Some(rate) = parse::<de::ReportTail>(report).orphan_feature_rate {
-        let rate_t = thresh_f(config, "orphan_feature_rate", 1.0);
+        let rate_t = thresh_f(config, "orphan_feature_rate", 0.30);
         if rate > rate_t {
             breaches.push(breach(
                 "orphan_feature_rate",

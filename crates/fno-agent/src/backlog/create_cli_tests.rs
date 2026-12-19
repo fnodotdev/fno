@@ -351,6 +351,22 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
             _ => panic!("tail must parse to args"),
         }
     };
+    let mut machine = vec!["machine finding".to_string()];
+    machine.extend(machine_filing_args("repair the observed failure"));
+    match parse_idea(&machine) {
+        ParsedIdea::Args(args) => {
+            assert!(check_filing_flags(&args.add).is_ok());
+            assert!(!requires_epic_answer(&args.add, true));
+            assert!(args.add.no_epic.is_none(), "machine orphans stay visible");
+            let ordinary = AddArgs {
+                machine_filing: false,
+                ..args.add
+            };
+            assert!(requires_epic_answer(&ordinary, true));
+            assert!(!requires_epic_answer(&ordinary, false));
+        }
+        _ => panic!("machine filing facts must parse"),
+    }
     let bad = parse(&["--audience", "user"]);
     assert!(check_filing_flags(&bad).is_ok());
     let r = check_audience_word(&bad).unwrap_err();
@@ -359,6 +375,17 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
     assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
     assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+    let answer = parse(&["--no-epic", "  independent maintenance  "]);
+    assert_eq!(answer.no_epic.as_deref(), Some("independent maintenance"));
+    assert!(check_filing_flags(&answer).is_ok());
+    for extra in [
+        vec!["--no-epic", "tiny"],
+        vec!["--no-epic", "independent maintenance", "--parent", "x-epic"],
+    ] {
+        let refusal = check_filing_flags(&parse(&extra)).unwrap_err();
+        assert_eq!(refusal.exit, 2);
+        assert!(refusal.message.contains("--no-epic"));
+    }
 }
 
 #[test]

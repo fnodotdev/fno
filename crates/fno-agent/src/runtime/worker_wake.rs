@@ -642,7 +642,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     *last = Some(Instant::now());
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "worker_wake", INTERVAL);
         let journal = crate::loop_runtime::Journal::new_raw(
             home.events_jsonl(),
             crate::daemon::global_events_path(&home),

@@ -479,8 +479,9 @@ pub fn claim_server_priority() {
     std::env::remove_var("CLAUDE_CODE_SESSION_ATTENDED");
     #[cfg(target_os = "macos")]
     unsafe {
-        // PRIO_DARWIN_PROCESS 0,0 clears an inherited background policy on
-        // the calling process; permitted without root for self.
+        // PRIO_DARWIN_PROCESS 0,0 clears a background policy that a parent
+        // set on itself. One set from outside stays until the daemon's
+        // machine tick lifts it.
         libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, 0);
     }
 }

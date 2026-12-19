@@ -649,7 +649,11 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let next = std::sync::Arc::clone(&arm.next);
     let failures = std::sync::Arc::clone(&arm.failures);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "evals_traces",
+            std::time::Duration::from_secs(86400),
+        );
         if let Some(state) = home.root().parent() {
             match daily(state) {
                 Ok(_) => {

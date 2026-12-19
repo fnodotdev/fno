@@ -295,29 +295,23 @@ pub fn scoping_refusal(entry: &Value, stage: &str) -> Option<String> {
     let done = crate::backlog::question_intake::str_field(entry, "done_means")
         .map(str::trim)
         .unwrap_or("");
-    if done.is_empty() {
-        return Some(format!(
-            "{id} is not scoped: --done-means is required by {stage}: the acceptance a merge \
-             check can read. Supply it with: fno backlog update {id} done_means=<text>"
-        ));
-    }
     let audience = stored_audience(entry)
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
+    let mut missing = Vec::new();
+    if done.is_empty() {
+        missing.push(format!("--done-means is required by {stage}: the acceptance a merge check can read. Supply it with: fno backlog update {id} done_means=<text>"));
+    }
     if audience.is_empty() || audience == "audience?" {
-        return Some(format!(
-            "{id} is not scoped: --audience is required by {stage}: the record names who it \
-             serves. Supply it with: fno backlog update {id} audience=internal|customers|customer:<persona>"
-        ));
+        missing.push(format!("--audience is required by {stage}: the record names who it serves. Supply it with: fno backlog update {id} audience=internal|customer:<persona>"));
     }
     let names_coarse_customers = audience.split(',').map(str::trim).any(|t| t == "customers");
     if names_coarse_customers && personas_in_scope(audience).is_empty() {
-        return Some(format!(
-            "{id} is not scoped: --audience customers needs its persona by {stage}: the persona \
-             file must exist and the jobs it serves get named. Supply it with: fno backlog update \
-             {id} audience=customer:<persona>"
-        ));
+        missing.push(format!("--audience customers needs its persona by {stage}: the persona file must exist and the jobs it serves get named. Supply it with: fno backlog update {id} audience=customer:<persona>"));
+    }
+    if !missing.is_empty() {
+        return Some(format!("{id} is not scoped: {}", missing.join("; ")));
     }
     None
 }

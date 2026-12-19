@@ -180,7 +180,15 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
                "data": {"decision_id": id, "subject": "pr-hold:o/r#7", "decision": "hold",
                         "authority_source": "operator"}})
     };
-    let ids = || match store_rows_at(&graph, &jsonl) {
+    let ids = || match live_at(&graph, &jsonl) {
+        Ok(index) => index
+            .rows
+            .iter()
+            .filter_map(|row| row.pointer("/decision_id")?.as_str().map(str::to_string))
+            .collect::<Vec<_>>(),
+        Err(reason) => panic!("live rulings read: {reason}"),
+    };
+    let cached_ids = || match store_rows_at(&graph, &jsonl) {
         StoreRead::Rows(rows, _) => rows
             .iter()
             .filter_map(|row| row.pointer("/decision_id")?.as_str().map(str::to_string))
@@ -190,6 +198,7 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
     crate::backlog::api::decision_record(&store, ruling("d-00000001")).unwrap();
     let first = store_key(&graph, &jsonl).expect("a readable table has a key");
     assert_eq!(ids(), ["d-00000001"]);
+    assert_eq!(ids(), cached_ids());
 
     let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature",
                       "status": "idea", "priority": "p2"});
@@ -218,4 +227,73 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
     )
     .unwrap();
     assert_eq!(ids(), ["d-00000001", "d-00000002"]);
+}
+
+#[test]
+fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let hold = || crate::decision_index::Index {
+        rows: vec![
+            json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": "x-0001"}}),
+        ],
+        damaged: 0,
+    };
+    let mut unreadable = hold();
+    crate::decision_index::drop_expired_cached(&mut unreadable, &graph);
+    assert_eq!(unreadable.rows.len(), 1);
+    let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
+    crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
+    let mut first = hold();
+    crate::decision_index::drop_expired_cached(&mut first, &graph);
+    assert_eq!(first.rows.len(), 1);
+    let mut closed = node;
+    closed
+        .as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("completed_at".into(), json!("2026-12-19T00:00:00Z")),
+            ("status".into(), json!("done")),
+        ]);
+    crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
+    let mut cached = hold();
+    crate::decision_index::drop_expired_cached(&mut cached, &graph);
+    assert_eq!(
+        cached.rows.len(),
+        1,
+        "a cached open row keeps the hold longer"
+    );
+    let mut exact = hold();
+    crate::decision_index::drop_expired(&mut exact, &graph);
+    assert!(
+        exact.rows.is_empty(),
+        "the exact reader sees the closed node"
+    );
+}
+
+#[test]
+fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let mut node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "done", "priority": "p2", "completed_at": "2026-12-19T00:00:00Z"});
+    crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
+    let hold = || crate::decision_index::Index {
+        rows: vec![
+            json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": "x-0001"}}),
+        ],
+        damaged: 0,
+    };
+    let mut closed = hold();
+    crate::decision_index::drop_expired_cached(&mut closed, &graph);
+    assert!(closed.rows.is_empty());
+    node.as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("status".into(), json!("idea")),
+            ("completed_at".into(), Value::Null),
+        ]);
+    crate::graph_store::seed_rows(&graph, &[node]).unwrap();
+    let mut reopened = hold();
+    crate::decision_index::drop_expired_cached(&mut reopened, &graph);
+    assert_eq!(reopened.rows.len(), 1);
 }

@@ -1233,7 +1233,7 @@ pub fn maybe_tick(arm: &Arm, cwd: &Path) {
     let flag = Arc::clone(&arm.in_flight);
     let cwd = cwd.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "numbers", TICK);
         land_queued();
         crate::ask_surface::sweep(&cwd);
         if let Err(error) = beat(&cwd) {

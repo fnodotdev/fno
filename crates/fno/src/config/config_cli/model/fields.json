@@ -653,7 +653,7 @@
        "failure_prone_attempts": 2,
        "collision_count": 3,
        "project_cwd_mismatch": 0,
-       "orphan_feature_rate": 1.0
+       "orphan_feature_rate": 0.3
       },
       "notifications": {
        "surfaces": [
@@ -2432,7 +2432,7 @@
       "failure_prone_attempts": 2,
       "collision_count": 3,
       "project_cwd_mismatch": 0,
-      "orphan_feature_rate": 1.0
+      "orphan_feature_rate": 0.3
      }
     },
     {
@@ -3364,7 +3364,7 @@
     },
     {
      "name": "orphan_feature_rate",
-     "default": 1.0
+     "default": 0.3
     }
    ]
   },

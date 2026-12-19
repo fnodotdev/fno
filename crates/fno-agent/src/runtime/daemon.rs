@@ -1513,7 +1513,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
                         let verdict = Arc::clone(&idle_probe_verdict);
                         let probe_activity = last_activity;
                         tokio::task::spawn_blocking(move || {
-                            let _gate = SweepGate(flag);
+                            let _gate = crate::runtime::arm_pass::Gate::new(flag, "idle_probe", std::time::Duration::from_secs(30));
                             let no_worker = crate::quiet_retire::no_live_worker(&home);
                             // mtime AFTER the reads: a registry write that
                             // raced the probe is caught by the change.
@@ -1654,23 +1654,6 @@ use thread_row_status::{
 
 fn emit_state(emitter: &EventEmitter, state: DaemonState) {
     let _ = emitter.emit("daemon_state", &json!({"state": state.as_str()}));
-}
-
-/// Clears a one-in-flight sweep gate on drop.
-///
-/// Every sweep below sets its gate, then runs off-loop and clears the gate as
-/// the closure's last statement. A PANICKING sweep never reaches that
-/// statement: the panic is captured by a `JoinHandle` the spawner immediately
-/// drops, so the gate stays latched and that sweep is silently disabled for the
-/// daemon's whole life. `gc_sweep` and the scrape sweep both shell out and
-/// parse the output, so this is not hypothetical. A guard clears the gate on
-/// the unwind path too.
-pub(crate) struct SweepGate(pub(crate) Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for SweepGate {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// Run a synchronous (flock + CPU, no socket I/O) handler on the blocking pool

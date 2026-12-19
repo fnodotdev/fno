@@ -1,0 +1,463 @@
+//! CPU accounting and fair admission for daemon background passes.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lane {
+    Wake,
+    ExactBackground,
+    Background,
+}
+
+pub(crate) fn lane(name: &str) -> Lane {
+    match name {
+        "mail_arm" | "worker_wake" | "lead_wake" | "codex_watch" | "ci_cadence"
+        | "watch_expiry" | "help_router" | "notice_route" | "first_check" | "spawn_watch"
+        | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop" | "backlog_share"
+        | "lease_heartbeat" | "battery_save" | "trust_sweep" | "terminal_stop" | "scrape"
+        | "tool_activity" | "liveness_sweep" | "build_marks" => Lane::Wake,
+        "board_render_arm" | "usage_report" | "usage_events" | "eval_events" | "otlp_export"
+        | "evals_labels" | "evals_traces" | "lead_eval" => Lane::Background,
+        // Unknown arms retain exact reads until their effects have been reviewed.
+        _ => Lane::ExactBackground,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Context(std::sync::Arc<PassCost>);
+
+struct PassCost {
+    name: &'static str,
+    interval: Duration,
+    cpu: std::sync::atomic::AtomicU64,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn current_lane() -> Option<Lane> {
+    CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map(|context| lane(context.0.name))
+    })
+}
+
+pub(crate) fn inherit_work<F: FnOnce() -> R, R>(work: F) -> impl FnOnce() -> R {
+    let context = Pass::capture();
+    move || {
+        let _pass = context.map(Pass::inherit);
+        work()
+    }
+}
+
+/// Water filling preserves small demands and divides the remainder equally.
+pub(crate) fn shares(demand: &[f64], budget: f64) -> Vec<f64> {
+    let mut rows: Vec<(f64, Option<f64>)> = demand.iter().map(|&ask| (ask, None)).collect();
+    let mut left = budget.max(0.0);
+    loop {
+        let pending = rows.iter().filter(|(_, share)| share.is_none()).count();
+        if pending == 0 {
+            break;
+        }
+        let equal = left / pending as f64;
+        let has_small = rows
+            .iter()
+            .any(|(ask, share)| share.is_none() && *ask <= equal);
+        for (ask, share) in &mut rows {
+            if share.is_none() && (!has_small || *ask <= equal) {
+                let allocated = if has_small { (*ask).max(0.0) } else { equal };
+                *share = Some(allocated);
+                left = (left - allocated).max(0.0);
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|(_, share)| share.unwrap_or(0.0))
+        .collect()
+}
+
+#[derive(Clone)]
+pub(crate) struct Arm {
+    pub name: &'static str,
+    pub interval: Duration,
+    pub cpu_ns: u64,
+    pub cost_ns: u64,
+    pub ended: Instant,
+}
+
+fn ledger() -> &'static Mutex<BTreeMap<&'static str, Arm>> {
+    static LEDGER: OnceLock<Mutex<BTreeMap<&'static str, Arm>>> = OnceLock::new();
+    LEDGER.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn rows() -> Vec<Arm> {
+    ledger()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> bool {
+    if admit(name) {
+        return true;
+    }
+    static SKIPS: OnceLock<Mutex<BTreeMap<&'static str, Instant>>> = OnceLock::new();
+    let interval = rows()
+        .iter()
+        .find(|row| row.name == name)
+        .map(|row| row.interval)
+        .unwrap_or(Duration::from_secs(60));
+    let mut skips = SKIPS
+        .get_or_init(|| Mutex::new(BTreeMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if skips
+        .get(name)
+        .is_none_or(|last| last.elapsed() >= interval)
+    {
+        skips.insert(name, Instant::now());
+        let journal = crate::loop_runtime::Journal::new_raw(
+            home.events_jsonl(),
+            crate::daemon::global_events_path(home),
+        );
+        crate::tick_ledger::emit_tick(
+            &journal,
+            name,
+            crate::tick_ledger::SCHED_DAEMON,
+            0,
+            Some("cpu_budget"),
+            None,
+            interval.as_secs(),
+        );
+    }
+    false
+}
+
+pub(crate) fn admit(name: &'static str) -> bool {
+    if lane(name) == Lane::Wake {
+        return true;
+    }
+    gaps()
+        .into_iter()
+        .find(|(arm, _, _)| *arm == name)
+        .is_none_or(|(_, _, gap)| {
+            rows()
+                .iter()
+                .find(|row| row.name == name)
+                .is_none_or(|row| row.ended.elapsed() >= gap)
+        })
+}
+
+pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
+    let rows = rows();
+    let background: Vec<_> = rows
+        .iter()
+        .filter(|row| lane(row.name) != Lane::Wake)
+        .collect();
+    let demands: Vec<_> = background
+        .iter()
+        .map(|row| row.cost_ns as f64 / 1e9 / row.interval.as_secs_f64().max(1.0))
+        .collect();
+    let allocation = shares(&demands, background_budget());
+    background
+        .iter()
+        .zip(allocation)
+        .filter_map(|(arm, rate)| {
+            if arm.cost_ns == 0 || rate <= 0.0 {
+                return None;
+            }
+            let gap = gap_for(arm.name, arm.interval, arm.cost_ns, rate);
+            (gap > arm.interval).then_some((arm.name, arm.interval, gap))
+        })
+        .collect()
+}
+
+fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
+    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate);
+    if matches!(name, "ci_tier" | "merge_queue") {
+        gap.min(interval.saturating_mul(2))
+    } else {
+        gap
+    }
+}
+
+pub(crate) struct Gate {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    _pass: Option<Pass>,
+}
+
+impl Gate {
+    pub(crate) fn new(
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        name: &'static str,
+        interval: Duration,
+    ) -> Self {
+        Self {
+            flag,
+            _pass: Some(Pass::enter(name, interval)),
+        }
+    }
+
+    pub(crate) fn flag_only(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { flag, _pass: None }
+    }
+}
+
+pub(crate) async fn measured<F: std::future::Future>(
+    name: &'static str,
+    interval: Duration,
+    future: F,
+) -> F::Output {
+    let mut future = Box::pin(future);
+    let context = Context(std::sync::Arc::new(PassCost {
+        name,
+        interval,
+        cpu: std::sync::atomic::AtomicU64::new(0),
+    }));
+    std::future::poll_fn(|cx| {
+        let _pass = Pass::inherit(context.clone());
+        future.as_mut().poll(cx)
+    })
+    .await
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        drop(self._pass.take());
+        self.flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub(crate) type CpuReading = (Instant, u64, u64, BTreeMap<&'static str, u64>);
+
+pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
+    static SAMPLES: OnceLock<Mutex<std::collections::VecDeque<CpuReading>>> = OnceLock::new();
+    let mut samples = SAMPLES
+        .get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let now = Instant::now();
+    if samples
+        .back()
+        .is_none_or(|sample| now.duration_since(sample.0) >= Duration::from_secs(30))
+    {
+        let (process, children) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+        samples.push_back((
+            now,
+            process,
+            children,
+            rows().iter().map(|row| (row.name, row.cpu_ns)).collect(),
+        ));
+        prune_cpu_window(&mut samples, now);
+    }
+    Some((samples.front()?.clone(), samples.back()?.clone()))
+}
+
+fn prune_cpu_window(samples: &mut std::collections::VecDeque<CpuReading>, now: Instant) {
+    while samples.len() > 1
+        && samples
+            .front()
+            .is_some_and(|sample| now.duration_since(sample.0) > Duration::from_secs(600))
+    {
+        samples.pop_front();
+    }
+}
+
+fn background_budget() -> f64 {
+    let Some((first, last)) = cpu_window() else {
+        return 0.08;
+    };
+    let elapsed = last.0.duration_since(first.0).as_secs_f64();
+    if elapsed <= 0.0 {
+        return 0.08;
+    }
+    let background: u64 = last
+        .3
+        .iter()
+        .filter(|(name, _)| lane(name) != Lane::Wake)
+        .map(|(name, cpu)| cpu.saturating_sub(first.3.get(name).copied().unwrap_or(0)))
+        .sum();
+    let other = last.1.saturating_sub(first.1).saturating_sub(background) as f64 / 1e9 / elapsed;
+    (0.40 - other).max(0.08)
+}
+
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        // SAFETY: timespec contains only integers; clock_gettime receives a
+        // live pointer to the complete writable structure.
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        // SAFETY: CLOCK_THREAD_CPUTIME_ID is a supported clock on these
+        // platforms and ts remains valid for the synchronous call.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        (ok == 0).then(|| {
+            (ts.tv_sec as u64)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(ts.tv_nsec as u64)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+pub(crate) struct Pass {
+    context: Context,
+    started: Option<u64>,
+    previous: Option<Context>,
+}
+
+impl Pass {
+    pub(crate) fn capture() -> Option<Context> {
+        CURRENT.with(|current| current.borrow().clone())
+    }
+
+    pub(crate) fn inherit(context: Context) -> Self {
+        Self {
+            started: thread_cpu_ns(),
+            previous: CURRENT.with(|current| current.replace(Some(context.clone()))),
+            context,
+        }
+    }
+
+    pub(crate) fn enter(name: &'static str, interval: Duration) -> Self {
+        Self::inherit(Context(std::sync::Arc::new(PassCost {
+            name,
+            interval,
+            cpu: std::sync::atomic::AtomicU64::new(0),
+        })))
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        CURRENT.with(|current| current.replace(self.previous.take()));
+        if let Some(cpu) = self
+            .started
+            .zip(thread_cpu_ns())
+            .map(|(start, end)| end.saturating_sub(start))
+        {
+            self.context
+                .0
+                .cpu
+                .fetch_add(cpu, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for PassCost {
+    fn drop(&mut self) {
+        let cpu = *self.cpu.get_mut();
+        let mut rows = ledger().lock().unwrap_or_else(|e| e.into_inner());
+        let row = rows.entry(self.name).or_insert_with(|| Arm {
+            name: self.name,
+            interval: self.interval,
+            cpu_ns: 0,
+            cost_ns: 0,
+            ended: Instant::now(),
+        });
+        row.cpu_ns = row.cpu_ns.saturating_add(cpu);
+        if cpu >= 10_000_000 {
+            row.cost_ns = cpu;
+            row.ended = Instant::now();
+        }
+        row.interval = self.interval;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_demands_keep_their_cadence_and_heavy_arms_share_the_rest() {
+        let result = shares(&[0.01, 0.02, 0.4, 0.5], 0.15);
+        assert_eq!(result.first(), Some(&0.01));
+        assert_eq!(result.get(1), Some(&0.02));
+        assert!(result
+            .get(2)
+            .is_some_and(|share| (*share - 0.06).abs() < 1e-10));
+        assert!(result.iter().sum::<f64>() <= 0.15 + 1e-10);
+    }
+
+    #[test]
+    fn pr_flow_stretches_at_most_twice_its_interval() {
+        for name in ["ci_tier", "merge_queue"] {
+            assert_eq!(
+                gap_for(name, Duration::from_secs(180), 30_000_000_000, 0.001),
+                Duration::from_secs(360)
+            );
+            assert_eq!(
+                gap_for(name, Duration::from_secs(180), 10_000_000, 0.1),
+                Duration::from_millis(100)
+            );
+        }
+        assert_eq!(
+            gap_for(
+                "retirement_sweep",
+                Duration::from_secs(180),
+                30_000_000_000,
+                0.001
+            ),
+            Duration::from_secs(30000)
+        );
+    }
+
+    #[test]
+    fn helper_cpu_is_committed_once_and_idle_checks_preserve_cost() {
+        let name = "ledger_helper_contract";
+        let context = Context(std::sync::Arc::new(PassCost {
+            name,
+            interval: Duration::from_secs(60),
+            cpu: std::sync::atomic::AtomicU64::new(12_000_000),
+        }));
+        let helper = context.clone();
+        helper
+            .0
+            .cpu
+            .fetch_add(20_000_000, std::sync::atomic::Ordering::Relaxed);
+        drop(context);
+        assert!(!rows().iter().any(|row| row.name == name));
+        drop(helper);
+        let row = rows().into_iter().find(|row| row.name == name).unwrap();
+        assert_eq!((row.cpu_ns, row.cost_ns), (32_000_000, 32_000_000));
+        let ended = row.ended;
+        drop(PassCost {
+            name,
+            interval: Duration::from_secs(60),
+            cpu: std::sync::atomic::AtomicU64::new(1_000_000),
+        });
+        let row = rows().into_iter().find(|row| row.name == name).unwrap();
+        assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
+        assert_eq!(row.ended, ended);
+        assert!(admit("worker_wake"));
+        assert!(admit("lead_wake"));
+        assert!(admit("mail_arm"));
+    }
+}
+
+#[cfg(test)]
+mod cpu_window_tests {
+    use super::*;
+    #[test]
+    fn cpu_window_discards_old_baselines_even_after_long_gaps() {
+        let now = Instant::now();
+        let reading = |at| (at, 0, 0, BTreeMap::new());
+        let mut samples = std::collections::VecDeque::from([
+            reading(now),
+            reading(now + Duration::from_secs(3600)),
+        ]);
+        prune_cpu_window(&mut samples, now + Duration::from_secs(3600));
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples.front().unwrap().0, now + Duration::from_secs(3600));
+    }
+}

@@ -425,3 +425,41 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");
 }
+
+#[test]
+fn a_quota_refusal_holds_its_seat_until_the_reset() {
+    let receipt =
+        r#"{"status":"refused","reason":"provider_meter_low","provider":"zai","resets_at":2000.0}"#;
+    let refusal = seat_refusal(78, &format!("noise\n{receipt}\n")).expect("meter refusal parsed");
+    assert_eq!(refusal.reason, "provider_meter_low");
+    assert_eq!(refusal.resets_at, Some(2000.0));
+    // Another exit code, another reason, or no receipt is no seat refusal.
+    assert!(seat_refusal(1, receipt).is_none());
+    assert!(seat_refusal(78, r#"{"status":"refused","reason":"fleet_cap"}"#).is_none());
+    assert!(seat_refusal(78, "").is_none());
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("holds.json");
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1000.0), None);
+    assert_eq!(hold_seat(&path, "claude/zai/a", &refusal, 1000.0), 2000.0);
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1500.0), Some(2000.0));
+    assert_eq!(
+        seat_held_until(&path, "claude/other/b", 1500.0),
+        None,
+        "another seat keeps running"
+    );
+    assert_eq!(
+        seat_held_until(&path, "claude/zai/a", 2000.0),
+        None,
+        "reset releases it"
+    );
+    // No reset time still holds, for the fixed fallback.
+    let unknown = SeatRefusal {
+        reason: "provider_quota_lock".into(),
+        resets_at: None,
+    };
+    assert_eq!(
+        hold_seat(&path, "x", &unknown, 1000.0),
+        1000.0 + UNKNOWN_RESET_HOLD_SECS
+    );
+}

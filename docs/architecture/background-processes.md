@@ -115,7 +115,15 @@ An arm that runs each minute never reads the whole graph, a whole journal or a w
 
 A cache in front of a graph read keys on `graph_snapshot::token`, never on the time of a store file or its WAL. The WAL time moved every 3 to 5 seconds, and the content version about every 14 seconds. A cache over one table can key on that table's own version, as `decisions::content_stamp` does for rulings. A correct key still misses every few seconds on a busy fleet, so narrow the read first and cache it second.
 
-To measure, take several `sample <pid> 10` runs spaced over some minutes. Each arm fires on its own clock, so one run shows only the arms that fired in it.
+Each daemon pass enters `arm_pass::Gate` with its arm name and interval. The gate measures thread CPU and records the pass in one ledger. Helper threads capture the pass context before spawning and restore it in their CPU guard.
+
+Choose the lane in `runtime/arm_pass.rs` before adding an arm. Wake arms never wait for a CPU share and keep exact graph reads. Background arms wait for their share and can accept graph rows held for 180 seconds. Exact background arms wait for their share but keep exact reads. An arm that deletes, stops, merges or reverts belongs in the exact lane. Unknown names default to exact background until their effects are reviewed.
+
+The background share targets 0.40 cores for the daemon, with a floor of 0.08 cores for background work. Cheap arms keep their interval. Expensive passes wait in proportion to their CPU cost. The share rule can stretch `ci_tier` and `merge_queue` to twice their interval at most. A skipped pass reports `skip_reason: cpu_budget` at its normal interval. That row means the arm is held by its share, rather than stale.
+
+Exact graph reads match the current content token and expire after 120 seconds. Only background passes accept a changed token for up to 180 seconds. Requests and wake arms retain the exact rule. An unreadable graph remains an error.
+
+To measure, take an unbroken `sample <pid> 900` run. Leave pipe-reader threads parked in `read` out of busy samples. Compare the sample with process CPU time over the same window. Each arm fires on its own clock, so a short sample can miss an expensive pass.
 
 ## Stopping things safely
 

@@ -244,6 +244,20 @@ pub(crate) struct PaneLsRow {
 /// FNO_BIN stalls only this sweep thread (the in-flight gate skips further
 /// sweeps rather than piling them up).
 pub(crate) fn mux_pane_ls(bin: &std::ffi::OsStr, session: Option<&str>) -> Option<Vec<PaneLsRow>> {
+    // One socket round trip, no `fno` launch; the subprocess below answers
+    // only when the client could not (dir unset, server unreachable).
+    if let Some(panes) = crate::runtime::mux_client::pane_ls(session) {
+        return Some(
+            panes
+                .into_iter()
+                .map(|p| PaneLsRow {
+                    pane_id: p.pane_id,
+                    title: p.title,
+                    fno_id: p.fno_id.filter(|s| !s.is_empty()),
+                })
+                .collect(),
+        );
+    }
     let mut cmd = Command::new(bin);
     cmd.arg("mux").arg("pane").arg("ls");
     if let Some(session) = session {
@@ -280,6 +294,9 @@ pub(crate) fn mux_pane_read(
     session: Option<&str>,
     pane: u64,
 ) -> Option<String> {
+    if let Some(text) = crate::runtime::mux_client::pane_read(session, pane) {
+        return Some(text);
+    }
     let mut cmd = Command::new(bin);
     cmd.arg("mux").arg("pane").arg("read").arg(pane.to_string());
     if let Some(session) = session {

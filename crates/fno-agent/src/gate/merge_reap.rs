@@ -321,8 +321,9 @@ pub(crate) fn scan_pr_nodes(
 /// one answerer of "which nodes did this PR ship?" for both mint sites; an
 /// unreadable store degrades to no recovery.
 pub(crate) fn pr_node_ids(home: &AgentsHome, pr: i64, slug: Option<&str>) -> Vec<String> {
-    let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
-    let Ok(rows) = crate::backlog::api::rows(&store) else {
+    let Ok(rows) =
+        crate::gc_sweep::graph_snapshot::working_rows(&crate::gc_sweep::graph_path(home))
+    else {
         return Vec::new();
     };
     let ref_slugs = rows
@@ -337,8 +338,9 @@ pub(crate) fn pr_node_ids(home: &AgentsHome, pr: i64, slug: Option<&str>) -> Vec
 /// node that closed with no PR link (the ship gate binds by branch) still
 /// ships through its branch, so this recovers what `pr_node_ids` misses.
 pub(crate) fn branch_node_ids(home: &AgentsHome, head_ref: &str) -> Vec<String> {
-    let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
-    let Ok(rows) = crate::backlog::api::rows(&store) else {
+    let Ok(rows) =
+        crate::gc_sweep::graph_snapshot::working_rows(&crate::gc_sweep::graph_path(home))
+    else {
         return Vec::new();
     };
     scan_branch_nodes(&rows, head_ref)
