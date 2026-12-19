@@ -154,6 +154,12 @@ pub fn root(all: bool) -> String {
 pub fn classify(args: &[OsString]) -> Option<String> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     match words.as_slice() {
+        [command @ ("version" | "uninstall"), "--help" | "-h"] => {
+            return Some(format!(
+                "Usage: fno {command} [options]\n\n{}",
+                crate::cli_args::render_path_help(&[*command])
+            ));
+        }
         ["doctor", "intel", "--help" | "-h"] => {
             return Some(
                 "Usage: fno doctor intel\n\nPrint the session provenance report.\n".into(),
