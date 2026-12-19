@@ -380,7 +380,7 @@ fno backlog idea "co-delivered work" --audience customers --why "the goal" --don
 fno backlog update x-aaaa related=null            # clears both sides
 ```
 
-Not to be confused with `fno backlog relatedness`, which builds a *computed* similarity sidecar from token overlap and shared domain/epic. That sidecar is regenerable and rebuilt from scratch on every `relatedness build`; `related` is an assertion and lives on the node so it survives.
+Not to be confused with `fno backlog link relatedness`, which builds a *computed* similarity sidecar from token overlap and shared domain/epic. That sidecar is regenerable and rebuilt from scratch on every `relatedness build`; `related` is an assertion and lives on the node so it survives.
 
 ### Reading the edges back
 
@@ -391,7 +391,7 @@ fno backlog provenance <id> --spawned    # invert the origin edge: what did this
 
 `--spawned` walks transitively with traversal-derived depth. A cycle truncates the walk and says so, keeping the descendants it already found.
 
-`fno backlog epic status <epic>` reports **scope growth**: follow-ups the epic accumulated after decomposition (reachable by `source_node_id`, not already children by `parent`). The figure is withheld when origin-capture coverage across the epic's window sits below 50%, since at low capture a small number is indistinguishable from a missed one. Coverage counts only origins that still resolve to a live node, because an origin naming a deleted node joins nothing and would otherwise inflate coverage while contributing no growth; any such danglers are reported separately. Realized node and PR counts print either way, so a withheld figure explains itself.
+`fno backlog link epic status <epic>` reports each child's status, worker, PR, and dispatch receipt. It flags a done child whose PR has no confirmed merge. Add `--verify-merges` to check flagged rows against GitHub.
 
 ### Request origin: who asked for this
 
