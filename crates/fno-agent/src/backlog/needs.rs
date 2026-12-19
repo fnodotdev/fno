@@ -1229,7 +1229,6 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
     }
-    let changed;
     let mut readable = true;
     for path in journals {
         let held = caches.journals.entry(path.clone()).or_default();
@@ -1318,7 +1317,7 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         })
         .collect();
     let cache = caches.answers.entry(journals.to_vec()).or_default();
-    changed = cache.answer.is_none() || cache.revisions != revisions;
+    let changed = cache.answer.is_none() || cache.revisions != revisions;
     if changed {
         let mut fold = HeldFold::default();
         let mut recovery_raw = String::new();
