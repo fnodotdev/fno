@@ -464,7 +464,10 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
             .get(1)
             .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
         || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
-    if !status_leaf && is_help_request(&args[1..]) {
+    let nested_overlay = command == "spawn-overlay"
+        && args.get(1).is_some_and(|arg| arg == "accounts")
+        && args.get(2).is_some_and(|arg| arg == "show");
+    if !status_leaf && !nested_overlay && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {

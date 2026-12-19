@@ -98,6 +98,9 @@ fn fno_agents_table_leaves_answer_help() {
         "every listed leaf must answer --help with exit 0:\n{}",
         failures.join("\n")
     );
+    let nested = run(bin, &["config", "accounts", "show", "--help"]);
+    assert_eq!(nested.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
 }
 
 /// Every live command-names row answers --help: the generic arm prints the
