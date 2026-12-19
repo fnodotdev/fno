@@ -8139,6 +8139,33 @@
           "const": "meta",
           "description": "Harness-injected text: meta rows, hook output, AGENTS.md context.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A delivered mail turn: the stream classified the backtick header\nline, so every client paints the sender without re-deriving it.",
+          "properties": {
+            "mail": {
+              "properties": {
+                "id": {
+                  "description": "The message id the card's Reply answers (`fmail-…`, legacy\n`msg-…` kept).",
+                  "type": "string"
+                },
+                "sender": {
+                  "description": "The sender without its `@`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sender",
+                "id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "mail"
+          ],
+          "type": "object"
         }
       ]
     },
