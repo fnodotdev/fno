@@ -1335,13 +1335,10 @@ fn undriven_rows(
                     continue;
                 }
                 if prs.rows.iter().any(|row| {
-                    row.get("number").and_then(Value::as_i64) == Some(n)
-                        && row
-                            .get("ready_blockers")
-                            .and_then(Value::as_array)
-                            .is_some_and(|blockers| {
-                                blockers.iter().any(|blocker| blocker == "pr_hold")
-                            })
+                    row["number"].as_i64() == Some(n)
+                        && row["ready_blockers"].as_array().is_some_and(|blockers| {
+                            blockers.iter().any(|blocker| blocker == "pr_hold")
+                        })
                 }) {
                     continue;
                 }
