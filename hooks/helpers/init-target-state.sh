@@ -874,7 +874,7 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
     if [[ -n "$_FM_ORPHAN" ]] && "${FNO_AGENT_BIN:-fno-agent}" state-cli archive --path "$STATE_FILE" --type target >/dev/null 2>&1; then
       echo "[init-target-state] archived foreign manifest for stopped session $_FM_HSID; continuing fresh init" >&2
     else
-        _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
+      _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
       {
         echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
         if [[ -n "$_FM_FNO_ID" ]]; then
@@ -893,7 +893,7 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
         echo "taken fresh:"
         echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
       } >&2
-        exit 1
+      exit 1
     fi
   fi
   unset _FM_FNO_ID _FM_CREATED_AT _FM_HSID _FM_CUR_ID _FM_CUR_HARNESS _FM_OURS
