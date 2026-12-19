@@ -10,5 +10,6 @@ import type { MouseKind } from "./MouseKind";
  * every mouse-reporting terminal reports and cmd never is (SGR has no cmd
  * bit): an alt click on a mouse-owning pane is the mux's link-open gesture
  * there. `#[serde(default)]` keeps a pre-v112 peer decoding.
+ * CI regeneration probe.
  */
 export type MouseEvent = { row: number, col: number, kind: MouseKind, alt: boolean, };
