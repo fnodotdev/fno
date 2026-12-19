@@ -1312,6 +1312,12 @@ fn row_verdict_live(registry: &SessionRegistryIndex, session: &str) -> bool {
 /// it first: a terminal row is gone, a live row probes its harness session.
 /// Unresolved reads as not gone.
 pub(crate) fn session_is_absent(id: &str) -> bool {
+    matches!(session_witness(id), crate::claims::SessionLiveness::Absent)
+}
+
+/// The liveness of the session `id` names, resolved the way
+/// [`session_is_absent`] reads it.
+pub(crate) fn session_witness(id: &str) -> crate::claims::SessionLiveness {
     let row = crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())
         .ok()
         .and_then(|registry| {
@@ -1320,24 +1326,23 @@ pub(crate) fn session_is_absent(id: &str) -> bool {
             })
         });
     let session = match &row {
-        Some(e) if crate::lead_state::is_terminal(e) => return true,
+        Some(e) if crate::lead_state::is_terminal(e) => {
+            return crate::claims::SessionLiveness::Absent
+        }
         Some(e) => match e.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
             Some(sid) => sid.to_string(),
-            None => return false,
+            None => return crate::claims::SessionLiveness::Unresolved,
         },
         None => id.to_string(),
     };
     let index = std::cell::RefCell::new(None);
-    matches!(
-        session_liveness_answer_uncached(
-            &session,
-            &index,
-            None,
-            matches!(&row, Some(e)
-                if !crate::claims::pid_dies_with_session(Some(e.harness_name()))),
-            None,
-        ),
-        crate::claims::SessionLiveness::Absent
+    session_liveness_answer_uncached(
+        &session,
+        &index,
+        None,
+        matches!(&row, Some(e)
+            if !crate::claims::pid_dies_with_session(Some(e.harness_name()))),
+        None,
     )
 }
 

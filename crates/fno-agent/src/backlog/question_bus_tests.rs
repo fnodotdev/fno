@@ -16,10 +16,13 @@ fn machine(id: &str, host: &str, dir: &tempfile::TempDir, notices: &Notices) -> 
         host: host.into(),
         root: dir.path().into(),
         home: crate::paths::AgentsHome::at(dir.path().join("agents")),
+        graph: dir.path().join("graph.json"),
         notify: Box::new(move |_, body| {
             notices.borrow_mut().push(body.to_string());
             true
         }),
+        deliver: Box::new(|_, _| String::new()),
+        asker_live: |session| session == "s-live",
     }
 }
 
@@ -157,4 +160,98 @@ fn an_applied_peer_answer_keeps_the_notes_its_record_carried() {
         v.pointer("/data/words").and_then(Value::as_str),
         Some("check legal first")
     );
+}
+
+/// The user's chat answer and a lead's withdrawal close the question on the
+/// machine that asked, as what they are. Neither mints a grant there, and a
+/// machine that predates them refuses the row.
+#[test]
+fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
+    let _root = crate::paths::DeclaredRoot::declare("question-bus-relay");
+    let primary = test_primary::start();
+    let remote = &primary.remote;
+    ensure_schema(remote).unwrap();
+    let (ta, tb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notices = Notices::default();
+    let mut a = machine("m-A", "hosta", &ta, &notices);
+    let mut b = machine("m-B", "hostb", &tb, &notices);
+    let mailed = Notices::default();
+    for me in [&mut a, &mut b] {
+        let mailed = mailed.clone();
+        me.deliver = Box::new(move |delivery, answer| {
+            let body = delivery.body.as_deref().unwrap_or(answer);
+            let line = format!("{}: {body}", delivery.session_id.as_deref().unwrap_or(""));
+            mailed.borrow_mut().push(line);
+            String::new()
+        });
+    }
+    let grant = format!("merge-grant:fno#7@{}", "a1".repeat(20));
+    for (qid, session) in [("q-chat", "s-1"), ("q-dup", "s-2"), ("q-exp", "s-live")] {
+        let event = json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question",
+            "source": "test", "data": {"question_id": qid, "question": "merge it?",
+            "asker": session, "session_id": session, "subject": grant}});
+        crate::provider_cap::append_questions_row(&b.index(), &event).unwrap();
+    }
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+
+    let withdraw = |reason: &str, expired| Relay::Withdraw {
+        reason: reason.into(),
+        expired,
+        by_session: Some("s-lead".into()),
+    };
+    let chat = Relay::Chat {
+        answer: "approved".into(),
+        quote: "yes, approved".into(),
+        decided_by: Some("user".into()),
+        relayed_by: Some("s-lead".into()),
+    };
+    for (copy, relay) in [
+        ("q-chat@hostb", &chat),
+        ("q-dup@hostb", &withdraw("duplicate of q-chat", false)),
+        ("q-exp@hostb", &withdraw("expired: checked", true)),
+    ] {
+        assert!(crate::attention_arm::append_relay_row(&a.home, copy, relay).unwrap());
+    }
+    assert!(
+        fold(&a.index()).answers.is_empty(),
+        "no relay reads as an answer"
+    );
+    assert_eq!(beat(remote, &a).unwrap().answers_published, 3);
+    let record = fetch_answer_record(remote, "m-A", "chat:q-chat@hostb")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        apply_one(&b, &fold(&b.index()), "m-A", &record),
+        Applied::Refused(_)
+    ));
+
+    let applied = beat(remote, &b).unwrap();
+    assert_eq!((applied.answers_applied, applied.answers_refused), (2, 1));
+    let now = fold(&b.index());
+    assert_eq!(now.closed["q-chat"]["data"]["answer"], "approved");
+    assert!(now.closed["q-dup"]["data"]["answer"].is_null());
+    assert!(!now.closed.contains_key("q-exp"), "its asker is live");
+    let store = crate::backlog::api::Store::new(&b.graph);
+    let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0]["authority_source"], "chat_attested");
+    assert_eq!(decisions[0]["quote"], "yes, approved");
+    assert_eq!(decisions[0]["relayed_by"], "s-lead");
+    assert_eq!(decisions[0]["subject"], "question:q-chat", "no grant");
+
+    // The refused withdrawal goes back to the session, never to the user.
+    assert_eq!(beat(remote, &a).unwrap().refusals_reported, 1);
+    assert!(notices.borrow().is_empty(), "{:?}", notices.borrow());
+    let mailed = mailed.borrow();
+    assert_eq!(mailed.len(), 3, "{mailed:?}");
+    assert_eq!(mailed[0], "s-1: approved");
+    assert!(mailed[1].starts_with("s-2: Your question"), "{mailed:?}");
+    assert!(
+        mailed[2].starts_with("s-lead: hostb did not take"),
+        "{mailed:?}"
+    );
+
+    assert!(seen_age(remote, "m-B").unwrap().is_some_and(|age| age < 60));
+    assert_eq!(seen_age(remote, "m-gone").unwrap(), None);
 }

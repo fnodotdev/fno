@@ -1137,6 +1137,7 @@ fn run_archive(
             provenance: json!({}),
             closed_by: Some("mux".to_string()),
             closed_via_succession: None,
+            ground: None,
             caller,
             home: Some(home.clone()),
             journal_path: crate::paths::space_dir(cwd).join("events.jsonl"),

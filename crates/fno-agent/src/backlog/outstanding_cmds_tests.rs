@@ -237,3 +237,27 @@ fn push_line_carries_one_tab_between_qid_and_body() {
     let line = crate::question_ladder::push_line("q-7g8h", "Question q-7g8h: s");
     assert!(line.starts_with("claude-push: q-7g8h\t"));
 }
+
+#[test]
+fn the_withdrawal_flags_state_one_ground_and_never_ride_with_an_answer() {
+    use crate::question_clear::WithdrawGround;
+    let id = || Some("D3926".to_string());
+    let text = || Some("runs start again".to_string());
+    assert!(matches!(withdraw_ground(None, false, None, true), Ok(None)));
+    assert!(matches!(
+        withdraw_ground(id(), false, None, false),
+        Ok(Some(WithdrawGround::DuplicateOf(twin))) if twin == "D3926"
+    ));
+    assert!(matches!(
+        withdraw_ground(None, true, text(), false),
+        Ok(Some(WithdrawGround::Expired(_)))
+    ));
+    for (twin, expired, evidence, answers) in [
+        (None, true, None, false),
+        (id(), true, text(), false),
+        (None, false, text(), false),
+        (id(), false, None, true),
+    ] {
+        assert!(withdraw_ground(twin, expired, evidence, answers).is_err());
+    }
+}

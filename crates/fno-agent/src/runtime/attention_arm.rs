@@ -2004,32 +2004,8 @@ pub(crate) fn append_answer_row_stamped(
     // First answer wins across writers: an earlier unsuperseded row for
     // this item makes this one a superseded marker that changes nothing.
     let path = crate::provider_cap::questions_path(home);
-    // First-answer-wins is check-and-append: two lanes racing both read an
-    // empty journal and both append unsuperseded rows. The per-agent flock
-    // serializes the whole critical section across processes.
-    let _lock = crate::agent_lock::AgentLock::acquire(
-        home,
-        "attention-answer",
-        std::time::Duration::from_secs(5),
-    )
-    .map_err(|_| "another answer writer holds the lock; retry".to_string())?;
-    let already_won = crate::event_store::journal_text(&path, &[])
-        .lines()
-        .any(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .is_some_and(|v| {
-                    v.get("type").and_then(serde_json::Value::as_str) == Some("attention_answer")
-                        && v.get("data")
-                            .and_then(|d| d.get("item_id"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some(item_id)
-                        && v.get("data")
-                            .and_then(|d| d.get("superseded"))
-                            .and_then(serde_json::Value::as_bool)
-                            != Some(true)
-                })
-        });
+    let _lock = lock_answers(home)?;
+    let already_won = answer_stands(&path, item_id);
     let receipt = match (answer, already_won) {
         (crate::attention_file::FileAnswer::Option(n), false) => {
             format!("Recorded: option {n} ({sink})")
@@ -2098,6 +2074,67 @@ pub(crate) fn append_answer_row_stamped(
     Ok((receipt, already_won))
 }
 
+/// First-answer-wins is check-and-append: two lanes racing both read an
+/// empty journal and both append unsuperseded rows. The per-agent flock
+/// serializes the whole critical section across processes.
+fn lock_answers(
+    home: &crate::paths::AgentsHome,
+) -> Result<crate::agent_lock::AgentLock, &'static str> {
+    crate::agent_lock::AgentLock::acquire(
+        home,
+        "attention-answer",
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|_| "another answer writer holds the lock; retry")
+}
+
+/// Whether an unsuperseded answer row already stands for `item_id`.
+fn answer_stands(questions: &Path, item_id: &str) -> bool {
+    crate::event_store::journal_text(questions, &["attention_answer"])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|v| {
+            v["type"].as_str() == Some("attention_answer")
+                && v["data"]["item_id"].as_str() == Some(item_id)
+                && v["data"]["superseded"].as_bool() != Some(true)
+        })
+}
+
+/// Record what this machine sends to the machine that asked: the user's chat
+/// answer, or a withdrawal. The row is written `superseded`, so every reader
+/// that folds answers skips it. A daemon that predates the relay skips it too,
+/// so a chat answer or a withdrawal can never travel as the user's own
+/// board answer. Returns `false` when an answer or the same kind of relay
+/// already stands, and then writes nothing.
+pub(crate) fn append_relay_row(
+    home: &crate::paths::AgentsHome,
+    item_id: &str,
+    relay: &crate::question_bus::Relay,
+) -> Result<bool, crate::backlog::api::ApiError> {
+    let failed = crate::backlog::api::ApiError;
+    let path = crate::provider_cap::questions_path(home);
+    let _lock = lock_answers(home).map_err(|e| failed(e.to_string()))?;
+    let stands = answer_stands(&path, item_id)
+        || crate::question_bus::relays(&path, item_id)
+            .iter()
+            .any(|earlier| earlier.outranks(relay));
+    if stands {
+        return Ok(false);
+    }
+    let body = serde_json::to_value(relay).map_err(|e| failed(e.to_string()))?;
+    let mut fields = serde_json::Map::new();
+    fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("sink".into(), Value::from("terminal"));
+    fields.insert("authority".into(), Value::from(relay.authority()));
+    fields.insert("mapped_by".into(), Value::from("question_clear"));
+    fields.insert("superseded".into(), Value::from(true));
+    fields.insert("relay".into(), body);
+    crate::events::EventEmitter::new(&path, "daemon")
+        .emit_fields("attention_answer", fields)
+        .map_err(|e| failed(format!("relay row for {item_id}: {e}")))?;
+    Ok(true)
+}
+
 /// Mint the operator law row a user answer deserves: the clear door stamps
 /// `operator` authority for every user-lane answer, but only the file arm's
 /// settle path ever reached that door, so a board answer left no row for
@@ -2161,6 +2198,7 @@ fn mint_answer_law_row(
         }),
         closed_by: None,
         closed_via_succession: None,
+        ground: None,
         caller: None,
         home: Some(home.clone()),
         journal_path: crate::paths::events_path(&cwd),
