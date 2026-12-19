@@ -78,7 +78,7 @@ pub(crate) fn pr_refusal(remote: bool, worktree: bool) -> Option<SourceError> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum SourceTab {
+pub enum SourceTab {
     Pr,
     #[default]
     Branch,
