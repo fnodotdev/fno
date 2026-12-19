@@ -72,7 +72,7 @@ fn fnod_off_or_slow_or_untrained_never_allows() {
     let events = dir.path().join("events.jsonl");
     let no_hold = |_: &ThreadAsk| -> Hold { panic!("no hold") };
     let off = decide_with(
-        &ask(true),
+        &ask(false),
         &trained(true),
         "",
         Duration::from_millis(100),
