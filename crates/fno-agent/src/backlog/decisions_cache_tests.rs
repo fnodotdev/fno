@@ -248,8 +248,13 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
     crate::decision_index::drop_expired_cached(&mut first, &graph);
     assert_eq!(first.rows.len(), 1);
     let mut closed = node;
-    closed["completed_at"] = json!("2026-12-19T00:00:00Z");
-    closed["status"] = json!("done");
+    closed
+        .as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("completed_at".into(), json!("2026-12-19T00:00:00Z")),
+            ("status".into(), json!("done")),
+        ]);
     crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
     let mut cached = hold();
     crate::decision_index::drop_expired_cached(&mut cached, &graph);
@@ -281,8 +286,12 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
     let mut closed = hold();
     crate::decision_index::drop_expired_cached(&mut closed, &graph);
     assert!(closed.rows.is_empty());
-    node["status"] = json!("idea");
-    node["completed_at"] = Value::Null;
+    node.as_object_mut()
+        .expect("node fixture is an object")
+        .extend([
+            ("status".into(), json!("idea")),
+            ("completed_at".into(), Value::Null),
+        ]);
     crate::graph_store::seed_rows(&graph, &[node]).unwrap();
     let mut reopened = hold();
     crate::decision_index::drop_expired_cached(&mut reopened, &graph);
