@@ -58,13 +58,18 @@ fn an_unchanged_transcript_is_folded_once_and_its_age_still_moves() {
         json!({"type": "user", "timestamp": "2026-10-25T10:00:00Z",
                "message": {"role": "user", "content": text}})
     };
-    let recent = |r: &Value| r["recent_turns"].as_array().map_or(0, Vec::len);
+    let recent = |r: &Value| {
+        r.pointer("/recent_turns")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let age = |r: &Value| r.pointer("/last_turn/age_s").and_then(Value::as_u64);
     std::fs::write(&path, lines(&[turn("one"), turn("two")])).unwrap();
     let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
     let start = turn_ts_epoch(&turn("one")).unwrap();
     let read = |now: f64| file_receipt("claude", "s-held", &path, None, now);
     let first = read(start + 60.0);
-    assert_eq!(first["last_turn"]["age_s"], 60, "{first}");
+    assert_eq!(age(&first), Some(60), "{first}");
     assert_eq!(recent(&first), 2);
 
     // Same size and time over other bytes: only a second parse could tell.
@@ -77,7 +82,7 @@ fn an_unchanged_transcript_is_folded_once_and_its_age_still_moves() {
         .set_modified(stamp)
         .unwrap();
     let held = read(start + 90.0);
-    assert_eq!(held["last_turn"]["age_s"], 90, "{held}");
+    assert_eq!(age(&held), Some(90), "{held}");
     assert_eq!(recent(&held), 2);
 
     std::fs::write(&path, lines(&[turn("one"), turn("two"), turn("three")])).unwrap();

@@ -52,6 +52,9 @@ fn global_journal_rows_are_repo_scoped_and_deduped_against_the_project_log() {
     std::fs::write(&journal, &text).unwrap();
     let narrowed = crate::event_store::repo_attestation_text(&journal, repo);
     let rows: Vec<&str> = narrowed.lines().collect();
-    assert_eq!(rows.len(), 2, "{narrowed}");
-    assert!(rows[0].contains("aaaaaaaaaa") && rows[1].contains("dddddddddd"));
+    assert!(
+        matches!(rows.as_slice(), [stored, live]
+            if stored.contains("aaaaaaaaaa") && live.contains("dddddddddd")),
+        "{narrowed}"
+    );
 }

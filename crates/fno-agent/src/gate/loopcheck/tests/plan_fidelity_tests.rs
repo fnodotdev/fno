@@ -159,8 +159,8 @@ fn a_delivery_joins_its_plan_by_path_or_by_node() {
     let db = crate::backlog::database_path(&fix.graph);
     std::fs::write(&db, "not a database, and long enough to say so").unwrap();
     let blind = decide();
-    assert_eq!(blind["planned"], 1, "{blind}");
-    assert_eq!(blind["delivered"], 0, "{blind}");
+    assert_eq!(blind.pointer("/planned"), Some(&json!(1)), "{blind}");
+    assert_eq!(blind.pointer("/delivered"), Some(&json!(0)), "{blind}");
     std::fs::remove_file(&db).unwrap();
 
     let node = |id: &str, plan_path: &str, pr: i64| {
@@ -178,8 +178,8 @@ fn a_delivery_joins_its_plan_by_path_or_by_node() {
     )
     .unwrap();
     let seen = decide();
-    assert_eq!(seen["delivered"], 1, "{seen}");
-    assert_eq!(seen["refused"], false, "{seen}");
+    assert_eq!(seen.pointer("/delivered"), Some(&json!(1)), "{seen}");
+    assert_eq!(seen.pointer("/refused"), Some(&json!(false)), "{seen}");
 }
 
 fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {

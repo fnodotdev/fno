@@ -154,7 +154,12 @@ fn a_held_history_parses_added_rows_only_and_a_shorter_file_cold() {
     let held = read_held(&h, Some(held)).unwrap();
     assert_eq!(ids(&held), ["z"]);
 
-    let age = |at| summary_payload(&h, 7, at)["age_days"].as_f64().unwrap();
+    let age = |at| {
+        summary_payload(&h, 7, at)
+            .pointer("/age_days")
+            .and_then(Value::as_f64)
+            .unwrap()
+    };
     assert_eq!(age(now), 1.0);
     assert_eq!(age(now + chrono::Duration::days(2)), 3.0);
 }

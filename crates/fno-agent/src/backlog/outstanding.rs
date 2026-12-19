@@ -587,8 +587,9 @@ pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             {
-                let named = ["cwd", "source_cwd"].map(|key| v[key].as_str().map(str::to_string));
-                dirs.extend(named.into_iter().flatten());
+                let named =
+                    ["/cwd", "/source_cwd"].map(|key| v.pointer(key).and_then(Value::as_str));
+                dirs.extend(named.into_iter().flatten().map(str::to_string));
             }
         }
     }

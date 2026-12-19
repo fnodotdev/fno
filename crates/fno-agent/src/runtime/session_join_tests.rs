@@ -49,9 +49,9 @@ fn only_the_asked_sessions_nodes_are_read_and_a_claim_outranks_the_graph() {
     assert_eq!(map.len(), 2, "{map:?}");
     let row = |node: &str, pr: i64, basis: &str| json!({"node": node, "pr": pr, "pr_basis": "node", "basis": basis});
     assert_eq!(
-        map["s-live"],
-        row("x-0009", 1, "graph"),
+        map.get("s-live"),
+        Some(&row("x-0009", 1, "graph")),
         "the first node keeps it"
     );
-    assert_eq!(map["s-two"], row("x-0004", 5, "claim"));
+    assert_eq!(map.get("s-two"), Some(&row("x-0004", 5, "claim")));
 }

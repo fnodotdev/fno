@@ -165,8 +165,13 @@ fn cache_render_parity_with_the_full_read() {
 }
 
 #[test]
-fn the_store_key_moves_on_a_decision_and_holds_across_other_graph_writes() {
+fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_write() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
+    let _home =
+        crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, dir.path().to_str().unwrap());
     let graph = dir.path().join("graph.json");
     let jsonl = dir.path().join("decisions.jsonl");
     let store = crate::backlog::api::Store::new(&graph);
@@ -178,7 +183,7 @@ fn the_store_key_moves_on_a_decision_and_holds_across_other_graph_writes() {
     let ids = || match store_rows_at(&graph, &jsonl) {
         StoreRead::Rows(rows, _) => rows
             .iter()
-            .map(|row| row["decision_id"].as_str().unwrap_or("").to_string())
+            .filter_map(|row| row.pointer("/decision_id")?.as_str().map(str::to_string))
             .collect::<Vec<_>>(),
         StoreRead::Unreadable(reason) => panic!("the store reads: {reason}"),
     };
@@ -193,5 +198,24 @@ fn the_store_key_moves_on_a_decision_and_holds_across_other_graph_writes() {
 
     crate::backlog::api::decision_record(&store, ruling("d-00000002")).unwrap();
     assert!(store_key(&graph, &jsonl) != Some(first));
+    assert_eq!(ids(), ["d-00000001", "d-00000002"]);
+
+    // Installing a certificate writes no decision, yet it withholds the
+    // global law this machine's user never signed.
+    let unsigned = json!({"type": "operator_decision", "ts": "2026-11-04T00:00:00Z",
+                          "source": "backlog",
+                          "data": {"decision_id": "d-00000003", "subject": "topic",
+                                   "decision": "Ruling.", "authority_source": "operator",
+                                   "scope": "global"}});
+    crate::backlog::api::decision_record(&store, unsigned).unwrap();
+    assert_eq!(ids(), ["d-00000001", "d-00000002", "d-00000003"]);
+    let user_key =
+        crate::machine_key::MachineKey::load_or_create(&dir.path().join("user.pk8")).unwrap();
+    let own = crate::machine_key::own().unwrap().public_key();
+    std::fs::write(
+        crate::machine_key::cert_path(dir.path()),
+        crate::machine_key::mint_cert(&user_key, "jason", &own, 1),
+    )
+    .unwrap();
     assert_eq!(ids(), ["d-00000001", "d-00000002"]);
 }

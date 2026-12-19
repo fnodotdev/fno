@@ -112,13 +112,16 @@ type FileMeta = Option<(SystemTime, u64)>;
 /// content version, plus the mtime and size of the journal files that hold
 /// the rest. Those files move only when a decision lands; the graph store's
 /// files move every few seconds under a working fleet, so they are no part
-/// of it. The authority recheck a long decide owes must see a decision that
+/// of it. The user key whose signature wide law needs is part of it too: an
+/// installed certificate changes which rows are admitted and writes no row.
+/// The authority recheck a long decide owes must see a decision that
 /// lands mid-process, whichever side it lands on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StoreKey {
     graph: PathBuf,
     rows: ContentStamp,
     files: [FileMeta; 4],
+    user_key: Option<String>,
 }
 
 fn file_meta(path: &Path) -> FileMeta {
@@ -141,6 +144,7 @@ pub(crate) fn store_key(graph: &Path, jsonl: &Path) -> Option<StoreKey> {
             file_meta(Path::new(&wal)),
             file_meta(&jsonl.with_file_name("decisions-archive.jsonl")),
         ],
+        user_key: crate::identity::trusted_user_key(),
     })
 }
 

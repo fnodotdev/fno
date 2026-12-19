@@ -1682,7 +1682,7 @@ fn served_fold_with_foreign_journals_is_refused() {
 fn a_refresh_equals_a_fresh_seed_across_a_prune_and_a_mixed_tail() {
     let home = crate::paths::AgentsHome::at(temp_dir().join("agents"));
     let journal_list = journals(&home);
-    let journal = &journal_list[0];
+    let journal = journal_list.first().expect("the home has a journal");
     let store = crate::event_store::store_path(journal);
     let tick = |ago: u64, arm: &str| store_tick(&stamp_ago(ago), arm, 1, json!(null), json!(null));
     append_envelopes(journal, &[tick(30 * 86_400, "old")]);

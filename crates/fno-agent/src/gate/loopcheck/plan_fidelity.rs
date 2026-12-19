@@ -330,14 +330,14 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
 
     let named = filtered
         .iter()
-        .filter_map(|row| row["graph_node_id"].as_str().map(str::to_string))
+        .filter_map(|row| row.pointer("/graph_node_id")?.as_str().map(str::to_string))
         .chain(node_id.clone())
         .collect();
     let graph_nodes = named_nodes(inputs.graph_path, named);
     let plan_pr = graph_nodes
         .iter()
-        .find(|n| node_id.is_some() && n["id"].as_str() == node_id.as_deref())
-        .and_then(|n| n["pr_number"].as_i64());
+        .find(|n| node_id.is_some() && row_id(n) == node_id.as_deref())
+        .and_then(|n| n.pointer("/pr_number")?.as_i64());
 
     let join = crate::scoreboard::plan_join::plan_fidelity_over(
         filtered,
@@ -535,8 +535,12 @@ fn named_nodes(graph_path: &Path, ids: BTreeSet<String>) -> Vec<Value> {
     let rows = crate::graph_store::read_rows_where(graph_path, &query).unwrap_or_default();
     let mut rows = backlog_api::rows_in(&rows);
     // id_in matches slugs and any case too; a ledger row names an exact id.
-    rows.retain(|row| row["id"].as_str().is_some_and(|id| ids.contains(id)));
+    rows.retain(|row| row_id(row).is_some_and(|id| ids.contains(id)));
     rows
+}
+
+fn row_id(row: &Value) -> Option<&str> {
+    row.pointer("/id")?.as_str()
 }
 
 fn git_origin_url(cwd: &Path) -> Option<String> {

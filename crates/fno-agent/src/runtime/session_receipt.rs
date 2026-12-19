@@ -200,10 +200,14 @@ fn file_receipt(
 
 /// A held reading with its last turn's age read against `now`.
 fn aged(mut value: Value, now: f64) -> Value {
-    let turn = &mut value["last_turn"];
-    let started = turn_ts_epoch(&json!({ "timestamp": turn["started_at"] }));
-    if let Some(started) = started {
-        turn["age_s"] = json!(age_s(started, now));
+    let started = value
+        .pointer("/last_turn/started_at")
+        .and_then(|at| turn_ts_epoch(&json!({ "timestamp": at })));
+    let turn = value
+        .pointer_mut("/last_turn")
+        .and_then(Value::as_object_mut);
+    if let (Some(started), Some(turn)) = (started, turn) {
+        turn.insert("age_s".into(), json!(age_s(started, now)));
     }
     value
 }
