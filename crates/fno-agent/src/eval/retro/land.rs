@@ -170,6 +170,9 @@ pub fn default_create(req: &CreateRequest) -> Result<String, String> {
                     obj.insert("caused_by".into(), json!(c));
                 }
             }
+            for line in crate::backlog::autolink::apply(&mut node, rows) {
+                eprintln!("{line}");
+            }
             minted = id;
             born = node.clone();
             rows.push(node);
