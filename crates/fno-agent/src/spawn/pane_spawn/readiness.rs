@@ -76,27 +76,18 @@ fn lossy_trim(out: &std::process::Output) -> String {
     } else {
         &out.stderr
     };
-    let mut text = String::from_utf8_lossy(raw)
+    let text = String::from_utf8_lossy(raw)
         .trim()
         .replace(['\n', '\r'], " ");
-    for marker in [
-        "ANTHROPIC_API_KEY=",
-        "ANTHROPIC_AUTH_TOKEN=",
-        "OPENAI_API_KEY=",
-    ] {
-        if let Some(start) = text.find(marker) {
-            let value_start = start + marker.len();
-            let value_end = text[value_start..]
-                .find(char::is_whitespace)
-                .map(|offset| value_start + offset)
-                .unwrap_or(text.len());
-            text.replace_range(value_start..value_end, "[redacted]");
-        }
+    let redacted = crate::intel_html::secret_rx()
+        .replace_all(&text, "[redacted]")
+        .into_owned();
+    let chars = redacted.chars().count();
+    if chars > 512 {
+        redacted.chars().skip(chars - 512).collect()
+    } else {
+        redacted
     }
-    if text.chars().count() > 512 {
-        text = text.chars().skip(text.chars().count() - 512).collect();
-    }
-    text
 }
 
 /// The gate head: `pane wait --timeout 1`. Codes 0 and 11 mean the child is
@@ -143,7 +134,19 @@ pub(crate) fn wait_alive_for_arm(
     pane_id: u64,
     mux: &dyn MuxCli,
 ) -> Result<(), Readiness> {
-    wait_alive(session, pane_id, mux)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match wait_alive(session, pane_id, mux) {
+            Ok(()) => return Ok(()),
+            Err(failure) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if std::time::Instant::now() >= deadline {
+                    return Err(failure);
+                }
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
 }
 
 #[cfg(test)]

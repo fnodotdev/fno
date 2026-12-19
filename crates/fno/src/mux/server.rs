@@ -78,6 +78,7 @@ mod client_input;
 mod client_read;
 mod client_writer;
 mod composer_guard;
+mod dead_panes;
 mod drift_retire;
 mod first_attach;
 mod first_message;
@@ -10947,7 +10948,7 @@ fn cwd_basename(cwd: &str) -> Option<String> {
 fn dead_pane(pane: u64) -> ServerMsg {
     ServerMsg::Err {
         code: err_code::DEAD_PANE,
-        msg: format!("no such pane: {pane}"),
+        msg: dead_panes::describe(pane).unwrap_or_else(|| format!("no such pane: {pane}")),
     }
 }
 

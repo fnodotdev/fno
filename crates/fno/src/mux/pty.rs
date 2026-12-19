@@ -385,6 +385,7 @@ pub struct LocalPty {
     // (fail-closed, same policy as input-after-exit) - never unbounded memory.
     input_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    exit_note: Mutex<Option<String>>,
     reader_done: Arc<AtomicBool>,
     // Shell-integration rc temp dir, held purely for cleanup (RAII): dropped
     // when the pane closes / the server exits. `None` for non-shell / off panes.
@@ -595,7 +596,14 @@ impl LocalPty {
     pub fn is_child_alive(&self) -> bool {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
         match child.try_wait() {
-            Ok(Some(_)) => false,
+            Ok(Some(status)) => {
+                let mut note = self.exit_note.lock().unwrap_or_else(|e| e.into_inner());
+                note.get_or_insert_with(|| match status.code() {
+                    Some(code) => format!("exit code {code}"),
+                    None => "terminated by signal".to_string(),
+                });
+                false
+            }
             Ok(None) => true,
             Err(e) => {
                 eprintln!(
@@ -605,6 +613,13 @@ impl LocalPty {
                 true
             }
         }
+    }
+
+    pub fn exit_note(&self) -> Option<String> {
+        self.exit_note
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// True only after the child is dead and the PTY reader has enqueued every
@@ -628,6 +643,12 @@ impl LocalPty {
 }
 
 impl PtyShell {
+    pub fn exit_note(&self) -> Option<String> {
+        match self {
+            PtyShell::Local(local) => local.exit_note(),
+            PtyShell::Keeper(_) => None,
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         candidates: &[OsString],
@@ -2315,6 +2336,7 @@ fn wire(
         master: pair.master,
         input_tx,
         child: Mutex::new(child),
+        exit_note: Mutex::new(None),
         reader_done,
         _shell_rc: shell_rc,
     })
