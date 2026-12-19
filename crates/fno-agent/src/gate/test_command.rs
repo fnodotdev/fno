@@ -877,7 +877,7 @@ enum PathRoute {
 /// argument is no crates/ path. `Err` when it reaches below the crate root:
 /// a file path cannot pick a cargo test target without guessing, so the caller
 /// refuses and names the flags that do.
-fn crate_dir(arg: &str) -> Option<Result<String, String>> {
+pub(crate) fn crate_dir(arg: &str) -> Option<Result<String, String>> {
     let rel = arg.strip_prefix("./").unwrap_or(arg);
     let rel = rel.strip_prefix("crates/")?;
     let mut parts = rel.split('/').filter(|p| !p.is_empty());

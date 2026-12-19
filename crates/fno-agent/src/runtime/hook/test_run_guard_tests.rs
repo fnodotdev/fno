@@ -66,7 +66,11 @@ fn targeted_rust_runs_allow_at_both_doors() {
         root.path()
     )
     .is_none());
-    for whole in ["crates/fno-agent", "./crates/fno-agent/"] {
+    for whole in [
+        "crates/fno-agent",
+        "./crates/fno-agent/",
+        "crates//fno-agent",
+    ] {
         assert!(decide(&format!("fno doctor test {whole}"), root.path()).is_some());
     }
     assert!(decide(

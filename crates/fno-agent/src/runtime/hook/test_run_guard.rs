@@ -34,6 +34,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 use super::lead_guard::lex;
+use crate::test_command::crate_dir;
 use crate::test_run::cargo_test_selects_whole_suite;
 
 /// Wrappers that are transparent to command position: `sudo pytest ...`
@@ -417,11 +418,10 @@ fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
             continue;
         }
         if !saw_rust {
-            let path = tok.strip_prefix("./").unwrap_or(tok).trim_end_matches('/');
-            if let Some(name) = path.strip_prefix("crates/").filter(|n| !n.contains('/')) {
+            if let Some(Ok(dir)) = crate_dir(tok) {
                 saw_rust = true;
                 tail.push("--manifest-path".to_string());
-                tail.push(format!("crates/{name}/Cargo.toml"));
+                tail.push(format!("{dir}/Cargo.toml"));
                 i += 1;
                 continue;
             }
