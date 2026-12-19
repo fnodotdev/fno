@@ -160,6 +160,17 @@ fn background() -> bool {
     crate::runtime::arm_pass::current_lane() == Some(crate::runtime::arm_pass::Lane::Background)
 }
 
+static READ_CPU: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn last_read_cpu_ns(graph: &Path) -> Option<u64> {
+    READ_CPU
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(graph)
+        .copied()
+}
+
 pub(crate) fn working_rows(
     graph: &Path,
 ) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::api::ApiError> {
@@ -173,7 +184,18 @@ pub(crate) fn working_rows(
         .or_insert_with(|| Arc::new(Snapshot::new()))
         .clone();
     snapshot.read_with_age(token(graph, &[]), background(), || {
-        crate::backlog::api::rows(&crate::backlog::api::Store::new(graph)).map(Arc::new)
+        let started = crate::runtime::arm_pass::thread_cpu_ns();
+        let rows = crate::backlog::api::rows(&crate::backlog::api::Store::new(graph))?;
+        if let Some(cpu) = started
+            .zip(crate::runtime::arm_pass::thread_cpu_ns())
+            .map(|(start, end)| end.saturating_sub(start))
+        {
+            READ_CPU
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(graph.to_path_buf(), cpu);
+        }
+        Ok(Arc::new(rows))
     })
 }
 
@@ -212,6 +234,23 @@ mod tests {
             claims,
             source: None,
         }
+    }
+
+    #[test]
+    fn a_store_read_records_thread_cost_and_a_cache_hit_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = dir.path().join("graph.db");
+        crate::graph_store::seed_rows(&graph, &[]).unwrap();
+        assert_eq!(last_read_cpu_ns(&graph), None);
+        let first = working_rows(&graph).unwrap();
+        let cost = last_read_cpu_ns(&graph);
+        assert_eq!(
+            cost.is_some(),
+            crate::runtime::arm_pass::thread_cpu_ns().is_some()
+        );
+        let held = working_rows(&graph).unwrap();
+        assert!(Arc::ptr_eq(&first, &held));
+        assert_eq!(last_read_cpu_ns(&graph), cost);
     }
 
     #[test]

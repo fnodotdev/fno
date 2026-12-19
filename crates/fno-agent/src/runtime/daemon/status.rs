@@ -182,7 +182,7 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
             "daemon": {
                 "state": DaemonState::Serving.as_str(),
                 "pid": std::process::id(),
-                "cpu": cpu_status(ctx.started_at.elapsed().as_secs_f64()),
+                "cpu": cpu_status(ctx.started_at.elapsed().as_secs_f64(), &crate::gc_sweep::graph_path(&ctx.home)),
                 "uptime_secs": ctx.started_at.elapsed().as_secs(),
                 "version": env!("CARGO_PKG_VERSION"),
                 // Drift signal, additive. Null when the daemon
@@ -225,7 +225,7 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
     Response::ok(req.id, payload)
 }
 
-fn cpu_status(uptime: f64) -> Option<crate::status_render::CpuStatus> {
+fn cpu_status(uptime: f64, graph: &std::path::Path) -> Option<crate::status_render::CpuStatus> {
     let (process, _) = crate::reader_cost::cpu_split_ns(std::process::id())?;
     let (before, latest) = crate::runtime::arm_pass::cpu_window()?;
     let now = std::time::Instant::now();
@@ -275,6 +275,7 @@ fn cpu_status(uptime: f64) -> Option<crate::status_render::CpuStatus> {
     Some(crate::status_render::CpuStatus {
         cores,
         lifetime,
+        graph_read_cpu_ns: crate::gc_sweep::graph_snapshot::last_read_cpu_ns(graph),
         children: if elapsed > 0.0 {
             latest.2.saturating_sub(before.2) as f64 / 1e9 / elapsed
         } else {

@@ -151,6 +151,7 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
 pub(crate) struct CpuStatus {
     pub cores: f64,
     pub lifetime: f64,
+    pub graph_read_cpu_ns: Option<u64>,
     pub children: f64,
     pub wake: f64,
     pub background: f64,
@@ -186,6 +187,7 @@ mod cpu_tests {
         let cpu = CpuStatus {
             cores: 0.38,
             lifetime: 0.39,
+            graph_read_cpu_ns: Some(1_500_000),
             children: 0.90,
             wake: 0.21,
             background: 0.10,
