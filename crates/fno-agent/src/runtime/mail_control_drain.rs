@@ -528,14 +528,17 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             ));
             ids.push(id.to_string());
         }
-        let last_id = controls
+        let confirmed = controls
             .iter()
             .take_while(|m| {
                 present
                     .as_ref()
                     .is_some_and(|p| p.contains(m.get("id").and_then(Value::as_str).unwrap_or("")))
             })
-            .last()
+            .count();
+        let last_id = confirmed
+            .checked_sub(1)
+            .and_then(|index| controls.get(index))
             .and_then(|m| m.get("id"))
             .and_then(Value::as_str)
             .unwrap_or("")
@@ -543,11 +546,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
         if !last_id.is_empty() {
             write_cursor(bus_dir, form, &last_id);
         }
-        if controls.iter().all(|m| {
-            present
-                .as_ref()
-                .is_some_and(|p| p.contains(m.get("id").and_then(Value::as_str).unwrap_or("")))
-        }) {
+        if confirmed == controls.len() {
             let _ = std::fs::remove_file(flag_path(bus_dir, form));
         }
     }
