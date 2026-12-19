@@ -256,7 +256,7 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
             _ => panic!("must refuse: {cmd}"),
         }
     }
-    // A worker barred from cargo is told the CI job that writes the page.
+    // A worker barred from cargo is told how to apply the CI patch.
     for (cmd, workflow) in [
         (
             "python3 -c \"open('docs/architecture/help-routing.md','w').write('x')\"",
@@ -285,15 +285,11 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
                     reason.contains(&format!("the {workflow} workflow")),
                     "{cmd}: {reason}"
                 );
-                if workflow == "wire-regen" {
-                    assert!(
-                        reason.contains("prints a command to apply a patch"),
-                        "{reason}"
-                    );
-                    assert!(reason.contains("commit and push"), "{reason}");
-                } else {
-                    assert!(reason.contains("commits this file"), "{reason}");
-                }
+                assert!(
+                    reason.contains("prints a command to apply a patch"),
+                    "{reason}"
+                );
+                assert!(reason.contains("commit and push"), "{reason}");
             }
             _ => panic!("must refuse: {cmd}"),
         }
