@@ -99,7 +99,7 @@ fn the_wake_ladder_and_the_parked_gate_walk_together() {
             },
         )])
     };
-    let plan_with = |signals: &BTreeMap<String, ActivitySignal>, last: i64| {
+    let mut plan_with = |signals: &BTreeMap<String, ActivitySignal>, last: i64| {
         let beats = BTreeMap::from([("x-aaa".to_string(), Some(last))]);
         plan_wakes_with(
             &teams,
