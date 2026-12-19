@@ -411,9 +411,7 @@ pub(crate) fn read_org_board(
         dispatch_only: false,
     };
     let payload = crate::org_board::read_board(&opts);
-    let floor = crate::agents_config::config_lookup(cwd, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor = crate::backlog_ready::blueprint_floor_for(cwd);
     parse_org_board_value_with_floor(&payload, &floor).ok_or_else(|| {
         "unparseable board payload: the collector returned a shape parse_org_board_value cannot read"
             .to_string()

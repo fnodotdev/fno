@@ -703,7 +703,7 @@ pub(crate) fn build_seams(
             .filter(|m| crate::chats::required_fields_present(&m.row))
             .map(|m| m.row.clone())
             .collect();
-        crate::mail_control_drain::unread_count(&bus_dir, &msgs, address) > 0
+        has_wake_mail(&bus_dir, &msgs, address)
     });
     let answered: Arc<dyn Fn() -> Vec<Value> + Send + Sync> = {
         let questions_path = questions_path.clone();
@@ -1427,6 +1427,14 @@ fn now_epoch() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Whether `address` holds unread mail that should wake it. A routine row
+/// waits for the next prompt's drain and never wakes.
+pub(crate) fn has_wake_mail(bus_dir: &Path, msgs: &[Value], address: &str) -> bool {
+    crate::mail_control_drain::unread_messages(bus_dir, msgs, address)
+        .iter()
+        .any(|m| m.pointer("/routine").and_then(Value::as_bool) != Some(true))
 }
 
 fn iso_stamp(epoch: i64) -> String {

@@ -94,7 +94,7 @@ pub(crate) fn evaluate(
     store: &Path,
     graph: &dyn Fn(i64) -> Result<Vec<Value>, String>,
     list: &mut dyn FnMut(&Path) -> Result<Vec<Value>, String>,
-    mail: &mut dyn FnMut(&str, &str) -> bool,
+    mail: &mut dyn FnMut(&str, &str, bool) -> bool,
     now_unix: u64,
 ) -> SettleOutcome {
     let mut notes: Vec<String> = Vec::new();
@@ -236,7 +236,7 @@ pub(crate) fn evaluate(
             "lead settle",
             &text,
             None,
-            || mail(&scope_for_mail, &text),
+            || mail(&scope_for_mail, &text, false),
         ) {
             crate::operator_notice::Verdict::Sent => mailed += 1,
             crate::operator_notice::Verdict::SendFailed => notes.push(format!(
@@ -308,7 +308,7 @@ pub(crate) fn evaluate(
                         "lead settle",
                         &text,
                         None,
-                        || mail(&scope_for_mail, &text),
+                        || mail(&scope_for_mail, &text, true),
                     ) {
                         crate::operator_notice::Verdict::Sent => {
                             mailed += 1;
@@ -404,8 +404,12 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
         serde_json::from_slice(&out.stdout)
             .map_err(|e| format!("the open-PR listing did not parse: {e}"))
     };
-    let mut mail = |scope: &str, text: &str| -> bool {
-        crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
+    let mut mail = |scope: &str, text: &str, routine: bool| -> bool {
+        if routine && crate::lead_mail::send_routine(crate::lead_mail::SETTLE_SENDER, scope, text) {
+            true
+        } else {
+            crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
+        }
     };
     evaluate(payload, &store, &graph, &mut list, &mut mail, now_unix)
 }

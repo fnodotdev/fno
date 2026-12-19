@@ -704,7 +704,8 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
             }
         }
     }
-    let touched = crate::docs_gate::surface_files(&files, &cwd);
+    let specs = [format!("{base}...HEAD"), "HEAD".to_string()];
+    let touched = crate::docs_gate::surface_files_with_diff(&files, &specs, &cwd);
     for file in &touched {
         println!("{file}");
     }

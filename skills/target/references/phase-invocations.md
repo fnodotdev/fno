@@ -33,7 +33,7 @@ For each phase:
 
 | Phase | Condition | Skill |
 |-------|-----------|-------|
-| 1. Plan | idea OR no plan bound yet | `fno:blueprint` |
+| 1. Plan | idea OR no plan bound yet, on opus, fable, gpt-5.6-sol or gpt-6-astra. Any other model scopes the node itself and runs no blueprint (D1065), see init-state.md | `fno:blueprint` |
 | 2. Execute | `cross_project: false` (all new plans) | `fno:execute waves`; load `fno:test-audit` authoring mode beside `fno:tdd` for the execute phase, and before review run its prune (audit) mode over the test files that own each changed production file, so the PR body lands cuts or an `Audited owners:` line (pr create refuses an unaudited code PR, exit 5) |
 | 2. Execute | `cross_project: true` (legacy only) | Migration shim — the cross-project pipeline was removed. WARN + route to spawn-into-project (see SKILL.md "CROSS-PROJECT IS RETIRED"); then run `fno:execute waves` for this session's own project. Do NOT invoke a cross-project pipeline skill. |
 | 2.5 Clean | Only with `clean` modifier | `/simplify` on changed files |

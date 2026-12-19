@@ -51,6 +51,7 @@ fn append_mail(
     sender: &str,
     holder: &str,
     text: &str,
+    routine: bool,
 ) -> Result<(), String> {
     let id = crate::announce::new_msg_id();
     let word_count = text.split_whitespace().count() as i64;
@@ -65,6 +66,9 @@ fn append_mail(
     obj.insert("to_kind".into(), json!("name"));
     obj.insert("word_count".into(), json!(word_count));
     obj.insert("body".into(), json!(text));
+    if routine {
+        obj.insert("routine".into(), json!(true));
+    }
     crate::announce::append_line(bus_live, &Value::Object(obj), chats_dir)
 }
 
@@ -88,7 +92,8 @@ pub fn send_at(
     match holders.len() {
         0 => Err(format!("lead mail: no live team answers {scope:?}")),
         1 => {
-            append_mail(bus_live, chats_dir, sender, &holders[0], text)?;
+            let holder = holders.first().map(String::as_str).unwrap_or_default();
+            append_mail(bus_live, chats_dir, sender, holder, text, false)?;
             Ok(holders)
         }
         n => Err(format!(
@@ -139,7 +144,80 @@ pub(crate) fn send_to_name(sender: &str, to: &str, text: &str) -> Result<(), Str
         sender,
         to,
         text,
+        false,
     )
+}
+
+/// Store a routine notice for the live role holder `to` (a name or session
+/// id) with no live inject: one durable row addressed to its session id and
+/// marked `routine`, so its next prompt drains it and no wake counts it.
+/// `false` when `to` names no live role holder or the append failed, so the
+/// caller keeps the live path.
+pub(crate) fn store_routine_at(
+    registry: &Path,
+    bus_live: &Path,
+    chats_dir: &Path,
+    sender: &str,
+    to: &str,
+    text: &str,
+) -> bool {
+    let Ok(rows) = crate::client_commands::load_registry_entries(registry) else {
+        return false;
+    };
+    let Some(row) = rows.iter().find(|row| {
+        !crate::row_verdict::finished_json(row)
+            && row.pointer("/role_level").is_some_and(|v| !v.is_null())
+            && [
+                crate::announce::row_str(row, "name"),
+                crate::announce::row_str(row, "harness_session_id"),
+            ]
+            .contains(&Some(to))
+    }) else {
+        return false;
+    };
+    let Some(address) =
+        crate::announce::row_str(row, "harness_session_id").filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    append_mail(bus_live, chats_dir, sender, address, text, true).is_ok()
+}
+
+/// [`store_routine_at`] with the ambient agents home; `false` with none.
+pub(crate) fn store_routine(sender: &str, to: &str, text: &str) -> bool {
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return false;
+    };
+    let dot_fno = home
+        .root()
+        .parent()
+        .unwrap_or_else(|| home.root())
+        .to_path_buf();
+    store_routine_at(
+        &home.registry_json(),
+        &crate::mail_paths::bus_log_path(&dot_fno),
+        &crate::chats::chats_dir(),
+        sender,
+        to,
+        text,
+    )
+}
+
+/// Store a routine notice for the one live holder of `scope`. `false` on a
+/// vacant or split team, so the caller sends it live.
+pub fn send_routine(sender: &str, scope: &str, text: &str) -> bool {
+    let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
+        return false;
+    };
+    let Ok(rows) = crate::client_commands::load_registry_entries(&home.registry_json()) else {
+        return false;
+    };
+    let projects =
+        crate::org_board::scope::project_map(&std::env::current_dir().unwrap_or_default()).ok();
+    match lead_holders(&rows, scope, projects.as_ref()).as_slice() {
+        [holder] => store_routine(sender, holder, text),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
