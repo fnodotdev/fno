@@ -32,9 +32,12 @@ fn many_blueprint_skips_still_journal_a_checkin() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
     assert!(emit_row(&path, "loop", &data));
-    assert!(std::fs::read_to_string(path)
-        .unwrap()
-        .contains("lead_checkin"));
+    let rows = crate::event_store::query_events(&path, &crate::event_store::EventQuery::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let event: Value = serde_json::from_str(&rows.first().unwrap().line).unwrap();
+    assert_eq!(event.get("type"), Some(&json!("lead_checkin")));
+    assert_eq!(event.get("data"), Some(&json!(data)));
 }
 
 /// A repo fixture whose escalations dir resolves deterministically through
