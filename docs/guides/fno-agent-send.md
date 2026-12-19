@@ -110,6 +110,7 @@ The body cap (1 MiB) is enforced BEFORE any inbox store write, so a rejected ove
 
 ## The injection gate
 
+<!-- docs-drift-ok -->
 The per-provider injection gate guarded the daemon PTY-inject lane. That lane was deleted when agent panes moved to the mux, and its `fno agent gate` command went with it. There is no gate to probe or record.
 
 ## See also

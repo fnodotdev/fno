@@ -26,7 +26,9 @@ args="$*"
 case "$args" in
   "--help") printf 'Commands:\n  backlog  the backlog\n  doctor   health\n' ;;
   "backlog --help") printf 'fno backlog\n\n  get    Read a node.\n  groom  Daily pass.\n' ;;
-  "doctor --help") printf 'fno doctor\n\n  style  Check text.\n' ;;
+  "doctor --help") printf 'fno doctor\n\n  style  Check text.\n  lint   Repository checks.\n' ;;
+  "doctor lint style --help") printf 'Usage: fno doctor lint style [OPTIONS]\n' ;;
+  "doctor hidden --help") echo 'error: --events is required' >&2; exit 2 ;;
   "backlog get --help" | "backlog groom --help" | "doctor style --help") printf 'Usage: fno %s [OPTIONS]\n' "${args% --help}" ;;
   "backlog get some-slug --help") printf 'Usage: fno backlog get <id>\n' ;;
   *) echo "no command" >&2; exit 2 ;;
@@ -44,7 +46,7 @@ git config user.name t
 run_gate() { DOCS_DRIFT_FNO="$WORK/fno" bash "$GATE" "$@" 2>&1; }
 
 cat > docs/good.md <<'DOC'
-Live: `fno backlog get some-slug --flag`, `fno doctor style`, and `fno backlog groom`.
+Live: `fno backlog get some-slug --flag`, `fno doctor style`, `fno doctor lint style`, `fno doctor hidden`, and `fno backlog groom`.
 Not a claim: `fno <cmd>`, `fno --help`, and `cargo run`.
 ```
 fno lint inside a fence is skipped
@@ -52,19 +54,32 @@ fno lint inside a fence is skipped
 DOC
 out=$(run_gate docs/good.md); rc=$?
 [[ $rc -eq 0 ]] || fail "live commands should pass (rc=$rc): $out"
+grep -q '2 claim(s) could not be inspected further' <<< "$out" || fail "missing listed count: $out"
 pass "live commands and arguments resolve"
+
+mkdir -p docs/architecture
+echo 'Historical: `fno retired-command`.' > docs/architecture/dual-implementation-inventory.md
+out=$(run_gate docs/good.md docs/architecture/dual-implementation-inventory.md); rc=$?
+[[ $rc -eq 0 ]] || fail "historical inventory should be skipped (rc=$rc): $out"
+grep -q 'skipped 1 historical inventory file(s)' <<< "$out" || fail "missing skip count: $out"
+pass "historical inventory is counted and skipped"
 
 cat > docs/bad.md <<'DOC'
 Dead leaf under a group: `fno backlog retired-cmd --x`.
 Dead group: `fno lint style`.
 <!-- docs-drift-ok: names the retired command on purpose -->
 Marked: `fno lint style`.
+```
+example
+```
+After fence: `fno lint style`.
 DOC
 out=$(run_gate docs/bad.md); rc=$?
 [[ $rc -eq 1 ]] || fail "removed commands should exit 1 (rc=$rc): $out"
 grep -q 'docs/bad.md:1:.*fno backlog retired-cmd' <<< "$out" || fail "missing group-child drift: $out"
 grep -q 'docs/bad.md:2:.*fno lint' <<< "$out" || fail "missing top-level drift: $out"
 grep -q 'docs/bad.md:4' <<< "$out" && fail "docs-drift-ok line was listed: $out"
+grep -q 'docs/bad.md:8:.*fno lint' <<< "$out" || fail "wrong line after fence: $out"
 pass "removed commands are listed with doc:line; a marked line is not"
 
 : > docs/empty.md

@@ -627,7 +627,7 @@ pub(super) fn self_recipient(
 /// when --from-name named a third address.
 pub(super) fn reply_session_for(from_name: Option<&str>) -> Option<String> {
     let session = resolve_self_session()?;
-    let named = from_name?.trim().to_string();
+    let named = from_name.unwrap_or("").trim().to_string();
     if named.is_empty() {
         return Some(session);
     }
