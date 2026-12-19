@@ -34,6 +34,7 @@ struct Entry {
 pub(crate) struct NeedsCache {
     entries: Mutex<HashMap<PathBuf, Entry>>,
     compute: Mutex<()>,
+    window_compute: Mutex<()>,
 }
 
 impl NeedsCache {
@@ -41,6 +42,7 @@ impl NeedsCache {
         Self {
             entries: Mutex::new(HashMap::new()),
             compute: Mutex::new(()),
+            window_compute: Mutex::new(()),
         }
     }
 
@@ -160,8 +162,13 @@ pub(crate) fn rpc(home: &AgentsHome, req: &Request) -> Response {
                     "missing `since_epoch` for the window leg",
                 );
             };
-            window_answer(req.id, &cache().compute, || {
-                crate::needs::window_items(home, cwd, since, crate::needs::DEFAULT_FIRES_FLOOR)
+            window_answer(req.id, &cache().window_compute, || {
+                json!(crate::needs::window_items(
+                    home,
+                    cwd,
+                    since,
+                    crate::needs::DEFAULT_FIRES_FLOOR
+                ))
             })
         }
     }

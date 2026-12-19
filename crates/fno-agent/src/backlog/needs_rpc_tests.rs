@@ -116,8 +116,15 @@ fn rpc_keeps_unreadable_source_details_in_its_answer() {
 #[test]
 fn window_read_returns_internal_when_another_window_is_in_flight() {
     let cache = NeedsCache::new();
-    let _guard = cache.compute.lock().unwrap();
-    let response = window_answer(1, &cache.compute, || panic!("held lock must skip the read"));
+    let _items_guard = cache.compute.lock().unwrap();
+    let independent = window_answer(1, &cache.window_compute, || json!({"items": []}));
+    assert_eq!(independent.result().unwrap()["answer"]["items"], json!([]));
+    drop(_items_guard);
+
+    let _window_guard = cache.window_compute.lock().unwrap();
+    let response = window_answer(1, &cache.window_compute, || {
+        panic!("held lock must skip the read")
+    });
     let error = response.error().expect("held lock is reported as an error");
     assert_eq!(error.code, ErrorCode::Internal);
     assert_eq!(
