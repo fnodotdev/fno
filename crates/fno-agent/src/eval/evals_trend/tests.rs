@@ -24,7 +24,7 @@ fn row_json(task_id: &str, tier: &str, pass: bool, ts: &str) -> String {
 
 // The specimen: one run per window flipped a task to REGRESSED and fired exit 4.
 #[test]
-fn one_grade_per_window_is_insufficient_and_fires_nothing() {
+fn a_flip_fires_on_three_grades_per_window_and_never_on_one() {
     let now = now_pinned();
     let tmp = TempDir::new().unwrap();
     let h = write_history(
@@ -42,24 +42,8 @@ fn one_grade_per_window_is_insufficient_and_fires_nothing() {
     let report = report_fold(&rows, 7, now, None, None);
     assert_eq!(report["regression_alarm"], json!([]));
     assert_eq!(report["too_few_grades"], json!(["r"]));
-}
 
-fn write_history(tmp: &TempDir, lines: &[String]) -> String {
-    let p = tmp.path().join("history.jsonl");
-    fs::write(&p, lines.join("\n") + "\n").unwrap();
-    p.to_string_lossy().into_owned()
-}
-
-fn now_pinned() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-09-15T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
-}
-
-#[test]
-fn trend_regressed_ac1_err() {
-    let now = now_pinned();
-    let tmp = TempDir::new().unwrap();
+    // Three grades a window is enough: the same flip now regresses and alarms.
     let mut lines = Vec::new();
     for _ in 0..3 {
         lines.push(row_json("r", "regression", true, &ts_rfc(10.0, now)));
@@ -84,6 +68,18 @@ fn trend_regressed_ac1_err() {
     let (view, regressed) = trend_fold(&rows, 7, now);
     assert_eq!(regressed, vec!["r"]);
     assert_eq!(view["regression_alarm"], json!(["r"]));
+}
+
+fn write_history(tmp: &TempDir, lines: &[String]) -> String {
+    let p = tmp.path().join("history.jsonl");
+    fs::write(&p, lines.join("\n") + "\n").unwrap();
+    p.to_string_lossy().into_owned()
+}
+
+fn now_pinned() -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339("2026-09-15T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc)
 }
 
 // --- attempt-aware denominators + the planned view -------------------------
