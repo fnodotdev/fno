@@ -1157,6 +1157,8 @@ fn r_boot_revival() -> Result<Value, String> {
 struct Beat {
     board: Result<Value, String>,
     folded: Result<Value, String>,
+    /// The start commands a `--pick` answer still settles.
+    answered: std::collections::HashSet<String>,
 }
 
 /// Spawn one beat read on a detached thread: a spawn failure closes the
@@ -1443,6 +1445,7 @@ fn collect_readings(
         let idea_children = idea_children.clone();
         let seat_rows = std::sync::Arc::clone(rows);
         let seat_level = ctx.level;
+        let answered = beat.answered.clone();
         let idea_rows: Vec<Value> = idea_children
             .as_ref()
             .ok()
@@ -1479,6 +1482,11 @@ fn collect_readings(
                 folded.as_ref().ok(),
                 board.as_ref().ok(),
             );
+            let teams = crate::territory::live_teams(&home.registry_json()).map_err(|e| e.0)?;
+            let outside = crate::lead_checkin_blueprint::OutsideView {
+                held: crate::lead_checkin_blueprint::held_near(&folded, seat_level, &teams),
+                answered,
+            };
             crate::lead_checkin_blueprint::r_blueprint(
                 &board,
                 &cwd,
@@ -1498,6 +1506,7 @@ fn collect_readings(
                 &seat,
                 &scope,
                 &seat_rows,
+                &outside,
             )
         }
     });
@@ -3391,6 +3400,13 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         let level = ctx.level;
         move || fetch_fold(rows, &graph, &cwd, &scope, level)
     });
+    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
+    let answers = crate::lead_checkin_pick::settled(
+        previous_data,
+        pick.as_deref(),
+        chrono::Utc::now().timestamp(),
+        |node| crate::lead_checkin_blueprint::taken(&graph_rows, node),
+    );
     let beat = Beat {
         board: await_reading(board_rx, "board fetch", READER_DEADLINE),
         // The fold prefetch rides the reader deadline like the readers:
@@ -3398,6 +3414,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         // the beat, so the partial-journaling guarantee covers the leg
         // before collect_readings.
         folded: await_reading(fold_rx, "fold prefetch", READER_DEADLINE),
+        answered: answers.iter().map(|a| a.command.clone()).collect(),
     };
     let readings = collect_readings(&ctx, &beat, since, &graph_rows);
     let mut data = build_data(&readings, &ctx.scope);
@@ -3405,7 +3422,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     if let Some(holder) = holder.as_deref() {
         data.insert("holder_session".into(), json!(holder));
     }
-    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
     let blueprint = readings.iter().find(|r| r.name == "blueprint" && r.ok);
     let blueprint_error = readings
         .iter()
@@ -3417,6 +3433,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         previous_data,
         pick.as_deref(),
         blueprint_error,
+        &answers,
     );
     let trend_dir = home.refusal_trend_dir();
     let trend_key = holder.as_deref().unwrap_or(&ctx.scope);
