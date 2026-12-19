@@ -176,6 +176,8 @@ fn ordinary_lane_contract() {
     crate::mail_hold::tests::with_hold_env(|home| {
         let projects = home.join("projects");
         std::fs::create_dir_all(projects.join("p")).unwrap();
+        let _projects =
+            crate::claims::EnvVarGuard::set("FNO_CLAUDE_PROJECTS_DIR", projects.to_str().unwrap());
         let run = |bus: &Path, on: bool| {
             let mut out = Vec::new();
             tool_boundary(bus, session, on, &projects, &mut out);
@@ -195,6 +197,13 @@ fn ordinary_lane_contract() {
         assert_eq!(run(&bus, false), "");
         assert_eq!(cursor(&bus), "");
         assert!(mtime(stamp_path(&bus, session)) > mtime(bus.join("messages.jsonl")));
+
+        let (_d, fallback) = bus_fixture("control-no-transcript");
+        append(&fallback, "lead", session, "control: fallback");
+        flag(&fallback, session);
+        assert!(run(&fallback, false).contains("control: fallback"));
+        assert!(!flag_path(&fallback, session).exists());
+        assert_eq!(run(&fallback, false), "");
 
         // Key on, with a control row landing in the same pass: one payload,
         // each body once, one person-facing line, cursor on the last row.

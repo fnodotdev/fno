@@ -242,6 +242,10 @@ pub(crate) fn present_mail_ids(
             break;
         }
         let line = String::from_utf8_lossy(&bytes);
+        let tag_line = line.contains("<fno_mail");
+        if !tag_line && !line.contains("--- from ") && !line.contains(" · ") {
+            continue;
+        }
         let record: TranscriptRecord = match serde_json::from_str(&line) {
             Ok(record) => record,
             Err(_) => continue,
@@ -259,13 +263,9 @@ pub(crate) fn present_mail_ids(
         if !reached_model {
             continue;
         }
-        let tag_line = line.contains("<fno_mail");
         // Three delivered shapes: the rendered `--- from ... id: ... ---`
         // header, the legacy open tag, and the typed law header
         // `` `@sender · id` `` a live lane lays down with the body.
-        if !tag_line && !line.contains("--- from ") && !line.contains(" · ") {
-            continue;
-        }
         // A JSONL record holds delivered text inside one JSON string, its
         // newlines escaped, so a header never starts a physical line: split
         // on string quotes and escaped newlines to read each logical line.
