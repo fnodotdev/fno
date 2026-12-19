@@ -1634,6 +1634,7 @@ type CodexThreadHandle = Arc<crate::codex_thread::CodexThreadActor>;
 
 use crate::codex_thread::InterruptOutcome;
 
+mod codex_thread_ask;
 mod codex_thread_lane;
 mod codex_thread_resume;
 mod connection;
@@ -2842,60 +2843,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
                 );
             }
         } else {
-            let handle = match ensure_codex_thread_handle(ctx, &entry).await {
-                Ok(handle) => handle,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            // Submit + bounded wait: while a turn is driving this STEERS into
-            // it instead of queueing behind a whole 600s turn, and a turn
-            // longer than the bound answers `in_flight` (reply: null) with the
-            // turn id - the old shape held a lock past the client's 120s
-            // RESPONSE_DEADLINE and the ask failed silently while the daemon
-            // kept driving. The reply is never lost: it persists in the
-            // rollout and surfaces via `agent_ask_done` when the turn ends.
-            let submitted = match handle.submit(message).await {
-                Ok(reply_rx) => reply_rx,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            let turn = match tokio::time::timeout(crate::codex_thread::ask_wait(), submitted).await
-            {
-                Ok(Ok(Ok(receipt))) => receipt,
-                Ok(Ok(Err(error))) => {
-                    return Response::err(req.id, ErrorCode::Internal, error);
-                }
-                Ok(Err(_)) => {
-                    return Response::err(
-                        req.id,
-                        ErrorCode::Internal,
-                        "codex thread actor is gone",
-                    );
-                }
-                Err(_) => {
-                    return Response::ok(
-                        req.id,
-                        json!({
-                            "reply": null,
-                            "backend": "codex-thread",
-                            "turn_id": handle.current_turn_id(),
-                            "status": "in_flight",
-                            "harness_session_id": entry.harness_session_id,
-                        }),
-                    );
-                }
-            };
-            // The registry bump + agent_ask_done event fire from the actor's
-            // on-done hook now, not here: an in_flight ask returns before the
-            // turn ends, so this path only formats the answer.
-            return Response::ok(
-                req.id,
-                json!({
-                    "reply": turn.text,
-                    "backend": "codex-thread",
-                    "turn_id": turn.turn_id,
-                    "status": turn.status,
-                    "harness_session_id": entry.harness_session_id,
-                }),
-            );
+            return codex_thread_ask::ask_codex_thread(ctx, req, &entry, message).await;
         }
     }
 

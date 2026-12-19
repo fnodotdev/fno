@@ -9,8 +9,9 @@
 //! - the user (a sure irreversible act, or one the user's own `ask` rule
 //!   raised): file an outstanding ask and hold the call until they answer.
 //!
-//! fnod down never allows. The transport (opencode here) only lists, parses
-//! and replies; the decision lives once.
+//! fnod down never allows, and a user's rule holds whatever fnod answers: the
+//! user already said who decides. The transports (`opencode_permission`,
+//! `codex_approval`) only read and reply; the decision lives once.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,12 +31,120 @@ pub(crate) struct ThreadAsk {
     pub request_id: String,
     /// The permission the call needs: `bash`, `edit`, `external_directory`.
     pub action: String,
-    /// What the call touches: a command, a path pattern.
+    /// What the call touches, verbatim: a command, a path pattern.
     pub resources: Vec<String>,
+    /// The same for a person: one line from [`quoted`] or [`visible`] text,
+    /// and marked by [`clipped`] when it is cut.
+    pub shown: String,
     pub cwd: PathBuf,
     pub worker: Option<String>,
     /// The user's own rules evaluate this call to `ask`: they asked to be asked.
     pub user_rule: bool,
+    /// What the transport knows about the ask and the command that answers
+    /// it, on one line, for the person who answers.
+    pub evidence: String,
+    /// The person can read all a grant would allow, so one may be given.
+    pub grantable: bool,
+    /// The transport lists its pending asks in the lead check-in, so a person
+    /// finds a held one even when no question could be filed.
+    pub listed: bool,
+}
+
+const SHOWN_CHARS: usize = 200;
+
+/// True for a character a reader cannot see, or that reorders or breaks the
+/// line it stands on.
+fn hides(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// True for a character the question pages read as Markdown and drop, with its
+/// neighbors: a backtick, a doubled `*` or `_`, the `](` of a link, and a
+/// second space, which a wrapped line folds into the first.
+fn marks(before: Option<char>, c: char, after: Option<char>) -> bool {
+    match c {
+        '`' => true,
+        '*' | '_' => before == Some(c) || after == Some(c),
+        ']' => after == Some('('),
+        ' ' => before == Some(' '),
+        _ => false,
+    }
+}
+
+/// `text` on one line, with every character a page would hide or drop spelled
+/// as its JSON escape.
+pub(crate) fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escape = hides(c) || marks(before, c, chars.peek().copied());
+        before = Some(c);
+        if escape {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `text` as a JSON string a person can read: a newline shows as `\n`, so a
+/// second line never looks like the tail of the first.
+pub fn quoted(text: &str) -> String {
+    visible(&Value::from(text).to_string())
+}
+
+/// The head of `shown`. A cut says so, and `rest` says where the rest is.
+pub(crate) fn clipped(shown: &str, rest: &str) -> String {
+    let total = shown.chars().count();
+    if total <= SHOWN_CHARS {
+        return shown.to_string();
+    }
+    let head: String = shown.chars().take(SHOWN_CHARS).collect();
+    format!("{head} [CUT: {SHOWN_CHARS} of {total} characters shown; {rest}]")
+}
+
+/// The command a person runs to answer one ask. `token` names that ask, so a
+/// grant cannot land on another one. It stands last: pasted whole, the `|`
+/// between the words leaves a grant with no token, which is refused.
+pub(crate) fn answer_command(worker: &str, words: &str, token: &str) -> String {
+    format!("fno agent ask {worker} --answer {words} --approval {token}")
+}
+
+/// Who an `--answer` caller stamp names, for the worker that reads the denial.
+pub(crate) fn denier(caller: &str) -> String {
+    match caller {
+        "user" => "The user".to_string(),
+        "unknown" => "A caller fno could not identify, not the user,".to_string(),
+        agent => format!("The agent {}, not the user,", visible(agent)),
+    }
+}
+
+/// Close the outstanding question of an ask that is no longer pending.
+pub(crate) fn close_question(
+    home: &crate::paths::AgentsHome,
+    question_id: &str,
+    reason: &str,
+    closed_by: &str,
+) {
+    let (_, errors) = crate::backlog::question_sweep::close_questions(
+        &crate::provider_cap::questions_path(home),
+        &[(question_id.to_string(), reason.to_string())],
+        crate::claims::now_ms() / 1000,
+        closed_by,
+    );
+    for error in errors {
+        eprintln!("thread-permission: {error}");
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,9 +152,10 @@ pub(crate) enum Answer {
     Allow,
     /// Refuse the call; the text reaches the model as the refusal.
     ModelNote(String),
-    /// Leave the call pending; the user answers question `question_id`.
+    /// Leave the call pending; the user answers question `question_id`. None
+    /// is a [`ThreadAsk::listed`] ask no question could be filed for.
     HoldForUser {
-        question_id: String,
+        question_id: Option<String>,
     },
 }
 
@@ -59,9 +169,14 @@ impl Answer {
     }
 }
 
+/// Every permission question's subject carries this. The transport that filed
+/// the question closes it, so no node or PR it happens to name answers it.
+pub(crate) const SUBJECT_MARK: &str = " permission ask ";
+
 /// The question fnod reads. No corpus head is trained on it yet, so it
 /// reads untrained and fnod's answer always goes to the model: the ruling
-/// is that an unsure call never reaches the user straight.
+/// is that an unsure call never reaches the user straight. A call the user's
+/// own rule raised is not fnod's to be unsure about, so it still holds.
 pub(crate) fn question(irreversible: bool) -> Question {
     Question {
         id: QUESTION_ID.to_string(),
@@ -121,16 +236,27 @@ pub(crate) fn decide_with(
     let d = fnod::ask(url, timeout, state, q);
     let label = d.label.as_deref();
     let mut hold_error = None;
-    let answer = match (d.escalate, label) {
-        (Escalate::None, Some("routine")) => Answer::Allow,
-        (Escalate::User, _) | (Escalate::None, Some("irreversible")) => match hold(ask) {
-            Ok(question_id) => Answer::HoldForUser { question_id },
+    let holds = ask.user_rule
+        || d.escalate == Escalate::User
+        || (d.escalate == Escalate::None && label == Some("irreversible"));
+    let answer = if holds {
+        match hold(ask) {
+            Ok(question_id) => Answer::HoldForUser {
+                question_id: Some(question_id),
+            },
             Err(e) => {
                 hold_error = Some(e);
-                Answer::ModelNote(note(ask, "it needs the user, and fno could not reach them"))
+                if ask.listed {
+                    Answer::HoldForUser { question_id: None }
+                } else {
+                    Answer::ModelNote(note(ask, "it needs the user, and fno could not reach them"))
+                }
             }
-        },
-        _ => Answer::ModelNote(note(ask, &model_reason(&d))),
+        }
+    } else if d.escalate == Escalate::None && label == Some("routine") {
+        Answer::Allow
+    } else {
+        Answer::ModelNote(note(ask, &model_reason(&d)))
     };
     journal(events, ask, &d, &answer, hold_error.as_ref());
     answer
@@ -149,8 +275,11 @@ fn model_reason(d: &Decision) -> String {
 fn note(ask: &ThreadAsk, why: &str) -> String {
     format!(
         "fno held this {} call ({}): {why}. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
-        ask.action,
-        ask.resources.join(", ")
+        visible(&ask.action),
+        clipped(
+            &visible(&ask.resources.join(", ")),
+            "the rest is in your own call"
+        )
     )
 }
 
@@ -189,16 +318,28 @@ fn journal(
     crate::claude_ask::emit_event(events, "thread_permission_answered", &fields);
 }
 
+/// The node the worker runs. A question with options must name one.
+fn worker_node(ask: &ThreadAsk) -> Option<String> {
+    let home = crate::paths::AgentsHome::from_env();
+    // An unreadable registry leaves the ask without a node, and the intake
+    // then refuses it by name.
+    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    registry
+        .find_name_or_full_session_id(&ask.session_id)
+        .or_else(|| registry.find_name_or_full_session_id(ask.worker.as_deref()?))?
+        .node
+        .clone()
+}
+
 /// File the hold as an outstanding ask from the worker's cwd.
 fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
     let who = ask.worker.as_deref().unwrap_or(&ask.session_id);
+    let action = visible(&ask.action);
     let text = format!(
-        "Thread worker {who} ({}) asks to run {} on {}. Allow it once or deny it?",
-        ask.harness,
-        ask.action,
-        ask.resources.join(", ")
+        "Thread worker {who} ({}) asks to run {action} on {}. Allow it once or deny it?",
+        ask.harness, ask.shown
     );
-    let allow_next = format!("the worker runs {} once and reports back", ask.action);
+    let allow_next = format!("the worker runs {action} once and reports back");
     let file = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
         question: &text,
         options: &[
@@ -208,11 +349,15 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         blocked_because: "the session holds until a person answers",
         rationale: "the worker cannot run the action before a person allows it once",
         downside: "the session waits on a person while it holds",
-        recommend: 1,
-        recommend_why: "allow_once, the narrowest grant that lets the session keep working",
+        recommend: if ask.grantable { 1 } else { 2 },
+        recommend_why: if ask.grantable {
+            "allow_once, the narrowest grant that lets the session keep working"
+        } else {
+            "deny, because part of this request cannot be shown and fno refuses a grant for it"
+        },
         not_thought_through: "whether a longer-lived grant is wanted; nothing auto-renews",
         tried: "the worker cannot self-approve its own permission ask",
-        evidence: "the thread-permission door filed this hold as a question",
+        evidence: &ask.evidence,
         reversible: "no",
         meanwhile: "the worker holds and the session can keep other work moving",
     });
@@ -222,13 +367,14 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         ask: Some("the user answers it at the owning session".to_string()),
         options: Vec::new(),
         blocks: Vec::new(),
-        node: None,
-        subject: Some(format!("{who} permission ask")),
+        node: worker_node(ask),
+        // One question per request: the intake amends an open question that
+        // carries the same subject and node.
+        subject: Some(format!("{who}{SUBJECT_MARK}{}", ask.request_id)),
         // A machine permission ask serves this project's own operation.
         audience: Some("internal".to_string()),
         why: Some(format!(
-            "{who} asks to run {} so the session can keep working",
-            ask.action
+            "{who} asks to run {action} so the session can keep working"
         )),
         job: Vec::new(),
         images: Vec::new(),

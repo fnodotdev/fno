@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The default check-in interval (`config.lead.checkin_interval`, "55m").
-const DEFAULT_CHECKIN_SECS: i64 = 3300;
+pub(crate) const DEFAULT_CHECKIN_SECS: i64 = 3300;
 /// The close lookback is twelve check-in intervals (11h at the default). A
 /// lead delivers in bursts: on 2026-11-25 one closed five nodes between 05:57Z
 /// and 09:30Z, then read `stalled` at 12:42Z because a three-interval (165m)

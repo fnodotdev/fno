@@ -116,6 +116,9 @@ pub(crate) fn spawn_bounded_command(
 
     let mut attempt = 0;
     loop {
+        if crate::bounded_cmd::push_deadline_expired() {
+            return Err(std::io::ErrorKind::TimedOut);
+        }
         let spawned = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -130,7 +133,7 @@ pub(crate) fn spawn_bounded_command(
                 if attempt >= SPAWN_ATTEMPTS {
                     return Err(e.kind());
                 }
-                std::thread::sleep(RETRY_PAUSE);
+                std::thread::sleep(crate::bounded_cmd::push_deadline_remaining(RETRY_PAUSE));
             }
         }
     }

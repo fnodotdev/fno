@@ -315,7 +315,13 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
             merged.push(m.clone());
         }
     }
-    let merged = dedupe_keep_order_by_id(merged);
+    let mut merged = dedupe_keep_order_by_id(merged);
+    if let Some(present) = crate::mail_control_drain::model_present_mail_ids(
+        &crate::claude_drive::claude_projects_dir(),
+        &drain_id,
+    ) {
+        merged.retain(|m| !present.contains(&str_field(m, "id", "?")));
+    }
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;

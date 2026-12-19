@@ -53,6 +53,7 @@ pub mod claude_stream_entry;
 pub mod claude_supervisor;
 pub mod claude_transcript_paths;
 pub mod claude_vault;
+pub(crate) mod codex_approval;
 pub mod codex_converge;
 /// Test support: a fake shared codex app-server daemon. Public because the
 /// in-crate daemon tests and the integration tests both need one fake, and
@@ -219,6 +220,7 @@ pub mod pane_loop;
 pub mod pane_rebind;
 pub mod pane_relaunch;
 pub mod pane_stop;
+pub(crate) mod park_sweep;
 pub mod peek;
 pub mod pending_session_row;
 pub mod pi_transcript;

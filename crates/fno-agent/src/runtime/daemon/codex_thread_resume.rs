@@ -44,11 +44,33 @@ fn stamp_within(stamp: Option<&str>, now_secs: u64) -> bool {
         .is_some_and(|secs| secs <= now_secs && now_secs - secs <= RECOVERY_FRESH_SECS)
 }
 
+fn union_roots(granted: &[String], recorded: &[String]) -> Vec<String> {
+    let mut roots = granted.to_vec();
+    for root in recorded {
+        if !roots.contains(root) {
+            roots.push(root.clone());
+        }
+    }
+    roots
+}
+
+/// The handle that still reaches its actor. One whose connection dropped is
+/// replaced by the next resume.
+fn live_handle(
+    threads: &std::collections::HashMap<String, CodexThreadHandle>,
+    name: &str,
+) -> Option<CodexThreadHandle> {
+    threads.get(name).filter(|h| !h.is_gone()).cloned()
+}
+
 pub(super) async fn ensure_codex_thread_handle(
     ctx: &Ctx,
     entry: &RegistryEntry,
 ) -> Result<CodexThreadHandle, String> {
-    if let Some(handle) = ctx.codex_threads.lock().await.get(&entry.name).cloned() {
+    let threads = ctx.codex_threads.lock().await;
+    let hosted = live_handle(&threads, &entry.name);
+    drop(threads);
+    if let Some(handle) = hosted {
         return Ok(handle);
     }
     let Some((session_id, cwd)) = codex_thread_resume_identity(entry)? else {
@@ -119,15 +141,7 @@ pub(super) async fn ensure_codex_thread_handle(
     // unioned back in (recorded order first, dedup), so a narrowed resume
     // cannot erase the only durable copy of the grant and a second resume
     // can still restore them.
-    let mut granted_writable_roots = driver.granted_writable_roots().to_vec();
-    for root in &recorded_roots {
-        if !granted_writable_roots
-            .iter()
-            .any(|existing| existing == root)
-        {
-            granted_writable_roots.push(root.clone());
-        }
-    }
+    let granted_writable_roots = union_roots(driver.granted_writable_roots(), &recorded_roots);
     // v35 backfill: a pre-v35 row carries no requested mode; the posture the
     // resume rebuilt is the best record of it. Never overwrites a recorded
     // string.
@@ -161,7 +175,7 @@ pub(super) async fn ensure_codex_thread_handle(
     // A concurrent caller may have won the race while we were connecting.
     // Theirs is already published, so keep it and drop ours: dropping a
     // driver closes one connection to the shared daemon and ends no thread.
-    if let Some(handle) = threads.get(&entry.name).cloned() {
+    if let Some(handle) = live_handle(&threads, &entry.name) {
         return Ok(handle);
     }
     // The resumed actor's report seq starts ABOVE the row's current
@@ -173,7 +187,8 @@ pub(super) async fn ensure_codex_thread_handle(
         .as_ref()
         .map(|report| report.seq + 1)
         .unwrap_or(1);
-    let handle = Arc::new(driver.into_actor(
+    let approvals = driver.approval_lane(&ctx.home, &entry.name);
+    let handle = Arc::new(driver.into_actor_with(
         codex_thread_on_done(&ctx.emitter, ctx.home.registry_json(), &entry.name),
         codex_thread_on_status(
             &ctx.emitter,
@@ -184,6 +199,7 @@ pub(super) async fn ensure_codex_thread_handle(
             ctx.opts.notify_on_blocked,
             ctx.opts.notify_on_done,
         ),
+        Some(approvals),
     ));
     threads.insert(entry.name.clone(), Arc::clone(&handle));
     Ok(handle)
@@ -192,11 +208,64 @@ pub(super) async fn ensure_codex_thread_handle(
 /// Reconnect to Codex threads after daemon startup. Recovery first selects
 /// rows by durable identity; this asynchronous pass reopens the shared-daemon
 /// connections without delaying the supervisor's accept loop. The threads
-/// themselves never stopped: the shared app-server daemon kept them.
+/// themselves never stopped: the shared app-server daemon kept them. The same
+/// task then watches for a connection that drops while an approval waits on it.
 pub(super) fn schedule_codex_thread_recovery(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
         recover_codex_threads(&ctx).await;
+        let ctx = {
+            let weak = Arc::downgrade(&ctx);
+            drop(ctx);
+            weak
+        };
+        loop {
+            tokio::time::sleep(REATTACH_EVERY).await;
+            let Some(ctx) = ctx.upgrade() else {
+                return;
+            };
+            reattach_waiting_threads(&ctx).await;
+        }
     });
+}
+
+const REATTACH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Reattach each thread whose connection dropped with an approval pending. The
+/// server still holds the request, and only a live actor can answer it or let
+/// it lapse. A failed reattach keeps the dead handle, so the next pass retries.
+pub(super) async fn reattach_waiting_threads(ctx: &Ctx) {
+    let dropped: Vec<String> = ctx
+        .codex_threads
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, handle)| handle.is_gone())
+        .map(|(name, _)| name.clone())
+        .collect();
+    if dropped.is_empty() {
+        return;
+    }
+    let mut waiting = crate::codex_approval::pending(&ctx.home);
+    waiting.retain(|record| dropped.contains(&record.worker));
+    if waiting.is_empty() {
+        return;
+    }
+    let Ok(registry) = load_registry_offloaded(ctx.home.registry_json()).await else {
+        return;
+    };
+    for entry in registry.entries.iter().filter(|entry| {
+        crate::state::is_non_terminal(entry.status)
+            && waiting.iter().any(|record| record.worker == entry.name)
+    }) {
+        if let Err(error) = ensure_codex_thread_handle(ctx, entry).await {
+            ctx.emitter
+                .emit(
+                    "daemon_recovery_error",
+                    &json!({"op": "reattach_codex_thread", "name": entry.name, "error": error}),
+                )
+                .ok();
+        }
+    }
 }
 
 /// The recovery pass body, split from the scheduler so a test can await it
@@ -216,7 +285,13 @@ pub(super) async fn recover_codex_threads(ctx: &Ctx) {
             }
         };
         for entry in registry.entries {
-            if !codex_thread_recovery_candidate(&entry, crate::claude_ask::now_epoch_secs()) {
+            // An approval on record outlives the freshness gate: only a live
+            // actor can answer it, or deny it once its window is over.
+            let waits = crate::state::is_non_terminal(entry.status)
+                && crate::codex_approval::is_waiting(&ctx.home, &entry.name);
+            if !waits
+                && !codex_thread_recovery_candidate(&entry, crate::claude_ask::now_epoch_secs())
+            {
                 // Only a row this pass WOULD have attempted - a full codex
                 // thread identity that failed the freshness gate - settles
                 // here, taking the same Orphaned a failed resume takes
@@ -267,6 +342,7 @@ pub(super) async fn recover_codex_threads(ctx: &Ctx) {
                     // resume (or a human) can pick up. Only a row that is
                     // still non-terminal is stamped - never overwrite a
                     // terminal status a concurrent stop just wrote.
+                    crate::codex_approval::abandon(&ctx.home, &entry.name);
                     let recover_name = entry.name.clone();
                     let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
                         if let Some(entry) = registry.find_mut(&recover_name) {

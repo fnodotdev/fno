@@ -583,7 +583,8 @@ pub(crate) fn provider_live_count(
 
 /// Registry rows currently parked on a `<watching>` wait: row identity ->
 /// blocker. A worker that has pushed and waits on CI, a review, or the merge
-/// slot holds no working seat - the settle and expiry arms own its resume.
+/// slot holds no working seat - the settle and expiry arms own its resume. Its
+/// first turn after the park takes the seat back.
 /// An unreadable journal warns and means nobody parked (the count's rule: an
 /// unreadable source never produces a smaller number).
 pub(crate) fn watched_ids(
@@ -594,12 +595,14 @@ pub(crate) fn watched_ids(
     let Some(home) = registry_path.parent().map(crate::paths::AgentsHome::at) else {
         return BTreeMap::new();
     };
-    let evidence = match crate::watch_expiry::read_evidence_since(
-        &home,
-        crate::watch_expiry::millis_now(),
-        SEAT_WATCH_WINDOW_MS,
-    ) {
-        Ok(evidence) => evidence,
+    let now_ms = crate::watch_expiry::millis_now();
+    let read = crate::watch_expiry::read_evidence_since(&home, now_ms, SEAT_WATCH_WINDOW_MS)
+        .and_then(|evidence| {
+            let hosts = crate::watch_expiry::host_facts(&home, now_ms)?;
+            Ok((evidence, hosts))
+        });
+    let (evidence, hosts) = match read {
+        Ok(read) => read,
         Err(error) => {
             warnings.push(format!(
                 "watch idles unreadable ({error}); watched workers counted"
@@ -607,7 +610,21 @@ pub(crate) fn watched_ids(
             return BTreeMap::new();
         }
     };
-    crate::watch_expiry::watch_blockers(&evidence)
+    let mut parked = crate::watch_expiry::watch_blockers(&evidence, &hosts);
+    // A wait on a person has no watch row, and it holds no working seat either.
+    match crate::park_sweep::idle_parks(&home, now_ms) {
+        Ok(parks) => {
+            parked.extend(
+                parks
+                    .into_iter()
+                    .map(|park| (park.session_id, "person".into())),
+            );
+        }
+        Err(error) => warnings.push(format!(
+            "person parks unreadable ({error}); parked workers counted"
+        )),
+    }
+    parked
 }
 
 /// The same count over a pre-read journal, so a caller counting MANY providers

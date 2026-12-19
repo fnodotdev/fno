@@ -584,8 +584,8 @@ fn r3_legs() {
     );
 }
 
-/// The idle beat row a lead rule reads: zero live scope workers, a pick
-/// offered and untaken, the reactive tag set.
+/// The idle beat row a lead rule reads: two live workers that do not count,
+/// a spawn gate with room, a pick offered and untaken, the reactive tag set.
 fn idle_beat_row(rig: &Rig, node: &str) {
     let hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     rig.seed(json!({
@@ -596,7 +596,8 @@ fn idle_beat_row(rig: &Rig, node: &str) {
                 "scope": "e-63be",
                 "holder_session": rig.session,
                 "change": "beat legs: a seeded idle beat",
-                "scope_live_workers": 0,
+                "scope_live_workers": 2,
+                "capacity_gate": "accepted",
                 "reactive": true,
                 "pick_offered": format!("fno agent spawn \"/fno:target {node}\""),
                 "pick_node": node,
@@ -608,8 +609,8 @@ fn idle_beat_row(rig: &Rig, node: &str) {
         }));
 }
 
-/// An idle lead whose beat offered a pick with zero scope workers is
-/// blocked, and the block reason names the pick command it printed.
+/// A lead whose beat offered a pick the gate admitted is blocked, live
+/// workers or none, and the block reason names the pick command it printed.
 fn an_idle_lead_with_an_untaken_pick_is_blocked() {
     let rig = Rig::new(true);
     idle_beat_row(&rig, "x-idle1");
@@ -672,9 +673,9 @@ fn a_spawn_gate_refusal_lets_the_idle_lead_stop() {
     );
 }
 
-/// A beat whose pick was answered, whose worker reading failed (no count
+/// A beat whose pick was answered, whose gate reading failed (no verdict
 /// key), or whose session holds no live team never blocks.
-fn an_answered_pick_or_unread_count_or_untitled_session_never_blocks() {
+fn an_answered_pick_or_unread_gate_or_untitled_session_never_blocks() {
     let rig = Rig::new(true);
     rig.seed(json!({
         "ts": crate::events::now_rfc3339(),
@@ -684,7 +685,7 @@ fn an_answered_pick_or_unread_count_or_untitled_session_never_blocks() {
             "scope": "e-63be",
             "holder_session": rig.session,
             "change": "beat legs: a seeded idle beat",
-            "scope_live_workers": 0,
+            "capacity_gate": "accepted",
             "reactive": true,
             "pick_offered": "fno agent spawn \"/fno:target x-idle3\"",
             "pick_node": "x-idle3",
@@ -716,7 +717,7 @@ fn an_answered_pick_or_unread_count_or_untitled_session_never_blocks() {
     let fires = eval_stop_in(&rig.cwd, &rig.journal, &rig.home, &rig.payload("done"));
     assert!(
         !fires.iter().any(|f| f.rule == "lead_idle_pick_unanswered"),
-        "an unread worker count never blocks: {fires:?}"
+        "an unread gate never blocks: {fires:?}"
     );
 
     let rig = Rig::new(false);
@@ -733,5 +734,5 @@ fn an_answered_pick_or_unread_count_or_untitled_session_never_blocks() {
 fn idle_pick_legs() {
     an_idle_lead_with_an_untaken_pick_is_blocked();
     a_spawn_gate_refusal_lets_the_idle_lead_stop();
-    an_answered_pick_or_unread_count_or_untitled_session_never_blocks();
+    an_answered_pick_or_unread_gate_or_untitled_session_never_blocks();
 }

@@ -24,11 +24,15 @@
 //! how you tell: no `codex app-server` may have a daemon-lane process as its
 //! parent, and no `fno` process may sit between a viewer terminal and `codex`.
 
-use crate::codex_inject::{
-    connect_app_server, loaded_list_request_json, parse_loaded_list_response,
-    parse_review_start_response, review_start_request_json, AppServerSink, AppServerStream,
-    ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
+use crate::codex_approval::{
+    self, AnswerReceipt, Approval, ApprovalError, ApprovalLane, Choice, Desk, PersonAnswer,
 };
+use crate::codex_inject::{
+    connect_app_server, is_response_to, is_server_message, loaded_list_request_json,
+    parse_loaded_list_response, parse_review_start_response, review_start_request_json,
+    AppServerSink, AppServerStream, ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
+};
+use crate::thread_permission::Answer;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,6 +53,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// burst of notification frames with quiet gaps while the model thinks, so
 /// this deadline is the ONLY bound on the wait for `turn/completed`.
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the actor waits for the server to settle one approval exchange.
+/// The measured answer takes milliseconds, and the actor serves nothing else
+/// while it waits.
+const APPROVAL_ACK: Duration = Duration::from_secs(5);
 /// Manual compaction runs a provider turn. Share that whole-turn bound and
 /// require the same-thread completion receipt before reporting success.
 const COMPACTION_TIMEOUT: Duration = TURN_TIMEOUT;
@@ -1194,7 +1202,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id) {
+            if is_response_to(&value, &id) {
                 return Ok(value);
             }
             park_frame(&mut self.pending, &mut self.completed_turns, value);
@@ -1472,7 +1480,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id_value) {
+            if is_response_to(&value, &id_value) {
                 provider_response(value)?;
                 acknowledged = true;
                 continue;
@@ -1588,7 +1596,7 @@ impl CodexThread {
                     let value: Value = serde_json::from_str(text.trim()).map_err(|_| {
                         ThreadDriverError::Protocol("Codex goal response is not JSON".into())
                     })?;
-                    if value.get("id") != Some(&id) {
+                    if !is_response_to(&value, &id) {
                         continue;
                     }
                     let value = provider_response(value)?;
@@ -1746,7 +1754,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id) {
+            if is_response_to(&value, &id) {
                 return Ok(value);
             }
             park_frame(&mut self.pending, &mut self.completed_turns, value);
@@ -1855,10 +1863,40 @@ impl CodexThread {
     /// that lands while a turn drives, [`ThreadTurnPhase::Done`] at the
     /// completion. The daemon maps these onto the row's inside-leg report, so
     /// a thread row's status comes from its driver with no pane attached.
+    ///
+    /// No lane decides this actor's approvals: a pending one waits for
+    /// [`CodexThreadActor::answer`] or another client.
     pub fn into_actor(
+        self,
+        on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
+        on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+    ) -> CodexThreadActor {
+        self.into_actor_with(on_turn_done, on_turn_phase, None)
+    }
+
+    /// The lane that decides this thread's approvals for `worker`. A posture
+    /// whose approval half asks is the user's own rule to be asked.
+    pub(crate) fn approval_lane(
+        &self,
+        home: &crate::paths::AgentsHome,
+        worker: &str,
+    ) -> ApprovalLane {
+        ApprovalLane {
+            worker: worker.to_string(),
+            cwd: self.cwd.clone(),
+            user_rule: self.requested.approval != crate::codex_posture::CodexApproval::Never,
+            home: home.clone(),
+            hold: crate::opencode_turn::hold_window(&self.cwd),
+            decide: Arc::new(crate::thread_permission::decide),
+        }
+    }
+
+    /// [`CodexThread::into_actor`] with the lane that decides its approvals.
+    pub(crate) fn into_actor_with(
         mut self,
         on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
         on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+        approvals: Option<ApprovalLane>,
     ) -> CodexThreadActor {
         let pid = self.pid();
         let (cmd_tx, cmd_rx) = mpsc::channel(THREAD_CHANNEL_CAP);
@@ -1878,6 +1916,7 @@ impl CodexThread {
             Arc::clone(&shared),
             on_turn_done,
             on_turn_phase,
+            approvals,
         ));
         CodexThreadActor {
             tx: cmd_tx,
@@ -1951,6 +1990,11 @@ pub enum ThreadCommand {
         target: ReviewTarget,
         delivery: ReviewDelivery,
         reply: oneshot::Sender<Result<ReviewResult, String>>,
+    },
+    /// A person's answer to one approval this thread waits on.
+    Answer {
+        answer: PersonAnswer,
+        reply: oneshot::Sender<Result<AnswerReceipt, ApprovalError>>,
     },
     /// End the actor task and close this driver's connection to the shared
     /// daemon. The ack fires only AFTER the driver is dropped, so a caller
@@ -2050,6 +2094,24 @@ impl CodexThreadActor {
             .and_then(|inner| inner)
     }
 
+    /// The actor ended, so its connection is closed and no command reaches it.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// Answer the approval `answer` names.
+    pub async fn answer(&self, answer: PersonAnswer) -> Result<AnswerReceipt, ApprovalError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ThreadCommand::Answer {
+                answer,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ApprovalError::ActorGone)?;
+        reply_rx.await.map_err(|_| ApprovalError::ActorGone)?
+    }
+
     pub async fn shutdown(&self) -> Result<(), String> {
         let (ack_tx, ack_rx) = oneshot::channel();
         self.tx
@@ -2118,17 +2180,23 @@ struct ActorCtx {
     shared: Arc<ActorShared>,
     on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
     on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+    desk: Desk,
 }
 
 async fn actor_task(
-    driver: CodexThread,
+    mut driver: CodexThread,
     mut frames: mpsc::Receiver<Value>,
     mut cmds: mpsc::Receiver<ThreadCommand>,
     shared: Arc<ActorShared>,
     on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
     on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+    approvals: Option<ApprovalLane>,
 ) {
+    // A resumed thread replays its pending approvals, and one can land while
+    // the driver still reads its own resume answer.
+    let parked = std::mem::take(&mut driver.pending);
     let mut ctx = ActorCtx {
+        desk: Desk::new(approvals, &driver.thread_id),
         driver,
         pending: HashMap::new(),
         completed: HashMap::new(),
@@ -2139,6 +2207,9 @@ async fn actor_task(
         on_turn_done,
         on_turn_phase,
     };
+    for frame in parked.into_iter().filter(is_server_message) {
+        ctx.route_frame(frame);
+    }
     // The driver-status keepalive lives as a select arm, NOT a
     // separate task: a separate task would hold a `cmd_tx` clone forever, and
     // `cmds.recv()` would then never answer None - the "every handle dropped"
@@ -2149,13 +2220,13 @@ async fn actor_task(
     let mut next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
     loop {
         let retry_at = ctx.retry.as_ref().map(|(at, _)| *at);
+        let lapse_at = ctx.desk.next_deadline();
         tokio::select! {
-            _ = async {
-                match retry_at {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => ctx.retry_turn(&mut frames).await,
+            _ = sleep_until_some(retry_at) => ctx.retry_turn(&mut frames).await,
+            _ = sleep_until_some(lapse_at) => ctx.deny_lapsed(&mut frames).await,
+            Some((id, answer)) = ctx.desk.verdicts.recv() => {
+                ctx.apply_verdict(&id, answer, &mut frames).await;
+            }
             _ = tokio::time::sleep_until(next_keepalive) => {
                 next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
                 if ctx.driving.is_some() || ctx.retry.is_some() {
@@ -2172,10 +2243,13 @@ async fn actor_task(
                         // Every handle dropped; end the actor and close the
                         // connection. The daemon-owned thread outlives this.
                         ctx.fail_waiters("codex thread actor handles all dropped");
+                        // The approval record stays: the server replays what
+                        // is pending to the next actor of this thread.
                         return;
                     }
                     Some(ThreadCommand::Shutdown { ack }) => {
                         ctx.fail_waiters("codex thread actor shut down");
+                        ctx.desk.close();
                         // Closes this driver's connection to the shared
                         // daemon, before the ack, so a caller that waits for
                         // the ack never reads a still-connected driver as
@@ -2193,12 +2267,21 @@ async fn actor_task(
                         // The connection closed: the SHARED daemon is gone.
                         // The thread itself is still on disk and resumable.
                         ctx.fail_waiters("codex app-server daemon closed the connection");
+                        // The approval record stays, as above: the server may
+                        // still hold the request for whoever reattaches.
                         return;
                     }
                     Some(frame) => ctx.route_frame(frame),
                 }
             }
         }
+    }
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -2212,14 +2295,23 @@ enum TurnEnd {
 impl ActorCtx {
     /// File one inbound frame without parsing anything twice: id-matched
     /// responses park by id; `turn/completed` notifications settle the driving
-    /// turn (or park, capped, when nobody waits on it).
+    /// turn (or park, capped, when nobody waits on it). A server REQUEST goes
+    /// to the approval desk: its id is the server's own and can equal one fno
+    /// is waiting on.
     fn route_frame(&mut self, frame: Value) {
-        if frame.get("id").is_some() {
-            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+        if let Some(id) = frame.pointer("/id") {
+            if is_server_message(&frame) {
+                self.desk.receive(frame);
+            } else if let Some(id) = id.as_u64() {
                 self.pending.insert(id, frame);
             }
             return;
         }
+        if let Some(id) = codex_approval::resolved_request_id(&frame) {
+            self.desk.resolved(&id);
+            return;
+        }
+        self.desk.note_started(&frame);
         if let Some(result) = parse_turn_completed_value(&frame) {
             self.complete_turn(result);
         }
@@ -2229,6 +2321,7 @@ impl ActorCtx {
 
     fn complete_turn(&mut self, result: TurnResult) {
         let turn_id = result.turn_id.clone();
+        self.desk.turn_ended(&turn_id);
         let receipt: TurnReceipt = result.into();
         self.park_completed(turn_id.clone(), receipt.clone());
         // take(), not take()-then-filter: a completion for a turn nobody
@@ -2422,8 +2515,118 @@ impl ActorCtx {
                 };
                 let _ = reply.send(result);
             }
+            ThreadCommand::Answer { answer, reply } => {
+                let outcome = self.answer_for_user(answer, frames).await;
+                // The caller hung up; the answer already landed or was refused.
+                drop(reply.send(outcome));
+            }
             ThreadCommand::Shutdown { .. } => unreachable!("handled in the select arm"),
         }
+    }
+
+    async fn answer_for_user(
+        &mut self,
+        answer: PersonAnswer,
+        frames: &mut mpsc::Receiver<Value>,
+    ) -> Result<AnswerReceipt, ApprovalError> {
+        let approval = self.desk.pick(&answer)?.clone();
+        let note = (answer.choice == Choice::Deny)
+            .then(|| codex_approval::denied_note(&approval, &answer.caller));
+        self.reply_approval(&approval, answer.choice, note, frames)
+            .await
+    }
+
+    async fn apply_verdict(
+        &mut self,
+        id: &Value,
+        answer: Answer,
+        frames: &mut mpsc::Receiver<Value>,
+    ) {
+        let (choice, note) = match answer {
+            Answer::HoldForUser { question_id } => return self.desk.hold(id, question_id),
+            Answer::Allow => (Choice::AllowOnce, None),
+            Answer::ModelNote(note) => (Choice::Deny, Some(note)),
+        };
+        // Absent: a person or a viewer answered while the ladder decided.
+        if let Some(approval) = self.desk.find(id).cloned() {
+            self.reply_or_journal(&approval, choice, note, frames).await;
+        }
+    }
+
+    /// Deny every approval whose hold window is over.
+    async fn deny_lapsed(&mut self, frames: &mut mpsc::Receiver<Value>) {
+        while let Some(approval) = self.desk.take_expired() {
+            let note = codex_approval::lapsed_note(&approval);
+            self.reply_or_journal(&approval, Choice::Deny, Some(note), frames)
+                .await;
+        }
+    }
+
+    async fn reply_or_journal(
+        &mut self,
+        approval: &Approval,
+        choice: Choice,
+        note: Option<String>,
+        frames: &mut mpsc::Receiver<Value>,
+    ) {
+        match self.reply_approval(approval, choice, note, frames).await {
+            Ok(_) | Err(ApprovalError::AnsweredElsewhere) => {}
+            Err(error) => self
+                .desk
+                .journal_failure(&approval.request_id, &error.to_string()),
+        }
+    }
+
+    /// Send one response under the server's own request id, then wait for the
+    /// server to say it resolved. A note goes first: the server takes a steer
+    /// while the approval is pending, and the model then reads the reason
+    /// together with the denial.
+    async fn reply_approval(
+        &mut self,
+        approval: &Approval,
+        choice: Choice,
+        note: Option<String>,
+        frames: &mut mpsc::Receiver<Value>,
+    ) -> Result<AnswerReceipt, ApprovalError> {
+        let id = &approval.request_id;
+        let response = self.desk.response(id, choice)?;
+        if let Some(note) = note.filter(|_| approval.thread_id == self.driver.thread_id) {
+            if let Ok(steer) = self.driver.send_steer(&approval.turn_id, &note).await {
+                // The denial stands with or without its reason, so a refused
+                // or unanswered steer changes nothing here.
+                self.await_response_bounded(steer, frames, APPROVAL_ACK)
+                    .await
+                    .ok();
+            }
+        }
+        // A viewer's answer may already wait unread behind this command.
+        while let Ok(frame) = frames.try_recv() {
+            self.route_frame(frame);
+        }
+        if self.desk.find(id).is_none() {
+            return Err(ApprovalError::AnsweredElsewhere);
+        }
+        self.driver
+            .write_frame(&response)
+            .await
+            .map_err(|error| ApprovalError::Write(error.to_string()))?;
+        self.desk.answered(id, choice);
+        let deadline = tokio::time::Instant::now() + APPROVAL_ACK;
+        while self.desk.awaiting.is_some() {
+            match tokio::time::timeout_at(deadline, frames.recv()).await {
+                Ok(Some(frame)) => self.route_frame(frame),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        Ok(AnswerReceipt {
+            request_id: id.clone(),
+            turn_id: approval.turn_id.clone(),
+            item_id: approval.item_id.clone(),
+            approval: approval.token.clone(),
+            scope: approval.scope.clone().unwrap_or_default(),
+            answer: choice.as_str(),
+            resolved: self.desk.awaiting.take().is_none(),
+        })
     }
 
     async fn handle_submit(
@@ -2561,7 +2764,8 @@ impl ActorCtx {
             self.fail_waiters("codex turn retry interrupted");
             return InterruptOutcome::NoTurnInFlight;
         }
-        let Some(turn_id) = self.driving.as_ref().map(|driving| driving.turn_id.clone()) else {
+        let driving = self.driving.as_ref().map(|driving| driving.turn_id.clone());
+        let Some(turn_id) = driving.or_else(|| self.desk.waiting_turn()) else {
             return InterruptOutcome::NoTurnInFlight;
         };
         // See the pinned drive_turn invariant: `turn_id` here IS the surviving
