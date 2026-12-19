@@ -1408,7 +1408,9 @@ async fn you_thread_band_pin_and_card() {
     b.snapshot.apply(projection(&items));
     let lines = texts(b);
     assert!(
-        lines.iter().any(|t| t.trim() == "atticus \u{b7} note 0"),
+        lines
+            .iter()
+            .any(|t| t.trim() == "MAIL atticus \u{b7} note 0"),
         "{lines:?}"
     );
     assert!(lines
