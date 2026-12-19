@@ -827,7 +827,7 @@ pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<Ca
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|check| check["name"].as_str().map(str::to_string))
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
         .collect();
     let head = out["head"].as_str().unwrap_or_default().to_string();
     Some(CachedFacts {

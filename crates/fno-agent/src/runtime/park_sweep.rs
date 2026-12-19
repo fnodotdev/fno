@@ -222,7 +222,10 @@ enum Step {
 fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
     let turn = facts.host.turn.map(|(_, at)| at);
     let Some(over) = &facts.over else {
-        let waits_on_a_lead = matches!(park.on.as_str(), "lead" | "freeze");
+        // A blocker lands on a node's lead, so a park with no node has nobody
+        // to climb to.
+        let waits_on_a_lead =
+            matches!(park.on.as_str(), "lead" | "freeze") && !park.node.is_empty();
         return if waits_on_a_lead && !facts.raised && two_beats_missed(park, facts, now_ms) {
             Step::Raise
         } else {

@@ -24,12 +24,17 @@ fn facts() -> Facts {
 fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
     let question = Park {
         on: "D1".into(),
+        node: "x-1".into(),
         ts_ms: PARKED,
         ..Default::default()
     };
     let lead = Park {
         on: "lead".into(),
         ..question.clone()
+    };
+    let nodeless = Park {
+        node: String::new(),
+        ..lead.clone()
     };
     let over = Over {
         text: "answered".into(),
@@ -107,6 +112,13 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
             facts(),
             beats(2),
             Step::Raise,
+        ),
+        (
+            "a park with no node has no lead to raise to",
+            &nodeless,
+            facts(),
+            beats(9),
+            Step::Hold,
         ),
         (
             "a gone lead has missed them already",

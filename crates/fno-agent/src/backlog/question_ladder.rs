@@ -745,27 +745,18 @@ pub(crate) struct Blocker<'a> {
 }
 
 /// Why a raise landed no row.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum RaiseError {
     /// The question file could not be written.
+    #[error("the question file was not written: {0}")]
     File(std::io::Error),
     /// The ask door refused or never ran.
+    #[error("the ask door exited {code}: {detail}")]
     Refused { code: i32, detail: String },
     /// The door answered with no number this machine resolves, so nothing
     /// can park on the row.
+    #[error("the ask door answered {0:?}, no known id")]
     NoId(String),
-}
-
-impl std::fmt::Display for RaiseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RaiseError::File(e) => write!(f, "the question file was not written: {e}"),
-            RaiseError::Refused { code, detail } => {
-                write!(f, "the ask door exited {code}: {detail}")
-            }
-            RaiseError::NoId(shown) => write!(f, "the ask door answered {shown:?}, no known id"),
-        }
-    }
 }
 
 /// Raise `blocker` to the lead of its node and return the question id. The
