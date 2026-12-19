@@ -1334,6 +1334,17 @@ fn undriven_rows(
                 if prs.numbers.contains(&n) {
                     continue;
                 }
+                if prs.rows.iter().any(|row| {
+                    row.get("number").and_then(Value::as_i64) == Some(n)
+                        && row
+                            .get("ready_blockers")
+                            .and_then(Value::as_array)
+                            .is_some_and(|blockers| {
+                                blockers.iter().any(|blocker| blocker == "pr_hold")
+                            })
+                }) {
+                    continue;
+                }
                 // Applied whatever `autonomous_merge` says: an unread gate is
                 // not evidence of a driverless PR.
                 if prs.gate_unread.contains(&n) {
