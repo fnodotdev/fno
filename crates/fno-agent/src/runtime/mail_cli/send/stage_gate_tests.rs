@@ -9,9 +9,9 @@ fn the_failed_stage_holds_the_live_lane_closed() {
     let (staged, reason) = stage_or_skip(|| Err("bus lock timeout".to_string()));
     assert!(!staged, "a failed stage must not open the live lane");
     assert_eq!(reason.as_deref(), Some("stage-failed"));
+    hosted_receipt_allows_a_deliberate_second_send();
 }
 
-#[test]
 fn hosted_receipt_allows_a_deliberate_second_send() {
     let _guard = crate::path_test_guard();
     let bus = tempfile::tempdir().unwrap();
