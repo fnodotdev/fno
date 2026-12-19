@@ -34,6 +34,7 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         }
         if Instant::now() >= deadline {
             #[cfg(unix)]
+            // SAFETY: process_group(0) made this child the leader of its own group.
             unsafe {
                 if libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) != 0 {
                     let _ = child.kill();
@@ -139,6 +140,9 @@ fn fno_agents_table_leaves_answer_help() {
     let nested = run(bin, &["config", "accounts", "show", "--help"]);
     assert_eq!(nested.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
+    let add = run(bin, &["config", "accounts", "add", "--help"]);
+    assert_eq!(add.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&add.stdout).contains("fno config accounts add"));
     let plugins = run(bin, &["config", "plugins", "-h"]);
     assert_eq!(plugins.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
@@ -175,7 +179,11 @@ fn fno_tsv_rows_answer_help() {
     }
     let groups: &[&[&str]] = &[
         &["config"],
+        &["config", "plugins"],
+        &["config", "accounts", "combos"],
+        &["config", "accounts", "benchmarks"],
         &["doctor"],
+        &["doctor", "event"],
         &["do"],
         &["do", "target"],
         &["mux", "pane"],

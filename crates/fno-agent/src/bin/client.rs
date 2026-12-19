@@ -466,13 +466,20 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
         || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
     let nested_overlay = command == "spawn-overlay"
         && (args.get(1).is_some_and(|arg| arg == "accounts")
-            && args
-                .get(2)
-                .is_some_and(|arg| matches!(arg.as_str(), "show" | "--help" | "-h"))
-            || args.get(1).is_some_and(|arg| arg == "plugins")
-                && args
-                    .get(2)
-                    .is_some_and(|arg| arg == "--help" || arg == "-h"));
+            && args.get(2).is_some_and(|arg| {
+                matches!(arg.as_str(), "show" | "combos" | "--help" | "-h")
+                    || (arg == "benchmarks"
+                        && args.len() == 5
+                        && args
+                            .get(3)
+                            .is_some_and(|a| matches!(a.as_str(), "refresh" | "show" | "tiers")))
+                    || (args.len() == 4
+                        && !matches!(
+                            arg.as_str(),
+                            "state" | "switch" | "error-class" | "claude-dirs"
+                        ))
+            })
+            || args.get(1).is_some_and(|arg| arg == "plugins"));
     if !status_leaf && !nested_overlay && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
