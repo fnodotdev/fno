@@ -14,7 +14,7 @@ Testing guide for the footnote Claude Code plugin. Covers test infrastructure, v
   - [Reading a gate's result](#reading-a-gates-result-assert-a-positive-marker)
 - [TDD Discipline](#tdd-discipline)
 - [Quality Gates](#quality-gates)
-- [Review Agent Testing](#review-agent-testing)
+- [Review Testing](#review-testing)
 - [Verification Levels](#verification-levels)
 - [Iteration Protocols](#iteration-protocols)
   - [Fix Loop](#fix-loop)

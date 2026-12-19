@@ -631,8 +631,7 @@ The target autonomous loop uses a stop hook to enforce completion:
 
 **The Golden Rule:** The `<promise>` tag is a claim, not proof. The stop hook checks the claim against the PR, CI and the review.
 
-**Forbidden statuses:** `EXECUTION_COMPLETE`, `REVIEW_PENDING`, `AWAITING_MERGE`,
-`DONE`, or any other invented status. These will break the stop hook.
+**No status field:** The manifest has no `status`, and the hook reads none. Do not add one.
 
 ### Anti-Patterns
 
