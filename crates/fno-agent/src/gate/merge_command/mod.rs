@@ -1646,10 +1646,11 @@ pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
 
 fn acquire_flow_claim(cwd: &Path, pr: i64) -> LockOutcome {
     let key = format!("merge-flow:{}:{pr}", lock_repo_root(cwd).display());
+    static NEXT_FLOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let holder = format!(
         "pr-flow:pr{pr}:pid{}:{}",
         std::process::id(),
-        uuid::Uuid::new_v4()
+        NEXT_FLOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     match crate::claims::acquire(
         &key,
