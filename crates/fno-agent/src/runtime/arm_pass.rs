@@ -58,29 +58,28 @@ pub(crate) fn inherit_work<F: FnOnce() -> R, R>(work: F) -> impl FnOnce() -> R {
 
 /// Water filling preserves small demands and divides the remainder equally.
 pub(crate) fn shares(demand: &[f64], budget: f64) -> Vec<f64> {
-    let mut result = vec![0.0; demand.len()];
-    let mut pending: Vec<usize> = (0..demand.len()).collect();
+    let mut rows: Vec<(f64, Option<f64>)> = demand.iter().map(|&ask| (ask, None)).collect();
     let mut left = budget.max(0.0);
-    while !pending.is_empty() {
-        let equal = left / pending.len() as f64;
-        let small: Vec<_> = pending
-            .iter()
-            .copied()
-            .filter(|&i| demand[i] <= equal)
-            .collect();
-        if small.is_empty() {
-            for i in pending {
-                result[i] = equal;
-            }
+    loop {
+        let pending = rows.iter().filter(|(_, share)| share.is_none()).count();
+        if pending == 0 {
             break;
         }
-        for i in &small {
-            result[*i] = demand[*i].max(0.0);
-            left = (left - result[*i]).max(0.0);
+        let equal = left / pending as f64;
+        let has_small = rows
+            .iter()
+            .any(|(ask, share)| share.is_none() && *ask <= equal);
+        for (ask, share) in &mut rows {
+            if share.is_none() && (!has_small || *ask <= equal) {
+                let allocated = if has_small { (*ask).max(0.0) } else { equal };
+                *share = Some(allocated);
+                left = (left - allocated).max(0.0);
+            }
         }
-        pending.retain(|i| !small.contains(i));
     }
-    result
+    rows.into_iter()
+        .map(|(_, share)| share.unwrap_or(0.0))
+        .collect()
 }
 
 #[derive(Clone)]
@@ -382,9 +381,11 @@ mod tests {
     #[test]
     fn small_demands_keep_their_cadence_and_heavy_arms_share_the_rest() {
         let result = shares(&[0.01, 0.02, 0.4, 0.5], 0.15);
-        assert_eq!(result[0], 0.01);
-        assert_eq!(result[1], 0.02);
-        assert!((result[2] - 0.06).abs() < 1e-10);
+        assert_eq!(result.first(), Some(&0.01));
+        assert_eq!(result.get(1), Some(&0.02));
+        assert!(result
+            .get(2)
+            .is_some_and(|share| (*share - 0.06).abs() < 1e-10));
         assert!(result.iter().sum::<f64>() <= 0.15 + 1e-10);
     }
 
