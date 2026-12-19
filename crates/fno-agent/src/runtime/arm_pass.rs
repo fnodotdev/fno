@@ -369,9 +369,9 @@ impl Drop for PassCost {
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
         if cpu >= 10_000_000 {
             row.cost_ns = cpu;
+            row.ended = Instant::now();
         }
         row.interval = self.interval;
-        row.ended = Instant::now();
     }
 }
 
@@ -429,6 +429,7 @@ mod tests {
         drop(helper);
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (32_000_000, 32_000_000));
+        let ended = row.ended;
         drop(PassCost {
             name,
             interval: Duration::from_secs(60),
@@ -436,6 +437,7 @@ mod tests {
         });
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
+        assert_eq!(row.ended, ended);
         assert!(admit("worker_wake"));
         assert!(admit("lead_wake"));
         assert!(admit("mail_arm"));
