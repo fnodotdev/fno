@@ -1398,10 +1398,12 @@ mod tests {
             "unreadable": 2,
         }}));
         let lines = background_band_lines(view.background_band.as_ref());
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].contains("pid 7 (worker, claude)"), "{}", lines[0]);
-        assert!(lines[0].contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
-        assert!(lines[1].contains("2 fleet process(es) could not be read"));
+        let [row, unread] = lines.as_slice() else {
+            panic!("one row and one count: {lines:?}");
+        };
+        assert!(row.contains("pid 7 (worker, claude)"), "{row}");
+        assert!(row.contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
+        assert!(unread.contains("2 fleet process(es) could not be read"));
         assert!(background_band_lines(None).is_empty());
     }
 }

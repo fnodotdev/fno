@@ -85,9 +85,13 @@ fn report_names_the_process_the_cause_and_the_unread_count() {
         ]
     );
     assert_eq!(seen.unreadable, 1);
-    assert_eq!(seen.rows[0].remedy, "taskpolicy -B -p 11");
+    let remedy = seen.rows.first().map(|row| row.remedy.as_str());
+    assert_eq!(remedy, Some("taskpolicy -B -p 11"));
 
     let blind = report(&table, &kinds, &None, band, |_| true, birth);
     assert_eq!(blind.unreadable, 0, "an exited process is not unreadable");
-    assert!(blind.rows[0].cause.starts_with("unknown: "));
+    assert!(blind
+        .rows
+        .first()
+        .is_some_and(|row| row.cause.starts_with("unknown: ")));
 }
