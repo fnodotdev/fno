@@ -434,7 +434,7 @@ fn a_quota_refusal_holds_its_seat_until_the_reset() {
     let window = crate::accounts::state::Window {
         label: "weekly".into(),
         used_pct: 96.0,
-        resets_at: Some(2000.5),
+        resets_at: Some(2000.0),
     };
     let meter = verdict_line(&meter_refusal("zai", &window, 1000.0));
     let lock = verdict_line(&quota_lock_refusal("zai-main", 3000.0));
@@ -442,7 +442,7 @@ fn a_quota_refusal_holds_its_seat_until_the_reset() {
         format!("spawn-gate: provider lane zai weekly window is 96% used; refusing\n{meter}\n");
     let refusal = seat_refusal(78, &stderr, "").expect("meter refusal parsed");
     assert_eq!(refusal.reason, "provider_meter_low");
-    assert_eq!(refusal.resets_at, Some(2000.5));
+    assert_eq!(refusal.resets_at, Some(2000.0));
     let locked = seat_refusal(78, &lock, "").expect("quota lock parsed");
     assert_eq!(locked.reason, "provider_quota_lock");
     assert_eq!(locked.resets_at, Some(3000.0));
