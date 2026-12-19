@@ -755,7 +755,8 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
             }
             Flat::Row(f, r) => {
                 let draft = review.drafts.get(&at);
-                out.push(row_line(&diff.files[*f].rows[*r], draft.is_some()));
+                let row = diff.files.get(*f).and_then(|file| file.rows.get(*r));
+                out.extend(row.map(|row| row_line(row, draft.is_some())));
                 if let Some(text) = draft {
                     out.push(TLine::of(&[TSeg {
                         text: format!("  \u{25cf} {}", text.lines().next().unwrap_or("")),
