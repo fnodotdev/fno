@@ -8,6 +8,7 @@ use super::file_viewer::clean;
 use super::input_field::{FieldEvent, InputField};
 use super::input_folds::{fold_modal_keys, ModalKey};
 use super::*;
+use crate::cursor::{cursor_style, resting_band_style};
 use crate::pr_diff::FileStatus;
 use crate::text_style::TSeg;
 use crate::worktree_changes::{self, ChangedFile, Changes, ChangesError, Committed, Scope};
@@ -20,12 +21,14 @@ const BESIDE_AT: usize = 100;
 const HEADER_ROWS: usize = 2;
 const FOOT_ROWS: usize = 2;
 
-const LIST_HINT: &str =
-    "j/k move - enter diff - space mark - c commit - tab next - r reread - esc close";
-const BRANCH_HINT: &str = "j/k move - enter diff - tab next - r reread - esc close";
-const TREE_HINT: &str = "j/k move - enter open - tab next - r reread - esc close";
-const PREVIEW_HINT: &str = "j/k scroll - esc back to the list";
-const COMMIT_HINT: &str = "enter commits - esc keeps the text";
+const LIST_HINT: &str = "space mark \u{b7} c commit \u{b7} tab next \u{b7} esc close";
+const BRANCH_HINT: &str = "enter diff \u{b7} tab next \u{b7} r reread \u{b7} esc close";
+const TREE_HINT: &str = "enter open \u{b7} tab next \u{b7} r reread \u{b7} esc close";
+const EMPTY_HINT: &str = "tab next \u{b7} r reread \u{b7} esc close";
+const PREVIEW_HINT: &str = "j/k scroll \u{b7} esc back to the list";
+const COMMIT_HINT: &str = "enter commits \u{b7} esc keeps the text";
+/// Every key, for `?`: the foot row shows four at most.
+const ALL_KEYS: &str = "j/k move \u{b7} PgUp/PgDn page \u{b7} enter open \u{b7} space mark \u{b7} c commit \u{b7} tab next \u{b7} r reread \u{b7} esc close";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -650,6 +653,7 @@ pub(super) fn keys(view: &mut View, bytes: &[u8]) -> Option<PathBuf> {
                 changes.rebuild_tree();
             }
             ModalKey::Enter => changes.in_preview = changes.preview_rows() > 0,
+            ModalKey::Byte(b'?') => view.set_notice(ALL_KEYS.into()),
             _ => {}
         }
     }
@@ -689,26 +693,49 @@ fn status_letter(file: &ChangedFile) -> &'static str {
     }
 }
 
-fn file_line(changes: &ChangesView, file: &ChangedFile, w: usize) -> TLine {
-    let (added, removed) = (format!(" +{}", file.added), format!(" -{}", file.removed));
+/// The widths the file rows on screen share, so their counts line up.
+struct Columns {
+    path: usize,
+    added: usize,
+    removed: usize,
+}
+
+impl Columns {
+    fn of(files: &[ChangedFile], marks: bool, w: usize) -> Columns {
+        let widest = |of: fn(&ChangedFile) -> usize| files.iter().map(of).max().unwrap_or(0);
+        let added = widest(|f| f.added.to_string().len() + 1);
+        let removed = widest(|f| f.removed.to_string().len() + 1);
+        // The status letter, the two gaps, and the mark box when there is one.
+        let taken = 4 + added + removed + if marks { 4 } else { 0 };
+        let path = widest(|f| chrome::str_cols(&clean(f.path())));
+        Columns {
+            path: path.min(w.saturating_sub(taken)),
+            added,
+            removed,
+        }
+    }
+}
+
+fn file_line(changes: &ChangesView, file: &ChangedFile, columns: &Columns) -> TLine {
     let mut segs = Vec::new();
-    let mut taken = 2 + added.len() + removed.len();
     if changes.tab == Tab::Uncommitted {
-        let left_out = changes.left_out.contains(file.path());
-        segs.push(match left_out {
-            true => seg("[ ] ", TextStyle::Meta),
+        segs.push(match changes.left_out.contains(file.path()) {
+            true => seg("[ ] ", TextStyle::Help),
             false => seg("[x] ", TextStyle::Badge),
         });
-        taken += 4;
     }
+    let path = fit_path(file.path(), columns.path);
+    let gap = " ".repeat(columns.path.saturating_sub(chrome::str_cols(&path)));
+    let count = |sign: char, n: usize, width: usize, role| {
+        let role = if n == 0 { TextStyle::Meta } else { role };
+        let text = format!("{sign}{n}");
+        seg(format!(" {text:>width$}"), role)
+    };
     segs.extend([
-        seg(format!("{} ", status_letter(file)), TextStyle::Meta),
-        seg(
-            fit_path(file.path(), w.saturating_sub(taken)),
-            TextStyle::Item,
-        ),
-        seg(added, TextStyle::Added),
-        seg(removed, TextStyle::Removed),
+        seg(format!("{} ", status_letter(file)), TextStyle::Help),
+        seg(format!("{path}{gap}"), TextStyle::Item),
+        count('+', file.added, columns.added, TextStyle::Added),
+        count('-', file.removed, columns.removed, TextStyle::Removed),
     ]);
     TLine::of(&segs)
 }
@@ -730,7 +757,7 @@ fn empty_words(changes: &ChangesView) -> String {
         return why.clone();
     }
     let Some(shown) = &changes.shown else {
-        return "reading the changes".into();
+        return "Reading the changes".into();
     };
     let said = match changes.tab {
         Tab::Files => shown.files.as_ref().err(),
@@ -741,12 +768,12 @@ fn empty_words(changes: &ChangesView) -> String {
     }
     match (changes.tab, &shown.branch) {
         (Tab::Uncommitted, Ok(branch)) if !branch.files.is_empty() => format!(
-            "nothing uncommitted. The Branch tab has {}: press tab.",
+            "Nothing uncommitted. The Branch tab has {}: press tab.",
             files_word(branch.files.len())
         ),
-        (Tab::Uncommitted, _) => "nothing uncommitted".into(),
-        (Tab::Branch, _) => "this branch changes nothing yet".into(),
-        (Tab::Files, _) => "no files here".into(),
+        (Tab::Uncommitted, _) => "Nothing uncommitted".into(),
+        (Tab::Branch, _) => "This branch changes nothing yet".into(),
+        (Tab::Files, _) => "No files here".into(),
     }
 }
 
@@ -765,10 +792,10 @@ fn title(changes: &ChangesView) -> String {
     let folder = side.top.file_name().unwrap_or_default().to_string_lossy();
     let (added, removed) = side.totals();
     format!(
-        "{} \u{b7} {} \u{b7} {} \u{b7} +{added} -{removed}",
+        "{} \u{b7} {} \u{b7} {} changed \u{b7} +{added} -{removed}",
         clean(&folder),
         clean(&side.branch),
-        files_word(side.files.len()),
+        side.files.len(),
     )
 }
 
@@ -789,7 +816,7 @@ fn tabs_line(changes: &ChangesView) -> TLine {
         };
         let role = match tab == changes.tab {
             true => TextStyle::Tab,
-            false => TextStyle::Meta,
+            false => TextStyle::Help,
         };
         match count(tab) {
             Some(n) => seg(format!(" {name} {n} "), role),
@@ -805,7 +832,7 @@ fn preview(changes: &ChangesView, h: usize, w: usize) -> Vec<TLine> {
     let from = changes.scroll;
     let mut lines: Vec<TLine> = Vec::new();
     if let Some(words) = &changes.failed {
-        lines.push(TLine::line(TextStyle::ERROR, "git refused the commit"));
+        lines.push(TLine::line(TextStyle::ERROR, "Git refused the commit"));
         lines.extend(words.lines().map(|l| TLine::plain(clean(l))));
         let shown = lines.into_iter().skip(from);
         return shown.flat_map(|l| l.wrap(w)).take(h).collect();
@@ -825,7 +852,7 @@ fn preview(changes: &ChangesView, h: usize, w: usize) -> Vec<TLine> {
     let mut shown: Vec<TLine> = lines.into_iter().skip(from).take(h).collect();
     let rows = file.diff.rows.iter().skip(from.saturating_sub(heads));
     let room = h.saturating_sub(shown.len());
-    shown.extend(rows.take(room).map(|r| row_line(r, false, w).trunc(w)));
+    shown.extend(rows.take(room).map(|r| row_line(r, false)));
     shown
 }
 
@@ -856,13 +883,14 @@ fn foot(changes: &ChangesView, w: usize) -> [TLine; FOOT_ROWS] {
         return [
             TLine::of(&[
                 seg(label, TextStyle::Section),
-                seg(COMMIT_HINT, TextStyle::Hint),
+                seg(COMMIT_HINT, TextStyle::Help),
             ]),
             TLine::plain(format!("> {}", input_tail(field, w.saturating_sub(3)))),
         ];
     }
     let hint = match (changes.in_preview, changes.tab) {
         (true, _) => PREVIEW_HINT,
+        _ if changes.rows() == 0 => EMPTY_HINT,
         (_, Tab::Uncommitted) => LIST_HINT,
         (_, Tab::Branch) => BRANCH_HINT,
         (_, Tab::Files) => TREE_HINT,
@@ -878,7 +906,10 @@ fn foot(changes: &ChangesView, w: usize) -> [TLine; FOOT_ROWS] {
         }
         _ => String::new(),
     };
-    [TLine::meta(state), TLine::line(TextStyle::Hint, hint)]
+    [
+        TLine::line(TextStyle::Help, state),
+        TLine::line(TextStyle::Help, hint),
+    ]
 }
 
 /// Paint into `rect` (top, left, h, w). `divider` is the panel's drag edge,
@@ -897,25 +928,36 @@ pub(super) fn paint(
         return;
     }
     let (top, left, h, w) = divide(cells, cols, rect, divider, theme);
-    let title = chrome::fit_ellipsis(&title(changes), w);
+    let text_w = |w: usize| w - 2 * chrome::side_pad(w);
+    let title = chrome::fit_ellipsis(&title(changes), text_w(w));
+    let title = format!("{}{title}", " ".repeat(chrome::side_pad(w)));
     let focused = changes.focused;
     backlog_style::paint_title_row(cells, rows, cols, top, left, w, &title, focused, theme);
-    let mut panel = |at: (usize, usize, usize, usize), lines: &[TLine], follow| {
-        let (top, left, h, w) = at;
-        backlog_style::paint_panel_at(cells, rows, cols, left, top, w, h, lines, follow, theme);
+    // The row the keys act on is the cursor; with the keys in the preview or
+    // in a pane, the open file only rests.
+    let band = match focused && !changes.in_preview {
+        true => cursor_style(theme),
+        false => resting_band_style(theme),
     };
-    panel((top + 1, left, 1, w), &[tabs_line(changes).trunc(w)], None);
+    let mut panel = |(top, left, h, w): (usize, usize, usize, usize), lines: Vec<TLine>| {
+        let lines: Vec<TLine> = lines.into_iter().map(|l| l.inset(w)).collect();
+        let at = (left, top, w, h);
+        backlog_style::paint_panel_banded(cells, rows, cols, at, &lines, None, band, theme);
+    };
+    panel((top + 1, left, 1, w), vec![tabs_line(changes)]);
     let body_top = top + HEADER_ROWS;
     let body_h = h - HEADER_ROWS - FOOT_ROWS;
-    let foot = foot(changes, w).map(|l| l.trunc(w));
-    panel((body_top + body_h, left, FOOT_ROWS, w), &foot, None);
+    let foot = foot(changes, text_w(w)).to_vec();
+    panel((body_top + body_h, left, FOOT_ROWS, w), foot);
 
+    let whole = (body_top, left, body_h, w);
     let count = changes.rows();
     if count == 0 {
-        let words = TLine::plain(clean(&empty_words(changes))).wrap(w);
-        return panel((body_top, left, body_h, w), &words, None);
+        let words = TLine::plain(clean(&empty_words(changes)));
+        return panel(whole, words.wrap(text_w(w)));
     }
-    let whole = (body_top, left, body_h, w);
+    // The gap between the list and the preview is the panel's own.
+    panel(whole, Vec::new());
     let (list, view) = if changes.tab == Tab::Files {
         (whole, None)
     } else if w >= BESIDE_AT {
@@ -924,7 +966,8 @@ pub(super) fn paint(
         ((body_top, left, body_h, list_w), Some(rest))
     } else {
         let list_h = count.min((body_h / 3).max(1));
-        let rest = (body_top + list_h, left, body_h - list_h, w);
+        let below = list_h + 1;
+        let rest = (body_top + below, left, body_h.saturating_sub(below), w);
         ((body_top, left, list_h, w), Some(rest))
     };
     // Only the rows on screen are built: a tree can hold a whole repository.
@@ -932,19 +975,20 @@ pub(super) fn paint(
     let first = (at + 1)
         .saturating_sub(list.2)
         .min(count.saturating_sub(list.2));
-    let lines: Vec<TLine> = (first..count.min(first + list.2))
-        .filter_map(|i| {
-            let mut line = match changes.tab {
-                Tab::Files => tree_line(changes.tree.get(i)?),
-                _ => file_line(changes, changes.listed().get(i)?, list.3),
-            };
-            line.band = i == at;
-            Some(line.trunc(list.3))
-        })
-        .collect();
-    panel(list, &lines, None);
+    let shown = first..count.min(first + list.2);
+    let files = changes.listed().get(shown.clone()).unwrap_or_default();
+    let columns = Columns::of(files, changes.tab == Tab::Uncommitted, text_w(list.3));
+    let lines = shown.filter_map(|i| {
+        let mut line = match changes.tab {
+            Tab::Files => tree_line(changes.tree.get(i)?),
+            _ => file_line(changes, changes.listed().get(i)?, &columns),
+        };
+        line.band = i == at;
+        Some(line)
+    });
+    panel(list, lines.collect());
     if let Some(at) = view {
-        panel(at, &preview(changes, at.2, at.3), None);
+        panel(at, preview(changes, at.2, text_w(at.3)));
     }
 }
 
@@ -1090,6 +1134,26 @@ mod tests {
     }
 
     #[test]
+    fn rows_line_up_a_cut_line_says_so_and_the_pane_drops_its_focus_mark() {
+        let mut view = opened(Shot::List);
+        view.term = (24, 80);
+        let text = screen(&mut view);
+        for part in [
+            "  [x] M README.md       +1 -0",
+            "  [x] M src/link.rs     +5 -2",
+            // A removed line holds its old number alone, in the old column.
+            "   24       -    /// A link is live for one day.",
+        ] {
+            assert!(text.contains(part), "{part} is on screen: {text}");
+        }
+        let cut = text.lines().find(|l| l.contains("or for a week")).unwrap();
+        assert!(cut.trim_end().ends_with('\u{2026}'), "{cut}");
+        assert!(!view.pane_has_keys(), "the panel has the keyboard");
+        view.viewer.changes.as_mut().unwrap().refocus(false);
+        assert!(view.pane_has_keys());
+    }
+
+    #[test]
     fn a_commit_takes_the_marked_files_and_a_refusal_keeps_the_text() {
         let mut view = opened(Shot::List);
         keys(&mut view, b" ");
@@ -1131,7 +1195,7 @@ mod tests {
     fn a_clean_worktree_says_so_and_names_the_branch_tab() {
         let mut view = opened(Shot::Empty);
         let text = screen(&mut view);
-        assert!(text.contains("nothing uncommitted"), "{text}");
+        assert!(text.contains("Nothing uncommitted"), "{text}");
         assert!(text.contains("The Branch tab has 4 files"), "{text}");
     }
 

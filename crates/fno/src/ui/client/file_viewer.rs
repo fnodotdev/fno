@@ -444,6 +444,12 @@ impl View {
         review || changes || self.viewer.open.as_ref().is_some_and(|v| v.focused)
     }
 
+    /// Whether the focused pane gets what is typed: no region and no side
+    /// panel holds the keyboard. Only then does the pane wear the focus mark.
+    pub(super) fn pane_has_keys(&self) -> bool {
+        self.input_owner() == super::region_focus::RegionOwner::Pane && !self.viewer_focused()
+    }
+
     pub(super) fn viewer_open(&self) -> bool {
         self.viewer.open.is_some() || self.viewer.split_on_top()
     }

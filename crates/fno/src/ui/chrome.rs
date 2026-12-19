@@ -774,7 +774,7 @@ fn edge_row(
 /// room, degrading 2 -> 1 -> 0 as the width shrinks. Body rows, subtitles,
 /// tab strips and footers all take it, so no text line sits beside a
 /// border glyph at a width that could ever carry air.
-fn side_pad(inner_w: usize) -> usize {
+pub(crate) fn side_pad(inner_w: usize) -> usize {
     if inner_w >= 4 {
         2
     } else {
