@@ -599,10 +599,7 @@ impl LocalPty {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let mut note = self.exit_note.lock().unwrap_or_else(|e| e.into_inner());
-                note.get_or_insert_with(|| match status.code() {
-                    Some(code) => format!("exit code {code}"),
-                    None => "terminated by signal".to_string(),
-                });
+                note.get_or_insert_with(|| format!("exit code {}", status.exit_code()));
                 false
             }
             Ok(None) => true,
