@@ -16,11 +16,15 @@ fn many_blueprint_skips_still_journal_a_checkin() {
     let blueprint = json!({"skips": skips});
     let readings = vec![Reading::took("blueprint", blueprint.clone())];
     let data = build_data(&readings, "x-bbbb");
-    let summary = &data["blueprint_skips"];
-    assert_eq!(summary["total"], 500);
-    assert_eq!(summary["missing_fields"]["done_means"], 500);
-    assert_eq!(summary["missing_fields"]["audience"], 500);
-    assert_eq!(summary["samples"].as_array().unwrap().len(), 10);
+    let summary = data.get("blueprint_skips").unwrap();
+    assert_eq!(summary.get("total"), Some(&json!(500)));
+    let missing = summary.get("missing_fields").unwrap();
+    assert_eq!(missing.get("done_means"), Some(&json!(500)));
+    assert_eq!(missing.get("audience"), Some(&json!(500)));
+    assert_eq!(
+        summary.get("samples").unwrap().as_array().unwrap().len(),
+        10
+    );
     assert!(crate::lead_checkin_blueprint::render_lines(&blueprint)
         .iter()
         .any(|line| line.contains("500 skips")));
