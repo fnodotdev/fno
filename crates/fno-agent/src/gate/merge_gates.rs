@@ -726,6 +726,31 @@ pub(crate) fn pr_file_paths<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Op
     )
 }
 
+/// The PR's changed source files whose patch declares a flag, a command
+/// attribute or a printed line. An unreadable list answers empty: the path
+/// match already ran, and this read only adds files.
+pub(crate) fn pr_cli_surface_files<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<String> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{{owner}}/{{repo}}/pulls/{pr}/files"),
+        "--paginate".to_string(),
+        "--jq".to_string(),
+        ".[] | select(.patch != null) | {filename, patch}".to_string(),
+    ];
+    let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
+        return Vec::new();
+    };
+    serde_json::Deserializer::from_str(&stdout)
+        .into_iter::<serde_json::Value>()
+        .filter_map(Result::ok)
+        .filter_map(|v| {
+            let path = v.get("filename")?.as_str()?.to_string();
+            let patch = v.get("patch")?.as_str()?;
+            crate::docs_gate::patch_declares_cli_surface(&path, patch).then_some(path)
+        })
+        .collect()
+}
+
 /// Sorted intersection of two changed-file lists, documentation paths dropped
 /// from both sides first. Empty: no semantic conflict the merge could carry.
 fn overlaps(base_paths: &[String], pr_paths: &[String]) -> Vec<String> {
@@ -1658,7 +1683,7 @@ pub(crate) fn path_matches_paint(path: &str, patterns: &[String]) -> bool {
 /// A test file inside a `dir/**` subtree moves no pixel the user sees, so a
 /// test-only PR never waits on a look. Exact and bare-name patterns still
 /// match as written.
-fn is_test_path(rest: &str) -> bool {
+pub(crate) fn is_test_path(rest: &str) -> bool {
     let name = rest.rsplit('/').next().unwrap_or(rest);
     rest.contains("/tests/") || name == "tests.rs" || name.ends_with("_tests.rs")
 }

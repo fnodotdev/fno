@@ -406,7 +406,11 @@ fn run_stdin_check_only(payload: &str) -> i32 {
         }
         blocker_gate(body);
     }
-    let touched = crate::docs_gate::surface_files(&my_files, &cwd);
+    let touched = crate::docs_gate::surface_files_with_diff(
+        &my_files,
+        &[format!("{}...HEAD", crate::pr_body_check::base_ref(base))],
+        &cwd,
+    );
     if refusal.is_empty() && !touched.is_empty() && !crate::docs_gate::body_names_doc(body) {
         eprintln!(
             "pr-create: notice: {}",
@@ -1301,7 +1305,11 @@ fn run(a: &Args, gh: Gh) -> i32 {
             related_gate(&a.title, &my_files, &body, &branch);
             contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
             if !a.body_file.is_empty() {
-                let touched = crate::docs_gate::surface_files(&my_files, &a.cwd);
+                let touched = crate::docs_gate::surface_files_with_diff(
+                    &my_files,
+                    &[format!("{base}...{}", a.head)],
+                    &a.cwd,
+                );
                 if !touched.is_empty() && !crate::docs_gate::body_names_doc(&body) {
                     eprintln!(
                         "pr-create: notice: {}",

@@ -10,6 +10,10 @@
 //! `.md`/`.mdx` surface file, the PR changed the doc, so a body token
 //! naming it is circular and the gate passes without one.
 //!
+//! A Rust source change is also a user surface when its added lines declare
+//! a flag or command (a clap attribute, a `"--flag"` literal) or print to
+//! the user, so a flag added in a file no list names still asks for its doc.
+//!
 //! A user surface is `merge.visual_paint_paths` (read live, so a project's
 //! render surface counts) plus the built-in list below. The built-in list
 //! names footnote's own layout, so it arms only where the mux client tree
@@ -42,14 +46,103 @@ const BUILTIN_DOCS_SURFACE_PATHS: &[&str] = &[
     "hooks/**",
 ];
 const BUILTIN_DOCS_SURFACE_ANCHOR: &str = "crates/fno/src/ui/client";
+const CLI_SOURCE_ROOTS: &[&str] = &["crates/fno/src/", "crates/fno-agent/src/"];
+const CLI_ADDED_LINE_MARKERS: &[&str] = &[
+    "#[arg(",
+    "#[command(",
+    "#[clap(",
+    "#[value(",
+    "#[group(",
+    "println!(",
+    "print!(",
+    "eprintln!(",
+    "eprint!(",
+];
+
+fn builtin_armed(cwd: &Path) -> bool {
+    let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    root.join(BUILTIN_DOCS_SURFACE_ANCHOR).is_dir()
+}
+
+fn is_cli_source(path: &str) -> bool {
+    path.ends_with(".rs")
+        && CLI_SOURCE_ROOTS.iter().any(|r| path.starts_with(r))
+        && !crate::merge_gates::is_test_path(path)
+}
+
+fn line_declares_cli_surface(added: &str) -> bool {
+    let t = added.trim();
+    if t.starts_with("//") {
+        return false;
+    }
+    CLI_ADDED_LINE_MARKERS.iter().any(|m| t.contains(m))
+        || t.match_indices("\"--")
+            .any(|(i, _)| t[i + 3..].starts_with(|c: char| c.is_ascii_lowercase()))
+}
+
+/// True when a file's patch adds a flag, a command attribute or a printed
+/// line. `patch` is the hunk text GitHub or `git diff` carries for the file.
+pub fn patch_declares_cli_surface(path: &str, patch: &str) -> bool {
+    is_cli_source(path)
+        && patch
+            .lines()
+            .filter_map(|l| l.strip_prefix('+'))
+            .any(line_declares_cli_surface)
+}
+
+/// The source files a full `git diff` text changes in a way a user sees.
+pub fn diff_declares_cli_surface(diff: &str) -> Vec<String> {
+    let mut hits: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            current = Some(path.to_string());
+        } else if line.starts_with("+++") {
+            current = None;
+        } else if let (Some(path), Some(added)) = (&current, line.strip_prefix('+')) {
+            if is_cli_source(path) && line_declares_cli_surface(added) && !hits.contains(path) {
+                hits.push(path.clone());
+            }
+        }
+    }
+    hits
+}
+
+/// The changed files that touch a user surface by path or by content, the
+/// content read from `git diff -U0 <spec>` for each spec. A failed git read
+/// leaves the path answer standing.
+pub fn surface_files_with_diff(files: &[String], specs: &[String], cwd: &Path) -> Vec<String> {
+    let mut touched = surface_files(files, cwd);
+    if !builtin_armed(cwd) {
+        return touched;
+    }
+    for spec in specs {
+        let Ok(out) = std::process::Command::new("git")
+            .args(["diff", "--no-ext-diff", "-U0", spec])
+            .current_dir(cwd)
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        for f in diff_declares_cli_surface(&String::from_utf8_lossy(&out.stdout)) {
+            if !touched.contains(&f) {
+                touched.push(f);
+            }
+        }
+    }
+    touched
+}
 
 /// The paths whose changed files demand a `Docs:` line: the configured
 /// paint surface plus the built-in user-surface list where this checkout
 /// carries the mux client tree.
 pub fn user_surface_paths(cwd: &Path) -> Vec<String> {
     let mut paths = crate::agents_config::visual_paint_paths(cwd);
-    let root = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    if root.join(BUILTIN_DOCS_SURFACE_ANCHOR).is_dir() {
+    if builtin_armed(cwd) {
         paths.extend(BUILTIN_DOCS_SURFACE_PATHS.iter().map(|p| (*p).to_string()));
     }
     paths
@@ -192,6 +285,17 @@ pub fn missing_doc_text(files: &[String]) -> String {
 /// cannot answer (unknown, never a verdict); a satisfied `Docs:` line is
 /// proof the obligation was met whatever the files were.
 pub fn docs_blocker(files: Option<&[String]>, body: &str, cwd: &Path, pr: u64) -> Option<Blocker> {
+    docs_blocker_with(files, &[], body, cwd, pr)
+}
+
+/// `docs_blocker` plus the files whose patch declares a CLI surface.
+pub fn docs_blocker_with(
+    files: Option<&[String]>,
+    content_hits: &[String],
+    body: &str,
+    cwd: &Path,
+    pr: u64,
+) -> Option<Blocker> {
     let patterns = user_surface_paths(cwd);
     if patterns.is_empty() {
         return None;
@@ -208,7 +312,14 @@ pub fn docs_blocker(files: Option<&[String]>, body: &str, cwd: &Path, pr: u64) -
             ),
         });
     };
-    let touched = surface_files(files, cwd);
+    let mut touched = surface_files(files, cwd);
+    touched.extend(
+        content_hits
+            .iter()
+            .filter(|f| !touched.contains(f))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     if touched.is_empty() {
         return None;
     }
@@ -241,13 +352,14 @@ pub fn docs_gate_blocker<P: GateReads>(probes: &P, cwd: &Path, facts: &PrFacts) 
     if user_surface_paths(cwd).is_empty() {
         return None;
     }
+    let body = facts.body.as_deref().unwrap_or("");
     let files = crate::merge_gates::pr_file_paths(probes, cwd, facts.number);
-    docs_blocker(
-        files.as_deref(),
-        facts.body.as_deref().unwrap_or(""),
-        cwd,
-        facts.number,
-    )
+    let hits = if body_names_doc(body) || !builtin_armed(cwd) {
+        Vec::new()
+    } else {
+        crate::merge_gates::pr_cli_surface_files(probes, cwd, facts.number)
+    };
+    docs_blocker_with(files.as_deref(), &hits, body, cwd, facts.number)
 }
 
 #[cfg(test)]
