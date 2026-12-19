@@ -511,6 +511,83 @@ pub(crate) async fn admit(
     materialize(cwd, pr, &read.worktrees).await.map(Some)
 }
 
+/// The staged picker the `composer-source-*` snapshot views shoot: fixture
+/// branches, PRs, worktrees, one agent and one claimed node, so every tab
+/// shows a free row, an in-use row and the fork case.
+pub(crate) fn for_snapshot(view: &mut super::super::View, tab: SourceTab) {
+    use super::{CatalogOutcome, Focus, ProjectFacts};
+    super::focus_chip_for_snapshot(view, 0, 0);
+    let Some(cwd) = view.launcher.as_ref().map(|l| l.draft.cwd()) else {
+        return;
+    };
+    if let Some(CatalogOutcome::Ok(_, _, facts)) = view.launcher_catalog.as_mut() {
+        facts.clear();
+        facts.push(ProjectFacts {
+            cwd: cwd.clone(),
+            current: Some("main".into()),
+            branches: vec!["main".into(), "idle".into(), "busy".into()],
+            policy: Ok("external".into()),
+        });
+    }
+    let card = |id: &str, slug: &str, priority: &str| -> Option<crate::proto::BacklogCard> {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "slug": slug, "priority": priority, "state": "Ready"
+        }))
+        .ok()
+    };
+    view.backlog = [
+        card("x-5", "composer-attachments", "p2"),
+        card("x-9", "retry-the-spawn-door", "p1"),
+        card("x-12", "board-column-order", "p3"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let pr = |number, head: &str, title: &str, cross| PullRequest {
+        number,
+        title: title.into(),
+        head_ref: head.into(),
+        head_oid: "a".repeat(40),
+        cross_repository: cross,
+    };
+    let read = SourceRead {
+        prs: Ok(vec![
+            pr(11, "idle", "Tidy the idle worker", false),
+            pr(12, "busy", "Fork fix with a shared short name", true),
+            pr(13, "busy", "Retry the spawn door", false),
+        ]),
+        worktrees: vec![
+            Worktree {
+                path: format!("{cwd}/wt/busy"),
+                branch: Some("busy".into()),
+            },
+            Worktree {
+                path: format!("{cwd}/wt/idle"),
+                branch: Some("idle".into()),
+            },
+        ],
+        agents: vec![("worker-a".into(), format!("{cwd}/wt/busy"))],
+        claims: vec![("x-9".into(), "worker-a".into())],
+        unchecked: false,
+    };
+    let (catalog, backlog) = (view.launcher_catalog.clone(), view.backlog.clone());
+    let Some(l) = view.launcher.as_mut() else {
+        return;
+    };
+    l.focus = Focus::Branch;
+    l.source.tab = tab;
+    super::open_picker_at(l, &catalog, &backlog, super::INLINE_ANCHOR, Focus::Branch);
+    l.source.cwd = cwd;
+    l.source.read = Some(read);
+    l.source.want = false;
+    let (rows, actions) = super::picker_rows(l, Focus::Branch, &catalog, &backlog);
+    if let Some(mut picker) = l.picker.take() {
+        picker.all_rows = rows;
+        picker.all_actions = actions;
+        super::rebuild_picker(l, picker);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

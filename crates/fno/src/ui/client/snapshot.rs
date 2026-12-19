@@ -95,6 +95,8 @@ pub enum ViewKind {
     ComposerPicker,
     /// The rest card with `+op` typed: the completion list under the prompt.
     ComposerComplete,
+    /// The branch chip's source picker on one tab, with fixture rows.
+    ComposerSource(super::agent_launcher::source_picker::SourceTab),
     /// The mode chip's sandbox list, on codex.
     ComposerMode,
     /// The approval list after a sandbox pick.
@@ -397,6 +399,18 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("composer-rest", ViewKind::ComposerChip(0)),
     ("composer-unfolded", ViewKind::ComposerChip(1)),
     ("composer-complete", ViewKind::ComposerComplete),
+    (
+        "composer-source-pr",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Pr),
+    ),
+    (
+        "composer-source-branch",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Branch),
+    ),
+    (
+        "composer-source-node",
+        ViewKind::ComposerSource(super::agent_launcher::source_picker::SourceTab::Node),
+    ),
     (
         "composer-open-as",
         ViewKind::ComposerOpens(super::agent_launcher::placement::Shot::List),
@@ -2720,6 +2734,7 @@ pr_number (scripts/ops/mux-demo-snapshot.sh seeds one)",
             | ViewKind::ComposerOpens(_)
             | ViewKind::ComposerPicker
             | ViewKind::ComposerComplete
+            | ViewKind::ComposerSource(_)
             | ViewKind::ComposerMode
             | ViewKind::ComposerApproval,
         ) => composer_shot(view, kind),
@@ -2821,6 +2836,9 @@ fn composer_shot(view: &mut View, kind: Option<&ViewKind>) {
         }
         Some(ViewKind::ComposerComplete) => {
             super::agent_launcher::focus_chip_for_snapshot(view, 0, 4);
+        }
+        Some(ViewKind::ComposerSource(tab)) => {
+            super::agent_launcher::source_picker::for_snapshot(view, *tab);
         }
         Some(ViewKind::ComposerMode) => {
             super::agent_launcher::focus_chip_for_snapshot(view, 0, 2);
