@@ -162,7 +162,7 @@ Four facts to know before you touch a priority:
 - `taskpolicy -B -p` can exit 0 and change nothing. It cannot clear `0x8000`. Read the flags again to prove a lift.
 - A process cannot clear `0x10000` on itself with `setpriority`.
 
-Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno-agent status --json`.
+Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno agent status --json`.
 
 ## The machine band never gates
 
