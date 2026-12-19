@@ -550,24 +550,38 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
     let bus = tempfile::tempdir().unwrap();
     let projects = bus.path().join("projects");
     std::fs::create_dir_all(projects.join("p")).unwrap();
+    std::fs::create_dir_all(bus.path().join("cursors")).unwrap();
+    std::fs::write(
+        bus.path()
+            .join("cursors")
+            .join(format!("{sid}.hosted-recovery-start")),
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
     let transcript = projects.join("p").join(format!("{sid}.jsonl"));
     std::fs::write(
         &transcript,
-        format!("{}\n", json!({"type":"queue-operation", "message":text})),
+        format!(
+            "{}\n",
+            json!({"type":"queue-operation", "timestamp":"2026-12-18T00:00:00Z", "message":text})
+        ),
     )
     .unwrap();
-    assert!(crate::mail_control_drain::present_mail_ids(&projects, sid)
-        .unwrap()
-        .is_empty());
+    assert!(
+        crate::mail_control_drain::model_present_mail_ids(&projects, sid)
+            .unwrap()
+            .is_empty()
+    );
     let rows = vec![
-        json!({"id":"fmail-abcdef123456", "to":sid, "from":"lead", "kind":"send", "body":text}),
+        json!({"id":"fmail-abcdef123456", "to":sid, "from":"lead", "kind":"send", "body":text, "ts":"2026-12-19T00:00:00Z"}),
         json!({"id":"fmail-abcdef123456", "to":sid, "delivery":"hosted"}),
     ];
-    let unread = crate::mail_control_drain::unconfirmed_messages(bus.path(), &rows, sid);
+    let unread = crate::mail_control_drain::recoverable_hosted(bus.path(), &rows, sid, &projects);
     assert_eq!(unread.len(), 1);
-    assert_eq!(unread[0]["body"], text);
+    let row = unread.first().expect("recoverable mail");
+    assert_eq!(crate::bus_read::str_field(row, "body"), text);
     assert!(
-        deliver_via_codex_daemon(sid, unread[0]["body"].as_str().unwrap())
+        deliver_via_codex_daemon(sid, crate::bus_read::str_field(row, "body"))
             .await
             .is_ok()
     );
@@ -577,16 +591,23 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
         .filter(|f| f["method"] == "turn/start")
         .collect();
     assert_eq!(turns.len(), 1);
-    assert!(turns[0].to_string().contains("recover this message"));
+    assert!(turns
+        .first()
+        .unwrap()
+        .to_string()
+        .contains("recover this message"));
     std::fs::write(
         transcript,
-        format!("{}\n", json!({"type":"user", "message":text})),
+        format!(
+            "{}\n{}\n",
+            json!({"type":"queue-operation", "timestamp":"2026-12-18T00:00:00Z"}),
+            json!({"type":"user", "timestamp":"2026-12-20T00:00:00Z", "message":text})
+        ),
     )
     .unwrap();
-    let pending = crate::mail_notify_self::pending(bus.path(), &rows, sid, &projects, &[]);
-    assert!(pending.lines.is_empty());
-    crate::mail_notify_self::acknowledge(bus.path(), &rows, &pending);
-    assert!(crate::mail_control_drain::unconfirmed_messages(bus.path(), &rows, sid).is_empty());
+    assert!(
+        crate::mail_control_drain::recoverable_hosted(bus.path(), &rows, sid, &projects).is_empty()
+    );
 }
 
 /// A registry row recording full access re-asserts it: the turn carries

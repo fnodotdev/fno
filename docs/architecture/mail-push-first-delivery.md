@@ -21,13 +21,15 @@ The interpreter start alone outran the hook budget on a loaded machine: 46 of 46
 The command is native Rust now (`crates/fno-agent/src/runtime/mail_notify_self.rs`), dispatched from `client.rs` before the tokio runtime builds, so a fire answers in microseconds; the shell layer is a cheap gate around it.
 The Python leg is deleted with the boundary it served: `fno agent mail notify-self` is no longer a command, so the Rust command is the only renderer for this payload and the two can no longer drift.
 
-The command reuses `drain-self`'s identity path and forward-only cursor. It renders and flushes the `UserPromptSubmit` envelope. A readable transcript confirms each message before the cursor advances. Without a transcript, the cursor advances after the flush.
-
+The command reuses `drain-self`'s identity path (`canonical_handle` -> unread scan) and the same forward-only consume cursor.
+It renders the complete `UserPromptSubmit` JSON envelope in Rust, writes and flushes that envelope, and only then advances the cursor through the last rendered message.
 The shell hook relays the already-valid JSON directly, so no command substitution or second serializer can acknowledge mail before the final hook payload exists.
 A live hold (idle or wall) short-circuits before any render or ack, so a busy turn's mail stays pending for the next boundary.
-`SessionStart` and `UserPromptSubmit` use the same canonical cursor. Unconfirmed messages remain available to the next boundary.
+Hosted recovery does not change this cursor. A lost inject returns at the recipient’s next prompt; it does not wake a sleeping recipient. A session records its first recovery cutoff in the bus cursor directory. Older hosted messages keep their receipts. A newer hosted message returns only when a readable transcript covers its timestamp and lacks its ID.
 
-- **Inbound:** The hook renders complete bodies, IDs, and reply guidance. A readable transcript confirms each acknowledgment. Without one, the cursor advances after flush.
+There is no notify cursor: `SessionStart` and `UserPromptSubmit` race on the one canonical cursor, and whichever successfully drains first makes the other silent.
+
+- **Inbound:** unread envelopes addressed to the canonical session handle -> complete bodies, ids, and reply guidance inside a hook-owned `<system-reminder>` frame, followed by acknowledgement after flush.
 - **Sent-unclaimed:** part of the boundary path again. The render appends one line naming the hosted and durable sends not yet proven `landed`, aged past `config.inbox.unclaimed_ttl` (default 1800s). The scan never advances a recipient cursor. Its only write is the sender-side `landed` bus receipt a proven transcript landing records, so later scans skip the read. The same predicate stays listable with `fno agent mail sent --unclaimed`.
 
 ## Tool-boundary delivery
@@ -36,7 +38,7 @@ A worker busy in one long turn reaches no prompt boundary, so its mail can wait 
 
 If a control flag exists, or the bus log is newer than the session's stamp (`bus/tool-boundary/<session>.stamp`), the hook runs `fno agent internal mail inject --control-drain`. That check is a bash `-nt` test, so a clean tool call forks nothing. After each pass the command sets the stamp to the bus mtime it read before the scan. A row appended during the scan therefore trips the next call. With the key off, or with a live hold, the command sets the stamp 5 minutes ahead instead. An off session then pays one command run per 5 minutes at most, and it still sees a later key change.
 
-The ordinary lane uses the same renderer, cursor and transcript dedup as `mail-notify-self`. It writes one `PreToolUse` payload: the bodies go in `additionalContext`, and the person sees one `systemMessage` line, `mail: N message(s) from <senders>`. A readable transcript confirms each message before the cursor advances. Without a transcript, the cursor advances after the flush. A control row that lands in the same pass is not rendered twice. The tool boundary reads a hold without re-arming it, because a tool call is not a prompt. Codex and the other harnesses keep prompt-boundary delivery.
+The ordinary lane uses the same renderer, cursor and transcript dedup as `mail-notify-self`. It writes one `PreToolUse` payload: the bodies go in `additionalContext`, and the person sees one `systemMessage` line, `mail: N message(s) from <senders>`. The cursor moves only after the payload is flushed. A control row that lands in the same pass is not rendered twice. The tool boundary reads a hold without re-arming it, because a tool call is not a prompt. Codex and the other harnesses keep prompt-boundary delivery.
 
 ## Failure posture
 
@@ -56,7 +58,7 @@ The fix is a recipient-level delivery policy, not a heuristic: `delivery_policy:
 
 - **Who sets it:** the session itself, once: `fno agent registry register --delivery-policy bus-only` (in the human-attended session). `--delivery-policy off` clears it. A later flagless re-register preserves the stamp. The re-firing SessionStart hook cannot silently revert the recipient to injectable.
 - **What senders see:** `queued (durable) for <handle> [DND (bus-only): recipient polls the bus at each turn boundary]` on the name, job, and registered-agent lanes. No recovery warning, no send-time escalation. The queue is designed, not stranded, and it drains through this doc's own turn-boundary push (`fno agent internal mail notify-self`).
-- **What never happens:** a prompt-line paste, on any lane. The gate lives inside the three shared injectors (`_mail_inject_claude`, `_mail_inject_codex`, `_mux_pane_send` in `cli/src/fno/agents/dispatch.py`). Name, reply, job, project, raw, dispatch, ask, and annotate lanes inherit it rather than remembering to check.
+- **What never happens:** a prompt-line paste, on any lane. The shared injection gate lives in `crates/fno-agent/src/runtime/mail_inject.rs`. Name, reply, job, project, raw, dispatch, ask, and annotate lanes inherit it rather than remembering to check.
 - **The raw lane:** `--raw` never queues durable, so a raw send to a bus-only recipient refuses non-zero (`refused: ... is DND (delivery-policy bus-only)`). `--check` answers `not-injectable` naming the policy.
 - **The naming rule:** bus-only is a DELIVERY-POLICY fact, never a liveness verdict. A bus-only session can be alive and mid-turn. It just belongs on the bus. This is the same distinction that renamed `NOT_INJECTABLE` off "not-live" (see `mail_inject.rs`).
 

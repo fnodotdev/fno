@@ -66,6 +66,7 @@ fn drain_contract() {
     defang_contract();
     legacy_tag_ids_still_dedup();
     typed_header_ids_still_dedup();
+    hosted_recovery_requires_covered_absence();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -84,21 +85,6 @@ fn drain_contract() {
     )
     .unwrap();
     assert_eq!(unread_count(&bus, &msgs, name), 1);
-    let hosted = vec![
-        json!({"id":"one", "from":"lead", "to":name, "kind":"send", "body":"repeat"}),
-        json!({"id":"one", "from":"lead", "to":name, "delivery":"hosted"}),
-    ];
-    let (_dir, fresh_bus) = bus_fixture("hosted-reading");
-    assert!(crate::lead_wake_triggers::has_wake_mail(
-        &fresh_bus,
-        &hosted[..1],
-        name
-    ));
-    assert!(!crate::lead_wake_triggers::has_wake_mail(
-        &fresh_bus, &hosted, name
-    ));
-    assert!(unread_messages(&fresh_bus, &hosted, name).is_empty());
-    assert_eq!(unconfirmed_messages(&fresh_bus, &hosted, name).len(), 1);
 }
 
 fn control_lands_contract() {
@@ -113,9 +99,11 @@ fn control_lands_contract() {
     assert!(out.contains("CONTROL delivery (tool boundary)"));
     assert!(out.contains("control: freeze holds merges"));
     assert!(!out.contains("ordinary status"));
-    assert!(flag_path(&bus, "ffffabcd1234").exists());
-    assert_eq!(read_cursor(&bus, "ffffabcd1234"), None);
-    assert_eq!(drain(&bus, "ffffabcd1234").unwrap().ids, vec![id]);
+    assert!(!flag_path(&bus, "ffffabcd1234").exists());
+    assert_eq!(
+        read_cursor(&bus, "ffffabcd1234").as_deref(),
+        Some(id.as_str())
+    );
 }
 
 fn cursor_position_contract() {
@@ -176,8 +164,6 @@ fn ordinary_lane_contract() {
     crate::mail_hold::tests::with_hold_env(|home| {
         let projects = home.join("projects");
         std::fs::create_dir_all(projects.join("p")).unwrap();
-        let _projects =
-            crate::claims::EnvVarGuard::set("FNO_CLAUDE_PROJECTS_DIR", projects.to_str().unwrap());
         let run = |bus: &Path, on: bool| {
             let mut out = Vec::new();
             tool_boundary(bus, session, on, &projects, &mut out);
@@ -198,13 +184,6 @@ fn ordinary_lane_contract() {
         assert_eq!(cursor(&bus), "");
         assert!(mtime(stamp_path(&bus, session)) > mtime(bus.join("messages.jsonl")));
 
-        let (_d, fallback) = bus_fixture("control-no-transcript");
-        append(&fallback, "lead", session, "control: fallback");
-        flag(&fallback, session);
-        assert!(run(&fallback, false).contains("control: fallback"));
-        assert!(!flag_path(&fallback, session).exists());
-        assert_eq!(run(&fallback, false), "");
-
         // Key on, with a control row landing in the same pass: one payload,
         // each body once, one person-facing line, cursor on the last row.
         let ctl = msg_id("lead", session, "control: freeze");
@@ -219,6 +198,11 @@ fn ordinary_lane_contract() {
         assert_eq!(ctx.matches("control: freeze").count(), 1);
         assert_eq!(v["systemMessage"], "mail: 1 message(s) from lead");
         assert!(cursor(&bus).contains(&ctl));
+        assert!(!crate::lead_wake_triggers::has_wake_mail(
+            &bus,
+            &crate::mail_notify_self::read_bus(&bus),
+            session
+        ));
         assert_eq!(
             mtime(stamp_path(&bus, session)),
             mtime(bus.join("messages.jsonl"))
@@ -254,6 +238,56 @@ fn ordinary_lane_contract() {
         .unwrap();
         assert_eq!(run(&bus, true), "");
     });
+}
+
+fn hosted_recovery_requires_covered_absence() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    let (_dir, bus) = bus_fixture("hosted-recovery");
+    let projects = bus.join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    std::fs::create_dir_all(bus.join("cursors")).unwrap();
+    std::fs::write(
+        bus.join("cursors")
+            .join(format!("{session}.hosted-recovery-start")),
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let records = [
+        json!({"type":"user", "timestamp":"2026-06-01T00:00:00Z"}),
+        json!({"type":"response_item", "timestamp":"2026-06-03T00:00:00Z", "payload":{"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"--- from lead (t)  id:msg-developer ---"}]}}),
+        json!({"type":"attachment", "timestamp":"2026-06-03T00:00:00Z", "attachment":{"type":"queued_command", "prompt":"`@lead · msg-queued`\nbody"}}),
+        json!({"type":"queue-operation", "timestamp":"2026-06-03T00:00:00Z", "message":"`@lead · msg-absent`"}),
+    ];
+    std::fs::write(
+        projects.join("p").join(format!("{session}.jsonl")),
+        records.iter().map(|r| format!("{r}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let mut rows = Vec::new();
+    for (id, ts) in [
+        ("msg-developer", "2026-06-02T00:00:00Z"),
+        ("msg-queued", "2026-06-02T00:00:00Z"),
+        ("msg-absent", "2026-06-02T00:00:00Z"),
+        ("msg-uncovered", "2026-05-01T00:00:00Z"),
+        ("msg-old", "2025-12-01T00:00:00Z"),
+    ] {
+        rows.push(json!({"id":id, "to":session, "from":"lead", "kind":"send", "ts":ts}));
+        rows.push(json!({"id":id, "to":session, "delivery":"hosted"}));
+    }
+    rows.push(json!({"id":"by-name", "to":"worker", "from":"lead", "kind":"send", "ts":"2026-06-02T00:00:00Z"}));
+    rows.push(
+        json!({"id":"by-name", "to":"worker", "delivery":"hosted", "meta":{"to_session":session}}),
+    );
+    let recovered = recoverable_hosted(&bus, &rows, session, &projects);
+    assert_eq!(
+        recovered
+            .iter()
+            .map(|m| crate::bus_read::str_field(m, "id"))
+            .collect::<Vec<_>>(),
+        vec!["msg-absent", "by-name"]
+    );
+    let (_dir, first_run) = bus_fixture("hosted-first-run");
+    assert!(recoverable_hosted(&first_run, &rows, session, &projects).is_empty());
 }
 
 /// The legacy `<fno_mail id="...">` receipt tags still dedup, raw or

@@ -11,8 +11,9 @@
 //! Ports the Python body (`mail.hold.cmd_notify_self`, nag included): a
 //! live hold means the turn is busy, so neither render nor ack; otherwise
 //! unread mail and the sent-unclaimed nag line render as one
-//! UserPromptSubmit payload. Only transcript-confirmed rows advance the cursor;
-//! a host that loses the output leaves the mail available for retry.
+//! UserPromptSubmit payload, then acknowledge. The envelope flushes to
+//! stdout BEFORE the cursor
+//! moves, so a crash in between re-renders (at-least-once), never drops.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -57,6 +58,7 @@ pub(crate) fn notify_to(bus_dir: &Path, session: &str, out: &mut impl std::io::W
         session,
         &crate::claude_drive::claude_projects_dir(),
         &[],
+        true,
     );
     // The sent-unclaimed nag rides the same payload, as it did in the
     // Python body. The scan is outbox-shaped and early-returns before any
@@ -127,7 +129,6 @@ pub(crate) struct Pending<'a> {
     /// so it matches exactly one kept form. The cursor and the drain marker
     /// are per form.
     form_by_id: HashMap<String, String>,
-    confirmed: std::collections::HashSet<String>,
     pub(crate) lines: Vec<String>,
 }
 
@@ -159,13 +160,26 @@ pub(crate) fn pending<'a>(
     session: &str,
     projects_base: &Path,
     landed: &[String],
+    recover_hosted: bool,
 ) -> Pending<'a> {
     let handle = crate::identity::canonical_handle(session);
     let forms = [crate::spawn_context::session_identity_key(session)];
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut collected: Vec<&Value> = Vec::new();
+    let mut recovery_ids = std::collections::HashSet::new();
     for form in &forms {
-        for m in crate::mail_control_drain::unconfirmed_messages(bus_dir, msgs, form) {
+        let unread = crate::mail_control_drain::unread_messages(bus_dir, msgs, form);
+        let recovery = if recover_hosted {
+            crate::mail_control_drain::recoverable_hosted(bus_dir, msgs, form, projects_base)
+        } else {
+            Vec::new()
+        };
+        recovery_ids.extend(
+            recovery
+                .iter()
+                .map(|m| crate::bus_read::str_field(m, "id").to_string()),
+        );
+        for m in unread.into_iter().chain(recovery) {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             if form_by_id.insert(id.to_string(), form.clone()).is_none() {
                 collected.push(m);
@@ -183,8 +197,9 @@ pub(crate) fn pending<'a>(
         .into_iter()
         .map(|m| {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let seen =
-                present.as_ref().is_some_and(|p| p.contains(id)) || landed.iter().any(|l| l == id);
+            let seen = (!recovery_ids.contains(id)
+                && present.as_ref().is_some_and(|p| p.contains(id)))
+                || landed.iter().any(|l| l == id);
             (m, !seen)
         })
         .collect();
@@ -211,28 +226,21 @@ pub(crate) fn pending<'a>(
                 .to_string(),
         );
     }
-    let confirmed = present.unwrap_or_else(|| {
-        rows.iter()
-            .map(|(m, _)| crate::bus_read::str_field(m, "id").to_owned())
-            .collect()
-    });
     Pending {
         handle,
         rows,
         form_by_id,
-        confirmed,
         lines,
     }
 }
 
-/// Advance only through the contiguous prefix confirmed by the transcript.
+/// Move each read form's cursor to that form's last unread id and write one
+/// receipt per id. Callers run it only after the render is flushed, or when
+/// nothing renders.
 pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
     let mut last_by_form: Vec<(String, String)> = Vec::new();
     for (m, _) in &pending.rows {
         let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-        if !pending.confirmed.contains(id) {
-            break;
-        }
         let form = pending
             .form_by_id
             .get(id)
@@ -248,12 +256,6 @@ pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
         advance_main_cursor(bus_dir, msgs, form, last_id);
     }
     for (m, render) in &pending.rows {
-        if !pending
-            .confirmed
-            .contains(m.get("id").and_then(Value::as_str).unwrap_or(""))
-        {
-            break;
-        }
         let reason = if *render {
             "printed"
         } else {
@@ -444,38 +446,6 @@ mod tests {
         });
         a_rotated_row_drains_at_the_next_boundary();
         a_live_cursor_target_keeps_the_segments_off();
-        unresolved_transcript_acknowledges_after_flush();
-    }
-
-    fn unresolved_transcript_acknowledges_after_flush() {
-        crate::mail_hold::tests::with_hold_env(|home| {
-            let projects = home.join("empty-projects");
-            std::fs::create_dir_all(&projects).unwrap();
-            let _projects = crate::claims::EnvVarGuard::set(
-                "FNO_CLAUDE_PROJECTS_DIR",
-                projects.to_str().unwrap(),
-            );
-            let (_dir, bus) = bus_fixture("unresolved");
-            for session in ["ses_pi_mail", "ses_omp_mail"] {
-                append_ts(
-                    &bus,
-                    "lead",
-                    session,
-                    "fallback delivery",
-                    "2026-12-19T00:00:00Z",
-                );
-                let mut first = Vec::new();
-                notify_to(&bus, session, &mut first);
-                assert!(String::from_utf8(first)
-                    .unwrap()
-                    .contains("fallback delivery"));
-                let mut second = Vec::new();
-                notify_to(&bus, session, &mut second);
-                assert!(!String::from_utf8(second)
-                    .unwrap()
-                    .contains("fallback delivery"));
-            }
-        });
     }
 
     /// A row the cursor never judged that landed in a retained segment
@@ -485,14 +455,7 @@ mod tests {
     /// (never call from inside one: the test env lock is not reentrant).
     fn a_rotated_row_drains_at_the_next_boundary() {
         let session = "d9daf3e8-1111-2222-3333-444455556666";
-        crate::mail_hold::tests::with_hold_env(|home| {
-            let projects = home.join("projects");
-            std::fs::create_dir_all(projects.join("p")).unwrap();
-            std::fs::write(projects.join("p").join(format!("{session}.jsonl")), "").unwrap();
-            let _projects = crate::claims::EnvVarGuard::set(
-                "FNO_CLAUDE_PROJECTS_DIR",
-                projects.to_str().unwrap(),
-            );
+        crate::mail_hold::tests::with_hold_env(|_home| {
             let (_dir, bus) = bus_fixture("rotated-drain");
             // The older segment holds the judged rows and the stranded
             // unread row; the live log holds a newer row. The cursor names
@@ -539,11 +502,6 @@ mod tests {
                 "stranded row not drained: {out}"
             );
             assert!(out.contains("from the live log"), "live row missing: {out}");
-            let mut retry = Vec::new();
-            assert_eq!(notify_to(&bus, session, &mut retry), 0);
-            let retry = String::from_utf8(retry).unwrap();
-            assert!(retry.contains("from the rotated segment"));
-            assert!(retry.contains("from the live log"));
             assert!(
                 !out.contains("predates the cursor"),
                 "judged row relitigated: {out}"
@@ -552,8 +510,8 @@ mod tests {
                 crate::bus_read::read_cursor_file(&cursors.join(format!("{form}.json")));
             assert_eq!(
                 cursor.as_deref(),
-                Some("msg-cursor"),
-                "unconfirmed output advanced the cursor"
+                Some("msg-fresh"),
+                "cursor did not advance"
             );
         });
     }

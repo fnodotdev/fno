@@ -155,26 +155,11 @@ fn seed_transcript(root: &Path, ids: &[&str]) {
     fs::create_dir_all(&proj).expect("projects dir created");
     let mut text = String::from("fake transcript line one\n");
     for id in ids {
-        text.push_str(&format!("{}\n", json!({"type":"user", "message":format!("<fno_mail id=\"{id}\">already delivered</fno_mail>")})));
+        text.push_str(&format!(
+            "<fno_mail id=\"{id}\">already delivered</fno_mail>\n"
+        ));
     }
     fs::write(proj.join(format!("{SID}.jsonl")), text).expect("transcript seeded");
-}
-
-#[test]
-fn cursor_never_skips_unconfirmed_mail_with_blank_timestamp() {
-    let root = case_root();
-    seed_transcript(&root, &["second"]);
-    seed_bus(
-        &root,
-        &[
-            row("first", SID, "2026-12-19T10:00:00Z", "must retry"),
-            row("second", SID, "", "already delivered"),
-        ],
-    );
-    let first = run_drain(&root, &["drain-self"]);
-    assert!(first.stdout.contains("must retry"));
-    let retry = run_drain(&root, &["drain-self"]);
-    assert!(retry.stdout.contains("must retry"));
 }
 
 /// The store cutover made the sqlite store the write boundary on both

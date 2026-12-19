@@ -486,7 +486,20 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
             return 1;
         };
         let reply = deliver(&entry, text);
-        if reply["delivered"] != true {
+        #[derive(serde::Deserialize)]
+        struct ResumeDelivery {
+            #[serde(default)]
+            delivered: bool,
+            #[serde(default)]
+            state: String,
+        }
+        let Ok(outcome) = serde_json::from_value::<ResumeDelivery>(reply.clone()) else {
+            eprintln!("fno agent resume: {row_name}: invalid delivery receipt: {reply}");
+            return 1;
+        };
+        if outcome.state == "injected" {
+            eprintln!("fno agent resume: {row_name}: message injected; transcript confirmation is pending");
+        } else if !outcome.delivered {
             eprintln!("fno agent resume: {row_name}: message was not delivered: {reply}");
             return 1;
         }

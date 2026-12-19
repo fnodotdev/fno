@@ -311,11 +311,17 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
     let msgs = read_bus(&bus);
     let mut merged: Vec<Value> = Vec::new();
     for form in &forms {
-        for m in crate::mail_control_drain::unconfirmed_messages(&bus, &msgs, form) {
+        for m in crate::mail_control_drain::unread_messages(&bus, &msgs, form) {
             merged.push(m.clone());
         }
     }
-    let merged = dedupe_keep_order_by_id(merged);
+    let mut merged = dedupe_keep_order_by_id(merged);
+    if let Some(present) = crate::mail_control_drain::model_present_mail_ids(
+        &crate::claude_drive::claude_projects_dir(),
+        &drain_id,
+    ) {
+        merged.retain(|m| !present.contains(&str_field(m, "id", "?")));
+    }
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;
@@ -345,20 +351,8 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
                         let (delivered, reason) = deliver_live(sid, &framed);
                         if delivered {
                             outcome = "delivered".to_string();
-                            let present = crate::mail_control_drain::present_mail_ids(
-                                &crate::claude_drive::claude_projects_dir(),
-                                sid,
-                            );
-                            let confirmed: Vec<_> = merged
-                                .iter()
-                                .take_while(|m| {
-                                    present
-                                        .as_ref()
-                                        .is_none_or(|ids| ids.contains(&str_field(m, "id", "?")))
-                                })
-                                .collect();
                             for form in &forms {
-                                for m in &confirmed {
+                                for m in &merged {
                                     crate::mail_notify_self::advance_main_cursor(
                                         &bus,
                                         &msgs,
@@ -367,7 +361,7 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
                                     );
                                 }
                             }
-                            for m in &confirmed {
+                            for m in &merged {
                                 crate::mail_notify_self::emit_marker(handle, m, "printed");
                             }
                         } else {

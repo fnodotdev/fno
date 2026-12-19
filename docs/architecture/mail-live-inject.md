@@ -82,7 +82,7 @@ Once a session read it as "the session is busy with my turn, so mail-inject cann
 A source comment warning about the misnomer was already in place for the second one, which is why the name changed instead of the comment growing.
 The binary now also prints a one-line explanation on stderr whenever it returns this reason, so a human reading the terminal gets the sentence and not just the token.
 
-For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list` (`cli/src/fno/agents/reachability.py`), never this string.
+For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list`, never this string.
 
 ### `--probe`: does a path exist, without injecting
 
@@ -110,7 +110,7 @@ It is binary-direct (a Python subprocess), NOT a routable `fno agent` command: i
 
 **Daemon prerequisite (why it can be a no-op).** A default `codex` TUI runs its app-server IN-PROCESS with no socket on disk, so nothing can inject into it. The socket exists only when a codex app-server daemon is running: install the standalone codex (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and run `codex app-server daemon start` (needs a ChatGPT login) BEFORE launching the codex TUIs, which then auto-attach to it. Absent that daemon, `--harness codex` returns `no-daemon` and `fno agent mail send` writes the durable floor (drained at the recipient's next SessionStart via `mail drain-self`). End-to-end verification therefore requires the operator's daemon; the wire builders and response classifier are unit-tested correct-by-construction without one.
 
-A hosted receipt records acceptance, not proof that the recipient consumed the text. The redelivery doors retain staged mail until a readable transcript confirms it. Other unread views continue to treat a hosted receipt as delivered. If no transcript can be read, the redelivery doors acknowledge after their output flushes.
+A hosted receipt remains authoritative unless a readable transcript proves the message is absent. Recovery runs at the next prompt; it does not wake a sleeping recipient.
 
 ### Confirm-by-growth is best-effort
 

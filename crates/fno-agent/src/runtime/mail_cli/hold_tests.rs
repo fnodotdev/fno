@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn release_counts_only_mail_absent_from_the_transcript() {
+    crate::mail_hold::tests::with_hold_env(|home| {
+        let sid = "ffffabcd-1111-2222-3333-444455556666";
+        let bus = home.join("bus");
+        let projects = home.join("projects");
+        std::fs::create_dir_all(&bus).unwrap();
+        std::fs::create_dir_all(projects.join("p")).unwrap();
+        let _bus = crate::claims::EnvVarGuard::set("FNO_BUS_DIR", bus.to_str().unwrap());
+        let _projects =
+            crate::claims::EnvVarGuard::set("FNO_CLAUDE_PROJECTS_DIR", projects.to_str().unwrap());
+        let seen = json!({"type":"user", "message":"`@lead · fmail-0123456789ab`\nseen"});
+        std::fs::write(
+            projects.join("p").join(format!("{sid}.jsonl")),
+            format!("{seen}\n"),
+        )
+        .unwrap();
+        let rows = [
+            json!({"id":"fmail-0123456789ab", "to":sid, "from":"lead", "kind":"send", "body":"seen"}),
+            json!({"id":"fmail-111111111111", "to":sid, "from":"lead", "kind":"send", "body":"new"}),
+        ];
+        std::fs::write(
+            bus.join("messages.jsonl"),
+            rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
+        )
+        .unwrap();
+        #[derive(serde::Deserialize)]
+        struct ReleaseCount {
+            held_count: usize,
+        }
+        let result: ReleaseCount = serde_json::from_value(release(sid, 0)).unwrap();
+        assert_eq!(result.held_count, 1);
+    });
+}
+
 /// AC3-HP: the join door's refresh binds the live ambient pid onto a row
 /// carrying a dead pre-restart pid, through the same helper the register
 /// command uses. A synthetic census makes the test process itself the
