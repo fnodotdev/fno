@@ -2651,10 +2651,9 @@ fn the_merge_path_keeps_its_total_deadline() {
         Some(BlockerClass::Unknown)
     );
     assert_eq!(class_of(&crashed, "dispatch_hold"), None);
-}
 
-#[test]
-fn decision_reuses_stored_judgment_and_rechecks_after_a_reader_wait() {
+    {
+
     let stored = clean();
     assert!(decide(&stored, &request(Effect::Merge)).is_ok());
     assert_eq!(stored.checks_reads.get(), 1);
@@ -2681,10 +2680,11 @@ fn decision_reuses_stored_judgment_and_rechecks_after_a_reader_wait() {
         ..clean()
     };
     assert!(decide(&revoked, &request(Effect::Merge)).is_err());
-}
 
-#[test]
-fn judgment_preflight_defers_only_the_missing_reader_after_other_gates() {
+    }
+
+    {
+
     let missing = Fake {
         architect_missing: true,
         ..clean()
@@ -2719,5 +2719,7 @@ fn judgment_preflight_defers_only_the_missing_reader_after_other_gates() {
         )
         .is_err());
         assert!(!blocked.architect_finished.get());
+    }
+
     }
 }

@@ -291,6 +291,25 @@ fn composer_replays_the_goldens() {
         let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
+
+    {
+
+    for (name, expected) in [
+        ("green_settled", "green"),
+        ("pending_mixed", "pending"),
+        ("red_detailed_capped", "red"),
+    ] {
+        let probe = FakeGh::from_fixture(name);
+        let (_, payload) =
+            merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
+        assert_eq!(payload["verdict"], expected, "{name}");
+        assert!(payload.get("ready").is_none());
+        assert!(payload.get("merge_decision").is_none());
+    }
+    let probe = FakeGh::refusing(r#"{"resources":{}}"#);
+    assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
+
+    }
 }
 
 /// The ci-required aggregate is GitHub's own AND of the required set, so a
@@ -779,22 +798,4 @@ fn a_hold_only_red_reports_code_green_and_the_hold() {
     );
     let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
     assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
-}
-
-#[test]
-fn merge_checks_reads_live_ci_without_a_status_preview() {
-    for (name, expected) in [
-        ("green_settled", "green"),
-        ("pending_mixed", "pending"),
-        ("red_detailed_capped", "red"),
-    ] {
-        let probe = FakeGh::from_fixture(name);
-        let (_, payload) =
-            merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
-        assert_eq!(payload["verdict"], expected, "{name}");
-        assert!(payload.get("ready").is_none());
-        assert!(payload.get("merge_decision").is_none());
-    }
-    let probe = FakeGh::refusing(r#"{"resources":{}}"#);
-    assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
 }
