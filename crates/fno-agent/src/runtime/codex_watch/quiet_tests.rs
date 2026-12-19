@@ -571,7 +571,16 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
     .unwrap();
     let selected = super::super::settle_rows::read(&graph, &registry).unwrap();
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0]["id"], "x-quiet-stop-guard");
+    #[derive(serde::Deserialize)]
+    struct SelectedNode {
+        id: String,
+    }
+    let selected: Vec<SelectedNode> =
+        serde_json::from_value(serde_json::to_value(selected).unwrap()).unwrap();
+    assert_eq!(
+        selected.first().map(|row| row.id.as_str()),
+        Some("x-quiet-stop-guard")
+    );
     VENDOR_LISTING.with(|slot| {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
             crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("stopped")),
