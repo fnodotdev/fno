@@ -2139,6 +2139,21 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         .take_while(|a| *a == "-J" || *a == "--json")
         .count();
     if args.get(mail_at).and_then(|a| a.to_str()) == Some("mail") {
+        if matches!(
+            args.last().and_then(|arg| arg.to_str()),
+            Some("--help" | "-h")
+        ) && args[mail_at..args.len() - 1]
+            .iter()
+            .all(|arg| !arg.to_string_lossy().starts_with('-'))
+        {
+            let path = args[mail_at..args.len() - 1]
+                .iter()
+                .map(|arg| arg.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!("Usage: fno {path} [args]\n");
+            std::io::Write::flush(&mut std::io::stdout()).expect("flush help header");
+        }
         args.insert(mail_at, OsString::from("agents"));
     }
     // The bridge: a wheel install that has not yet moved

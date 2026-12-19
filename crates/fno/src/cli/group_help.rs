@@ -235,6 +235,16 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 crate::mux_cli::PANE_RUN_WORKER_HELP
             ));
         }
+        ["mux", path @ .., "help", "--help" | "-h"] => {
+            let mut full = vec!["mux"];
+            full.extend_from_slice(path);
+            if !crate::cli_args::render_path_help(&full).is_empty() {
+                return Some(format!(
+                    "Usage: fno {} help [command]\n\nPrint help for a command.\n",
+                    full.join(" ")
+                ));
+            }
+        }
         ["mux", path @ .., "--help" | "-h"] => {
             let mut full = vec!["mux"];
             full.extend_from_slice(path);
