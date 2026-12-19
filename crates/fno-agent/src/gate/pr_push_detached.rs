@@ -134,6 +134,10 @@ pub fn run_child(argv: &[String]) -> i32 {
     let timeout = Duration::from_secs(secs.parse().unwrap_or(300));
     let git_args: Vec<&str> = argv[sep + 1..].iter().map(String::as_str).collect();
     let outcome = crate::pr_push::run_labeled("pr-push", git, &git_args, &cwd, timeout);
+    // Read the parent before the result file lands: a live parent reads it
+    // and exits, which would make this child look orphaned.
+    // SAFETY: getppid() takes no arguments and cannot fail.
+    let orphaned = unsafe { libc::getppid() } != parent;
     let (ok, err) = match &outcome {
         Ok((ok, _, err)) => (*ok, err.trim().to_string()),
         Err(e) => (false, e.clone()),
@@ -160,8 +164,6 @@ pub fn run_child(argv: &[String]) -> i32 {
     };
     let (session, _) = crate::claims::resolve_identity();
     emit_result(&cwd, branch, &sha, ok, &err, session.as_deref());
-    // SAFETY: getppid() takes no arguments and cannot fail.
-    let orphaned = unsafe { libc::getppid() } != parent;
     if orphaned {
         if let Some(session) = session {
             mail(fno, &cwd, &session, branch, &sha, ok, &err);
