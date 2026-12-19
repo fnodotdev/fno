@@ -250,6 +250,136 @@ fn save_episode(dir: &Path, sid: &str, episode: &Episode) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
+fn stall_evidence(
+    entry: &RegistryEntry,
+    sid: &str,
+    node: &str,
+    now: i64,
+    cwds: &std::collections::HashMap<String, Vec<crate::burn_watch::ManifestCwd>>,
+    claims: &[crate::burn_watch::ClaimCwd],
+) -> Option<Stall> {
+    let goal_paused = entry
+        .harness_session_id
+        .as_deref()
+        .and_then(|sid| crate::lead_goal::read_codex_goal_for_stop(sid).ok())
+        .flatten()
+        .is_some_and(|goal| goal.status == crate::codex_thread::GoalStatus::Paused);
+    let phase_blueprint =
+        crate::spawn_phase::seed_phase(entry.spawn_payload.as_deref().unwrap_or(""))
+            == Some("blueprint");
+    if phase_blueprint {
+        let path = entry
+            .transcript_path
+            .as_deref()
+            .filter(|p| Path::new(p).is_file());
+        // The stall evidence reads the worker's own checkout: the
+        // node's target manifest names its worktree, the same join
+        // the burn arm uses. An unresolved checkout is unmeasured,
+        // never the launch tree's answer.
+        let (span, commits) = match path.and_then(|p| tail_text(Path::new(p))) {
+            Some((text, skip)) => (
+                verify_span(&text, skip),
+                crate::burn_watch::resolve_worker_cwd(&cwds, &claims, sid, node, &entry.cwd)
+                    .and_then(|cwd| commits_past_base(&cwd)),
+            ),
+            None => (None, None),
+        };
+        evidence(span, commits, goal_paused, now)
+    } else if goal_paused {
+        Some(Stall {
+            kind: "goal-paused",
+            basis: "native goal reads paused".to_string(),
+        })
+    } else {
+        None
+    }
+}
+
+fn handle_episode(
+    home: &AgentsHome,
+    emitter: &crate::events::EventEmitter,
+    entry: &RegistryEntry,
+    stall: Option<Stall>,
+    now: i64,
+    mut episode: Episode,
+    owners: &mut Option<std::collections::HashMap<String, String>>,
+) -> Result<(), String> {
+    let Some((sid, node)) = entry
+        .harness_session_id
+        .as_deref()
+        .zip(entry.node.as_deref())
+    else {
+        return Ok(());
+    };
+    let dir = home.root().join("blueprint-stall");
+    let Some(stall) = stall else {
+        // Never fired and nothing observed: drop the episode file.
+        if episode.first_seen == 0 && !episode.nudged {
+            let _ = std::fs::remove_file(dir.join(format!("{sid}.json")));
+            return Ok(());
+        }
+        // Observed then cleared before the fire: reset the window.
+        if !episode.nudged {
+            episode.first_seen = 0;
+            save_episode(&dir, sid, &episode)?;
+        }
+        return Ok(());
+    };
+    let fresh_episode = episode.first_seen == 0;
+    if fresh_episode {
+        episode.first_seen = now;
+    }
+    if !fire_due(&episode, &stall, now) {
+        save_episode(&dir, sid, &episode)?;
+        if fresh_episode {
+            emitter
+                .emit(
+                    "blueprint_stall",
+                    &json!({"session_id": sid, "node": node, "kind": stall.kind,
+                                "basis": stall.basis, "stage": "observed"}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+    if !episode.nudged {
+        episode.nudged = nudge(entry, sid, node, &stall);
+        if episode.nudged {
+            emitter
+                .emit(
+                    "blueprint_stall",
+                    &json!({"session_id": sid, "node": node, "kind": stall.kind,
+                                "basis": stall.basis, "stage": "nudged"}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    if !episode.lead_notified {
+        if let Some(scope) = crate::burn_watch::node_owner(
+            Path::new(&entry.cwd),
+            &home.registry_json(),
+            &crate::gc_sweep::read_graph_rows(home)
+                .ok_or_else(|| "graph unreadable".to_string())?
+                .as_slice(),
+            owners,
+            node,
+        ) {
+            episode.lead_notified = mail_lead(entry, &scope, node, &stall);
+            if episode.lead_notified {
+                emitter
+                    .emit(
+                        "blueprint_stall",
+                        &json!({"session_id": sid, "node": node, "kind": stall.kind,
+                                    "basis": stall.basis, "stage": "lead-notified", "lead": scope}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    save_episode(&dir, sid, &episode)?;
+    Ok(())
+}
+
 pub(super) fn run(
     home: &AgentsHome,
     registry: &crate::state::Registry,
@@ -326,114 +456,13 @@ pub(super) fn run(
                 return Ok(());
             }
             // A goal read that fails or answers no goal is never evidence.
-            let goal_paused = entry
-                .harness_session_id
-                .as_deref()
-                .and_then(|sid| crate::lead_goal::read_codex_goal_for_stop(sid).ok())
-                .flatten()
-                .is_some_and(|goal| goal.status == crate::codex_thread::GoalStatus::Paused);
-            let mut episode: Episode = match std::fs::read(dir.join(format!("{sid}.json"))) {
+            let episode: Episode = match std::fs::read(dir.join(format!("{sid}.json"))) {
                 Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Episode::default(),
                 Err(e) => return Err(e.to_string()),
             };
-            let phase_blueprint =
-                crate::spawn_phase::seed_phase(entry.spawn_payload.as_deref().unwrap_or(""))
-                    == Some("blueprint");
-            let stall = if phase_blueprint {
-                let path = entry
-                    .transcript_path
-                    .as_deref()
-                    .filter(|p| Path::new(p).is_file());
-                // The stall evidence reads the worker's own checkout: the
-                // node's target manifest names its worktree, the same join
-                // the burn arm uses. An unresolved checkout is unmeasured,
-                // never the launch tree's answer.
-                let (span, commits) = match path.and_then(|p| tail_text(Path::new(p))) {
-                    Some((text, skip)) => (
-                        verify_span(&text, skip),
-                        crate::burn_watch::resolve_worker_cwd(
-                            &cwds, &claims, sid, node, &entry.cwd,
-                        )
-                        .and_then(|cwd| commits_past_base(&cwd)),
-                    ),
-                    None => (None, None),
-                };
-                evidence(span, commits, goal_paused, now)
-            } else if goal_paused {
-                Some(Stall {
-                    kind: "goal-paused",
-                    basis: "native goal reads paused".to_string(),
-                })
-            } else {
-                None
-            };
-            let Some(stall) = stall else {
-                // Never fired and nothing observed: drop the episode file.
-                if episode.first_seen == 0 && !episode.nudged {
-                    let _ = std::fs::remove_file(dir.join(format!("{sid}.json")));
-                    return Ok(());
-                }
-                // Observed then cleared before the fire: reset the window.
-                if !episode.nudged {
-                    episode.first_seen = 0;
-                    save_episode(&dir, sid, &episode)?;
-                }
-                return Ok(());
-            };
-            let fresh_episode = episode.first_seen == 0;
-            if fresh_episode {
-                episode.first_seen = now;
-            }
-            if !fire_due(&episode, &stall, now) {
-                save_episode(&dir, sid, &episode)?;
-                if fresh_episode {
-                    emitter
-                        .emit(
-                            "blueprint_stall",
-                            &json!({"session_id": sid, "node": node, "kind": stall.kind,
-                                "basis": stall.basis, "stage": "observed"}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
-                return Ok(());
-            }
-            if !episode.nudged {
-                episode.nudged = nudge(entry, sid, node, &stall);
-                if episode.nudged {
-                    emitter
-                        .emit(
-                            "blueprint_stall",
-                            &json!({"session_id": sid, "node": node, "kind": stall.kind,
-                                "basis": stall.basis, "stage": "nudged"}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            if !episode.lead_notified {
-                if let Some(scope) = crate::burn_watch::node_owner(
-                    Path::new(&entry.cwd),
-                    &home.registry_json(),
-                    &crate::gc_sweep::read_graph_rows(home)
-                        .ok_or_else(|| "graph unreadable".to_string())?
-                        .as_slice(),
-                    &mut owners,
-                    node,
-                ) {
-                    episode.lead_notified = mail_lead(entry, &scope, node, &stall);
-                    if episode.lead_notified {
-                        emitter
-                            .emit(
-                                "blueprint_stall",
-                                &json!({"session_id": sid, "node": node, "kind": stall.kind,
-                                    "basis": stall.basis, "stage": "lead-notified", "lead": scope}),
-                            )
-                            .map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            save_episode(&dir, sid, &episode)?;
-            Ok(())
+            let stall = stall_evidence(entry, sid, node, now, &cwds, &claims);
+            handle_episode(home, &emitter, entry, stall, now, episode, &mut owners)
         })();
         if let Err(error) = result {
             emitter
