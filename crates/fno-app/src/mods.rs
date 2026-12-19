@@ -89,7 +89,7 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
             for ask in ask_rx {
                 let reply = match ask {
                     Ask::Installed => {
-                        Reply::Installed(feed::parse_installed(feed::fno_json(&feed::LS)))
+                        Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }
                     Ask::Gallery => Reply::Gallery(feed::read_gallery()),
                     Ask::Recipe(path) => {

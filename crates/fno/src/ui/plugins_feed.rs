@@ -136,16 +136,32 @@ pub fn door_argv(args: &[&str]) -> Vec<String> {
 }
 
 pub fn fno_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
-    fno_json_with_timeout(args, 15)
+    fno_json_inner(fno_door(), args, None)
 }
 
-fn fno_json_with_timeout(args: &[&str], timeout_secs: u64) -> Result<Vec<u8>, ReadFailed> {
+/// Run a read-only `fno config plugins` command with a wall-clock limit.
+pub fn fno_read_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_inner(fno_door(), args, Some(15))
+}
+
+fn fno_json_inner(
+    door: std::path::PathBuf,
+    args: &[&str],
+    timeout_secs: Option<u64>,
+) -> Result<Vec<u8>, ReadFailed> {
     let shown = format!("fno {}", args.join(" "));
-    let mut cmd = crate::process_admission::std_command(fno_door());
+    let mut cmd = crate::process_admission::std_command(door);
     cmd.args(args).stdin(std::process::Stdio::null());
-    let out = crate::process_admission::output_bounded(&mut cmd, timeout_secs).map_err(|e| {
+    let result = match timeout_secs {
+        Some(secs) => crate::process_admission::output_bounded(&mut cmd, secs),
+        None => crate::process_admission::std_output(&mut cmd),
+    };
+    let out = result.map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
-            ReadFailed(format!("{shown} gave no answer in {timeout_secs}s"))
+            ReadFailed(format!(
+                "{shown} gave no answer in {}s",
+                timeout_secs.unwrap_or(15)
+            ))
         } else {
             ReadFailed(format!("{shown} did not start: {e}"))
         }
@@ -186,7 +202,7 @@ pub fn parse_installed(
 
 /// Read and parse `gallery --json`.
 pub fn read_gallery() -> Result<Vec<Published>, ReadFailed> {
-    fno_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
+    fno_read_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
 }
 
 pub fn parse_gallery(bytes: &[u8]) -> Result<Vec<Published>, ReadFailed> {
@@ -215,7 +231,7 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
             return None;
         }
         let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-        serde_json::from_slice(&fno_json(&rest).ok()?).ok()
+        serde_json::from_slice(&fno_read_json(&rest).ok()?).ok()
     });
     for argv in failed {
         view.blocks.push(fno_proto::pack::Block::Text {
@@ -292,6 +308,29 @@ mod tests {
                 .starts_with("fno config plugins ls --json printed no listing:"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn empty_pack_listing_parses_as_no_installed_components() {
+        assert_eq!(
+            parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(),
+            []
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_read_reports_a_child_that_never_answers() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("fno-plugin-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let child = dir.join("fno");
+        std::fs::write(&child, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = fno_json_inner(child, &LS, Some(1)).unwrap_err();
+        assert_eq!(error.0, "fno config plugins ls --json gave no answer in 1s");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
