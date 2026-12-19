@@ -587,6 +587,11 @@ pub(crate) fn cached_status_in(
         Ok(lock) => lock,
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
+    if _lock.is_none() {
+        let (code, out, lines) =
+            super::status_payload(&probe, cwd, pr, None, &slug, Some(&pulls), hold_state);
+        return (code, out, lines, probe.calls.load(Ordering::SeqCst));
+    }
     let prior = read_row(&dir, &key)
         .and_then(|row| row.get("output").cloned())
         .filter(|v| v.is_object());
@@ -632,7 +637,7 @@ fn miss_lock(
     };
     match locked {
         Ok(lock) => Ok(Some(lock)),
-        Err(_) if refresh => Ok(None),
+        Err(why) if refresh || why.starts_with("cannot open ") => Ok(None),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }

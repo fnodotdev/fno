@@ -86,6 +86,17 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn an_unopenable_cache_lock_allows_a_live_read() {
+    let dir = temp_cache_dir("unopenable");
+    let key = "Owner--Repo-42-aaaaaaaa1111";
+    std::fs::create_dir(dir.join(format!("{key}.lock"))).unwrap();
+    assert!(miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
+        .expect("an inaccessible lock must not turn a live read into unknown")
+        .is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The zero-network tick's serve: a young row minted FOR the required
 /// head answers; the mismatch case is pinned by the head-guard test
 /// above. No probe is involved, so 0 gh calls is inherent.
