@@ -110,7 +110,11 @@ resolve() { # prints "ok", "group" or "no" for the chain
       echo ok > "$CACHE/$key"
     fi
   else
-    echo no > "$CACHE/$key"
+    if { printf '%s\n' "$out" | grep -Fiq "usage: fno $1" || printf '%s\n' "$out" | grep -Eiq '^error: .* (is required|required)$'; } && ! printf '%s\n' "$out" | grep -Eiq '(unknown command|no such command|no command `)'; then
+      echo listed > "$CACHE/$key"
+    else
+      echo no > "$CACHE/$key"
+    fi
   fi
   cat "$CACHE/$key"
 }
@@ -125,6 +129,10 @@ while IFS=$'\t' read -r doc ln span chain; do
   for word in $chain; do
     cur="${prefix:+$prefix }$word"
     state="$(resolve "$cur")"
+    if [ "$state" = "listed" ]; then
+      listed=$((listed + 1))
+      break
+    fi
     if [ "$state" = "no" ]; then
       # shellcheck disable=SC2086
       if "$FNO" $prefix --help 2>/dev/null | grep -Eq "^  ${word}([[:space:]]|$)"; then
@@ -145,7 +153,7 @@ while IFS=$'\t' read -r doc ln span chain; do
   done
 done < "$WORK/claims"
 
-echo "check-docs-drift: $listed claim(s) listed by parent help but not inspected further"
+echo "check-docs-drift: $listed claim(s) listed by parent help or direct usage but not inspected further"
 
 if [ "$claims" -eq 0 ]; then
   echo "check-docs-drift: read $(wc -l < "$WORK/docs" | tr -d ' ') doc(s) and found 0 fno claims; the span reader matched nothing" >&2
