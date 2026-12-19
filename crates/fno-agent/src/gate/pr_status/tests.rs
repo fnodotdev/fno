@@ -301,7 +301,11 @@ fn composer_replays_the_goldens() {
             let probe = FakeGh::from_fixture(name);
             let (_, payload) =
                 merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
-            assert_eq!(payload["verdict"], expected, "{name}");
+            assert_eq!(
+                payload.pointer("/verdict"),
+                Some(&json!(expected)),
+                "{name}"
+            );
             assert!(payload.get("ready").is_none());
             assert!(payload.get("merge_decision").is_none());
         }
