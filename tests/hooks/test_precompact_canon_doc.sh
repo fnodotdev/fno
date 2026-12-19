@@ -578,6 +578,34 @@ else
   fail "hand-written team headings lost or misplaced by the refire"
 fi
 
+UNHEADED_DOC="$TMP/unheaded-canon.md"
+cat > "$UNHEADED_DOC" <<'DOC'
+# Canon doc: fixture
+## Workarounds in force (session)
+<!-- fno:session -->
+Owned workaround.
+<!-- /fno:session -->
+<!-- fno:session -->
+Unheaded note one.
+<!-- /fno:session -->
+<!-- fno:session -->
+Unheaded note two.
+<!-- /fno:session -->
+DOC
+printf '{"trigger":"manual","custom_instructions":"%s"}' "$UNHEADED_DOC" \
+  | env PATH="$FAKE_BIN:$PATH" CLAUDE_CODE_SESSION_ID="$SID" bash "$HOOK" >/dev/null 2>&1
+UNHEADED_BEFORE="$(wc -c < "$UNHEADED_DOC" | tr -d ' ')"
+printf '{"trigger":"manual","custom_instructions":"%s"}' "$UNHEADED_DOC" \
+  | env PATH="$FAKE_BIN:$PATH" CLAUDE_CODE_SESSION_ID="$SID" bash "$HOOK" >/dev/null 2>&1
+UNHEADED_AFTER="$(wc -c < "$UNHEADED_DOC" | tr -d ' ')"
+if [[ "$UNHEADED_BEFORE" == "$UNHEADED_AFTER" ]] \
+  && [[ "$(grep -c 'Unheaded note one\.' "$UNHEADED_DOC")" == 1 ]] \
+  && [[ "$(grep -c 'Unheaded note two\.' "$UNHEADED_DOC")" == 1 ]]; then
+  pass "unheaded session blocks survive repeated refresh once each"
+else
+  fail "unheaded session blocks duplicated on refresh"
+fi
+
 # ---------------------------------------------------------------------------
 # 11. A teamed session with NO custom_instructions keys its doc on the team
 # scope, not the session id: a team outlives its sessions, so a successor
