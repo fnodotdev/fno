@@ -145,24 +145,36 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 *command,
                 "bash-census"
                     | "bundle"
+                    | "builds"
                     | "disk"
+                    | "evals"
                     | "harness-matrix"
                     | "lanes"
                     | "migrate"
+                    | "observer"
                     | "reclaim"
                     | "scratch"
+                    | "skill-diff"
+                    | "stalls"
                     | "telemetry"
+                    | "test"
             ) =>
         {
             let usage = match *command {
                 "bash-census" => "[--days N] [--cwd PATH] [--allow] [--json]",
                 "bundle" => "<build|check|lint> [args]",
+                "builds" => "[--json]",
                 "disk" | "lanes" => "[--json]",
+                "evals" => "<command> [args]",
                 "harness-matrix" => "[--write]",
                 "migrate" => "ids [--check|--dry-run|--apply|--rollback DIR] [--json]\n       fno doctor migrate checkout <new-path> [--from <old-path>] [--apply]",
+                "observer" => "<sweep|judge|replay> [args]",
                 "reclaim" => "[--apply] [--verbose]",
                 "scratch" => "<sweep|report> [args]",
+                "skill-diff" => "<tick|reconcile> [args]",
+                "stalls" => "[--events FILE]... [--since DATE] [--until DATE] [--json]",
                 "telemetry" => "<status|show|on|off>",
+                "test" => "[pytest-args...] | rust [cargo-args...] | <smoke|changed|census> [args]",
                 _ => "",
             };
             if !usage.is_empty() {
@@ -193,6 +205,14 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 crate::cli::accounts_route::NATIVE_ACCOUNTS_COMMANDS.join(", ")
             ));
         }
+        ["config", command @ ("plugins" | "project" | "route"), "--help" | "-h"] => {
+            let usage = match *command {
+                "route" => "<ls|set|unset|env|inventory|init|settings> [args]",
+                _ => "<command> [args]",
+            };
+            let (_, note) = CONFIG.iter().find(|(name, _)| name == command)?;
+            return Some(format!("Usage: fno config {command} {usage}\n\n{note}\n"));
+        }
         ["do", "delivery", "--help" | "-h"] => {
             return Some("Usage: fno do delivery evaluate [args]\n".into());
         }
@@ -205,16 +225,21 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 "check-contained"
                     | "check-dispatch-hold"
                     | "check-review-gate"
+                    | "blast-check"
                     | "denominator-ratio"
                     | "request-self-review"
                     | "resolve-model"
+                    | "resolve-owned-identity"
+                    | "review-invocation"
                     | "status"
             ) =>
         {
             let usage = match *command {
                 "denominator-ratio" => "[--since-days N] [--json]",
+                "blast-check" => "<plan> [--quiet]",
                 "request-self-review" => "[--pr-number N]",
                 "resolve-model" => "<node> [--harness HARNESS]",
+                "review-invocation" => "[--harness HARNESS]",
                 "status" => "[node] [--plan-path PATH] [--json]",
                 _ => "",
             };
