@@ -13,12 +13,6 @@ fn from_host(host: &Path) -> PathBuf {
 }
 
 pub(crate) fn resolve() -> PathBuf {
-    if let Some(path) = std::env::var_os("FNO_AGENTS_BIN")
-        .filter(|path| !path.is_empty())
-        .or_else(|| std::env::var_os("FNO_AGENT_BIN").filter(|path| !path.is_empty()))
-    {
-        return path.into();
-    }
     std::env::current_exe().map_or_else(|_| PathBuf::from("fno-agent"), |host| from_host(&host))
 }
 

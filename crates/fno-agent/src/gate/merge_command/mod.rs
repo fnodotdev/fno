@@ -1334,6 +1334,9 @@ fn manifest_field(repo: &Path, field: &str) -> Option<String> {
 }
 
 fn resolve_agents_bin() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("FNO_AGENT_BIN").filter(|path| !path.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
     Some(crate::agent_binary::resolve())
 }
 
