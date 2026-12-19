@@ -539,6 +539,18 @@ fn a_main_run_with_no_grade_keeps_its_cause_and_retries_up_to_the_cap() {
     assert!(state.worker.baseline.is_none());
 
     let mut state = load_state(&dir);
+    if let Some(run) = state.main_run.clone() {
+        let seat = if run.seat == LEAD.name {
+            &LEAD
+        } else {
+            &WORKER
+        };
+        assert!(matches!(
+            clear_main(&mut state, seat),
+            Err(GateRunError::MainRunning(_))
+        ));
+        state.main_run = None;
+    }
     assert!(clear_main(&mut state, &LEAD).unwrap().contains("no lead"));
     assert!(
         state.worker.main_failure.is_some(),
