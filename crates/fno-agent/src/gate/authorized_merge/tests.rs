@@ -2653,73 +2653,69 @@ fn the_merge_path_keeps_its_total_deadline() {
     assert_eq!(class_of(&crashed, "dispatch_hold"), None);
 
     {
-
-    let stored = clean();
-    assert!(decide(&stored, &request(Effect::Merge)).is_ok());
-    assert_eq!(stored.checks_reads.get(), 1);
-    assert!(!stored.architect_finished.get());
-    for late in ["red", "pending"] {
-        let waiting = Fake {
-            architect_missing: true,
-            late_checks: Some(late.to_string()),
+        let stored = clean();
+        assert!(decide(&stored, &request(Effect::Merge)).is_ok());
+        assert_eq!(stored.checks_reads.get(), 1);
+        assert!(!stored.architect_finished.get());
+        for late in ["red", "pending"] {
+            let waiting = Fake {
+                architect_missing: true,
+                late_checks: Some(late.to_string()),
+                ..clean()
+            };
+            assert!(decide(&waiting, &request(Effect::Merge)).is_err());
+            assert_eq!(waiting.checks_reads.get(), 2);
+            assert!(waiting.architect_finished.get());
+        }
+        let unknown = Fake {
+            checks: Some("unknown".into()),
             ..clean()
         };
-        assert!(decide(&waiting, &request(Effect::Merge)).is_err());
-        assert_eq!(waiting.checks_reads.get(), 2);
-        assert!(waiting.architect_finished.get());
-    }
-    let unknown = Fake {
-        checks: Some("unknown".into()),
-        ..clean()
-    };
-    let _ = decide(&unknown, &request(Effect::Merge));
-    assert_eq!(unknown.checks_reads.get(), 2);
-    let revoked = Fake {
-        architect_missing: true,
-        revoke_merge: true,
-        ..clean()
-    };
-    assert!(decide(&revoked, &request(Effect::Merge)).is_err());
-
+        let _ = decide(&unknown, &request(Effect::Merge));
+        assert_eq!(unknown.checks_reads.get(), 2);
+        let revoked = Fake {
+            architect_missing: true,
+            revoke_merge: true,
+            ..clean()
+        };
+        assert!(decide(&revoked, &request(Effect::Merge)).is_err());
     }
 
     {
-
-    let missing = Fake {
-        architect_missing: true,
-        ..clean()
-    };
-    let mut warnings = Vec::new();
-    let result = decide_with_warnings(
-        &missing,
-        &request(Effect::Merge),
-        &mut None,
-        &mut warnings,
-        JudgmentPolicy::Defer,
-    )
-    .unwrap();
-    assert!(result
-        .warnings
-        .iter()
-        .any(|w| w.code == "architect_not_run"));
-    assert!(!missing.architect_finished.get());
-    for red in [false, true] {
-        let blocked = Fake {
+        let missing = Fake {
             architect_missing: true,
-            checks: red.then(|| "red".into()),
-            pr_hold: (!red).then(|| ProbeOutcome::Refused("held".into())),
             ..clean()
         };
-        assert!(decide_with_warnings(
-            &blocked,
+        let mut warnings = Vec::new();
+        let result = decide_with_warnings(
+            &missing,
             &request(Effect::Merge),
             &mut None,
-            &mut Vec::new(),
-            JudgmentPolicy::Defer
+            &mut warnings,
+            JudgmentPolicy::Defer,
         )
-        .is_err());
-        assert!(!blocked.architect_finished.get());
-    }
-
+        .unwrap();
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.code == "architect_not_run"));
+        assert!(!missing.architect_finished.get());
+        for red in [false, true] {
+            let blocked = Fake {
+                architect_missing: true,
+                checks: red.then(|| "red".into()),
+                pr_hold: (!red).then(|| ProbeOutcome::Refused("held".into())),
+                ..clean()
+            };
+            assert!(decide_with_warnings(
+                &blocked,
+                &request(Effect::Merge),
+                &mut None,
+                &mut Vec::new(),
+                JudgmentPolicy::Defer
+            )
+            .is_err());
+            assert!(!blocked.architect_finished.get());
+        }
     }
 }
