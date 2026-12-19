@@ -843,13 +843,106 @@ pub fn run_test_command(args: &[String]) -> i32 {
         ),
         "smoke" => crate::test_smoke::run(&rest[1..], flags.stream),
         "--census-deferred" => crate::test_census::run(&rest[1..]),
-        _ => run_pytest(
-            &drop_first_separator(&rest),
-            flags.stream,
-            flags.log.as_deref().map(Path::new),
-            AmbientMode::Clean,
-        ),
+        _ => match route_paths(&rest) {
+            PathRoute::Pytest => run_pytest(
+                &drop_first_separator(&rest),
+                flags.stream,
+                flags.log.as_deref().map(Path::new),
+                AmbientMode::Clean,
+            ),
+            PathRoute::Rust(cargo_args) => run_rust(
+                &cargo_args,
+                flags.stream,
+                flags.log.as_deref().map(Path::new),
+                AmbientMode::Clean,
+            ),
+            PathRoute::Refuse(msg) => {
+                eprintln!("fno doctor test: {msg}");
+                2
+            }
+        },
     }
+}
+
+/// Where a bare `fno doctor test <args>` goes: a path under `crates/` is the
+/// Rust suite of that crate, every other argument is pytest's.
+#[derive(Debug, PartialEq)]
+enum PathRoute {
+    Pytest,
+    Rust(Vec<String>),
+    Refuse(String),
+}
+
+/// The crate directory (`crates/<name>`) a path names, or None when the
+/// argument is no crates/ path. `Err` when it reaches below the crate root:
+/// a file path cannot pick a cargo test target without guessing, so the caller
+/// refuses and names the flags that do.
+fn crate_dir(arg: &str) -> Option<Result<String, String>> {
+    let rel = arg.strip_prefix("./").unwrap_or(arg);
+    let rel = rel.strip_prefix("crates/")?;
+    let mut parts = rel.split('/').filter(|p| !p.is_empty());
+    let name = parts.next()?;
+    if parts.next().is_some() {
+        return Some(Err(format!(
+            "{arg} is below a crate root; name the crate (crates/{name}) and select tests with --lib <module>:: or --test <file stem>"
+        )));
+    }
+    Some(Ok(format!("crates/{name}")))
+}
+
+fn looks_like_python_path(arg: &str) -> bool {
+    arg.contains(".py") || arg.starts_with("tests/") || arg.starts_with("./tests/")
+}
+
+/// Route a bare `fno doctor test <args>`. A crates/ path becomes
+/// `--manifest-path <root>/crates/<name>/Cargo.toml` ahead of the remaining
+/// cargo arguments, so the run passes through [`run_rust`] and the same
+/// compile door as `fno doctor test rust`. A crates/ path beside a Python
+/// path, or two different crates, refuse: one run is one suite.
+fn route_paths(rest: &[String]) -> PathRoute {
+    let end = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    let mut crates: Vec<String> = Vec::new();
+    let mut python = false;
+    for a in &rest[..end] {
+        match crate_dir(a) {
+            Some(Ok(dir)) => {
+                if !crates.contains(&dir) {
+                    crates.push(dir);
+                }
+            }
+            Some(Err(msg)) => return PathRoute::Refuse(msg),
+            None => python |= looks_like_python_path(a),
+        }
+    }
+    if crates.is_empty() {
+        return PathRoute::Pytest;
+    }
+    if python {
+        return PathRoute::Refuse(
+            "a crates/ path and a Python path in one run; run them as two commands (the Python path through fno doctor test, the crate through fno doctor test crates/<name>)".into(),
+        );
+    }
+    if crates.len() > 1 {
+        return PathRoute::Refuse(format!(
+            "{} crates in one run ({}); run one crate per command",
+            crates.len(),
+            crates.join(", ")
+        ));
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let root = repo_root(&cwd).unwrap_or(cwd);
+    let manifest = root.join(&crates[0]).join("Cargo.toml");
+    let mut out = vec![
+        "--manifest-path".to_string(),
+        manifest.to_string_lossy().to_string(),
+    ];
+    out.extend(
+        rest.iter()
+            .enumerate()
+            .filter(|(i, a)| *i >= end || crate_dir(a).is_none())
+            .map(|(_, a)| a.clone()),
+    );
+    PathRoute::Rust(out)
 }
 
 /// Strip the FIRST bare `--` from a pytest passthrough. The separator is the

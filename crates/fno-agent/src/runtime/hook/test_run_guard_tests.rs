@@ -62,6 +62,12 @@ fn targeted_rust_runs_allow_at_both_doors() {
             root.path()
         ).is_none());
     assert!(decide(
+        "fno doctor test crates/fno-agent --lib test_run::",
+        root.path()
+    )
+    .is_none());
+    assert!(decide("fno doctor test crates/fno-agent", root.path()).is_some());
+    assert!(decide(
             "fno-agent test-run -- cargo test --manifest-path crates/fno-agent/Cargo.toml --lib -- session_activity",
             root.path()
         ).is_none());

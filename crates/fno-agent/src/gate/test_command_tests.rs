@@ -75,3 +75,31 @@ fn shell_quote_leaves_safe_args_and_wraps_the_rest() {
     assert_eq!(shell_quote("has space"), "'has space'");
     assert_eq!(shell_quote(""), "''");
 }
+
+#[test]
+fn crates_paths_route_to_cargo_and_the_rest_to_pytest() {
+    let s = |xs: &[&str]| -> Vec<String> { xs.iter().map(|x| x.to_string()).collect() };
+    assert_eq!(
+        route_paths(&s(&["tests/py/unit/test_x.py", "-k", "a"])),
+        PathRoute::Pytest
+    );
+    assert_eq!(
+        route_paths(&s(&["-m", "slow", "--", "crates/fno"])),
+        PathRoute::Pytest
+    );
+    match route_paths(&s(&["./crates/fno-agent", "--lib", "gate::", "--", "case"])) {
+        PathRoute::Rust(a) => {
+            assert_eq!(a[0], "--manifest-path");
+            assert!(a[1].ends_with("crates/fno-agent/Cargo.toml"));
+            assert_eq!(&a[2..], &s(&["--lib", "gate::", "--", "case"])[..]);
+        }
+        other => panic!("{other:?}"),
+    }
+    for bad in [
+        s(&["crates/fno", "tests/py/unit/test_x.py"]),
+        s(&["crates/fno", "crates/fno-agent"]),
+        s(&["crates/fno-agent/src/gate/test_command.rs"]),
+    ] {
+        assert!(matches!(route_paths(&bad), PathRoute::Refuse(_)), "{bad:?}");
+    }
+}

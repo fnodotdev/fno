@@ -390,7 +390,8 @@ fn refused_head(head: &str, argv: &[String]) -> Option<Kind> {
 }
 
 /// The cargo argv an `fno doctor test rust` invocation forwards, when `argv`
-/// is that door's shape: `doctor test`, then `rust`, with the transport
+/// is that door's shape: `doctor test`, then `rust` (or a `crates/<name>`
+/// path, which the command routes to the same door), with the transport
 /// flags `--stream` and `--log`/`--log=<path>` dropped wherever they sit.
 /// None for any other shape - the classifier is never fed a guessed argv.
 fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
@@ -414,6 +415,15 @@ fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
             saw_rust = true;
             i += 1;
             continue;
+        }
+        if !saw_rust {
+            if let Some(name) = tok.strip_prefix("crates/").filter(|n| !n.contains('/')) {
+                saw_rust = true;
+                tail.push("--manifest-path".to_string());
+                tail.push(format!("crates/{name}/Cargo.toml"));
+                i += 1;
+                continue;
+            }
         }
         tail.push(tok.clone());
         i += 1;
