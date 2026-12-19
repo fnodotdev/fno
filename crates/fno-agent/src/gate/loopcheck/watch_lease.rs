@@ -4,10 +4,11 @@
 
 /// Slack added beyond the declared watch window so the claim lease outlives the
 /// agent's watcher: a watcher that fires right at its timeout must not
-/// race claim expiry.
+/// race claim expiry. The daemon's wakes fall about 2, 7 and 12 minutes past
+/// the bound and its raise at 17, and each one needs the claim still live.
 use crate::harness::Harness;
 
-pub(super) const WATCH_SLACK_MS: i64 = 12 * 60_000;
+pub(super) const WATCH_SLACK_MS: i64 = 20 * 60_000;
 
 /// How long a build park lasts before the daemon wakes the session anyway:
 /// the longest one agent cargo holds an admission claim by default.
@@ -52,6 +53,7 @@ pub(super) fn record_build_park(parsed: &super::LoopCheckArgs) {
         "build_since_ms": wait.since_ms,
         "build_holder": wait.holder,
         "harness": super::scan_manifest_field(&manifest, "harness"),
+        "harness_session_id": harness_session_field(&manifest),
         "cwd": &parsed.cwd,
     });
     if let Err(e) = super::fire_history::emit_to_both_checked(
@@ -67,7 +69,7 @@ pub(super) fn record_build_park(parsed: &super::LoopCheckArgs) {
 /// Lease window for an idle watch: the declared timeout clamped to [5m, 15m]
 /// (the ci-push-cadence law checks every 15 minutes; never trust the tag for
 /// an unbounded hold) plus slack. Defaults to 15m when the tag omits or
-/// mangles `timeout`, giving the ~27m default lease.
+/// mangles `timeout`, giving the ~35m default lease.
 pub(super) fn watch_window_ms(timeout: Option<&str>) -> i64 {
     watch_timeout_ms(timeout) + WATCH_SLACK_MS
 }
@@ -117,7 +119,8 @@ reason=\"ci|review\" pr=\"<N>\" timeout=\"15m\">`. A local run (a test suite, a 
 fork) is its own background task; include its actual harness task id \
 (e.g. task-123) in `<watching reason=\"local\" task_id=\"task-123\" timeout=\"15m\">` with no \
 pr: pr is a real PR number or left out, never 0. The session idles until the watcher exits \
-instead of re-waking every tick.";
+instead of re-waking every tick. A wait on a person arms no watcher: end your turn with \
+`<watching reason=\"person\" on=\"<question id>|lead|freeze\">`, and the answer wakes you.";
 
 /// The harnesses whose `<watching>` idle may park. One set, two readers: the
 /// lease gate and the daemon's settle arm, so a harness the lease admits is
@@ -230,6 +233,7 @@ pub(super) fn arm_failed_read_park(
         "expires_at_ms": expires_at_ms,
         "lease_ms": lease_ms,
         "harness": super::scan_manifest_field(manifest, "harness"),
+        "harness_session_id": harness_session_field(manifest),
         "cwd": cwd,
     });
     if let Err(e) = super::fire_history::emit_to_both_checked(
@@ -240,6 +244,13 @@ pub(super) fn arm_failed_read_park(
     ) {
         eprintln!("loop-check: {blocker} park not recorded ({e}); no daemon wake is armed");
     }
+}
+
+/// The harness session id init recorded, which the registry and the claims
+/// key on. Init writes the word `null` when the harness reported none.
+fn harness_session_field(manifest: &str) -> Option<String> {
+    super::scan_manifest_field(manifest, "harness_session_id")
+        .filter(|id| !id.eq_ignore_ascii_case("null"))
 }
 
 /// The claim pair this session recorded at init, if it recorded one.

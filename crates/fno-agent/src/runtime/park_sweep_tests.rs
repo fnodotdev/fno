@@ -1,0 +1,373 @@
+use super::*;
+use crate::owner_ladder::BEAT_GRACE_SECS;
+use serde_json::json;
+
+const PARKED: i64 = 1_000_000_000;
+const MINUTE: i64 = 60_000;
+const BEAT: i64 = 3_300;
+
+fn facts() -> Facts {
+    Facts {
+        over: None,
+        host: HostFacts {
+            turn: Some((false, PARKED + 1)),
+            ..Default::default()
+        },
+        wakes: Vec::new(),
+        raised: false,
+        holder: HolderBeat::Live(None),
+        interval: BEAT,
+        asked_by_itself: false,
+    }
+}
+
+fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
+    let question = Park {
+        on: "D1".into(),
+        node: "x-1".into(),
+        ts_ms: PARKED,
+        ..Default::default()
+    };
+    let lead = Park {
+        on: "lead".into(),
+        ..question.clone()
+    };
+    let nodeless = Park {
+        node: String::new(),
+        ..lead.clone()
+    };
+    let over = Over {
+        text: "answered".into(),
+        at_ms: Some(PARKED + 10 * MINUTE),
+    };
+    let wake = || Step::Wake("answered".into());
+    let answered = || Facts {
+        over: Some(over.clone()),
+        ..facts()
+    };
+    let at = |minutes: i64| PARKED + minutes * MINUTE;
+    let beats = |n: i64| PARKED + (n * BEAT + BEAT_GRACE_SECS) * 1000;
+    let cases = [
+        (
+            "an open question holds for days",
+            &question,
+            facts(),
+            at(60 * 72),
+            Step::Hold,
+        ),
+        ("the answer wakes it", &question, answered(), at(11), wake()),
+        (
+            "its own ask was mailed the answer first",
+            &question,
+            Facts {
+                asked_by_itself: true,
+                ..answered()
+            },
+            at(11),
+            Step::Hold,
+        ),
+        (
+            "a lost wake is sent again",
+            &question,
+            Facts {
+                wakes: vec![at(11)],
+                ..answered()
+            },
+            at(16),
+            wake(),
+        ),
+        (
+            "three lost wakes are raised",
+            &question,
+            Facts {
+                wakes: vec![at(11), at(16), at(21)],
+                ..answered()
+            },
+            at(26),
+            Step::Unanswered,
+        ),
+        (
+            "one silent beat holds",
+            &lead,
+            facts(),
+            beats(1),
+            Step::Hold,
+        ),
+        (
+            "two silent beats raise",
+            &lead,
+            facts(),
+            beats(2),
+            Step::Raise,
+        ),
+        (
+            "a park with no node has no lead to raise to",
+            &nodeless,
+            facts(),
+            beats(9),
+            Step::Hold,
+        ),
+        (
+            "a gone lead has missed them already",
+            &lead,
+            Facts {
+                holder: HolderBeat::Gone,
+                ..facts()
+            },
+            beats(0),
+            Step::Raise,
+        ),
+        (
+            "one park raises once",
+            &lead,
+            Facts {
+                raised: true,
+                ..facts()
+            },
+            beats(9),
+            Step::Hold,
+        ),
+    ];
+    for (why, park, facts, now, want) in cases {
+        assert_eq!(step(park, &facts, now), want, "{why}");
+    }
+}
+
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
+    use std::io::Write;
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let claims_root = td.path().join("claims-root");
+    std::fs::create_dir_all(&claims_root).unwrap();
+    std::env::set_var("FNO_CLAIMS_ROOT", &claims_root);
+    let home = AgentsHome::at(td.path().join("agents"));
+    home.ensure_root().unwrap();
+    let mut entry = crate::state::RegistryEntry::default();
+    entry.name = "t-worker".into();
+    entry.harness = Some("claude".into());
+    entry.harness_session_id = Some("s-worker".into());
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(entry);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let now = chrono::Utc::now();
+    let at = |hours: i64| (now - chrono::Duration::hours(hours)).to_rfc3339();
+    let stage = |path: &Path, row: serde_json::Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let global = crate::daemon::global_events_path(&home);
+    // Parked for more than a day, the window the watch readers stop at.
+    stage(
+        &global,
+        json!({"ts": at(30), "type": GATE_EVENT, "source": "hook", "data": {
+            "session_id": "run-1", "harness_session_id": "s-worker", "gate": "person_park",
+            "held": ["D3990"], "node": "x-1", "pr": 428, "branch": "feature/x",
+            "cwd": td.path(), "lead_session": null}}),
+    );
+    let questions = crate::provider_cap::questions_path(&home);
+    stage(
+        &questions,
+        json!({"ts": at(31), "type": "operator_question", "source": "target", "data": {
+            "question_id": "D3990", "session_id": "s-lead", "question": "Approve?",
+            "node": "x-1", "blocks": []}}),
+    );
+    let mut mails: Vec<(String, String)> = Vec::new();
+    let mut runner = |argv: &[String], _: &str| {
+        mails.push((argv[8].clone(), argv[9].clone()));
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    let now_ms = now.timestamp_millis() + 1_000;
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 1);
+    stage(
+        &questions,
+        json!({"ts": at(1), "type": CLOSED_EVENT, "source": "target", "data": {
+            "question_id": "D3990", "answer": "Approve, merge and deploy.",
+            "closed_by": "s-lead"}}),
+    );
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
+    assert_eq!(mails[0].0, "s-worker");
+    assert!(mails[0].1.contains("Approve, merge and deploy."));
+    // The session's next stop ends the park.
+    stage(
+        &global,
+        json!({"ts": at(0), "type": "loop_check", "source": "hook", "data": {
+            "session_id": "run-1", "intent": "none"}}),
+    );
+    assert!(current_parks(&home, now_ms).unwrap().is_empty());
+    a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead();
+    a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats();
+}
+
+/// Runs under the caller's env lock.
+#[allow(clippy::indexing_slicing)]
+fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
+    use std::io::Write;
+    let root = crate::paths::DeclaredRoot::declare_held("park-seats");
+    let home = AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let mut registry = crate::state::Registry::default();
+    for sid in [
+        "s-worked", "s-codex", "s-woken", "s-frozen", "s-open", "s-copy", "s-asked", "s-told",
+    ] {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = format!("t-{sid}");
+        entry.harness = Some("claude".into());
+        entry.harness_session_id = Some(sid.into());
+        registry.entries.push(entry);
+    }
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    // The freeze holds repo o/b. A checkout's own origin never enters it.
+    std::fs::write(
+        home.root().join("merge-freeze.json"),
+        json!({"version": 2, "subject": "rc", "set_by": "t", "repo": "o/b",
+            "pin": {"sha": "abc123", "prs": []}})
+        .to_string(),
+    )
+    .unwrap();
+    let now = chrono::Utc::now();
+    let at = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let stage = |path: &Path, row: serde_json::Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let global = crate::daemon::global_events_path(&home);
+    let gone = root.path().join("removed-worktree");
+    let park = |sid: &str, on: &str, node: &str, repo: &str| {
+        json!({"ts": at(60), "type": GATE_EVENT, "source": "hook", "data": {
+            "session_id": format!("run-{sid}"), "harness_session_id": sid,
+            "gate": "person_park", "held": [on], "node": node, "pr": 5, "repo": repo,
+            "branch": "", "cwd": gone, "lead_session": null}})
+    };
+    stage(&global, park("s-worked", "q-1", "", "o/a"));
+    stage(&global, park("s-woken", "q-1", "", "o/a"));
+    stage(&global, park("s-frozen", "freeze", "", "o/b"));
+    stage(&global, park("s-open", "freeze", "", "o/a"));
+    stage(&global, park("s-lost", "q-1", "x-lost", "o/a"));
+    stage(&global, park("s-codex", "q-1", "", "o/a"));
+    stage(&global, park("s-copy", "q-2", "", "o/a"));
+    stage(&global, park("s-asked", "q-1", "", "o/a"));
+    stage(&global, park("s-told", "lead", "", "o/a"));
+    let index = crate::provider_cap::questions_path(&home);
+    let asked = |id: &str| {
+        json!({"ts": at(90), "type": "operator_question", "source": "target", "data": {
+            "question_id": id, "session_id": "s-lead", "question": "Approve?", "blocks": []}})
+    };
+    let close = |id: &str, data: serde_json::Value| {
+        let mut row = json!({"ts": at(5), "type": CLOSED_EVENT, "source": "target", "data": data});
+        row["data"]["question_id"] = json!(id);
+        row
+    };
+    for id in ["q-1", "q-2", "q-b1", "q-b2"] {
+        stage(&index, asked(id));
+    }
+    // q-2 closed as a copy of q-1, which is open, so its wait still stands.
+    stage(&index, close("q-2", json!({"duplicate_of": "q-1"})));
+    stage(&index, close("q-b1", json!({"answer": "resumed"})));
+    stage(&index, close("q-b2", json!({"answer": "take x-9 next"})));
+    // Its host died inside this turn, so no stop row ever followed. A hook
+    // reports a claude turn, and the thread driver reports a codex one.
+    let turn = |sid: &str, kind: &str, state: &str, minutes: i64| {
+        json!({"ts": at(minutes), "type": kind, "source": "daemon",
+            "data": {"session_id": sid, "seq": 1, "state": state, "name": sid}})
+    };
+    let reports = home.events_jsonl();
+    stage(
+        &reports,
+        turn("s-worked", "inside_leg_report", "working", 30),
+    );
+    stage(
+        &reports,
+        turn("s-codex", "codex_thread_inside_leg", "working", 30),
+    );
+    // The report of the stop itself is no new turn.
+    stage(&reports, turn("s-frozen", "inside_leg_report", "done", 59));
+    let now_ms = now.timestamp_millis() + 1_000;
+    let sids = |parks: Vec<Park>| -> Vec<String> {
+        parks.into_iter().map(|park| park.session_id).collect()
+    };
+    let current = current_parks(&home, now_ms).unwrap();
+    let event_of = |sid: &str| {
+        let park = current.iter().find(|park| park.session_id == sid);
+        park.map(|park| park.event_id.clone()).unwrap()
+    };
+    let (woken, asked, told) = (event_of("s-woken"), event_of("s-asked"), event_of("s-told"));
+    let mut waiting = vec![
+        "s-asked", "s-copy", "s-frozen", "s-lost", "s-open", "s-told", "s-woken",
+    ];
+    assert_eq!(sids(current), waiting);
+    // Each of these parks was raised to a lead, who replied to the blocker.
+    for (sid, event, blocker) in [("s-asked", asked, "q-b1"), ("s-told", told, "q-b2")] {
+        stage(
+            &global,
+            json!({"ts": at(20), "type": WAKE_EVENT, "source": "daemon", "data": {
+                "session_id": sid, "watch_event_id": event, "blocker": "person",
+                "question_id": blocker}}),
+        );
+    }
+    stage(
+        &global,
+        json!({"ts": at(10), "type": WAKE_EVENT, "source": "daemon", "data": {
+            "session_id": "s-woken", "watch_event_id": woken, "blocker": "person"}}),
+    );
+    waiting.retain(|sid| *sid != "s-woken");
+    assert_eq!(
+        sids(idle_parks(&home, now_ms).unwrap()),
+        waiting,
+        "a woken session holds its seat before its turn reports in"
+    );
+    let (mut asks, mut mails) = (Vec::new(), Vec::new());
+    let mut runner = |argv: &[String], _: &str| {
+        let after = |flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag)?;
+            argv.get(at + 1).cloned()
+        };
+        if argv.iter().any(|arg| arg == "ask") {
+            asks.push(after("--node").unwrap_or_default());
+            return (0, "q-aa11".to_string(), String::new());
+        }
+        mails.extend(argv.get(8).cloned().zip(argv.get(9).cloned()));
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert_eq!(asks, ["x-lost"], "a lost row is raised once");
+    // Only the repo with no freeze is lifted, and a lead's reply to a blocker
+    // ends a wait on a lead, never the open question it was raised about.
+    mails.sort();
+    let sent: Vec<&str> = mails.iter().map(|(sid, _)| sid.as_str()).collect();
+    assert_eq!(sent, ["s-open", "s-told"], "{mails:?}");
+    assert!(mails
+        .iter()
+        .any(|(_, text)| text.contains("take x-9 next") && text.contains("approves nothing")));
+    // The twin's answer is the copy's answer.
+    stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
+    let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
+    let text = records.answered("q-2", "x-1").unwrap().text;
+    assert!(
+        text.contains("duplicate of") && text.contains("Use the blue one"),
+        "{text}"
+    );
+}

@@ -292,6 +292,44 @@ fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() 
 }
 
 #[test]
+fn replay_a_finished_session_with_no_pid_is_recovered_once() {
+    // The measured shape: a finished job session whose recovery turn says it
+    // is done and advances the transcript once, after the read is confirmed.
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut recoveries = 0;
+    for pass in 0..3 {
+        let idle = e.activity + 1000;
+        if action(&mut e, &t, idle, false, true) == Action::Recover {
+            recoveries += 1;
+            e.recovered = true;
+            e.pending = Some((format!("resume-{pass}"), idle, 3));
+        }
+        t.activity = idle + 30;
+        t.read = true;
+        action(&mut e, &t, idle + 60, false, true);
+        t.read = false;
+        t.activity = idle + 90;
+        action(&mut e, &t, idle + 120, false, true);
+    }
+    assert_eq!(recoveries, 1);
+    // Work after a quiet gap is a new episode, and its death recovers again.
+    let later = t.activity + 5000;
+    t.activity = later;
+    action(&mut e, &t, later + 1, false, true);
+    assert_eq!(
+        action(&mut e, &t, later + 1000, false, true),
+        Action::Recover
+    );
+}
+
+#[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().join("agents"));
@@ -809,6 +847,9 @@ fn watch_shield_covers_the_bound_and_one_quiet_interval_past_it() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -934,6 +975,9 @@ fn a_superseded_watch_never_shields_the_seat() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -1101,12 +1145,12 @@ fn a_newest_terminal_row_holds_the_ladder_by_its_reason() {
         terminal_row(2_000, 1, "termination", Some("DonePRGreen"), sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("DonePRGreen"),
         "the newest terminal row names the reason the run ended"
     );
     assert_eq!(
-        terminal_run(&rows, "22222222-2222-2222-2222-222222222222"),
+        terminal_run(&rows, "22222222-2222-2222-2222-222222222222", None),
         None,
         "another session's terminal row holds nothing here"
     );
@@ -1117,11 +1161,15 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let watching = vec![terminal_row(1_000, 1, "loop_check", None, sid)];
     assert_eq!(
-        terminal_run(&watching, sid),
+        terminal_run(&watching, sid, None),
         None,
         "loop_check rows alone finalize nothing"
     );
-    assert_eq!(terminal_run(&[], sid), None, "empty evidence holds nothing");
+    assert_eq!(
+        terminal_run(&[], sid, None),
+        None,
+        "empty evidence holds nothing"
+    );
     let mut episode = Episode {
         activity: 100,
         ..Default::default()
@@ -1132,7 +1180,7 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
     };
     let (decision, skip_reason) = terminal_hold(
         action(&mut episode, &tail, 4000, true, false),
-        terminal_run(&watching, sid).as_deref(),
+        terminal_run(&watching, sid, None).as_deref(),
         &mut episode.terminal_skip,
     );
     assert_eq!(
@@ -1151,10 +1199,25 @@ fn a_newer_loop_check_row_revives_a_finalized_session() {
         terminal_row(3_000, 1, "loop_check", None, sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid),
+        terminal_run(&rows, sid, None),
         None,
         "a loop_check row newer than the termination row means the session is running again"
     );
+    // A park on a person is no finish: a turn after it, then a dead host with
+    // no stop row, must recover. A finished run's later turn lifts nothing.
+    for (reason, worked_ms, holds) in [
+        ("DoneAwaitingRuling", None, true),
+        ("DoneAwaitingRuling", Some(1_000), true),
+        ("DoneAwaitingRuling", Some(1_001), false),
+        ("DonePRGreen", Some(1_001), true),
+    ] {
+        let rows = [terminal_row(1_000, 1, "termination", Some(reason), sid)];
+        assert_eq!(
+            terminal_run(&rows, sid, worked_ms).is_some(),
+            holds,
+            "{reason} {worked_ms:?}"
+        );
+    }
 }
 
 #[test]
@@ -1162,7 +1225,7 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let rows = vec![terminal_row(5_000, 1, "mission_complete", None, sid)];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("mission_complete"),
         "a reason-less terminal row falls back to its kind"
     );

@@ -1,0 +1,795 @@
+//! Which sessions are parked on a person, and has the thing they wait on
+//! happened?
+//!
+//! The stop gate parks such a session with no timer, so a lost wake would
+//! strand it. Each tick this arm compares every current park with the local
+//! stores and wakes a session whose wait is over: its question closed, its
+//! freeze lifted, or a new head landed on its branch. It costs no model turn
+//! and no GitHub read while nothing changed.
+
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{LazyLock, Mutex};
+
+use crate::event_store::EventQuery;
+use crate::owner_ladder::{unanswered, HolderBeat};
+use crate::paths::AgentsHome;
+use crate::question_ladder::RaiseError;
+use crate::watch_expiry::{
+    host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, TURN_REPORTS, WAKE_EVENT,
+};
+
+const GATE_EVENT: &str = "loop_check_question_gate";
+const CLOSED_EVENT: &str = "operator_question_closed";
+/// How far back a park is looked for. A session that waits longer than this
+/// is its lead's to settle.
+const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// The answer mails its asker at once, so the sweep leaves the asker this
+/// long to start the turn that mail bought.
+const ASKER_MAIL_MS: i64 = 2 * 60 * 1000;
+const RENEW_BELOW_MS: i64 = 60 * 60 * 1000;
+
+/// Why a pass over the parks did not finish.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SweepError {
+    #[error("the park records could not be read: {0}")]
+    Read(String),
+    #[error("wake delivery failed for {session} via {via}")]
+    Wake { session: String, via: &'static str },
+    #[error(transparent)]
+    Raise(#[from] RaiseError),
+    #[error("wake receipt not stored: {0}")]
+    Receipt(String),
+}
+
+/// One session's newest park, with nothing after it that ended it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Park {
+    pub event_id: String,
+    /// The harness session id, which the registry and the claims key on.
+    pub session_id: String,
+    run_id: String,
+    pub node: String,
+    /// A question id, `lead` or `freeze`.
+    pub on: String,
+    pr: Option<u64>,
+    /// The repo of `pr`, as the stop gate resolved it.
+    repo: Option<String>,
+    branch: String,
+    cwd: String,
+    /// The lead a `lead` or `freeze` park waited under.
+    lead_session: Option<String>,
+    ts_ms: i64,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    #[serde(rename = "type")]
+    kind: String,
+    ts: String,
+    #[serde(default)]
+    data: RowData,
+}
+
+#[derive(Deserialize, Default)]
+struct RowData {
+    session_id: Option<String>,
+    harness_session_id: Option<String>,
+    gate: Option<String>,
+    held: Option<Vec<String>>,
+    node: Option<String>,
+    pr: Option<u64>,
+    repo: Option<String>,
+    state: Option<String>,
+    branch: Option<String>,
+    sha: Option<String>,
+    cwd: Option<String>,
+    lead_session: Option<String>,
+    reason: Option<String>,
+    question_id: Option<String>,
+    answer: Option<String>,
+    duplicate_of: Option<String>,
+    watch_event_id: Option<String>,
+}
+
+fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
+    Ok(crate::watch_expiry::journal_rows(journal, query)
+        .map_err(SweepError::Read)?
+        .into_iter()
+        .filter_map(|(line, stored)| {
+            let row: Row = serde_json::from_str(&line).ok()?;
+            let ts_ms = crate::event_store::parse_rfc3339_ms(&row.ts)?;
+            Some((crate::watch_expiry::event_id(&stored), ts_ms, row))
+        })
+        .collect())
+}
+
+fn since(types: &[&str], since_ms: i64) -> EventQuery {
+    EventQuery {
+        since_ms: Some(since_ms),
+        ..EventQuery::of_types(types)
+    }
+}
+
+/// Parks already seen to have ended. An ended park never comes back, so one
+/// read settles it for the life of the process.
+static ENDED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn settle(event_id: &str) {
+    ENDED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(event_id.to_string());
+}
+
+/// Every session parked on a person right now.
+pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
+    let journal = crate::daemon::global_events_path(home);
+    let mut latest: BTreeMap<String, Park> = BTreeMap::new();
+    let query = since(&[GATE_EVENT], now_ms.saturating_sub(WINDOW_MS));
+    for (event_id, ts_ms, row) in rows(&journal, &query)? {
+        if row.kind != GATE_EVENT || row.data.gate.as_deref() != Some("person_park") {
+            continue;
+        }
+        let Some(park) = park_of(event_id, ts_ms, row.data) else {
+            continue;
+        };
+        if latest
+            .get(&park.session_id)
+            .map_or(true, |old| park.ts_ms >= old.ts_ms)
+        {
+            latest.insert(park.session_id.clone(), park);
+        }
+    }
+    let mut out = Vec::new();
+    for park in latest.into_values() {
+        let mut ended = ENDED.lock().unwrap_or_else(|error| error.into_inner());
+        if ended.contains(&park.event_id) {
+            continue;
+        }
+        if has_ended(home, &journal, &park)? {
+            ended.insert(park.event_id);
+            continue;
+        }
+        out.push(park);
+    }
+    Ok(out)
+}
+
+/// The parks whose session does no work now: a wake on its way takes the
+/// seat back before the turn it buys reports in.
+pub(crate) fn idle_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
+    let mut parks = current_parks(home, now_ms)?;
+    let Some(oldest) = parks.iter().map(|park| park.ts_ms).min() else {
+        return Ok(parks);
+    };
+    let global = crate::daemon::global_events_path(home);
+    let woken: HashSet<String> = rows(&global, &since(&[WAKE_EVENT], oldest))?
+        .into_iter()
+        .filter(|(_, _, row)| row.kind == WAKE_EVENT && row.data.question_id.is_none())
+        .filter_map(|(_, _, row)| row.data.watch_event_id)
+        .collect();
+    parks.retain(|park| !woken.contains(&park.event_id));
+    Ok(parks)
+}
+
+fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
+    let run_id = data.session_id?;
+    Some(Park {
+        event_id,
+        session_id: data
+            .harness_session_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| run_id.clone()),
+        run_id,
+        node: data.node.unwrap_or_default(),
+        on: data.held?.into_iter().next()?,
+        pr: data.pr,
+        repo: data.repo,
+        branch: data.branch.unwrap_or_default(),
+        cwd: data.cwd.unwrap_or_default(),
+        lead_session: data.lead_session,
+        ts_ms,
+    })
+}
+
+/// A later stop of the same run ends a park, and so does a later turn: a
+/// session whose host dies inside that turn writes no stop, and a park that
+/// outlived it would hold its node with nobody there. A repeated ruling wait
+/// does not end one: the session still waits.
+fn has_ended(home: &AgentsHome, journal: &Path, park: &Park) -> Result<bool, SweepError> {
+    let turns = EventQuery {
+        session_id: Some(park.session_id.clone()),
+        ..since(TURN_REPORTS, park.ts_ms)
+    };
+    let worked = rows(&home.events_jsonl(), &turns)?
+        .into_iter()
+        .any(|(_, ts_ms, row)| {
+            ts_ms > park.ts_ms
+                && TURN_REPORTS.contains(&row.kind.as_str())
+                && row.data.session_id.as_deref() == Some(park.session_id.as_str())
+                && row.data.state.as_deref() == Some("working")
+        });
+    if worked {
+        return Ok(true);
+    }
+    let query = EventQuery {
+        session_id: Some(park.run_id.clone()),
+        ..since(
+            &[
+                "loop_check",
+                crate::watch_expiry::WATCH_IDLE,
+                "termination",
+                "mission_complete",
+            ],
+            park.ts_ms,
+        )
+    };
+    Ok(rows(journal, &query)?.into_iter().any(|(_, ts_ms, row)| {
+        ts_ms > park.ts_ms
+            && row.data.session_id.as_deref() == Some(park.run_id.as_str())
+            && match row.kind.as_str() {
+                "termination" => row.data.reason.as_deref() != Some("DoneAwaitingRuling"),
+                "loop_check" | "loop_check_watch_idle" | "mission_complete" => true,
+                _ => false,
+            }
+    }))
+}
+
+/// What ended the wait, and when. `at_ms` is `None` when the record carries
+/// no stamp, as a lifted freeze does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Over {
+    text: String,
+    at_ms: Option<i64>,
+}
+
+/// The facts one park is judged on.
+struct Facts {
+    over: Option<Over>,
+    host: HostFacts,
+    /// The stamps of the wakes this park already got.
+    wakes: Vec<i64>,
+    /// A blocker was already raised for this park.
+    raised: bool,
+    holder: HolderBeat,
+    interval: i64,
+    asked_by_itself: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Hold,
+    Wake(String),
+    /// The lead let two beats pass, so the park becomes a blocker that climbs.
+    Raise,
+    /// Every wake landed and no turn followed.
+    Unanswered,
+    /// The registry lost the session, so no wake can reach it.
+    NoRow,
+}
+
+fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
+    let turn = facts.host.turn.map(|(_, at)| at);
+    let Some(over) = &facts.over else {
+        // A blocker lands on a node's lead, so a park with no node has nobody
+        // to climb to.
+        let waits_on_a_lead =
+            matches!(park.on.as_str(), "lead" | "freeze") && !park.node.is_empty();
+        return if waits_on_a_lead && !facts.raised && two_beats_missed(park, facts, now_ms) {
+            Step::Raise
+        } else {
+            Step::Hold
+        };
+    };
+    let Some(last) = facts.wakes.iter().copied().max() else {
+        let mail_first =
+            facts.asked_by_itself && over.at_ms.is_some_and(|at| now_ms - at < ASKER_MAIL_MS);
+        return if mail_first {
+            Step::Hold
+        } else {
+            Step::Wake(over.text.clone())
+        };
+    };
+    if turn.map_or(true, |turn| turn > last) || now_ms - last < RETRY_AFTER_MS {
+        Step::Hold
+    } else if facts.wakes.len() < MAX_WAKES {
+        Step::Wake(over.text.clone())
+    } else if facts.raised {
+        Step::Hold
+    } else {
+        Step::Unanswered
+    }
+}
+
+/// A lead that is gone has missed its beats already.
+fn two_beats_missed(park: &Park, facts: &Facts, now_ms: i64) -> bool {
+    let arrived = park.ts_ms / 1000;
+    let arrived = match facts.holder {
+        HolderBeat::Gone => arrived,
+        HolderBeat::Live(_) => arrived + facts.interval,
+    };
+    unanswered(arrived, facts.holder, facts.interval, now_ms / 1000)
+}
+
+struct Close {
+    /// Empty for a withdrawal.
+    answer: String,
+    duplicate_of: Option<String>,
+    at_ms: i64,
+}
+
+/// The stores the parks are compared with, read once per pass.
+struct Records {
+    closed: HashMap<String, Close>,
+    asked: HashSet<String>,
+    askers: HashMap<String, String>,
+    /// Landed pushes: branch, sha, pusher, stamp.
+    pushes: Vec<(String, String, Option<String>, i64)>,
+    /// Receipts by park: wake stamps, and the question a raise opened.
+    wakes: HashMap<String, Vec<i64>>,
+    raises: HashMap<String, String>,
+    hosts: BTreeMap<String, HostFacts>,
+    teams: Result<Vec<crate::territory::Team>, crate::territory::TerritoryUnknown>,
+}
+
+impl Records {
+    fn read(home: &AgentsHome, parks: &[Park], now_ms: i64) -> Result<Self, SweepError> {
+        let oldest = parks.iter().map(|park| park.ts_ms).min().unwrap_or(now_ms);
+        let global = crate::daemon::global_events_path(home);
+        let mut records = Records {
+            closed: HashMap::new(),
+            asked: HashSet::new(),
+            askers: HashMap::new(),
+            pushes: Vec::new(),
+            wakes: HashMap::new(),
+            raises: HashMap::new(),
+            hosts: host_facts(home, now_ms).map_err(|e| SweepError::Read(e.to_string()))?,
+            teams: crate::territory::live_teams(&home.registry_json()),
+        };
+        let index = crate::provider_cap::questions_path(home);
+        let questions = rows(
+            &index,
+            &since(&["operator_question", CLOSED_EVENT], now_ms - WINDOW_MS),
+        )?;
+        for (_, ts_ms, row) in questions {
+            let Some(id) = row.data.question_id else {
+                continue;
+            };
+            match row.kind.as_str() {
+                CLOSED_EVENT => {
+                    records.closed.entry(id).or_insert(Close {
+                        answer: row.data.answer.unwrap_or_default(),
+                        duplicate_of: row.data.duplicate_of,
+                        at_ms: ts_ms,
+                    });
+                }
+                "operator_question" => {
+                    records.asked.insert(id.clone());
+                    if let Some(asker) = row.data.session_id {
+                        records.askers.insert(id, asker);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let types = [WAKE_EVENT, crate::gate::ci_cadence::PUSH_EVENT];
+        for (_, ts_ms, row) in rows(&global, &since(&types, oldest))? {
+            if row.kind == WAKE_EVENT {
+                let Some(id) = row.data.watch_event_id else {
+                    continue;
+                };
+                match row.data.question_id {
+                    Some(question) => {
+                        records.raises.insert(id, question);
+                    }
+                    None => records.wakes.entry(id).or_default().push(ts_ms),
+                }
+            } else if let (Some(branch), Some(sha)) = (row.data.branch, row.data.sha) {
+                records
+                    .pushes
+                    .push((branch, sha, row.data.session_id, ts_ms));
+            }
+        }
+        Ok(records)
+    }
+
+    /// The close that ends a wait on `question`. A duplicate carries no answer
+    /// of its own, so its wait moves to the twin that stands.
+    fn answered(&self, question: &str, node: &str) -> Option<Over> {
+        let first = self.closed.get(question)?;
+        let stands = crate::question_clear::standing_twin(question, &|id| {
+            self.closed.get(id)?.duplicate_of.clone()
+        });
+        let mut shown = crate::numbers::display(question);
+        let twin = stands != question;
+        if twin {
+            shown = format!(
+                "{shown}, the question you parked on, is a duplicate of {}. That one",
+                crate::numbers::display(&stands)
+            );
+        } else {
+            shown.push_str(", the question you parked on,");
+        }
+        let close = match self.closed.get(&stands) {
+            Some(close) => close,
+            None if self.asked.contains(&stands) => return None,
+            None => {
+                return Some(Over {
+                    text: format!(
+                        "{shown} is not on this machine, so no answer can reach you. Ask again \
+                         if you still need one."
+                    ),
+                    at_ms: Some(first.at_ms),
+                })
+            }
+        };
+        let answer = close.answer.trim();
+        Some(Over {
+            text: match (answer.is_empty(), twin) {
+                (false, _) => {
+                    format!("{shown} is answered: {answer}\nAct on it and continue {node}.")
+                }
+                (true, true) => format!(
+                    "{shown} was withdrawn with no answer. Ask again if you still need one."
+                ),
+                (true, false) => {
+                    format!("{shown} was withdrawn with no answer. Continue {node}, or ask again.")
+                }
+            },
+            at_ms: Some(close.at_ms),
+        })
+    }
+
+    /// What the lead said to the blocker raised about a park.
+    fn lead_reply(&self, blocker: &str) -> Option<Over> {
+        let close = self.closed.get(blocker)?;
+        let shown = crate::numbers::display(blocker);
+        let answer = close.answer.trim();
+        Some(Over {
+            text: if answer.is_empty() {
+                format!(
+                    "Your lead closed {shown}, the blocker raised about your wait, with no \
+                     reply. Ask your lead for your next order."
+                )
+            } else {
+                format!(
+                    "Your lead's reply to {shown}, the blocker raised about your wait: {answer}\n\
+                     It answers that blocker only. It approves nothing else."
+                )
+            },
+            at_ms: Some(close.at_ms),
+        })
+    }
+
+    fn over(&self, home: &AgentsHome, park: &Park) -> Option<Over> {
+        let pushed = self.pushes.iter().find(|(branch, _, pusher, at)| {
+            !branch.is_empty()
+                && *branch == park.branch
+                && *at > park.ts_ms
+                && pusher.as_deref() != Some(park.session_id.as_str())
+        });
+        if let Some((_, sha, _, at)) = pushed {
+            return Some(Over {
+                text: format!(
+                    "Another session pushed a new head {} to your branch. Read it, then \
+                     continue {}.",
+                    sha.chars().take(10).collect::<String>(),
+                    park.node
+                ),
+                at_ms: Some(*at),
+            });
+        }
+        // The reply to a blocker the machine raised answers that blocker. It
+        // ends a wait on a lead or a freeze, and never an open question: no
+        // worker reads a lead's "resumed" as the user's yes.
+        let reply = || self.lead_reply(self.raises.get(&park.event_id)?);
+        if let Some(over) = matches!(park.on.as_str(), "lead" | "freeze")
+            .then(reply)
+            .flatten()
+        {
+            return Some(over);
+        }
+        match park.on.as_str() {
+            "lead" => None,
+            "freeze" => {
+                crate::merge_freeze::lifted(home, park.pr?, park.repo.as_deref()).then(|| Over {
+                    text: format!(
+                        "The merge freeze you parked on is lifted. Continue {}.",
+                        park.node
+                    ),
+                    at_ms: None,
+                })
+            }
+            question => self.answered(question, &park.node),
+        }
+    }
+
+    fn facts(&self, home: &AgentsHome, park: &Park) -> Facts {
+        let holder = match (&self.teams, park.lead_session.as_deref()) {
+            (Ok(teams), Some(lead)) => crate::question_ladder::holder_beat(
+                teams,
+                lead,
+                &crate::tick_ledger::journals(home),
+            ),
+            // An unreadable registry proves no missed beat, so only the
+            // interval cap counts.
+            (Err(_), _) => HolderBeat::Live(None),
+            (Ok(_), None) => HolderBeat::Gone,
+        };
+        Facts {
+            over: self.over(home, park),
+            host: self
+                .hosts
+                .get(&park.session_id)
+                .cloned()
+                .unwrap_or_default(),
+            wakes: self.wakes.get(&park.event_id).cloned().unwrap_or_default(),
+            raised: self.raises.contains_key(&park.event_id),
+            holder,
+            interval: crate::lead_verdict_inputs::checkin_interval_secs(Path::new(&park.cwd)),
+            asked_by_itself: self.askers.get(&park.on) == Some(&park.session_id),
+        }
+    }
+}
+
+/// Who sits in a parked session's seat.
+#[derive(Debug, PartialEq, Eq)]
+enum Seat {
+    Kept,
+    /// Somebody stopped it, or another session holds its node.
+    Gone,
+    /// The registry has no row for it, so no wake has an address.
+    NoRow,
+}
+
+/// Keeps the claim of a kept seat alive as a side effect, because a park
+/// outlives any lease. The claim of a session with no row lapses on its own,
+/// so its node is free again.
+fn seat(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> Seat {
+    let row = registry
+        .entries
+        .iter()
+        .find(|e| crate::watch_expiry::registry_session_id(e) == Some(park.session_id.as_str()));
+    if row.is_some_and(|entry| entry.stop.is_some()) {
+        return Seat::Gone;
+    }
+    let kept = if row.is_some() {
+        Seat::Kept
+    } else {
+        Seat::NoRow
+    };
+    if park.node.is_empty() {
+        return kept;
+    }
+    let (_, Some(claim)) = crate::claims::status(&format!("node:{}", park.node), None) else {
+        return kept;
+    };
+    if claim.session_id.as_deref() != Some(park.session_id.as_str()) {
+        return Seat::Gone;
+    }
+    if kept == Seat::Kept
+        && claim
+            .expires_at
+            .is_some_and(|at| at - now_ms < RENEW_BELOW_MS)
+    {
+        let lease = crate::gate::loopcheck::PARK_LEASE_MS;
+        if let Err(error) = crate::claims::renew(&claim.key, &claim.holder, lease, None) {
+            eprintln!("park sweep: {} not renewed: {error}", claim.key);
+        }
+    }
+    kept
+}
+
+pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), SweepError> {
+    run_pass_with(
+        home,
+        crate::watch_expiry::millis_now(),
+        &mut crate::burn_watch::run_command,
+    )
+}
+
+/// `runner` is injected so a test records the wakes instead of sending them.
+fn run_pass_with(
+    home: &AgentsHome,
+    now_ms: i64,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<(), SweepError> {
+    let parks = current_parks(home, now_ms)?;
+    if parks.is_empty() {
+        return Ok(());
+    }
+    let registry = crate::state::load_registry(&home.registry_json())
+        .map_err(|error| SweepError::Read(format!("registry: {error}")))?;
+    let records = Records::read(home, &parks, now_ms)?;
+    let emitter =
+        crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
+    let mut first_error = None;
+    for park in &parks {
+        let next = match seat(&registry, park, now_ms) {
+            Seat::Gone => continue,
+            Seat::Kept => step(park, &records.facts(home, park), now_ms),
+            Seat::NoRow if park.node.is_empty() => {
+                // No node means no lead to raise to, so it is said once.
+                eprintln!(
+                    "park sweep: {} is parked with no registry row and no node",
+                    park.session_id
+                );
+                settle(&park.event_id);
+                continue;
+            }
+            Seat::NoRow if records.raises.contains_key(&park.event_id) => Step::Hold,
+            Seat::NoRow => Step::NoRow,
+        };
+        // A finished node needs nobody, so nothing is raised about it.
+        if matches!(next, Step::Raise | Step::Unanswered | Step::NoRow)
+            && crate::gate::loopcheck::node_is_done(Path::new(&park.cwd), &park.node)
+        {
+            settle(&park.event_id);
+            continue;
+        }
+        let sent = match next {
+            Step::Hold => continue,
+            Step::NoRow => raise_no_row(park, &mut *runner),
+            Step::Wake(text) => wake(park, &text, &mut *runner),
+            Step::Raise => raise_missed_beats(park, &mut *runner),
+            Step::Unanswered => raise_no_turn(
+                &park.node,
+                &park.session_id,
+                Path::new(&park.cwd),
+                &mut *runner,
+            )
+            .map(Receipt::Raised)
+            .map_err(SweepError::from),
+        };
+        match sent {
+            Ok(receipt) => {
+                if let Err(error) = emitter.emit(WAKE_EVENT, &receipt.row(park)) {
+                    first_error.get_or_insert(SweepError::Receipt(error.to_string()));
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// What one act on a park leaves behind.
+enum Receipt {
+    Woken(bool, &'static str),
+    Raised(String),
+}
+
+impl Receipt {
+    fn row(&self, park: &Park) -> serde_json::Value {
+        let (delivered, via, reason) = match self {
+            Receipt::Woken(delivered, via) => (*delivered, *via, "the wait on a person is over"),
+            Receipt::Raised(_) => (false, "durable", "raised to the node's lead"),
+        };
+        let mut row = serde_json::json!({
+            "session_id": park.session_id,
+            "node": park.node,
+            "watch_event_id": park.event_id,
+            "blocker": "person",
+            "task_id": null,
+            // A park has no bound; the field is required of every receipt.
+            "expires_at_ms": 0,
+            "delivered": delivered,
+            "via": via,
+            "reason": reason,
+        });
+        if let Receipt::Raised(question) = self {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("question_id".into(), serde_json::json!(question));
+            }
+        }
+        row
+    }
+}
+
+fn wake(
+    park: &Park,
+    text: &str,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<Receipt, SweepError> {
+    let (delivered, via) =
+        crate::burn_watch::wake_with_text(&park.session_id, false, text, "burn-watch", runner);
+    if crate::burn_watch::wake_reached(delivered, via) {
+        Ok(Receipt::Woken(delivered, via))
+    } else {
+        Err(SweepError::Wake {
+            session: park.session_id.clone(),
+            via,
+        })
+    }
+}
+
+fn raise_missed_beats(
+    park: &Park,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<Receipt, SweepError> {
+    let on = match park.on.as_str() {
+        "freeze" => "a merge freeze",
+        _ => "an order from its lead",
+    };
+    let hours = (crate::watch_expiry::millis_now() - park.ts_ms) / 3_600_000;
+    crate::question_ladder::raise_blocker(
+        Path::new(&park.cwd),
+        &crate::question_ladder::Blocker {
+            node: &park.node,
+            key: &format!("park-{}", short(&park.event_id)),
+            what: &format!("The worker on {} is parked on {on}.", park.node),
+            because: &format!(
+                "It has waited {hours} h, and two beats of its lead passed with no word to it."
+            ),
+            unblock: &format!(
+                "Lift {on} on {}, or give the worker its next order",
+                park.node
+            ),
+            tried: "The daemon read the freeze, the lead's beats and the worker's turns.",
+            why: "A parked worker gets its answer from a lead that is there",
+        },
+        runner,
+    )
+    .map(Receipt::Raised)
+    .map_err(SweepError::from)
+}
+
+/// Raise a park whose session the registry no longer names.
+fn raise_no_row(park: &Park, runner: crate::burn_watch::Runner<'_>) -> Result<Receipt, SweepError> {
+    crate::question_ladder::raise_blocker(
+        Path::new(&park.cwd),
+        &crate::question_ladder::Blocker {
+            node: &park.node,
+            key: &format!("no-row-{}", short(&park.event_id)),
+            what: &format!(
+                "Session {} is parked on {} and has no registry row.",
+                park.session_id, park.node
+            ),
+            because: "The daemon wakes a session by its registry row, so no answer can reach it.",
+            unblock: &format!(
+                "Resume session {}, or give {} to another worker",
+                park.session_id, park.node
+            ),
+            tried: "The daemon read the registry and the node's claim.",
+            why: "A session that cannot be woken does not hold its node in silence",
+        },
+        runner,
+    )
+    .map(Receipt::Raised)
+    .map_err(SweepError::from)
+}
+
+/// Raise a session that got every wake and started no turn. The question id
+/// comes back so the caller's receipt can name it.
+pub(crate) fn raise_no_turn(
+    node: &str,
+    session_id: &str,
+    cwd: &Path,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<String, RaiseError> {
+    crate::question_ladder::raise_blocker(
+        cwd,
+        &crate::question_ladder::Blocker {
+            node,
+            key: &format!("no-turn-{}", short(session_id)),
+            what: &format!("Session {session_id} on {node} does not start a turn."),
+            because: "Three wakes landed five minutes apart and no turn followed.",
+            unblock: &format!("Resume session {session_id}, or give {node} to another worker"),
+            tried: "The daemon sent the wake three times and read the session's turn reports.",
+            why: "A session that cannot be woken does not hold its node in silence",
+        },
+        runner,
+    )
+}
+
+fn short(id: &str) -> String {
+    id.trim_start_matches("sha256:").chars().take(12).collect()
+}
+
+#[cfg(test)]
+#[path = "park_sweep_tests.rs"]
+mod tests;

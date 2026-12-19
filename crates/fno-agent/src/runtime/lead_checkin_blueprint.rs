@@ -7,11 +7,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::lead_wake::scope_members;
 use crate::state::RegistryEntry;
+use crate::territory::Team;
 
 /// The unplanned rows this team must not dispatch: node id -> the canonical
 /// scope of the live team that owns it, other than this team's own. The
@@ -42,6 +43,39 @@ pub(crate) fn other_owned_scopes(
                 .map(|s| (id.clone(), s.to_string()))
         })
         .collect())
+}
+
+/// What the offer walk and the drained test read beside the board's rows.
+#[derive(Default)]
+pub(crate) struct OutsideView {
+    /// Nodes this scope, a peer or a deeper lead holds. Never an outside offer.
+    pub(crate) held: HashSet<String>,
+    /// Start commands a `--pick` answer settled, while the answer still holds.
+    pub(crate) answered: HashSet<String>,
+}
+
+/// The nodes no outside offer may name. Ownership asks who leads a node
+/// closely: one that only a higher lead's wider scope holds is open, or the
+/// top scope would hide every node from every lead below it. An unread level
+/// opens nothing.
+pub(crate) fn held_near(
+    folded: Option<&Value>,
+    level: Option<i64>,
+    teams: &[Team],
+) -> HashSet<String> {
+    let fold: SeatFold = folded
+        .and_then(|f| serde_json::from_value(f.clone()).ok())
+        .unwrap_or_default();
+    let above: HashSet<&str> = teams
+        .iter()
+        .filter(|t| level.is_some_and(|mine| i64::from(t.level) < mine))
+        .map(|t| t.scope.as_str())
+        .collect();
+    fold.owned_scopes
+        .into_iter()
+        .filter(|(_, scope)| !scope.as_str().is_some_and(|s| above.contains(s)))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// The default blueprint-subagent ceiling when no provider budget applies
@@ -174,7 +208,7 @@ pub(crate) fn seat_leads(
         .collect()
 }
 
-/// The most adjacent blueprint offers a drained beat names.
+/// The most adjacent offers a drained beat names.
 const OFFER_LINES: usize = 2;
 
 /// The statuses a node may hold and still be offered for a blueprint: open
@@ -189,10 +223,12 @@ const OFFERABLE_STATUSES: [&str; 5] = ["idea", "intake", "triage", "ready", "nex
 struct OfferMeta {
     tags: Vec<String>,
     archived_at: Option<Value>,
+    pr_number: Option<Value>,
 }
 
 /// One printed offer: the node, the lifecycle command that starts it
-/// (`/blueprint` or `/target`), how it sits near the scope, its title.
+/// (`/blueprint` or `/target`), how it sits near the scope, its title. `cwd`
+/// is set only when the node's project is not the lead's own.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Offer {
@@ -200,6 +236,40 @@ struct Offer {
     command: String,
     near: String,
     title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+}
+
+impl Offer {
+    /// The command to copy. The spawn door refuses a node-named payload from
+    /// another repo unless `--cwd` names the checkout, and a subagent of this
+    /// session would plan in the wrong repo, so a foreign node always spawns.
+    fn start(&self, labelled: bool) -> String {
+        match &self.cwd {
+            Some(cwd) => format!(
+                "fno agent spawn --cwd \"{cwd}\" \"/fno:{} {}\"",
+                self.command.trim_start_matches('/'),
+                self.id
+            ),
+            None => start_command(&self.command, &self.id, labelled),
+        }
+    }
+}
+
+/// The outside offers of a reading as `(node, start command)`, for the pick.
+pub(crate) fn offer_starts(bp: &Value) -> Vec<(String, String)> {
+    bp["offers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| Offer::deserialize(o).ok())
+        .map(|o| (o.id.clone(), o.start(true)))
+        .collect()
+}
+
+/// The command that seats a sub-lead over one leadless epic.
+pub(crate) fn seat_command(scope: &str) -> String {
+    format!("fno agent spawn --as thread --promote {scope} \"/fno:lead\"")
 }
 
 /// The command that starts one node through the lifecycle command the table
@@ -239,6 +309,33 @@ fn open_unparked(row: &Value) -> bool {
     OFFERABLE_STATUSES.contains(&status) && !locked && !archived
 }
 
+/// True when somebody took the node: it is locked, parked or past its start.
+/// An epic never reads as taken, because its status follows its children.
+pub(crate) fn taken(entries: &[Value], id: &str) -> bool {
+    use crate::lead_checkin::s_str;
+    entries
+        .iter()
+        .find(|e| s_str(e, "id") == Some(id))
+        .is_some_and(|row| s_str(row, "type") != Some("epic") && !open_unparked(row))
+}
+
+/// A `ready` or `next` leaf a worker can start now: no PR and no dispatch
+/// hold. The caller already dropped locked, archived and contained rows.
+fn startable_now(row: &Value) -> bool {
+    use crate::lead_checkin::s_str;
+    let worked = OfferMeta::deserialize(row)
+        .unwrap_or_default()
+        .pr_number
+        .is_some_and(|v| !v.is_null());
+    matches!(s_str(row, "status"), Some("ready" | "next"))
+        && s_str(row, "type") != Some("epic")
+        && !worked
+        && matches!(
+            crate::backlog_ready::dispatch_hold(row),
+            crate::backlog_ready::HoldState::Absent
+        )
+}
+
 /// The node and then its ancestors, nearest first. A parent cycle ends the walk.
 fn chain(by_id: &HashMap<&str, &Value>, start: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -274,27 +371,40 @@ fn nearest(path: &[String], members: &[Vec<String>]) -> (usize, String) {
         .unwrap_or((usize::MAX, String::new()))
 }
 
-/// One offer candidate's sort key: hops to a shared ancestor, audience miss,
-/// domain miss, priority, the shared ancestor, the node id, the title, then
-/// the lifecycle command that starts it.
-type OfferKey<'a> = (usize, bool, bool, String, String, &'a str, String, String);
+/// One offer candidate's sort key: not ready to build, hops to a shared
+/// ancestor, project miss, audience miss, domain miss, priority, the shared
+/// ancestor, the node id, then the lifecycle command that starts it.
+type OfferKey<'a> = (
+    bool,
+    usize,
+    bool,
+    bool,
+    bool,
+    String,
+    String,
+    &'a str,
+    String,
+);
 
-/// Open planless nodes outside this scope that the lifecycle table starts: a
-/// node that owes a plan takes a blueprint, an idea that owes none goes
-/// straight to a target. A drained scope with free blueprint slots offers these
-/// instead of a bare "no unplanned node" beat. Nearness is the hop count to
-/// an ancestor shared with any member of the scope; the scope's audience or
-/// domain wins a tie, then priority and id. The scope's own nodes (its
-/// members, their ancestors and their children), nodes a live team owns, rows
-/// this scope already queues, claimed and user-only rows never print. Each
-/// offer carries the command that starts it.
+/// Open nodes outside this scope that the lifecycle table starts. A ready
+/// node (planned, or owing no plan) ranks first, because it can build now;
+/// then an unplanned one, with a blueprint or the target that plans inline.
+/// A drained scope offers these instead of a bare "no unplanned node" beat.
+/// Inside each group nearness ranks: the hop count to an ancestor shared with
+/// any member of the scope; the scope's project, audience or domain wins a
+/// tie, then priority and id. The scope's own nodes (its members, their ancestors and
+/// their children), nodes the view holds, starts it reads as answered, rows
+/// this scope already queues, contained, claimed and user-only rows never
+/// print. `blueprint_room` caps the blueprint offers alone: a build worker
+/// uses no blueprint slot.
 pub(crate) fn adjacent_offers(
     scope: &str,
     entries: &[Value],
-    other_owned: &HashMap<String, String>,
-    queued: &std::collections::HashSet<&str>,
+    view: &OutsideView,
+    queued: &HashSet<&str>,
     floor: &str,
     limit: usize,
+    blueprint_room: usize,
 ) -> Vec<Value> {
     use crate::lead_checkin::s_str;
     if limit == 0 {
@@ -314,38 +424,26 @@ pub(crate) fn adjacent_offers(
     // A scope is several node ids, and each member keeps its own chain, so a
     // hop count runs from that member up to the shared ancestor.
     let members: Vec<Vec<String>> = scope_members(scope).map(|m| chain(&by_id, m)).collect();
-    let own: std::collections::HashSet<&str> =
-        members.iter().flatten().map(String::as_str).collect();
+    let own: HashSet<&str> = members.iter().flatten().map(String::as_str).collect();
     let is_member = |id: &str| scope_members(scope).any(|m| m == id);
     let me = scope_members(scope).find_map(|m| by_id.get(m)).copied();
     let my_audience = me.and_then(audience);
     let my_domain = me.and_then(|m| s_str(m, "domain"));
-    let routed = |row: &Value| {
-        crate::backlog_ready::effective_command_with_floor(row, floor)
-            .ok()
-            .and_then(|(command, _)| command)
-    };
+    let homes = home_projects(scope, &by_id);
     let mut ranked: Vec<OfferKey> = Vec::new();
     for row in entries {
         let Some(id) = s_str(row, "id") else { continue };
-        if !open_unparked(row)
-            || queued.contains(id)
-            || other_owned.contains_key(id)
-            || own.contains(id)
+        if !open_unparked(row) || queued.contains(id) || view.held.contains(id) || own.contains(id)
         {
             continue;
         }
-        if projectless(row) {
+        let contained = s_str(row, "contained_in").is_some_and(|o| !o.is_empty());
+        if contained || projectless(row) {
             continue;
         }
-        // The table decides the command. Only an idea takes a target.
-        let idea = s_str(row, "status") == Some("idea");
-        let command = routed(row);
-        let offerable = command.as_deref() == Some("/blueprint")
-            || (idea && command.as_deref() == Some("/target"));
-        if !offerable {
+        let Some((command, ready)) = outside_start(row, floor) else {
             continue;
-        }
+        };
         let path = chain(&by_id, id);
         // A row whose chain names a scope member is the scope's own child. It
         // rides its epic, so an outside offer never names it.
@@ -354,35 +452,83 @@ pub(crate) fn adjacent_offers(
         }
         let (distance, via) = nearest(&path, &members);
         ranked.push((
+            !ready,
             distance,
+            s_str(row, "project").is_some_and(|p| !homes.contains(&p)),
             my_audience.is_none() || audience(row) != my_audience,
             my_domain.is_none() || s_str(row, "domain") != my_domain,
             s_str(row, "priority").unwrap_or("p9").to_string(),
             via,
             id,
-            s_str(row, "title").unwrap_or("").to_string(),
-            command.unwrap_or_default(),
+            command,
         ));
     }
     ranked.sort();
+    let mut room = blueprint_room;
     ranked
         .into_iter()
-        .take(limit)
-        .map(|(distance, _, _, _, via, id, title, command)| {
+        .filter_map(|(_, distance, _, _, _, _, via, id, command)| {
+            let row = by_id.get(id)?;
             let near = if distance == usize::MAX {
                 "no shared ancestor".to_string()
             } else {
                 format!("shares {via}")
             };
-            serde_json::to_value(Offer {
+            let offer = Offer {
                 id: id.to_string(),
                 command,
                 near,
-                title,
-            })
-            .unwrap_or_default()
+                title: s_str(row, "title").unwrap_or("").to_string(),
+                cwd: foreign_checkout(row, &homes),
+            };
+            if view.answered.contains(&offer.start(true)) {
+                return None;
+            }
+            if offer.command == "/blueprint" {
+                room = room.checked_sub(1)?;
+            }
+            serde_json::to_value(offer).ok()
+        })
+        .take(limit)
+        .collect()
+}
+
+/// The command that starts an outside row and whether it can build now. The
+/// table decides the command. `None` when the table refuses the row, or when a
+/// target would land on a row no worker can start yet.
+fn outside_start(row: &Value, floor: &str) -> Option<(String, bool)> {
+    let (command, _) = crate::backlog_ready::effective_command_with_floor(row, floor).ok()?;
+    let command = command?;
+    let idea = crate::lead_checkin::s_str(row, "status") == Some("idea");
+    match command.as_str() {
+        "/blueprint" => Some((command, false)),
+        "/target" if idea => Some((command, false)),
+        "/target" if startable_now(row) => Some((command, true)),
+        _ => None,
+    }
+}
+
+/// The projects this scope's members sit in. A member that is no graph node is
+/// a project scope and names itself.
+fn home_projects<'a>(scope: &'a str, by_id: &HashMap<&str, &'a Value>) -> Vec<&'a str> {
+    scope_members(scope)
+        .map(|m| {
+            by_id
+                .get(m)
+                .copied()
+                .and_then(|row| crate::lead_checkin::s_str(row, "project"))
+                .unwrap_or(m)
         })
         .collect()
+}
+
+/// The checkout of a row whose project is not the scope's only one.
+fn foreign_checkout(row: &Value, homes: &[&str]) -> Option<String> {
+    let project = crate::lead_checkin::s_str(row, "project")?;
+    if homes.iter().all(|home| *home == project) {
+        return None;
+    }
+    crate::backlog::settings::node_row_checkout(row)
 }
 
 /// The most idea children a beat routes or names as idle.
@@ -416,6 +562,8 @@ pub(crate) const BLUEPRINT_FLOOR_STARTS: usize = 1;
 /// `idea_rows` are those children as rows. A parent-only child routes through
 /// the same command table as an unplanned row (its priority never gates a
 /// lead's own epic children), and a contained child prints as `idle`.
+/// `outside` holds the nodes an outside offer may not name and the starts the
+/// lead already answered: a scope whose every start is answered is drained.
 pub(crate) fn r_blueprint(
     board: &Result<Value, String>,
     cwd: &Path,
@@ -430,6 +578,7 @@ pub(crate) fn r_blueprint(
     seat_leads: &[SeatScope],
     scope: &str,
     entries: &[Value],
+    outside: &OutsideView,
 ) -> Result<Value, String> {
     let session_id = session_id
         .ok_or_else(|| "no session id; cannot count this lead's blueprint subagents".to_string())?;
@@ -561,6 +710,11 @@ pub(crate) fn r_blueprint(
     let is_seat_row = |id: &str| seat_pairs.iter().any(|(r, _)| r == id);
     candidates.retain(|id| !is_seat_row(id));
     target_ready.retain(|id| !is_seat_row(id));
+    let answered =
+        |command: &str, id: &str| outside.answered.contains(&start_command(command, id, true));
+    // An answered row keeps its line but never takes a start slot from a row
+    // the lead has not answered yet.
+    candidates.sort_by_key(|id| answered("/blueprint", id));
     for (row, epic) in &seat_pairs {
         skips.push(json!(
             {"id": row, "reason": format!("rides leadless epic {epic}: its seat-lead line carries the work")}
@@ -683,23 +837,26 @@ pub(crate) fn r_blueprint(
         skips.push(json!({ "id": null, "reason": reason }));
     }
     // A drained scope names adjacent work instead of a bare no-change beat:
-    // nothing to start, route or build here, and blueprint slots free.
-    let drained = candidates.is_empty()
-        && target_ready.is_empty()
-        && plan_ready.is_empty()
-        && seat_scopes.is_empty()
-        && running < ceiling;
+    // nothing to start, route or build here that the lead has not answered.
+    let drained = candidates.iter().all(|id| answered("/blueprint", id))
+        && target_ready
+            .iter()
+            .chain(&plan_ready)
+            .all(|id| answered("/target", id))
+        && seat_leads
+            .iter()
+            .all(|s| outside.answered.contains(&seat_command(&s.scope)));
     let offers = if drained {
-        let limit = OFFER_LINES.min(ceiling - running);
-        adjacent_offers(scope, entries, other_owned, &queued, floor, limit)
+        let room = ceiling.saturating_sub(running);
+        adjacent_offers(scope, entries, outside, &queued, floor, OFFER_LINES, room)
     } else {
         Vec::new()
     };
     if drained && offers.is_empty() {
         skips.push(json!({
             "id": null,
-            "reason": "no offer: no open planless node outside this scope routes to a \
-                       blueprint or a target start"
+            "reason": "no offer: no open node outside this scope routes to a blueprint or a \
+                       target start, past the ones a peer or a deeper lead holds"
         }));
     }
     // Open, planless rows: the unplanned queue and the idea children, read
@@ -759,9 +916,7 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
     )];
     for s in ids("seat_leads") {
         let scope = crate::lead_checkin::s_str(&s, "scope").unwrap_or("-");
-        lines.push(format!(
-            "  seat-lead: fno agent spawn --as thread --promote {scope} \"/fno:lead\""
-        ));
+        lines.push(format!("  seat-lead: {}", seat_command(scope)));
     }
     for id in ids("starts") {
         lines.push(format!(
@@ -773,7 +928,7 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
         let o = Offer::deserialize(&offer).unwrap_or_default();
         lines.push(format!(
             "  offer: {} ({}, outside this scope): {}",
-            start_command(&o.command, &o.id, false),
+            o.start(false),
             o.near,
             o.title,
         ));
