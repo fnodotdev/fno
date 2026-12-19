@@ -552,6 +552,10 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
 pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
     let mut roots: Vec<PathBuf> = Vec::new();
     roots.extend(crate::agents_config::state_dir(cwd));
+    let cache = crate::paths_cli::cache_home(cwd);
+    if std::fs::create_dir_all(&cache).is_ok() {
+        roots.push(cache);
+    }
     roots.extend(
         crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
     );
