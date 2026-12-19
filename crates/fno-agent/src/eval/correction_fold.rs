@@ -638,11 +638,11 @@ fn pop_codex_call(st: &mut SessionState, call_id: Option<&str>) -> Option<String
     pos.map(|pos| st.codex_calls.remove(pos).1)
 }
 
-/// A `--help` or `-h` call prints usage on purpose: never a refusal, even
+/// A `--help` call prints usage on purpose: never a refusal, even
 /// when its exit status or flag is missing from the transcript.
 fn is_help_call(cmd: &str) -> bool {
     cmd.split_whitespace()
-        .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help" | "-h"))
+        .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help"))
 }
 
 /// `fno agent spawn` inside a codex shell call names a child session.

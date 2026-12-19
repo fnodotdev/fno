@@ -171,7 +171,7 @@ fn a_help_call_lands_no_refusal_row_even_when_it_errored() {
 #[test]
 fn help_and_clean_exit_helpers_read_the_call_and_the_output() {
     assert!(is_help_call("fno do pr create --help"));
-    assert!(is_help_call("fno mail reply -h"));
+    assert!(!is_help_call("grep -h pattern file"));
     assert!(!is_help_call("fno do pr create --title help"));
     assert!(crate::session_activity::codex_output_exited_clean(
         r#"{"exit_code": 0, "output": "Usage: fno do pr create [flags]"}"#
