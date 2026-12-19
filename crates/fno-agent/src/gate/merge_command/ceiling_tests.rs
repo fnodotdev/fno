@@ -99,46 +99,40 @@ fn ceiling_message_names_finished_stage_times() {
     let receipt = flow.receipt.unwrap();
     assert_eq!(receipt["stage_seconds"]["worktree resolve"], json!(0.25));
     assert_eq!(receipt["stage_seconds"]["merge lock wait"], json!(0.5));
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        ceiling.record("decide", Duration::from_millis(2500));
+        let mut flow = FlowResult::new();
+        record_stage_times(&mut flow, &ceiling);
+        let decision =
+            json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
+        emit_authorized_outcome(&mut flow, 7, &decision, "squash");
+        let receipt = flow.receipt.unwrap();
+        assert_eq!(receipt["stage_seconds"]["decide"], json!(2.5));
+        assert_eq!(receipt["step_seconds"][0]["seconds"], json!(1.5));
+        let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
+        assert_eq!(printed, receipt);
+    }
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        ceiling.start = Instant::now() - Duration::from_secs(75);
+        ceiling.excluded = Duration::from_secs(70);
+        assert!(!ceiling.spent());
+        let budget = ceiling.clamp(Duration::from_secs(120));
+        assert!(budget >= Duration::from_secs(114));
+        assert!(budget <= Duration::from_secs(115));
+    }
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        let earlier_wait = Duration::from_secs(70);
+        ceiling.excluded = earlier_wait + Duration::from_secs(12);
+        ceiling.record_work("decide", Duration::from_secs(20), earlier_wait);
+        let mut flow = FlowResult::new();
+        record_stage_times(&mut flow, &ceiling);
+        emit(&mut flow, 7, "held", "fixture", "none", false, None);
+        assert_eq!(flow.receipt.unwrap()["stage_seconds"]["decide"], json!(8.0));
+    }
 }
 
 // The ceiling read ladder (flag > env > config > default, env 0 genuine) is
 // owned by the agents_config tests beside merge_gh_read_secs's own ladder.
-
-#[test]
-fn receipt_carries_stage_and_nested_step_seconds() {
-    let mut ceiling = FlowCeiling::start(120);
-    ceiling.record("decide", Duration::from_millis(2500));
-    let mut flow = FlowResult::new();
-    record_stage_times(&mut flow, &ceiling);
-    let decision =
-        json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
-    emit_authorized_outcome(&mut flow, 7, &decision, "squash");
-    let receipt = flow.receipt.unwrap();
-    assert_eq!(receipt["stage_seconds"]["decide"], json!(2.5));
-    assert_eq!(receipt["step_seconds"][0]["seconds"], json!(1.5));
-    let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
-    assert_eq!(printed, receipt);
-}
-
-#[test]
-fn lock_wait_preserves_work_budget() {
-    let mut ceiling = FlowCeiling::start(120);
-    ceiling.start = Instant::now() - Duration::from_secs(75);
-    ceiling.excluded = Duration::from_secs(70);
-    assert!(!ceiling.spent());
-    let budget = ceiling.clamp(Duration::from_secs(120));
-    assert!(budget >= Duration::from_secs(114));
-    assert!(budget <= Duration::from_secs(115));
-}
-
-#[test]
-fn decide_receipt_excludes_only_its_own_waits() {
-    let mut ceiling = FlowCeiling::start(120);
-    let earlier_wait = Duration::from_secs(70);
-    ceiling.excluded = earlier_wait + Duration::from_secs(12);
-    ceiling.record_work("decide", Duration::from_secs(20), earlier_wait);
-    let mut flow = FlowResult::new();
-    record_stage_times(&mut flow, &ceiling);
-    emit(&mut flow, 7, "held", "fixture", "none", false, None);
-    assert_eq!(flow.receipt.unwrap()["stage_seconds"]["decide"], json!(8.0));
-}

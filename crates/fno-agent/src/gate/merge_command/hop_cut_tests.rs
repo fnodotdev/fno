@@ -84,63 +84,61 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
 }
 
 #[test]
-fn one_flow_per_pr_releases_on_drop() {
-    let dir = tempfile::tempdir().unwrap();
-    let _root = SandboxClaimRoot::at(dir.path());
-    let first = acquire_flow_claim(dir.path(), 7);
-    assert!(matches!(&first, LockOutcome::Acquired(_)));
-    match acquire_flow_claim(dir.path(), 7) {
-        LockOutcome::Held(reason) => {
-            assert!(reason.contains(&format!("pid{}", std::process::id())));
+fn flow_claim_lifecycle_and_judgment_transport() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = SandboxClaimRoot::at(dir.path());
+        let first = acquire_flow_claim(dir.path(), 7);
+        assert!(matches!(&first, LockOutcome::Acquired(_)));
+        match acquire_flow_claim(dir.path(), 7) {
+            LockOutcome::Held(reason) => {
+                assert!(reason.contains(&format!("pid{}", std::process::id())));
+            }
+            LockOutcome::Acquired(_) => panic!("duplicate flow admitted"),
         }
-        LockOutcome::Acquired(_) => panic!("duplicate flow admitted"),
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 8),
+            LockOutcome::Acquired(_)
+        ));
+        drop(first);
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 7),
+            LockOutcome::Acquired(_)
+        ));
     }
-    assert!(matches!(
-        acquire_flow_claim(dir.path(), 8),
-        LockOutcome::Acquired(_)
-    ));
-    drop(first);
-    assert!(matches!(
-        acquire_flow_claim(dir.path(), 7),
-        LockOutcome::Acquired(_)
-    ));
-}
-
-#[test]
-fn dead_flow_holder_is_taken_over() {
-    let dir = tempfile::tempdir().unwrap();
-    let _root = SandboxClaimRoot::at(dir.path());
-    let key = format!("merge-flow:{}:7", lock_repo_root(dir.path()).display());
-    let old = crate::claims::acquire(
-        &key,
-        "dead-flow",
-        crate::claims::AcquireOpts {
-            pid: Some(99_999_999),
-            root: configured_claim_root(),
-            ..Default::default()
-        },
-    );
-    assert!(matches!(old, crate::claims::AcquireOutcome::Acquired(_)));
-    assert!(matches!(
-        acquire_flow_claim(dir.path(), 7),
-        LockOutcome::Acquired(_)
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn judgment_releases_lock_and_rechecks_afterward() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let _claims = SandboxClaimRoot::at(dir.path());
-    let _restore_bin = MissingBin::poison();
-    let script = dir.path().join("agent-stub");
-    let marker = dir.path().join("calls");
-    let claim = crate::claims::claim_path(&merge_lock_key(dir.path()), Some(dir.path())).unwrap();
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/usr/bin/env python3
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = SandboxClaimRoot::at(dir.path());
+        let key = format!("merge-flow:{}:7", lock_repo_root(dir.path()).display());
+        let old = crate::claims::acquire(
+            &key,
+            "dead-flow",
+            crate::claims::AcquireOpts {
+                pid: Some(99_999_999),
+                root: configured_claim_root(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(old, crate::claims::AcquireOutcome::Acquired(_)));
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 7),
+            LockOutcome::Acquired(_)
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let _claims = SandboxClaimRoot::at(dir.path());
+        let _restore_bin = MissingBin::poison();
+        let script = dir.path().join("agent-stub");
+        let marker = dir.path().join("calls");
+        let claim =
+            crate::claims::claim_path(&merge_lock_key(dir.path()), Some(dir.path())).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                r#"#!/usr/bin/env python3
 import json,sys,pathlib
 request=json.load(sys.stdin)
 op=request.get('op','decide')
@@ -163,52 +161,51 @@ else:
     assert claim.exists(), 'decision did not reacquire merge lock'
     print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
 "#,
-            claim = json!(claim.to_string_lossy()),
-            marker = json!(marker.to_string_lossy())
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("FNO_AGENT_BIN", &script);
-    let mut lock = acquire_merge_lock(dir.path(), 7);
-    let mut ceiling = FlowCeiling::start(120);
-    let ask = Ask {
-        approved: Some(true),
-        source: "config",
-        require_checks: true,
-        authority: "manifest",
-        accept_flake: false,
-    };
-    let result = flow_decision(7, dir.path(), &ask, 30, &mut ceiling, &mut lock);
-    assert_eq!(result["outcome"], "refused");
-    assert_eq!(
-        std::fs::read_to_string(marker).unwrap(),
-        "merge-preflight\nmerge-judgment\nmerge-preflight\n"
-    );
-    assert!(ceiling.stages.iter().any(|(name, _)| *name == "judgment"));
-    assert!(!ceiling.excluded.is_zero());
-    drop(lock);
-}
-
-#[cfg(unix)]
-#[test]
-fn effect_transport_pins_authorized_head() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let _restore_bin = MissingBin::poison();
-    let script = dir.path().join("agent-stub");
-    std::fs::write(&script, "#!/bin/sh\ncat\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::env::set_var("FNO_AGENT_BIN", script);
-    let ask = Ask {
-        approved: Some(true),
-        source: "config",
-        require_checks: true,
-        authority: "manifest",
-        accept_flake: false,
-    };
-    let payload = authorized_merge(7, dir.path(), &ask, "authorized-head", 10);
-    assert_eq!(payload["covered_head"], "authorized-head");
-    assert_eq!(payload["decide_only"], false);
-    assert_eq!(payload["effect"], "merge");
+                claim = json!(claim.to_string_lossy()),
+                marker = json!(marker.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("FNO_AGENT_BIN", &script);
+        let mut lock = acquire_merge_lock(dir.path(), 7);
+        let mut ceiling = FlowCeiling::start(120);
+        let ask = Ask {
+            approved: Some(true),
+            source: "config",
+            require_checks: true,
+            authority: "manifest",
+            accept_flake: false,
+        };
+        let result = flow_decision(7, dir.path(), &ask, 30, &mut ceiling, &mut lock);
+        assert_eq!(result["outcome"], "refused");
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap(),
+            "merge-preflight\nmerge-judgment\nmerge-preflight\n"
+        );
+        assert!(ceiling.stages.iter().any(|(name, _)| *name == "judgment"));
+        assert!(!ceiling.excluded.is_zero());
+        drop(lock);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let _restore_bin = MissingBin::poison();
+        let script = dir.path().join("agent-stub");
+        std::fs::write(&script, "#!/bin/sh\ncat\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("FNO_AGENT_BIN", script);
+        let ask = Ask {
+            approved: Some(true),
+            source: "config",
+            require_checks: true,
+            authority: "manifest",
+            accept_flake: false,
+        };
+        let payload = authorized_merge(7, dir.path(), &ask, "authorized-head", 10);
+        assert_eq!(payload["covered_head"], "authorized-head");
+        assert_eq!(payload["decide_only"], false);
+        assert_eq!(payload["effect"], "merge");
+    }
 }
