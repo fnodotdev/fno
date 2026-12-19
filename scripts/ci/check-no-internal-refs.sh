@@ -190,52 +190,46 @@ is_test_path() {
     return 1
 }
 
-while IFS= read -r f; do
-    [[ -z "$f" ]] && continue
-
-    # internal-path scan: file-allowlisted (a handful of docs document the
-    # vault layout). Byte-for-byte the original behavior.
-    if ! is_allowlisted "$f"; then
-        hits=$(grep -n 'internal/' "$f" 2>/dev/null || true)
-        if [[ -n "$hits" ]]; then
-            while IFS= read -r line; do
-                REPORT+="[internal-path] $f:$line"$'\n'
-                VIOLATIONS=$((VIOLATIONS + 1))
-            done <<< "$hits"
-        fi
+# Git's ERE word-boundary escape is not portable, so use -w for discovery.
+NODE_PATTERN='(x-[0-9a-f]{4}|ab-[0-9a-f]{8})'
+if [[ "$NODE_ID_RE" == *'x-[0-9]{1,7}'* ]]; then
+    NODE_PATTERN='(x-[0-9a-f]{4}|x-[0-9]{1,7}|ab-[0-9a-f]{8})'
+fi
+NODE_BOUNDARY_RE="(^|[^0-9A-Za-z_])${NODE_PATTERN}([^0-9A-Za-z_]|$)"
+if ! git -C "$(dirname "${BASH_SOURCE[0]}")" grep --no-index -nIwE "$NODE_PATTERN" -- "$(basename "${BASH_SOURCE[0]}")" >/dev/null; then
+    echo "check-no-internal-refs: node-id scan control failed" >&2
+    exit 1
+fi
+scan_hits() {
+    local rc=0
+    git grep --no-color -nI "$@" || rc=$?
+    [[ $rc -le 1 ]]
+}
+prose_paths=('docs/' 'mintlify/' 'agents/' 'commands/' 'AGENTS.md' 'README.md' 'CLAUDE.md' 'GEMINI.md')
+internal_hits=$(scan_hits -F 'internal/' -- "${prose_paths[@]}")
+prose_hits=$(scan_hits -wE "$NODE_PATTERN" -- "${prose_paths[@]}")
+code_hits=$(scan_hits -wE "$NODE_PATTERN" -- 'cli/src/' 'crates/' 'hooks/' 'scripts/' 'skills/')
+while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    f="${hit%%:*}"
+    is_allowlisted "$f" && continue
+    REPORT+="[internal-path] $hit"$'\n'
+    VIOLATIONS=$((VIOLATIONS + 1))
+done <<< "$internal_hits"
+while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    f="${hit%%:*}"
+    case "$f" in cli/src/*|crates/*|hooks/*|scripts/*|skills/*) is_test_path "$f" && continue ;; esac
+    line="${hit#*:}"
+    stripped="$line"
+    for tok in "${NODE_ID_ALLOWLIST[@]}"; do
+        stripped="${stripped//$tok/}"
+    done
+    if [[ "$stripped" =~ $NODE_BOUNDARY_RE ]]; then
+        REPORT+="[node-id] $hit"$'\n'
+        VIOLATIONS=$((VIOLATIONS + 1))
     fi
-
-    # node-id scan: token-allowlisted, applies to EVERY in-scope file (the
-    # internal-path file-allowlist does not exempt a doc from the node-id rule).
-    node_hits=$(grep -nE "$NODE_ID_RE" "$f" 2>/dev/null || true)
-    if [[ -n "$node_hits" ]]; then
-        while IFS= read -r line; do
-            [[ -z "$line" ]] && continue
-            if grep -qE "$NODE_ID_RE" <<< "$(strip_node_allowlist "$line")"; then
-                REPORT+="[node-id] $f:$line"$'\n'
-                VIOLATIONS=$((VIOLATIONS + 1))
-            fi
-        done <<< "$node_hits"
-    fi
-done <<< "$files_prose"
-
-# Code-scope scan: node-id ONLY. The internal-path class stays
-# prose-only (the code tree legitimately references the vault symlink - see
-# the scope note in the header). Test paths are exempt.
-while IFS= read -r f; do
-    is_test_path "$f" && continue
-
-    node_hits=$(grep -nE "$NODE_ID_RE" "$f" 2>/dev/null || true)
-    if [[ -n "$node_hits" ]]; then
-        while IFS= read -r line; do
-            [[ -z "$line" ]] && continue
-            if grep -qE "$NODE_ID_RE" <<< "$(strip_node_allowlist "$line")"; then
-                REPORT+="[node-id] $f:$line"$'\n'
-                VIOLATIONS=$((VIOLATIONS + 1))
-            fi
-        done <<< "$node_hits"
-    fi
-done <<< "$files_code"
+done <<< "$(printf '%s\n%s' "$prose_hits" "$code_hits")"
 
 # competitor-name scan: a rival product's name must not ship anywhere in this
 # repo, code included, so this class walks every tracked file rather than the
@@ -278,32 +272,25 @@ fi
 # answer. rc=2 lands here as a gate failure, not a swallowed continue.
 ASSERT_ABSENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/assert-absent.sh"
 
-while IFS= read -r term; do
-    [[ -z "$term" ]] && continue
-    helper_rc=0
-    helper_out=$(bash "$ASSERT_ABSENT" --control footnote --probe "$term" -- git grep -Iinw -e {}) || helper_rc=$?
-    case $helper_rc in
-        0) continue ;;
-        1) term_hits=$helper_out ;;
-        *)
-            echo "check-no-internal-refs: assert-absent refused the scan for term '$term'; a zero is never reported clean" >&2
-            exit 1
-            ;;
-    esac
-    while IFS= read -r hit; do
-        [[ -z "$hit" ]] && continue
-        hit_file="${hit%%:*}"
-        skip=0
-        # ${arr[@]+"${arr[@]}"}: a plain "${arr[@]}" on an empty array aborts
-        # under set -u on stock macOS bash 3.2.
-        for exempt in ${NAME_ALLOWLIST[@]+"${NAME_ALLOWLIST[@]}"}; do
-            [[ "$hit_file" == "$exempt" ]] && skip=1 && break
-        done
-        [[ $skip -eq 1 ]] && continue
-        REPORT+="[competitor-name] $hit"$'\n'
-        VIOLATIONS=$((VIOLATIONS + 1))
-    done <<< "$term_hits"
-done <<< "$competitor_terms"
+competitor_pattern=$(printf '%s\n' "$competitor_terms" | paste -sd '|' -)
+helper_rc=0
+helper_out=$(bash "$ASSERT_ABSENT" --control footnote --probe "$competitor_pattern" -- git grep -IinwE -e {}) || helper_rc=$?
+case $helper_rc in
+    0) competitor_hits="" ;;
+    1) competitor_hits=$helper_out ;;
+    *) echo "check-no-internal-refs: assert-absent refused the competitor scan" >&2; exit 1 ;;
+esac
+while IFS= read -r hit; do
+    [[ -z "$hit" ]] && continue
+    hit_file="${hit%%:*}"
+    skip=0
+    for exempt in ${NAME_ALLOWLIST[@]+"${NAME_ALLOWLIST[@]}"}; do
+        [[ "$hit_file" == "$exempt" ]] && skip=1 && break
+    done
+    [[ $skip -eq 1 ]] && continue
+    REPORT+="[competitor-name] $hit"$'\n'
+    VIOLATIONS=$((VIOLATIONS + 1))
+done <<< "$competitor_hits"
 
 if [[ $VIOLATIONS -eq 0 ]]; then
     echo "check-no-internal-refs: no violations found"
