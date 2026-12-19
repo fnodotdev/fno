@@ -152,13 +152,25 @@ fn a_split_team_refuses_instead_of_mailing_two_holders() {
 fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
     let tmp = tempfile::TempDir::new().unwrap();
     let _pin = pin_home(tmp.path());
+    let mut sessionless = team_row("lead-b", "x-eeee", 2, "live");
+    sessionless["harness_session_id"] = json!("");
     write_registry(
         tmp.path(),
         json!([
             team_row("lead-a", "x-dddd", 2, "live"),
-            worker_row("worker-1")
+            worker_row("worker-1"),
+            sessionless
         ]),
     );
+    // A holder with no session id has no address the prompt drain reads.
+    assert!(!store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "lead-b",
+        "[fno:run_summary] run=r0",
+    ));
     let stored = store_routine_at(
         &registry_path(tmp.path()),
         &bus_path(tmp.path()),

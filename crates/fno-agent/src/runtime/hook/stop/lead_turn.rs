@@ -360,7 +360,7 @@ fno agent spawn --as thread --promote <epic> \"/fno:lead\". Or park it: fno back
     format!(
         "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
 A node filed from a user request leaves the turn dispatched or parked with a named reason. \
-Dispatch it: fno agent spawn \"/fno:target {first}\". Or park it: fno backlog defer {first} \
+Dispatch it: fno agent spawn \"/fno:target {first}\". A high, size L or premise-question node owes a plan first, so run /fno:blueprint subagent {first} instead. Or park it: fno backlog defer {first} \
 -K later -R \"<why it waits>\", or name its blocker: fno backlog update {first} blocked_by+=<id>."
     )
 }

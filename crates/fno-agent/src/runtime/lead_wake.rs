@@ -113,6 +113,7 @@ pub(crate) fn scope_members(scope: &str) -> impl Iterator<Item = &str> {
 /// or a new one asked - or at the daily heartbeat, whichever lands first.
 /// A parked scope still rides the same receipt ladder, so one lift wake
 /// per lapse holds and a missed lift escalates exactly like a missed beat.
+#[cfg(test)]
 pub(crate) fn plan_wakes<'a>(
     teams: &'a [Team],
     beats: &BTreeMap<String, Option<i64>>,
@@ -261,12 +262,24 @@ pub(crate) fn wake_text(idle_secs: i64, beat_secs: i64) -> String {
     )
 }
 
+/// Whether a beat's list or count reading holds anything: a non-empty array,
+/// a nonzero number, or a non-empty string.
+fn reading_present(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Array(rows)) => !rows.is_empty(),
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n > 0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        _ => false,
+    }
+}
+
 /// The one-line wake for a lead that is silent with nothing due. It asks for
 /// no tool call; the turn exists to keep the one-hour prompt cache warm.
 pub(crate) fn quiet_wake_text(quiet_secs: i64) -> String {
     format!(
-        "Automatic lead-wake from the fno daemon: nothing changed and you have been \
-         quiet for {}m. Reply with one line and make no tool call.",
+        "Automatic lead-wake from the fno daemon: the board has not changed and you have \
+         been quiet for {}m. Read any mail this prompt delivers and act on it. With none, \
+         reply with one line and make no tool call.",
         mins(quiet_secs),
     )
 }
@@ -694,7 +707,10 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
                         .control_plane_attention
                         .as_ref()
                         .is_some_and(|a| !a.is_empty())
-                    || view.readers_failed.as_ref().is_some_and(|r| !r.is_empty()),
+                    || view.readers_failed.as_ref().is_some_and(|r| !r.is_empty())
+                    || view.blueprint_target_ready.unwrap_or(0) > 0
+                    || reading_present(view.blueprint_starts.as_ref())
+                    || reading_present(view.blueprint_plan_ready.as_ref()),
             );
             if view.held_park == Some(true) {
                 let ids: Vec<String> = view

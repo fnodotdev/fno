@@ -620,6 +620,10 @@ pub(crate) struct BeatData {
     pub(crate) blueprint_running: Option<u64>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) blueprint_target_ready: Option<u64>,
+    #[serde(default)]
+    pub(crate) blueprint_starts: Option<Value>,
+    #[serde(default)]
+    pub(crate) blueprint_plan_ready: Option<Value>,
 }
 
 /// The held reading's tail, as the park stamp reads it.

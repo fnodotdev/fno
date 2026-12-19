@@ -175,9 +175,11 @@ pub(crate) fn store_routine_at(
     }) else {
         return false;
     };
-    let address = crate::announce::row_str(row, "harness_session_id")
-        .filter(|s| !s.is_empty())
-        .unwrap_or(to);
+    let Some(address) =
+        crate::announce::row_str(row, "harness_session_id").filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
     append_mail(bus_live, chats_dir, sender, address, text, true).is_ok()
 }
 
