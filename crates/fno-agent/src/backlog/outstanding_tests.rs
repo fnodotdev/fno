@@ -308,7 +308,10 @@ fn project_roots_hold_every_folder_a_row_names_and_fall_back_to_this_root() {
         std::fs::create_dir_all(&path).unwrap();
         path
     };
-    let src = sources(tmp.path());
+    let src = Sources {
+        graph: dir("db").join("graph.db"),
+        ..sources(tmp.path())
+    };
     let own = crate::paths::resolve_loose(&src.root);
     let (shared, origin, raw) = (dir("shared"), dir("origin"), dir("raw"));
     let node = |id: &str, cwd: &Path, source_cwd: Option<&Path>| {
@@ -331,7 +334,7 @@ fn project_roots_hold_every_folder_a_row_names_and_fall_back_to_this_root() {
     assert_eq!(roots, expected);
 
     let broken = Sources {
-        graph: tmp.path().join("broken/graph.db"),
+        graph: tmp.path().join("broken/db/graph.db"),
         ..sources(tmp.path())
     };
     write(&broken.graph, "not a database, and long enough to say so");

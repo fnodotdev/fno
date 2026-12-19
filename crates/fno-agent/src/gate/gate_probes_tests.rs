@@ -484,11 +484,8 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
     );
 
     let broken = dir.path().join("broken/graph.json");
-    std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
-    std::fs::write(
-        crate::backlog::database_path(&broken),
-        "not a database, and long enough to say so",
-    )
-    .unwrap();
+    let db = crate::backlog::database_path(&broken);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(&db, "not a database, and long enough to say so").unwrap();
     assert!(crate::authorized_merge::node_projection(&broken).is_err());
 }

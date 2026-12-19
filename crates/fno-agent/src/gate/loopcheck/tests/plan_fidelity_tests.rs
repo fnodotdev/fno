@@ -162,6 +162,8 @@ fn a_delivery_joins_its_plan_by_path_or_by_node() {
     assert_eq!(blind.pointer("/planned"), Some(&json!(1)), "{blind}");
     assert_eq!(blind.pointer("/delivered"), Some(&json!(0)), "{blind}");
     std::fs::remove_file(&db).unwrap();
+    // The fixture's `[]` is no graph root, and a seed refuses to retire it.
+    std::fs::remove_file(&fix.graph).unwrap();
 
     let node = |id: &str, plan_path: &str, pr: i64| {
         json!({"id": id, "slug": id, "title": id, "type": "feature", "status": "in_review",
