@@ -226,17 +226,11 @@ fn push(
         msg.push_str(&format!(": {reason}"));
     }
     let mut command = Command::new(crate::digest_overlay::fno_agent_bin());
-    command.args([
-        "machine-mail-send",
-        "--arm",
-        "events-push",
-        "--timeout-secs",
-        "20",
-        "--to",
-        parent,
-        "--",
-        &msg,
-    ]);
+    command.args(["machine-mail-send", "--arm", "events-push"]);
+    if kind == "run_summary" {
+        command.arg("--routine");
+    }
+    command.args(["--timeout-secs", "20", "--to", parent, "--", &msg]);
     match crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(20)) {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);

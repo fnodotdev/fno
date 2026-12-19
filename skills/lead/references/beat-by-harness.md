@@ -10,6 +10,8 @@ The lead has one push contract on every harness. When a covered PR settles green
 | grok | `daemon` | unverified |
 | agy | `schedule` | Mail wake lands through the ask surface. The harness documents a recurring `schedule` tool with `CronExpression` and `Prompt`. `internal/agy/docs/Hookslink.md:135` |
 
+On claude, a beat with no work due counts from the lead's last activity. A quiet lead gets a one-line wake that asks for no tool call, and the full check-in still lands inside two beats.
+
 ## Launch by harness
 
 Seat a claude worker with its own line: `claude --bg --name t-<short slug> '/fno:target <node>'`. The name is `t-` and the first two or three words of the node's slug. It carries no model token. The fno row takes its name from `agents.naming.worker` (default `t-{slug}`) whatever `--name` says, so the `--name` only keeps `claude agents` in step. Seat every other harness through `fno agent spawn`, because none of them has a paneless native start. The harness choice table, the glm route and one page per harness live in the agent skill: [Launch a worker](../../agent/SKILL.md#launch-a-worker).

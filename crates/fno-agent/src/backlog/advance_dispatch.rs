@@ -638,15 +638,10 @@ fn unsafe_short_address(token: &str, harness: Option<&str>) -> bool {
 /// its note, with the blueprint floor read from the node's own config (the
 /// lean default when unreadable).
 fn command_answer_for(node: &Value, cfg_root: &str) -> Result<(Option<String>, String), String> {
-    let floor = crate::agents_config::config_lookup(
-        std::path::Path::new(cfg_root),
-        &["dispatch", "blueprint_floor"],
+    crate::backlog_ready::effective_command_with_floor(
+        node,
+        &crate::backlog_ready::blueprint_floor_for(std::path::Path::new(cfg_root)),
     )
-    .and_then(|v| v.as_str().map(str::to_string))
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty())
-    .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
-    crate::backlog_ready::effective_command_with_floor(node, &floor)
 }
 
 /// The shared project id lane ids derive from: config project.id, else the

@@ -1036,12 +1036,12 @@ fn node_seed_rewrite(args: &[String]) -> Result<(Vec<String>, Option<String>), S
 
     // The named-node pass: the row's lifecycle facts ride the same decide.
     let row = crate::spawn_compose::graph_row_for(&node);
-    let (effective_command, derive_error) = match &row {
-        Some(r) => match crate::backlog_ready::effective_command(r) {
-            Ok((command, _note)) => (command, None),
-            Err(e) => (None, Some(e)),
+    let (effective_command, effective_note, derive_error) = match &row {
+        Some(r) => match crate::backlog_ready::effective_command_for_row(r) {
+            Ok((command, note)) => (command, Some(note), None),
+            Err(e) => (None, None, Some(e)),
         },
-        None => (None, None),
+        None => (None, None, None),
     };
     let stored = row
         .as_ref()
@@ -1055,6 +1055,7 @@ fn node_seed_rewrite(args: &[String]) -> Result<(Vec<String>, Option<String>), S
         "node": node,
         "row_found": row.is_some(),
         "effective_command": effective_command,
+        "effective_note": effective_note,
         "stored_command": stored,
         "derive_error": derive_error,
         "node_source": node_source,
