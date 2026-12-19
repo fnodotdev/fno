@@ -178,9 +178,8 @@ rather than chasing a confusing megawalk block downstream.
 
 #### Consumer
 
-`hooks/megawalk-stop-hook.sh` reads `provenance_nonce` from the prior
-target session's `target-state.md` as `PREV_NONCE`, sources the helper,
-and dispatches as follows:
+The retired megawalk hook read `provenance_nonce` from the prior
+target session and dispatched as follows:
 
 | Helper available? | PREV_NONCE | Path |
 |---|---|---|
@@ -195,8 +194,8 @@ the operator's signal of substrate degradation.
 #### Helpers
 
 - **fno-agent (canonical)**: `fno agent loop verify-evidence child-promise
-  SESSION_ID NONCE [EVENTS_FILE]`, folded out of the deleted
-  `scripts/lib/verify-event-evidence.sh` into the bundled binary in US1.
+  SESSION_ID NONCE [EVENTS_FILE]`, implemented in
+  `crates/fno-agent/src/gate/verify_evidence.rs`.
   Returns rc=0 (match), rc=1 (missing OR nonce mismatch),
   rc=2 (substrate failure). Diagnostics go to stderr.
 - **The door**: `fno agent loop verify-evidence child-promise` is the one reader (the Python in-package parallel deleted with the events package residue). The error keys `child_promise_missing`, `child_promise_nonce_mismatch`, and `events_unreadable` map one-to-one to the door's stderr substrings.
@@ -257,7 +256,7 @@ The minimum ephemeral horizon is 672 hours because `human_touch` and claim conte
 
 `fno doctor event gc` refuses a shorter horizon and deletes only expired rows explicitly marked `ephemeral`.
 
-Durable rows also leave the files. `crates/fno-agent/src/events_store.rs` ingests every complete durable journal line into the `events.db` beside the journal, before a rotation renames it and before a history read. The store keeps durable rows for 30 days. Ephemeral rows are never ingested. The `.ephemeral` siblings stay out of the store. A line the store cannot type or timestamp is still stored, with a `reject_reason` naming the first failure.
+Durable rows also leave the files. `crates/fno/src/event_store.rs` ingests every complete durable journal line into the `events.db` beside the journal, before a rotation renames it and before a history read. The store keeps durable rows for 30 days. Ephemeral rows are never ingested. The `.ephemeral` siblings stay out of the store. A line the store cannot type or timestamp is still stored, with a `reject_reason` naming the first failure.
 
 It also refuses the cross-project global daemon journal. That journal is shared by every project on the machine, so a single project's TTL policy must not rewrite it.
 
@@ -287,22 +286,6 @@ decision 10, `mission_id` is the join key for postmortems.
 ## Producing events
 
 ### Shell scripts
-
-Use `scripts/lib/set-gate.sh` for any gate flip:
-
-```bash
-bash "${SKILL_DIR}/scripts/lib/set-gate.sh" "$STATE_FILE" ledger_updated true register
-```
-
-It collapses the prior two-step pattern (`sed -i 's/false/true/'` +
-`emit-gate-transition.sh ledger_updated register`) into a single call
-inside a mutex with rollback on validation failure. Lock semantics:
-mkdir-based mutex at `<file>.lock.d` (POSIX atomic, portable across
-macOS and Linux without the `flock(1)` shell binary). State-file flip
-uses temp-write + atomic-rename so concurrent readers never see
-partial state.
-
-Skill bodies must use `${SKILL_DIR}/...` paths, never repo-root script paths. `skill-bundles.yaml` must list both `scripts/lib/set-gate.sh` and `scripts/lib/events-validate.sh` under the consuming skill.
 
 For non-gate events from shell, source `scripts/lib/events.sh` and
 call `emit_event_raw TYPE PAYLOAD` (legacy shape) or build the canonical

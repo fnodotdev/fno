@@ -100,5 +100,5 @@ Its receipt carries `name@host`. The local mux opens a remote portal. A remote t
 - `src/client/tests/agent_launcher_tests.rs`: editor units, the chip cycle, draft retention, submit refusals, update correlation, chip labels and chip-row paint. Also kill-left, the refusal sentence and its Ctrl+O raw view, and the `?` help sheet. `composer_card_*` pins the card: header `+`, drafts, ghost row, launch, refusal, missing folder, bare shell.
 - `src/client/tests/backlog_board_tests.rs`: the `t` key. It prefills from a card, refuses a worked card, works in the drill-down, and keeps a held draft.
 - `src/server/tests/agent_launcher_tests.rs`: pre-birth validation and desk dedup/replay at the Core.
-- `tests/agent_launcher_journey.rs`: real subprocess boundary with a recording fake door. Pins exact argv, verbatim stdin, refusal and unknown journeys, and no duplicate attempt.
-- `tests/agent_launcher_client_e2e.rs`: a real-client test per reported defect, plus the card paint and each list.
+- `crates/fno/tests/agent_launcher_journey.rs`: real subprocess boundary with a recording fake door. Pins exact argv, verbatim stdin, refusal and unknown journeys, and no duplicate attempt.
+- `crates/fno/tests/agent_launcher_client_e2e.rs`: a real-client test per reported defect, plus the card paint and each list.

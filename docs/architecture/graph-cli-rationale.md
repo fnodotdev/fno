@@ -2,9 +2,7 @@
 
 <!-- style-exception: verbatim relocation of code-comment essays under the file-budget ratchet; rewriting the prose would break the provenance contract between these paragraphs and the review threads that produced them. -->
 
-Long-form rationale moved out of `cli/src/fno/graph/cli.py` so the code
-keeps a one-line pointer and the tree stays under the Python allowance.
-Text is verbatim; the anchor names the function the essay belongs to.
+This historical rationale preserves the original essays. The anchor names the function each essay described.
 
 ## cmd_decompose (formerly at line 2220)
 

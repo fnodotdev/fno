@@ -162,7 +162,7 @@ recreate.
 ### Audit trail
 
 Seven event types route through the existing `events.jsonl` validator
-(see `cli/src/fno/events/schema.yaml`):
+(see `crates/fno-agent/src/runtime/event_store/schema.yaml`):
 
 | Event | When |
 |-------|------|
@@ -240,13 +240,13 @@ Two CLI commands read the same Rust territory projection so no two surfaces disa
 
 ## A dispatch outcome is dispatched, skipped, or failed
 
-Every dispatcher verdict answers one question: is the condition a property of the node, or of the machine? A dispatch failure records `advance_failed` and charges the node's failure budget. A dispatch refusal records `advance_skipped` and leaves the row ready. The discriminator is the spawn gate's own exit code, read once in `cli/src/fno/backlog/advance.py` (`gate_refusal`). Exits 75 to 80 are capacity conditions true for every caller equally: queue timeout, no-wait, RAM, provider cap, load, lead share. They skip as `capacity-refused`. Exit 81 (registry schema) is a spawn path no row can pass, so it skips as `gate-unavailable`. Exit 82 comes from the codex sandbox probe at the spawn seam. The sandbox blocks a tool that every code payload on that lane needs, so it skips as `sandbox-unreachable`. Its provenance marker is `sandbox-probe:`, not `spawn-gate:`. Nothing outside that closed family is machine-scoped. A node fault can only enter it through a gate change.
+Every dispatcher verdict answers one question: is the condition a property of the node, or of the machine? A dispatch failure records `advance_failed` and charges the node's failure budget. A dispatch refusal records `advance_skipped` and leaves the row ready. The discriminator is the spawn gate's own exit code, read once in `crates/fno-agent/src/backlog/advance.rs` (`gate_refusal`). Exits 75 to 80 are capacity conditions true for every caller equally: queue timeout, no-wait, RAM, provider cap, load, lead share. They skip as `capacity-refused`. Exit 81 (registry schema) is a spawn path no row can pass, so it skips as `gate-unavailable`. Exit 82 comes from the codex sandbox probe at the spawn seam. The sandbox blocks a tool that every code payload on that lane needs, so it skips as `sandbox-unreachable`. Its provenance marker is `sandbox-probe:`, not `spawn-gate:`. Nothing outside that closed family is machine-scoped. A node fault can only enter it through a gate change.
 
 The sandbox probe (`crates/fno-agent/src/spawn/sandbox_probe.rs`, called by the spawn seam) runs each check through `codex sandbox`, under the worker's own seatbelt policy, `config.toml`, and git grant. `gh api rate_limit` must print a positive limit. A `git update-ref --stdin` transaction must print `prepare: ok`. It takes the lock a commit takes and then aborts, so it never creates a ref. Two controls keep a refusal honest. A sandboxed echo must return its nonce, or the probe never ran. A tool that fails inside the sandbox runs again outside it. Only a tool that answers outside and fails inside is blocked by the sandbox. A tool that fails in both places, gh logged out or GitHub down, says nothing about the sandbox. It reads unknown and the spawn launches with a note.
 
 The refusal must name its own cause. The gate prints warnings before its verdict, so the last human-readable line before a bare exit code can name an unrelated condition. The consumer therefore carries the gate's own refusal sentence (the last `spawn-gate:` line) beside the code. A reader of the arm output or the journal sees the axis and the numbers, never the warning.
 
-The failure streak follows the same rule in both legs. `cli/src/fno/graph/failure.py` owns the durable streak. Only a node failure counts, only a node close or undefer resets. A dispatch refusal never touches it either way. Charging it parks healthy rows. Resetting it lets a broken node launder its streak by waiting for a busy minute. The in-memory breaker in `crates/fno-agent/src/backlog/active_backlog.rs` reads the `skipped` decision the Python dispatcher emits and leaves the streak alone. A tripped breaker names the last failure in its defer reason.
+The failure streak follows the same rule across dispatch. `crates/fno-agent/src/backlog/advance.rs` owns the durable streak. Only a node failure counts, only a node close or undefer resets. A dispatch refusal never touches it either way. Charging it parks healthy rows. Resetting it lets a broken node launder its streak by waiting for a busy minute. The in-memory breaker in `crates/fno-agent/src/backlog/active_backlog.rs` reads the `skipped` dispatch decision and leaves the streak alone. A tripped breaker names the last failure in its defer reason.
 
 When in doubt, fail toward leaving the row ready. A node fault misread as capacity retries every pass in plain sight. The journal fills with skips and the row sits at the top of the queue. The reverse misreading parks the row and quiets the board, and nobody sees the loss. The exit-code family is closed and every member is emitted before any node work begins, so the visible failure is bounded.
 
@@ -453,10 +453,7 @@ The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` c
 ## Reference implementation
 
 PID-liveness + `O_CREAT|O_EXCL` + idempotent re-acquire is a standard
-file-locking pattern for single-host mutual exclusion. Tests in
-`cli/tests/integration/test_claims_concurrency.py` exercise the race
-shapes (concurrent acquire, stale recovery, and the TOCTOU window on
-archive-then-recreate).
+file-locking pattern for single-host mutual exclusion.
 
 ## Coordination today
 
@@ -551,7 +548,7 @@ the spawn gate's `slot_count` denominator.
 
 ## Two axes: reachability and progress
 
-`fno.agents.reachability` (`cli/src/fno/agents/reachability.py`) answers two separate questions. It writes each answer to a separate field.
+`crates/fno-agent/src/runtime/session_truth.rs` answers two separate questions. It writes each answer to a separate field.
 
 **`reachability`** answers: "Can the system reach this process?" Its values are `reachable` | `unreachable` | `unknown`. The `basis` field names the evidence: `transcript` | `process-gone` | `pane-gone` | `silent` | `no-evidence`. `fno agent session list --status` filters the rendered values `live` | `orphaned` | `unknown`.
 

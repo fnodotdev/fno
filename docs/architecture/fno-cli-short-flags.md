@@ -75,7 +75,6 @@ Because the Rust parser is command-agnostic, its aliases apply to every command 
 
 The flag enumeration found spelling drift that blocked unambiguous short assignment: `--session` vs `--session-id` and `--pr` vs `--pr-number`, each pair meaning the same thing on different commands. Phase 3 makes `--session-id` and `--pr-number` canonical everywhere and demotes the old spellings to **hidden deprecated aliases**.
 
-The mechanics live in `cli/src/fno/_flag_aliases.py`.
 Typer/Click cannot hide one name of a multi-name option.
 So each alias is a SEPARATE `typer.Option(..., hidden=True)` parameter.
 `merge_deprecated_alias` folds it into the canonical value at the top of the command body.
@@ -105,7 +104,7 @@ Two subtleties worth knowing:
 
 ## Enforcement: the convention test is the source of truth
 
-`cli/tests/test_short_flag_convention.py` is a static AST scan over every `typer.Option` in `footnote` source. It needs no runtime import of the lazily loaded command tree and cannot be fooled by deferred sub-apps. It enforces:
+The original convention test enforced:
 
 - **Global register, positive:** every command declaring a global long carries its reserved short.
 - **Global register, negative:** the six letters never map to a non-global long.

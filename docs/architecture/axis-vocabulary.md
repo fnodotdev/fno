@@ -58,10 +58,7 @@ The defect is the value under the name, not the name alone.
 **Name rule.** A directory named for one axis must not hold another axis's implementation.
 This is the rule the first two cannot reach.
 Both read the contents of files, and a path is only a traversal input.
-So `cli/src/fno/agents/providers/` held harness adapters for a long time while `cli/src/fno/adapters/providers/` held real providers and accounts.
-Nothing failed.
-Two directories, one name, two axes: a reader who learns one cannot predict the other.
-The harness package is now `cli/src/fno/agents/harnesses/`, and the harness docs are now `docs/harnesses/`.
+The harness docs live in `docs/harnesses/`.
 
 ## Named exception: the `agents.defaults.provider` config key
 
@@ -131,7 +128,7 @@ An unpinned claude spawn bills whatever login its launching process holds. Read 
 
 ## Resolver authority
 
-The spawn compose (`crates/fno-agent/src/spawn/spawn_compose.rs`, applied by `compose_spawn_argv` in `cli/src/fno/agents/spawn_defaults.py`) decides which config value fills which axis on a spawn. It holds one rule: an explicit command-line axis is never overwritten by a profile default. A profile can fill an axis the command line left unset. A profile-filled harness that cannot carry an already-typed route is the case this plan handles. When that fill makes an explicitly-set axis unusable, the refusal names the config path, the value, the axis it set, and the caller's own flags. This is a cross-axis collision, not a precedence bug. No field-wise rule was ever violated, so the report says what happened instead of what looks like an override.
+The spawn compose (`crates/fno-agent/src/spawn/spawn_compose.rs`) decides which config value fills which axis on a spawn. It holds one rule: an explicit command-line axis is never overwritten by a profile default. A profile can fill an axis the command line left unset. A profile-filled harness that cannot carry an already-typed route is the case this plan handles. When that fill makes an explicitly-set axis unusable, the refusal names the config path, the value, the axis it set, and the caller's own flags. This is a cross-axis collision, not a precedence bug. No field-wise rule was ever violated, so the report says what happened instead of what looks like an override.
 
 ## Ambiguous values
 
