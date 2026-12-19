@@ -821,6 +821,7 @@ fn chips_carry_values_not_axis_names() {
     assert_eq!(l.chip_label(Focus::Effort, &v.launcher_catalog), "default");
     // A non-default placement rides its own chip.
     let mut l = l.clone();
+    l.draft.message = "go".into();
     l.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
     assert_eq!(
         l.chip_label(Focus::Opens, &v.launcher_catalog),

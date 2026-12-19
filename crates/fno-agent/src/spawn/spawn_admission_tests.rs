@@ -17,7 +17,10 @@ fn empty_prompt_mints_a_harness_and_directory_name_with_collision_retry() {
     let result = normalize(&argv, Some(&existing), Path::new("/tmp"));
     assert_eq!(result.exit, None, "{:?}", result.stderr);
     let at = result.argv.iter().position(|arg| arg == "--name").unwrap();
-    assert_eq!(result.argv[at + 1], "codex-project-2");
+    assert_eq!(
+        result.argv.get(at + 1).map(String::as_str),
+        Some("codex-project-2")
+    );
 }
 
 /// A resume spawn is marked in the scan, so the slot walk can stand down
