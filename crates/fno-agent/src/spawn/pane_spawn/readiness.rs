@@ -116,7 +116,10 @@ fn wait_alive(session: &str, pane_id: u64, mux: &dyn MuxCli) -> Result<(), Readi
     if code == WAIT_EXITED {
         return Err(Readiness {
             state: ReadinessState::Failed,
-            detail: "provider exited before readiness".to_string(),
+            detail: format!(
+                "provider exited before readiness; {}",
+                pane_read_detail(session, pane_id, mux)
+            ),
         });
     }
     if code != 0 && code != 11 {
@@ -129,37 +132,79 @@ fn wait_alive(session: &str, pane_id: u64, mux: &dyn MuxCli) -> Result<(), Readi
     Ok(())
 }
 
+fn pane_read_detail(session: &str, pane_id: u64, mux: &dyn MuxCli) -> String {
+    let args: Vec<String> = [
+        "mux",
+        "pane",
+        "read",
+        "--server",
+        session,
+        &pane_id.to_string(),
+        "--lines",
+        "20",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    let Some(output) = mux.run(&args, &[]).ok() else {
+        return "pane read failed".to_string();
+    };
+    let detail = lossy_trim(&output);
+    if detail.is_empty() {
+        format!("pane read exited {}", output.status.code().unwrap_or(-1))
+    } else {
+        format!(
+            "pane read exited {}: {detail}",
+            output.status.code().unwrap_or(-1)
+        )
+    }
+}
+
 pub(crate) fn wait_alive_for_arm(
     session: &str,
     pane_id: u64,
     mux: &dyn MuxCli,
 ) -> Result<(), Readiness> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        match wait_alive(session, pane_id, mux) {
-            Ok(()) => return Ok(()),
-            Err(failure) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                if std::time::Instant::now() >= deadline {
-                    return Err(failure);
-                }
-            }
-            Err(failure) => return Err(failure),
-        }
+    while std::time::Instant::now() < deadline {
+        wait_alive(session, pane_id, mux)?;
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::lossy_trim;
+    use super::{lossy_trim, wait_alive, wait_alive_for_arm};
+    use crate::spawn::pane_spawn::MuxCli;
+    use std::io;
+    use std::process::{ExitStatus, Output};
+    use std::sync::Mutex;
+
+    struct FakeMux(Mutex<Vec<Output>>);
+
+    impl MuxCli for FakeMux {
+        fn run(&self, _args: &[String], _env: &[(String, String)]) -> io::Result<Output> {
+            Ok(self.0.lock().unwrap().remove(0))
+        }
+    }
+
+    fn output(code: i32, stderr: &str) -> Output {
+        use std::os::unix::process::ExitStatusExt;
+        Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
 
     #[test]
     fn wait_error_tail_is_bounded_and_redacts_auth_values() {
         let output = std::process::Output {
-            status: std::process::Command::new("sh")
-                .args(["-c", "exit 1"])
-                .status()
-                .unwrap(),
+            status: {
+                use std::os::unix::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(1 << 8)
+            },
             stdout: Vec::new(),
             stderr: format!("ANTHROPIC_API_KEY=secret-value {}", "x".repeat(700)).into_bytes(),
         };
@@ -167,6 +212,31 @@ mod tests {
         assert!(!detail.contains("secret-value"));
         assert!(detail.contains("[redacted]"));
         assert!(detail.chars().count() <= 512);
+    }
+
+    #[test]
+    fn wait_exit_12_reads_dead_pane_cause() {
+        let mux = FakeMux(Mutex::new(vec![
+            output(12, "wait expired"),
+            output(
+                1,
+                "no such pane: 1494 (exited exit code 2; last output: bad flag)",
+            ),
+        ]));
+        let failure = wait_alive("main", 1494, &mux).unwrap_err();
+        assert!(failure.detail.contains("exit code 2"));
+        assert!(failure.detail.contains("bad flag"));
+    }
+
+    #[test]
+    fn unbound_arm_fails_when_pane_dies_during_stability_window() {
+        let mux = FakeMux(Mutex::new(vec![
+            output(0, ""),
+            output(12, "exited"),
+            output(1, "dead pane detail"),
+        ]));
+        let failure = wait_alive_for_arm("main", 1494, &mux).unwrap_err();
+        assert!(failure.detail.contains("dead pane detail"));
     }
 }
 

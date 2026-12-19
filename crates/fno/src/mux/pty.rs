@@ -405,6 +405,7 @@ pub struct KeeperPty {
     // Set when the Exited frame arrives OR the socket dies without one
     // (a dead keeper takes its child's terminal down with it).
     exited: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
     reader_done: Arc<AtomicBool>,
     // Encoded frames queued for the writer thread: Input, Resize, Kill.
     // Same shape and rationale as LocalPty's input queue - the socket write
@@ -646,7 +647,12 @@ impl PtyShell {
     pub fn exit_note(&self) -> Option<String> {
         match self {
             PtyShell::Local(local) => local.exit_note(),
-            PtyShell::Keeper(_) => None,
+            PtyShell::Keeper(keeper) => keeper
+                .exit_code
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|code| format!("exit code {code}")),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1515,6 +1521,7 @@ fn wire_keeper(
     exit_tx: tokio::sync::mpsc::Sender<u64>,
 ) -> KeeperPty {
     let exited = Arc::new(AtomicBool::new(false));
+    let exit_code = Arc::new(Mutex::new(None));
     let reader_done = Arc::new(AtomicBool::new(false));
     let read_half = stream.try_clone().expect("clone keeper stream");
     let shutdown = stream
@@ -1527,6 +1534,7 @@ fn wire_keeper(
         out_tx,
         exit_tx,
         Arc::clone(&exited),
+        Arc::clone(&exit_code),
         Arc::clone(&reader_done),
     );
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(256);
@@ -1549,6 +1557,7 @@ fn wire_keeper(
         sock_path,
         child_pid,
         exited,
+        exit_code,
         reader_done,
         frame_tx,
         shutdown,
@@ -1569,6 +1578,7 @@ fn spawn_keeper_reader(
     out_tx: tokio::sync::mpsc::Sender<(u64, PaneChunk)>,
     exit_tx: tokio::sync::mpsc::Sender<u64>,
     exited: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
     reader_done: Arc<AtomicBool>,
 ) {
     std::thread::Builder::new()
@@ -1607,6 +1617,12 @@ fn spawn_keeper_reader(
                                     }
                                 }
                                 KEEPER_TAG_EXITED => {
+                                    if payload.len() == 4 {
+                                        let code =
+                                            i32::from_le_bytes(payload[..4].try_into().unwrap());
+                                        *exit_code.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            Some(code);
+                                    }
                                     exited.store(true, Ordering::Release);
                                     break 'outer;
                                 }
@@ -1704,6 +1720,7 @@ impl KeeperPty {
         child_pid: Option<u32>,
     ) -> KeeperPty {
         let exited = Arc::new(AtomicBool::new(false));
+        let exit_code = Arc::new(Mutex::new(None));
         let reader_done = Arc::new(AtomicBool::new(false));
         let read_half = stream.try_clone().expect("clone keeper test stream");
         let shutdown = stream
@@ -1718,6 +1735,7 @@ impl KeeperPty {
             out_tx,
             exit_tx,
             Arc::clone(&exited),
+            Arc::clone(&exit_code),
             Arc::clone(&reader_done),
         );
         let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
@@ -1736,6 +1754,7 @@ impl KeeperPty {
             sock_path: PathBuf::from("/fno-test/keeper.sock"),
             child_pid,
             exited,
+            exit_code,
             reader_done,
             frame_tx,
             shutdown,
@@ -2439,6 +2458,21 @@ fn spawn_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeper_exit_frame_retains_child_exit_code() {
+        let (mut peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let keeper = KeeperPty::for_test(stream, None);
+        peer.write_all(&keeper_encode(KEEPER_TAG_EXITED, &2i32.to_le_bytes()))
+            .unwrap();
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while pane.exit_note().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(pane.exit_note().as_deref(), Some("exit code 2"));
+    }
+
     #[test]
     fn keeper_shape_rows() {
         // AC7: under cfg(test) the builder stamps the owner identity the

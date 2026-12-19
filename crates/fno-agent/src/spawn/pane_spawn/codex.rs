@@ -151,7 +151,6 @@ impl PaneArm for CodexArm {
                     reason: failure.detail,
                 });
             }
-            // No child pid means the rollout fd cannot bind this launch yet.
             return Ok(ArmBind::Unbound {
                 reason: "no-child-pid-to-correlate".to_string(),
             });
