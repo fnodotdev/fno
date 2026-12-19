@@ -59,12 +59,17 @@ Dead leaf under a group: `fno backlog retired-cmd --x`.
 Dead group: `fno lint style`.
 <!-- docs-drift-ok: names the retired command on purpose -->
 Marked: `fno lint style`.
+```
+example
+```
+After fence: `fno lint style`.
 DOC
 out=$(run_gate docs/bad.md); rc=$?
 [[ $rc -eq 1 ]] || fail "removed commands should exit 1 (rc=$rc): $out"
 grep -q 'docs/bad.md:1:.*fno backlog retired-cmd' <<< "$out" || fail "missing group-child drift: $out"
 grep -q 'docs/bad.md:2:.*fno lint' <<< "$out" || fail "missing top-level drift: $out"
 grep -q 'docs/bad.md:4' <<< "$out" && fail "docs-drift-ok line was listed: $out"
+grep -q 'docs/bad.md:8:.*fno lint' <<< "$out" || fail "wrong line after fence: $out"
 pass "removed commands are listed with doc:line; a marked line is not"
 
 : > docs/empty.md
