@@ -148,14 +148,18 @@ fn flag_bool(arg: &str) -> Option<&'static str> {
     }
 }
 
-pub fn parse(tail: &[String]) -> ParsedAdd {
-    let mut args = AddArgs {
+fn default_add_args() -> AddArgs {
+    AddArgs {
         domain: "code".into(),
         priority: "p2".into(),
         type_: "feature".into(),
         source_kind: "organic".into(),
         ..Default::default()
-    };
+    }
+}
+
+pub fn parse(tail: &[String]) -> ParsedAdd {
+    let mut args = default_add_args();
     let mut positionals: Vec<&String> = Vec::new();
     let mut i = 0;
     while i < tail.len() {

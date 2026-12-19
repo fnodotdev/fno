@@ -158,21 +158,7 @@ pub fn default_create(req: &CreateRequest) -> Result<String, String> {
                 "request_origin": origin,
                 "origin_evidence": evidence,
             });
-            if let Some(obj) = node.as_object_mut() {
-                if req.queued {
-                    obj.insert("queued_at".into(), json!(now));
-                    obj.insert(
-                        "queued_reason".into(),
-                        json!("retro-triage (interactive): awaiting human ack"),
-                    );
-                }
-                if let Some(c) = &caused {
-                    obj.insert("caused_by".into(), json!(c));
-                }
-            }
-            for line in crate::backlog::autolink::apply(&mut node, rows) {
-                eprintln!("{line}");
-            }
+            finish_birth(&mut node, req, &now, caused.as_deref(), rows);
             minted = id;
             born = node.clone();
             rows.push(node);
@@ -183,6 +169,30 @@ pub fn default_create(req: &CreateRequest) -> Result<String, String> {
     // Born-with-why: gate-first and strictly non-fatal.
     let _ = crate::backlog::birth::on_node_born(&graph, &born, None);
     Ok(minted)
+}
+
+fn finish_birth(
+    node: &mut Value,
+    req: &CreateRequest,
+    now: &str,
+    caused: Option<&str>,
+    rows: &[Value],
+) {
+    if let Some(obj) = node.as_object_mut() {
+        if req.queued {
+            obj.insert("queued_at".into(), json!(now));
+            obj.insert(
+                "queued_reason".into(),
+                json!("retro-triage (interactive): awaiting human ack"),
+            );
+        }
+        if let Some(c) = caused {
+            obj.insert("caused_by".into(), json!(c));
+        }
+    }
+    for line in crate::backlog::autolink::apply(node, rows) {
+        eprintln!("{line}");
+    }
 }
 
 /// Append a low or nit finding as one inbox line through the locked writer.
