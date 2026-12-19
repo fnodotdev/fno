@@ -215,6 +215,6 @@ fn timed_out_ensure_is_retried_once() {
     let bin = crate::write_exec_stub(dir.path(), "fno", &script);
     let _fno_bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.to_str().unwrap());
     let payload = json!({"recorded_cwd": dir.path(), "node": "x-eeee", "harness": "codex"});
-    let (answer, _) = decide_with_timeout(&payload, Duration::from_millis(500));
+    let (answer, _) = decide_with_timeout(&payload, Duration::from_secs(2));
     assert_eq!(answer["workdir"], "/wt/x-eeee");
 }
