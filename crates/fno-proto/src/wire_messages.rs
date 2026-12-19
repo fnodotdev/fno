@@ -484,6 +484,17 @@ pub enum ServerMsg {
         name: String,
         lines: Vec<String>,
     },
+    /// (v140) The answer to a [`Command::ChangesDir`]: the directory, or why
+    /// there is none. `seq` and `agent` echo the request. Reliable.
+    ChangesDir {
+        seq: u64,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        dir: Option<String>,
+        #[serde(default)]
+        why: String,
+    },
     /// (v83, ) Progress for one sideline launch attempt, sent only to
     /// the requesting client. `Starting` may be followed by at most one
     /// terminal state per request; a duplicate submission is answered with
