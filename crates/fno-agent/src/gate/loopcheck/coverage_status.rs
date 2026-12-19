@@ -179,7 +179,10 @@ pub(super) fn current_law_status(fno_bin: &str, cwd: &Path, subject: &str) -> La
     // (the stub seam tests inject) defines its own store: skip the consult
     // and run that bin. A real caller whose bin resolves under a different
     // spelling loses only the cache and keeps the exact CLI answer.
-    if std::path::Path::new(fno_bin).as_os_str() == crate::runtime::scrape::fno_bin().as_os_str() {
+    if std::env::var_os("FNO_LOOPCHECK_FNO_BIN").is_none()
+        && std::path::Path::new(fno_bin).as_os_str()
+            == crate::runtime::scrape::fno_bin().as_os_str()
+    {
         if let Some(answer) = crate::backlog::decisions_cache::payload(&args) {
             return match answer {
                 crate::backlog::decisions_cache::Answer::Bytes(bytes) => {
