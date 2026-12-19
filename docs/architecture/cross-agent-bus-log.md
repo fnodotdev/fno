@@ -153,7 +153,10 @@ The codex head-8 refusal and the `--force` guard both sit ABOVE every lane that 
 
 A send routes through `write_durable_thread` in `mail_cli/send/mod.rs`. That includes `--to-project`, the project anycast. It appends one canonical envelope to the bus on every write. A failed append warns loudly on stderr.
 
-**Rollout / stale install:** A stale installed `fno` can still expose the removed `fno inbox send` command during Group 4. A fresh install removes it and points to `fno agent send`. `fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno doctor update` to pick up the cutover.
+<!-- docs-drift-ok -->
+**Rollout / stale install:** A stale installed `fno` could still expose the removed `fno inbox send` command during Group 4. A fresh install removed it and pointed to `fno agent send`.
+
+`fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno doctor update` to pick up the cutover.
 
 <!-- docs-drift-ok -->
 The legacy copy command `fno agent mail migrate-bus` copied old markdown threads into the canonical log once. It is retired, because every thread now lands on the bus first.
