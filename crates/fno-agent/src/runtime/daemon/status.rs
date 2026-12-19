@@ -226,41 +226,9 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
 }
 
 fn cpu_status(uptime: f64) -> Option<crate::status_render::CpuStatus> {
-    use std::collections::VecDeque;
-    use std::sync::LazyLock;
-    use std::time::Instant;
-    type Sample = (
-        Instant,
-        u64,
-        u64,
-        std::collections::BTreeMap<&'static str, u64>,
-    );
-    static SAMPLES: LazyLock<Mutex<VecDeque<Sample>>> =
-        LazyLock::new(|| Mutex::new(VecDeque::new()));
-    let (process, children) = crate::reader_cost::cpu_split_ns(std::process::id())?;
-    let mut samples = SAMPLES.lock().unwrap_or_else(|error| error.into_inner());
-    let now = Instant::now();
-    let rows = crate::runtime::arm_pass::rows();
-    if samples
-        .back()
-        .is_none_or(|sample| now.duration_since(sample.0).as_secs() >= 30)
-    {
-        samples.push_back((
-            now,
-            process,
-            children,
-            rows.iter().map(|row| (row.name, row.cpu_ns)).collect(),
-        ));
-    }
-    while samples.len() > 2
-        && samples
-            .get(1)
-            .is_some_and(|sample| now.duration_since(sample.0).as_secs() >= 600)
-    {
-        samples.pop_front();
-    }
-    let before = samples.front()?;
-    let latest = samples.back()?;
+    let (process, _) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+    let (before, latest) = crate::runtime::arm_pass::cpu_window()?;
+    let now = std::time::Instant::now();
     let elapsed = latest.0.duration_since(before.0).as_secs_f64();
     let lifetime = process as f64 / 1e9 / uptime.max(0.001);
     let sampled_uptime = (uptime - now.duration_since(latest.0).as_secs_f64()).max(0.001);

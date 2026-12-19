@@ -254,6 +254,7 @@ impl FleetArms {
     /// and run from the first tick: lease renewal (60 s TTL), the 5 s build
     /// marks, scheduled spawns, cross-host mail and the shared replica.
     pub(super) fn tick(&mut self, ctx: &Arc<Ctx>) {
+        let _ = crate::runtime::arm_pass::cpu_window();
         crate::daemon_memory::maybe_tick(&mut self.memory, &ctx.home, self.last_first_fired);
         let mut warm = crate::daemon_memory::Warmup::new(self.ticks);
         self.ticks = self.ticks.saturating_add(1);

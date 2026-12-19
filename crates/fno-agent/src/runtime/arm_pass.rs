@@ -229,50 +229,56 @@ impl Drop for Gate {
     }
 }
 
-fn background_budget() -> f64 {
-    type Reading = (Instant, u64, u64);
-    static SAMPLES: OnceLock<Mutex<std::collections::VecDeque<Reading>>> = OnceLock::new();
+pub(crate) type CpuReading = (Instant, u64, u64, BTreeMap<&'static str, u64>);
+
+pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
+    static SAMPLES: OnceLock<Mutex<std::collections::VecDeque<CpuReading>>> = OnceLock::new();
     let mut samples = SAMPLES
         .get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner());
+        .unwrap_or_else(|error| error.into_inner());
     let now = Instant::now();
     if samples
         .back()
-        .is_none_or(|(at, _, _)| at.elapsed() >= Duration::from_secs(30))
+        .is_none_or(|sample| now.duration_since(sample.0) >= Duration::from_secs(30))
     {
-        let Some((process, _)) = crate::reader_cost::cpu_split_ns(std::process::id()) else {
-            return 0.08;
-        };
-        let background = rows()
-            .iter()
-            .filter(|row| lane(row.name) != Lane::Wake)
-            .map(|row| row.cpu_ns)
-            .sum();
-        samples.push_back((now, process, background));
-        while samples.len() > 2
-            && samples
-                .get(1)
-                .is_some_and(|(at, _, _)| now.duration_since(*at) >= Duration::from_secs(600))
-        {
-            samples.pop_front();
-        }
+        let (process, children) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+        samples.push_back((
+            now,
+            process,
+            children,
+            rows().iter().map(|row| (row.name, row.cpu_ns)).collect(),
+        ));
+        prune_cpu_window(&mut samples, now);
     }
-    let Some((first, before, before_bg)) = samples.front() else {
+    Some((samples.front()?.clone(), samples.back()?.clone()))
+}
+
+fn prune_cpu_window(samples: &mut std::collections::VecDeque<CpuReading>, now: Instant) {
+    while samples.len() > 1
+        && samples
+            .front()
+            .is_some_and(|sample| now.duration_since(sample.0) > Duration::from_secs(600))
+    {
+        samples.pop_front();
+    }
+}
+
+fn background_budget() -> f64 {
+    let Some((first, last)) = cpu_window() else {
         return 0.08;
     };
-    let Some((last, process, background)) = samples.back() else {
-        return 0.08;
-    };
-    let elapsed = last.duration_since(*first).as_secs_f64();
+    let elapsed = last.0.duration_since(first.0).as_secs_f64();
     if elapsed <= 0.0 {
         return 0.08;
     }
-    let other = process
-        .saturating_sub(*before)
-        .saturating_sub(background.saturating_sub(*before_bg)) as f64
-        / 1e9
-        / elapsed;
+    let background: u64 = last
+        .3
+        .iter()
+        .filter(|(name, _)| lane(name) != Lane::Wake)
+        .map(|(name, cpu)| cpu.saturating_sub(first.3.get(name).copied().unwrap_or(0)))
+        .sum();
+    let other = last.1.saturating_sub(first.1).saturating_sub(background) as f64 / 1e9 / elapsed;
     (0.40 - other).max(0.08)
 }
 
@@ -425,5 +431,22 @@ mod tests {
         assert!(admit("worker_wake"));
         assert!(admit("lead_wake"));
         assert!(admit("mail_arm"));
+    }
+}
+
+#[cfg(test)]
+mod cpu_window_tests {
+    use super::*;
+    #[test]
+    fn cpu_window_discards_old_baselines_even_after_long_gaps() {
+        let now = Instant::now();
+        let reading = |at| (at, 0, 0, BTreeMap::new());
+        let mut samples = std::collections::VecDeque::from([
+            reading(now),
+            reading(now + Duration::from_secs(3600)),
+        ]);
+        prune_cpu_window(&mut samples, now + Duration::from_secs(3600));
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples.front().unwrap().0, now + Duration::from_secs(3600));
     }
 }
