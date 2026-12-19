@@ -76,14 +76,14 @@ fn branch_row(
     crate::event_store::import_all(journal).map_err(|e| e.to_string())?;
     let conn = crate::event_store::open_read(&store).map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT line FROM events INDEXED BY events_type_ts WHERE type IN ('review_attestation', '') AND reject_reason IS NULL \
+        "SELECT line FROM events WHERE seq IN (SELECT seq FROM events WHERE type IN ('review_attestation', '') AND reject_reason IS NULL \
          AND CASE WHEN json_type(line, '$.branch') IS NOT NULL THEN \
              json_type(line, '$.branch') != 'text' OR json_extract(line, '$.branch') = ?1 \
            WHEN json_type(line, '$.data.branch') IS NOT NULL THEN \
              json_type(line, '$.data.branch') != 'text' OR json_extract(line, '$.data.branch') = ?1 \
            WHEN json_type(line, '$.payload.branch') IS NOT NULL THEN \
              json_type(line, '$.payload.branch') != 'text' OR json_extract(line, '$.payload.branch') = ?1 \
-           ELSE 0 END ORDER BY seq"
+           ELSE 0 END) ORDER BY seq"
     ).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([branch], |row| row.get::<_, String>(0))
