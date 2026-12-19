@@ -450,7 +450,7 @@ fn stays_on_ledger(
 
 /// The PR a push of `branch` must wait for, and the refusal sentence. A
 /// push waits only when the pass row is under 20 minutes old, its tier is
-/// full, and the branch is neither a slot holder nor a main-repair PR.
+/// full, and the branch's PR ranks below every PR in the tier.
 pub(crate) fn hold_reason(pass_row: &Value, branch: &str, now_ms: i64) -> Option<(u64, String)> {
     let ts = crate::ci_cadence::ts_ms(pass_row)?;
     if now_ms - ts >= FRESH_MS {
@@ -463,29 +463,25 @@ pub(crate) fn hold_reason(pass_row: &Value, branch: &str, now_ms: i64) -> Option
         .iter()
         .filter_map(Value::as_u64)
         .collect();
-    let ranked: Vec<(u64, &str, bool)> = data["ranked"]
+    let ranked: Vec<(u64, &str)> = data["ranked"]
         .as_array()?
         .iter()
-        .map(|r| {
-            (
-                r["pr"].as_u64().unwrap_or(0),
-                word(r, "/branch"),
-                r["main_repair"].as_bool().unwrap_or(false),
-            )
-        })
+        .map(|r| (r["pr"].as_u64().unwrap_or(0), word(r, "/branch")))
         .collect();
-    let at = ranked.iter().position(|(_, b, _)| *b == branch)?;
+    let at = ranked.iter().position(|(_, b)| *b == branch)?;
     let pr = ranked[at].0;
-    if active.len() < slots || active.contains(&pr) || ranked[at].2 {
+    let last_member = ranked.iter().rposition(|(n, _)| active.contains(n));
+    if active.len() < slots || active.contains(&pr) || last_member.is_some_and(|m| at < m) {
         return None;
     }
     let tier: Vec<String> = active.iter().map(|n| format!("#{n}")).collect();
     Some((
         pr,
         format!(
-            "refusing: the CI tier is full ({}) and PR #{pr} does not hold a slot. \
+            "refusing: the CI tier is full ({}) and PR #{pr} ranks below every PR in it. \
              Nothing pushed. The daemon wakes this session when a slot frees; then run \
-             fno do pr push again. Wait for a slot to free.",
+             fno do pr push again. To move PR #{pr} up the rank now, run \
+             fno do ci tier promote {pr}.",
             tier.join(", ")
         ),
     ))
@@ -804,7 +800,7 @@ fn approved_heads(
 }
 
 fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
-    let (mut ranked, mut order, gates, shas) = read_repo(root)?;
+    let (mut ranked, order, gates, shas) = read_repo(root)?;
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(path, PASS_EVENT, slug, now - DAY_MS)?;
     let ours = ours(&passes);
@@ -816,9 +812,6 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    for (row, (rank, _)) in order.iter_mut().zip(&ranked) {
-        row["main_repair"] = json!(!rank.0);
-    }
     let holders: HashSet<u64> = passes
         .last()
         .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))

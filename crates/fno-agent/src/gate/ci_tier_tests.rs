@@ -140,12 +140,11 @@ fn a_push_waits_only_below_a_full_fresh_tier() {
     let full = row(5, 2, &[1, 3]);
     let (pr, sentence) = hold_reason(&full, "b4", now).unwrap();
     assert_eq!(pr, 4);
-    assert!(sentence.contains("does not hold a slot"), "{sentence}");
-    assert!(hold_reason(&full, "b2", now).is_some());
-    let mut repair = full.clone();
-    repair["data"]["ranked"][1]["main_repair"] = json!(true);
-    assert!(hold_reason(&repair, "b2", now).is_none());
-    for branch in ["b3", "b9"] {
+    // The held session must see the promote escape; the wake text is the
+    // only other message it is guaranteed to read.
+    assert!(sentence.contains("fno do ci tier promote 4"), "{sentence}");
+    // 2 outranks member 3; 3 is a member; b9 has no open PR.
+    for branch in ["b2", "b3", "b9"] {
         assert_eq!(hold_reason(&full, branch, now), None, "{branch}");
     }
     assert_eq!(hold_reason(&row(5, 3, &[1, 3]), "b4", now), None);
