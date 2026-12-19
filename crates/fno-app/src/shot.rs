@@ -483,6 +483,19 @@ async fn settle_then_tap(
         wait_frames_quiet(cx, handle).await;
         handle.update(cx, |_, window, _| window.refresh()).ok();
     }
+    // The unread read lands after the board; a seed painted before it would
+    // be overwritten by the demo world's empty inbox.
+    if ui == Some(crate::UiShot::Mail) {
+        let deadline = std::time::Instant::now() + MAIL_READ_BUDGET;
+        while std::time::Instant::now() < deadline
+            && matches!(
+                handle.update(cx, |root, _, _| root.mail_unread.is_none()),
+                Ok(true)
+            )
+        {
+            cx.background_executor().timer(SETTLE_POLL).await;
+        }
+    }
     // The overlay opens through the same Root method a click calls.
     if let Some(ui) = ui {
         handle
@@ -515,6 +528,10 @@ async fn settle_then_tap(
     }
     true
 }
+
+/// The longest the mail shot waits for the first unread read: just past the
+/// door's own 20 s timeout.
+const MAIL_READ_BUDGET: Duration = Duration::from_secs(21);
 
 /// How long the frame count must hold still for a pane to count as quiet.
 const KEYS_QUIET: Duration = Duration::from_millis(600);

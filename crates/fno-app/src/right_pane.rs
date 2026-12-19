@@ -124,6 +124,8 @@ pub enum PanelAct {
     Close(String),
     Add(String),
     ToggleAdd,
+    /// Leave the Mail panel for the session cards.
+    CloseMail,
     /// Open a URL or a file with the system handler.
     Open(String),
 }
@@ -137,17 +139,50 @@ impl PanelAct {
             PanelAct::Close(_) => "session_panel_close",
             PanelAct::Add(_) => "session_panel_add",
             PanelAct::ToggleAdd => "session_panel_add_list",
+            PanelAct::CloseMail => "mail_panel_close",
             PanelAct::Open(_) => "session_panel_open",
         }
     }
 }
 
-/// The Mail panel: the unread threads the poller carries, grouped by each
-/// row's addressee. A click on a row's sender opens that agent in chat.
+/// The Mail panel: its title and close control over the unread threads. The
+/// close control returns the pane to the session cards.
 fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
-    let mut col = div()
+    let header = div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .px_3()
+        .pt_3()
+        .pb_2()
+        .child(ui::clamp("Mail", Role::Heading, &p))
+        .child(
+            div()
+                .id("mail-panel-close")
+                .px_2()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(ui::text("×", Role::Meta, &p))
+                .on_click(cx.listener(|root, _, _, cx| root.act_panel(PanelAct::CloseMail, cx))),
+        );
+    div()
         .id("mail-panel")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(header)
+        .child(mail_threads(root, cx))
+}
+
+/// The unread threads the poller carries, grouped by each row's addressee.
+/// A click on a row opens its sender's pane.
+fn mail_threads(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    let mut col = div()
+        .id("mail-threads")
         .flex()
         .flex_col()
         .flex_1()
@@ -180,6 +215,10 @@ fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
                     col = col.child(
                         div()
                             .id(ElementId::NamedInteger("mail-row".into(), hash_id(&r.id)))
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .min_w_0()
                             .cursor_pointer()
                             .on_click(cx.listener(move |root, _, _, cx| {
                                 // A row opens the sender's agent row: by
@@ -204,14 +243,10 @@ fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
                                     ),
                                 }
                             }))
-                            .child(div().flex().flex_col().gap_0().child(
-                                div().flex().flex_row().gap_1().child(
-                                    div().text_color(rgb(p.fg)).child(format!(
-                                        "{} · {}",
-                                        r.from,
-                                        super::chat::first_words(&r.body)
-                                    )),
-                                ),
+                            .child(ui::clamp(
+                                format!("{} · {}", r.from, super::chat::first_words(&r.body)),
+                                Role::Body,
+                                &p,
                             )),
                     );
                 }
@@ -678,6 +713,7 @@ pub fn act(root: &mut Root, act: PanelAct) {
             root.right.adding = false;
         }
         PanelAct::ToggleAdd => root.right.adding = !root.right.adding,
+        PanelAct::CloseMail => root.right.mode = Mode::Session,
         PanelAct::Open(target) => {
             // A short-lived `open`; waited on its own thread, so no zombie.
             std::thread::spawn(move || {

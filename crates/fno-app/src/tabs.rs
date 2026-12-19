@@ -308,11 +308,11 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// The mail entry: an envelope glyph with the unread count beside the view
-/// switch. `None` unread hides the badge (a broken read hides, not a lying
-/// zero); a click opens the Mail panel.
+/// switch. No unread mail and a broken read both hide the badge; the panel
+/// tells the two apart. A click opens the Mail panel.
 fn mail_button(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
-    let unread = root.mail_unread.as_ref().map(|rows| rows.len());
+    let unread = root.mail_unread.as_ref().map_or(0, |rows| rows.len());
     div()
         .id("mail-icon")
         .flex_none()
@@ -325,8 +325,8 @@ fn mail_button(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
         .hover(move |s| s.bg(rgb(p.hover)))
         .on_click(cx.listener(move |root, _, _, cx| root.act(Action::OpenMail, cx)))
         .child(ui::role(div(), Role::Body, &p).child("✉"))
-        .when_some(unread, |d, n| {
-            d.child(ui::role(div(), Role::Meta, &p).child(format!("{n}")))
+        .when(unread > 0, |d| {
+            d.child(ui::text(unread.to_string(), Role::Meta, &p))
         })
 }
 

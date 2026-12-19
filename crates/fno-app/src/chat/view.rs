@@ -482,60 +482,71 @@ fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>)
             .child(format!("{marker} {}", super::model::band_line(turns))),
         );
     }
-    for (mi, t) in turns.iter().enumerate() {
-        // One id per (band row, mail position): a band of several
-        // mails must never carry duplicate element ids.
-        let mail_id = ((ix as u64) << 32) | mi as u64;
-        let body_open = conv.mail_open.contains(&(ix, mi));
-        let summary = super::model::first_words(super::model::body_without_header(&t.content.text));
-        let folded = clickable(
-            ElementId::NamedInteger("mail".into(), mail_id),
-            Action::ToggleMailBody(ix, mi),
-            p,
-            cx,
-        )
-        .child(format!("MAIL {} · {}", t.sender, summary));
-        let mut card = div().flex().flex_col();
-        if body_open {
-            let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
-            // A flat tinted block, no accent stripe.
-            card = card.child(
-                div()
-                    .mt_1()
-                    .bg(rgb(p.row_fill))
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_color(rgb(p.muted))
-                            .child(format!("{} · {} · {}", t.sender, when, t.id)),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(p.fg))
-                            .child(super::model::body_without_header(&t.content.text).to_string()),
-                    )
-                    .child(
-                        clickable(
-                            ElementId::NamedInteger("mail-reply".into(), mail_id),
-                            Action::ReplyMail {
-                                sender: t.sender.clone(),
-                                id: t.id.clone(),
-                            },
-                            p,
-                            cx,
-                        )
-                        .text_color(rgb(p.accent))
-                        .child("Reply"),
-                    ),
-            );
+    if turns.len() == 1 || open {
+        for (mi, t) in turns.iter().enumerate() {
+            d = d.child(mail_card(root, ix, mi, t, cx));
         }
-        d = d.child(folded.child(card));
     }
     d.into_any_element()
+}
+
+/// One mail turn: a row that folds, and the open body under it. The body sits
+/// beside the row, not inside it, so a click on Reply never folds the card.
+fn mail_card(root: &Root, ix: usize, mi: usize, t: &MailTurn, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
+    // One id per (band row, mail position): a band of several mails must
+    // never carry duplicate element ids.
+    let mail_id = ((ix as u64) << 32) | mi as u64;
+    let open = root.chat.conv.mail_open.contains(&(ix, mi));
+    let body = super::model::body_without_header(&t.content.text);
+    // The open body sits right below, so the row then names only the sender.
+    let label = if open {
+        format!("MAIL {}", t.sender)
+    } else {
+        format!("MAIL {} · {}", t.sender, super::model::first_words(body))
+    };
+    let row = clickable(
+        ElementId::NamedInteger("mail".into(), mail_id),
+        Action::ToggleMailBody(ix, mi),
+        p,
+        cx,
+    )
+    .child(label);
+    let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
+    let reply = Action::ReplyMail {
+        sender: t.sender.clone(),
+        id: t.id.clone(),
+    };
+    div().flex().flex_col().child(row).when(open, |d| {
+        // A flat tinted block, no accent stripe. Its padding matches the
+        // row's, so the text and the button share one left edge.
+        d.child(
+            div()
+                .bg(rgb(p.row_fill))
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child(format!("{} · {}", when, t.id)),
+                )
+                .child(div().text_color(rgb(p.fg)).child(body.to_string()))
+                .child(
+                    div().flex().flex_row().pt_1().child(
+                        ui::button(
+                            ElementId::NamedInteger("mail-reply".into(), mail_id),
+                            "Reply",
+                            ui::Button::Primary,
+                            &p,
+                        )
+                        .on_click(cx.listener(move |root, _, _, cx| root.act(reply.clone(), cx))),
+                    ),
+                ),
+        )
+    })
 }
 
 /// One list row, inside the centred column.

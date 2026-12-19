@@ -1378,7 +1378,7 @@ impl Root {
             | Action::ToggleMailBody(..)
             | Action::ReplyMail { .. }
             | Action::MailReplyCancel
-            | Action::OpenMail) => self.mail_act(a),
+            | Action::OpenMail) => self.mail_act(a, cx),
             Action::OpenSheet(i) => self.chat.sheet = Some(i),
             Action::CloseSheet => self.chat.sheet = None,
             Action::Copy(text) => {
