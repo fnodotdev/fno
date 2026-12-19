@@ -257,7 +257,7 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     // Canonicalizing is a filesystem walk, so a node's plan path resolves only
     // when a plan-less ledger row names that node.
     let node_plan_paths: std::collections::HashMap<String, String> =
-        crate::graph_store::read_plan_paths(inputs.graph_path)
+        crate::graph_store::read_node_plans(inputs.graph_path)
             .unwrap_or_default()
             .into_iter()
             .collect();
