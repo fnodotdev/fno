@@ -13,7 +13,7 @@
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const MAX_AGE: Duration = Duration::from_secs(120);
@@ -30,18 +30,18 @@ pub(crate) struct SnapshotToken {
 }
 
 #[derive(Clone)]
-struct SourceRows(Arc<Vec<serde_json::Value>>);
+struct SourceRows(Weak<Vec<serde_json::Value>>);
 
 impl PartialEq for SourceRows {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Weak::ptr_eq(&self.0, &other.0)
     }
 }
 impl Eq for SourceRows {}
 
 impl SnapshotToken {
     pub(crate) fn with_source(mut self, rows: Arc<Vec<serde_json::Value>>) -> Self {
-        self.source = Some(SourceRows(rows));
+        self.source = Some(SourceRows(Arc::downgrade(&rows)));
         self
     }
 }
@@ -211,8 +211,8 @@ pub(crate) fn shared_rows(
     if background() {
         return read().map(Arc::new).ok();
     }
-    // Hold the source Arc in the token: a source refresh invalidates every
-    // derived cache without extending the working rows' freshness window.
+    // Weak identity invalidates derived caches on source refresh without
+    // retaining the old full graph or extending its freshness window.
     let source = working_rows(graph).ok()?;
     ROWS.read_with_age(
         token(graph, extra).map(|t| t.with_source(source)),
