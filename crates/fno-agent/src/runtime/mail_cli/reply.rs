@@ -778,12 +778,17 @@ fn resolve_live_sender(msg_id: &str) -> Option<String> {
                             header.line_start && header.id == msg_id && header.sender == sender
                         })
                         .and_then(|header| {
-                            let mut lines = header.body.lines().rev();
-                            let asker = lines.find_map(|line| line.strip_prefix("asker: "))?;
-                            lines
-                                .next()
-                                .filter(|line| line.starts_with("read-proof: "))?;
-                            is_full_session_id(asker).then(|| asker.to_string())
+                            let mut after = None;
+                            for line in header.body.lines().rev() {
+                                if line.starts_with("read-proof: ") {
+                                    return after
+                                        .and_then(|line: &str| line.strip_prefix("asker: "))
+                                        .filter(|id| is_full_session_id(id))
+                                        .map(str::to_string);
+                                }
+                                after = Some(line);
+                            }
+                            None
                         })
                 }) {
                     return Some(asker);
