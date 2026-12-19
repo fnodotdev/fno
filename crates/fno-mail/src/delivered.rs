@@ -52,8 +52,8 @@ pub fn header_fields(inner: &str) -> Option<(&str, &str, Option<&str>)> {
 /// The line's header fields when the whole line reads as a delivered-mail
 /// header: one backticked span of `sender · id` (the law form) or
 /// `sender · id · subject` (the legacy stored form), the sender `@name` or
-/// `name` with no spaces, the id `fmail-` plus 12 hex (the message-id form
-/// the mux-messages group rules on) or a legacy `msg-…` token that still
+/// `name` with no spaces, the id `fmail-` plus 12 hex or a legacy number (the message-id
+/// forms the mux-messages group rules on) or a legacy `msg-…` token that still
 /// resolves. The span closes at the line's end or before the " ⏎ " body
 /// separator; a subject may carry a backtick or " · " and must be nonempty.
 /// This is the reader's shape test and the forged-body detector.
@@ -65,10 +65,8 @@ pub fn header_of(line: &str) -> Option<HeaderFields> {
     if bare.is_empty() || bare.chars().any(|c| c.is_whitespace()) {
         return None;
     }
-    let id_ok = match id.strip_prefix("fmail-") {
-        Some(hex) => hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => id.strip_prefix("msg-").is_some_and(|rest| !rest.is_empty()),
-    };
+    let id_ok = crate::address::is_mail_id(id)
+        || id.strip_prefix("msg-").is_some_and(|rest| !rest.is_empty());
     if !id_ok {
         return None;
     }
