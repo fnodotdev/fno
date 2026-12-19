@@ -436,7 +436,7 @@ Hooks are shell scripts triggered by CLI lifecycle events. Testing covers:
 
 **Stop hook (`target-stop-hook.sh`):**
 
-- It passes the hook input to `fno-agent hook stop` and returns the answer. The script holds no policy.
+- It passes the hook input to `fno agent internal harness hook stop` and returns the answer. The script holds no policy.
 - A `<promise>` tag starts the check of the PR, CI and review. The tag alone never ends a run.
 - With no `fno-agent` binary, the hook prints one line and allows the stop.
 - Tested by `tests/hooks/test_loop_check_shim.sh` and `tests/hooks/test_loop_check_e2e.sh`
