@@ -31,6 +31,8 @@ fn gate_blocks_only_a_commit_the_remote_branch_lacks() {
     assert!(reason.contains("fno do pr push"), "{reason}");
     // A help emission names the refusal and passes.
     assert!(gate(&work, "<help class=\"stuck\">x</help>").is_none());
+    // A fix held back for a run in flight is meant to stay local.
+    assert!(gate(&work, "<watching reason=\"ci\" pr=\"1\">").is_none());
     git_in(&work, &["push", "origin", "feature/x"]);
     assert!(gate(&work, "done").is_none());
 }

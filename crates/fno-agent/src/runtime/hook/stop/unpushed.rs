@@ -22,8 +22,10 @@ fn git(cwd: &Path, args: &[&str]) -> Option<(bool, String)> {
 /// Some(reason) when local HEAD is a commit the branch's remote head lacks.
 pub(super) fn gate(cwd: &Path, message: &str) -> Option<String> {
     // A help emission already says what blocks the push, and the distress
-    // router owns that stop.
-    if message.contains("<help") {
+    // router owns that stop. A watching tag is the CI-wait rule: a fix is
+    // committed and held back until the run in flight settles, so the commit
+    // is meant to be local.
+    if message.contains("<help") || message.contains("<watching") {
         return None;
     }
     let (ok, branch) = git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?;
