@@ -1,6 +1,6 @@
 # Ship Phase: Merge + Conflict Resolution
 
-Reference for the target ship phase. Merge origin/main only when GitHub reports a conflict.
+Reference for the target ship phase. If GitHub reports a conflict, merge origin/main.
 
 ## Preconditions (before entering the ship phase)
 
@@ -118,8 +118,7 @@ This link is the linchpin of the promise-to-merge window: `pr-watch` discovery,
 `fno backlog reconcile`, and merge-triggered auto-continue all find the PR via
 `node.pr_number`. A dropped link blinds the whole chain for exactly that window,
 so the step is **verified, not fire-and-forget**: write, read back, retry once,
-and **refuse to promise** if it still did not stick. Do this BEFORE the
-optional merge step below, so the link lands even when no merge happens:
+and **refuse to promise** if it still did not stick. Do this BEFORE the optional merge step below:
 
 ```bash
 # graph_node_id lives in the target-state.md manifest BODY (below the closing
@@ -184,7 +183,13 @@ git merge origin/main
 
 If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit and pushes once with a plain `git push`. Review and CI must cover the resulting head before merge. A sandboxed worker unable to write `.codex` or `.agents` reports the refusal to its lead.
 
-Do not delegate automatic resolution of migrations (`**/migrations/**`, `schema.prisma`, `supabase/migrations/**`), secrets (`.env`, `*.env.*`, `**/secrets/**`), lock files (`package-lock.json`, `yarn.lock`, `Cargo.lock`, `Gemfile.lock`, `uv.lock`, `poetry.lock`), git configuration (`.gitattributes`, `.gitignore`), or any file with more than three conflict markers. Report those paths to the lead.
+Do not delegate automatic resolution of these paths. Report them to the lead.
+
+- Migrations: `**/migrations/**`, `schema.prisma`, `supabase/migrations/**`
+- Secrets: `.env`, `*.env.*`, `**/secrets/**`
+- Lock files: `package-lock.json`, `yarn.lock`, `Cargo.lock`, `Gemfile.lock`, `uv.lock`, `poetry.lock`
+- Git configuration: `.gitattributes`, `.gitignore`
+- Any file with more than three conflict markers
 
 ## Moved from SKILL.md: validate
 

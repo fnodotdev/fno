@@ -1,12 +1,12 @@
 # Auto-Merge Mechanics
 
-**Load when:** `auto_merge_approved: true` in target-state.md. Covers conflict resolution, Phase 8a (post-review merge), and the resolution chain.
+**Load for:** `auto_merge_approved: true` in target-state.md. Covers conflict resolution, Phase 8a (post-review merge), and the resolution chain.
 
 See also [auto-merge.md](auto-merge.md) for the cross-skill auto-merge protocol.
 
 ## Before merge
 
-Leave a mergeable PR at its reviewed head, even when it is behind main. If GitHub reports a conflict, follow the merge and conflict-resolution procedure in [ship-phase.md](ship-phase.md).
+Leave a mergeable PR at its reviewed head, including one behind main. If GitHub reports a conflict, follow the merge and conflict-resolution procedure in [ship-phase.md](ship-phase.md).
 
 ## Phase 8a: Post-review auto-merge
 
