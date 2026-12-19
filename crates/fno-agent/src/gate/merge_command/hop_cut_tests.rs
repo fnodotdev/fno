@@ -154,6 +154,9 @@ if op=='merge-preflight':
     else:
         print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
 elif op=='merge-judgment':
+    assert request['pr']==7
+    assert request['effect']=='merge'
+    assert request['decide_only'] is True
     assert not claim.exists(), 'judgment still holds merge lock'
     print(json.dumps({{'outcome':'judged'}}))
 else:

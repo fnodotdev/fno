@@ -123,3 +123,15 @@ fn lock_wait_preserves_work_budget() {
     assert!(budget >= Duration::from_secs(114));
     assert!(budget <= Duration::from_secs(115));
 }
+
+#[test]
+fn decide_receipt_excludes_only_its_own_waits() {
+    let mut ceiling = FlowCeiling::start(120);
+    let earlier_wait = Duration::from_secs(70);
+    ceiling.excluded = earlier_wait + Duration::from_secs(12);
+    ceiling.record_work("decide", Duration::from_secs(20), earlier_wait);
+    let mut flow = FlowResult::new();
+    record_stage_times(&mut flow, &ceiling);
+    emit(&mut flow, 7, "held", "fixture", "none", false, None);
+    assert_eq!(flow.receipt.unwrap()["stage_seconds"]["decide"], json!(8.0));
+}

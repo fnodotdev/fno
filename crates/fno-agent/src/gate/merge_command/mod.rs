@@ -89,6 +89,13 @@ impl FlowCeiling {
         self.stages.push((name, elapsed));
     }
 
+    fn record_work(&mut self, name: &'static str, elapsed: Duration, excluded_before: Duration) {
+        self.record(
+            name,
+            elapsed.saturating_sub(self.excluded.saturating_sub(excluded_before)),
+        );
+    }
+
     fn stage_times(&self) -> String {
         self.stages
             .iter()
@@ -829,8 +836,9 @@ fn do_merge(
     // hanging past the ceiling while holding the merge lock.
     let decide_budget = ceiling.clamp(Duration::from_secs(timeout_s)).as_secs();
     let stage_start = Instant::now();
+    let excluded_before = ceiling.excluded;
     let decision = flow_decision(pr, repo, &ask, decide_budget, ceiling, lock);
-    ceiling.record("decide", stage_start.elapsed());
+    ceiling.record_work("decide", stage_start.elapsed(), excluded_before);
     let timing: DecisionTiming = serde_json::from_value(decision.clone()).unwrap_or_default();
     flow.timing
         .insert("decide_steps".into(), json!(timing.step_seconds));
@@ -1122,6 +1130,9 @@ fn flow_decision(
     }
     drop(std::mem::replace(lock, LockOutcome::Held(String::new())));
     let mut judgment = preflight;
+    if let Some(object) = judgment.as_object_mut() {
+        object.extend(merge_payload(pr, repo, ask, true));
+    }
     judgment["op"] = json!("merge-judgment");
     judgment["cwd"] = json!(repo.to_string_lossy());
     let started = Instant::now();
