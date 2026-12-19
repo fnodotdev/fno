@@ -1743,7 +1743,7 @@ fn integrate_origin_main(git: &str, cwd: &Path) -> Result<&'static str, i32> {
 }
 
 /// The guarded push, command entry. Sequence: refuse protected/dirty, fetch, measure behind-before, integrate origin/main only when GitHub reads the PR dirty or behind (one fold merge; a conflict stays in progress for the caller; otherwise none), measure behind-after, compare against the fetched remote branch (refuse remote-only commits), preflight, in-flight read on the remote head, push exactly once (leased only when a caller-rebased head demands it), stamp, receipt. Exit codes: 0 pushed, 1 preflight red, 2 in flight, 3 refusal, 4 read error.
-pub fn run_push(argv: &[String]) -> i32 {
+pub fn run_push_with_deadline(argv: &[String]) -> i32 {
     let args = match parse_command_args(argv) {
         Ok(args) => args,
         Err(err) => {
@@ -1752,13 +1752,13 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
     };
     if args.in_flight.is_some() {
-        return run_push_inner(argv);
+        return run_push(argv);
     }
     PUSH_RECEIPT_TARGET.with(|target| *target.borrow_mut() = None);
     PUSH_RECEIPT_CWD.with(|cwd| *cwd.borrow_mut() = None);
     PUSH_ATTEMPTED.with(|attempted| attempted.set(false));
     crate::bounded_cmd::push_deadline_start(args.timeout);
-    let code = run_push_inner(argv);
+    let code = run_push(argv);
     let (expired, step) = crate::bounded_cmd::push_deadline_finish();
     let attempted = PUSH_ATTEMPTED.with(|attempted| attempted.replace(false));
     let target = PUSH_RECEIPT_TARGET.with(|target| target.borrow_mut().take());
@@ -1827,7 +1827,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 }
 
-fn run_push_inner(argv: &[String]) -> i32 {
+pub fn run_push(argv: &[String]) -> i32 {
     let mut a = match parse_command_args(argv) {
         Ok(a) => a,
         Err(msg) => {

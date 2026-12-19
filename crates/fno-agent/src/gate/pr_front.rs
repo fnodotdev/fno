@@ -499,7 +499,7 @@ fn dispatch(sub: &str, tail: &[String]) -> i32 {
         "sync-canonical" => sync_canonical(tail),
         "publish-review" => crate::publish_review::run_publish_review(tail),
         "rebase" => crate::pr_rebase::run_rebase(tail),
-        "push" => crate::pr_push::run_push(tail),
+        "push" => crate::pr_push::run_push_with_deadline(tail),
         "create" => crate::pr_create::run_pr_create_command(tail),
         "ritual" => crate::pr_watch::run(&bound_tail("ritual", tail)),
         "closure-trailer" => {
