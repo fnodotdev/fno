@@ -2,7 +2,7 @@
 //! the cursor, its file tree, and a commit of the marked files. It takes the
 //! file viewer's panel. See docs/architecture/mux-changes.md.
 
-use super::backlog_board::pr_review::{divide, row_line, status_word};
+use super::backlog_board::pr_review::{divide, gutter_digits, row_line, status_word};
 use super::backlog_board::{BoardMsg, BoardTx};
 use super::file_viewer::clean;
 use super::input_field::{FieldEvent, InputField};
@@ -852,7 +852,8 @@ fn preview(changes: &ChangesView, h: usize, w: usize) -> Vec<TLine> {
     let mut shown: Vec<TLine> = lines.into_iter().skip(from).take(h).collect();
     let rows = file.diff.rows.iter().skip(from.saturating_sub(heads));
     let room = h.saturating_sub(shown.len());
-    shown.extend(rows.take(room).map(|r| row_line(r, false)));
+    let digits = gutter_digits(&file.diff.rows);
+    shown.extend(rows.take(room).map(|r| row_line(r, false, digits)));
     shown
 }
 
@@ -1142,10 +1143,14 @@ mod tests {
             "  [x] M README.md       +1 -0",
             "  [x] M src/link.rs     +5 -2",
             // A removed line holds its old number alone, in the old column.
-            "   24       -    /// A link is live for one day.",
+            "   24    -    /// A link is live for one day.",
+            // The end of a line can be the whole change.
+            ".unwrap_or_default() > DAY",
         ] {
             assert!(text.contains(part), "{part} is on screen: {text}");
         }
+        view.term = (24, 70);
+        let text = screen(&mut view);
         let cut = text.lines().find(|l| l.contains("or for a week")).unwrap();
         assert!(cut.trim_end().ends_with('\u{2026}'), "{cut}");
         assert!(!view.pane_has_keys(), "the panel has the keyboard");

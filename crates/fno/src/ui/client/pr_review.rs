@@ -678,14 +678,22 @@ fn num(n: Option<u32>, width: usize) -> String {
     n.map_or_else(|| " ".repeat(width), |n| format!("{n:>width$}"))
 }
 
+/// The digits a file's line numbers need, so the gutter takes no room from the
+/// code. Numbers only grow, so each side's last one is its widest.
+pub(crate) fn gutter_digits(rows: &[DiffRow]) -> usize {
+    let last = |side: fn(&DiffRow) -> Option<u32>| rows.iter().rev().find_map(side);
+    let widest = last(|r| r.old).max(last(|r| r.new)).unwrap_or(1).max(1);
+    widest.ilog10() as usize + 1
+}
+
 /// One diff row's styled line. The gutter holds the old and the new line number
 /// at every width, so a number never reads as the other side's.
-pub(crate) fn row_line(row: &DiffRow, marked: bool) -> TLine {
+pub(crate) fn row_line(row: &DiffRow, marked: bool, digits: usize) -> TLine {
     let mark = if marked { "\u{25cf}" } else { " " };
     if row.kind == RowKind::Hunk {
         return TLine::line(TextStyle::Help, clean(&row.text));
     }
-    let gutter = format!("{} {}", num(row.old, 5), num(row.new, 5));
+    let gutter = format!("{} {}", num(row.old, digits), num(row.new, digits));
     let (sign, role) = match row.kind {
         RowKind::Added => ("+", TextStyle::Added),
         RowKind::Removed => ("-", TextStyle::Removed),
@@ -755,8 +763,11 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
             }
             Flat::Row(f, r) => {
                 let draft = review.drafts.get(&at);
-                let row = diff.files.get(*f).and_then(|file| file.rows.get(*r));
-                out.extend(row.map(|row| row_line(row, draft.is_some())));
+                let file = diff.files.get(*f);
+                let rows = file.map(|file| file.rows.as_slice()).unwrap_or_default();
+                let digits = gutter_digits(rows);
+                let row = rows.get(*r);
+                out.extend(row.map(|row| row_line(row, draft.is_some(), digits)));
                 if let Some(text) = draft {
                     out.push(TLine::of(&[TSeg {
                         text: format!("  \u{25cf} {}", text.lines().next().unwrap_or("")),
