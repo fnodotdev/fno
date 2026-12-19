@@ -98,7 +98,10 @@ impl SourceTab {
 
     pub(crate) fn step(self, delta: i32) -> Self {
         let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(1) as i32;
-        Self::ALL[(at + delta).rem_euclid(3) as usize]
+        Self::ALL
+            .get((at + delta).rem_euclid(3) as usize)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -449,7 +452,13 @@ async fn read_occupancy(cwd: &str, fno: &str, deadline: tokio::time::Instant) ->
 pub(crate) async fn read(cwd: String) -> SourceRead {
     let fno = crate::server::fno_bin().to_string_lossy().into_owned();
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+    // `gh` has no `-C`: `sh` enters the checkout, then execs it.
     let gh = [
+        "sh",
+        "-c",
+        "cd \"$1\" && shift && exec \"$@\"",
+        "sh",
+        cwd.as_str(),
         "gh",
         "pr",
         "list",
@@ -460,11 +469,7 @@ pub(crate) async fn read(cwd: String) -> SourceRead {
         "--json",
         "number,title,headRefName,headRefOid,isCrossRepository",
     ];
-    let gh_argv: Vec<&str> = gh.to_vec();
-    let (prs, mut read) = tokio::join!(
-        run_in(&cwd, &gh_argv, deadline),
-        read_occupancy(&cwd, &fno, deadline)
-    );
+    let (prs, mut read) = tokio::join!(run(&gh, deadline), read_occupancy(&cwd, &fno, deadline));
     read.prs = match prs {
         Some((true, out, _)) => parse_prs(&out),
         Some((false, _, err)) => Err(SourceError::Prs(
@@ -473,24 +478,6 @@ pub(crate) async fn read(cwd: String) -> SourceRead {
         None => Err(SourceError::Prs("gh timed out".to_string())),
     };
     read
-}
-
-/// `gh` has no `-C`: run it with the project checkout as its cwd.
-async fn run_in(
-    cwd: &str,
-    argv: &[&str],
-    deadline: tokio::time::Instant,
-) -> Option<(bool, String, String)> {
-    let (bin, args) = argv.split_first()?;
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(args).current_dir(cwd).kill_on_drop(true);
-    let out = tokio::time::timeout_at(deadline, cmd.output()).await.ok()?;
-    let out = out.ok()?;
-    Some((
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    ))
 }
 
 // -- launch gate -------------------------------------------------------------
@@ -580,6 +567,67 @@ pub(crate) async fn admit(
         });
     }
     materialize(cwd, pr, &read.worktrees).await.map(Some)
+}
+
+/// The PR or node the draft's source picker chose, if either.
+pub(crate) fn picked(view: &View) -> Option<(Option<PullRequest>, Option<String>)> {
+    view.launcher
+        .as_ref()
+        .map(|l| (l.draft.pr.clone(), l.draft.source_node.clone()))
+        .filter(|(pr, node)| pr.is_some() || node.is_some())
+}
+
+/// Refuse a PR launch that cannot run on a local worktree. True when it
+/// refused; the card then shows the reason and nothing was sent.
+pub(crate) fn refuse_pr(
+    view: &mut View,
+    request: &AgentLaunchRequest,
+    picked: Option<&(Option<PullRequest>, Option<String>)>,
+) -> bool {
+    if !picked.is_some_and(|(pr, _)| pr.is_some()) {
+        return false;
+    }
+    let Some(refusal) = pr_refusal(request.host.is_some(), request.worktree) else {
+        return false;
+    };
+    if let Some(l) = view.launcher.as_mut() {
+        l.phase = Phase::Refused {
+            request_id: request.request_id,
+            reason: refusal.to_string(),
+        };
+    }
+    true
+}
+
+/// Start the occupancy re-read and the PR fetch off the UI loop; the result
+/// lands through `finish_admit`. Without the client's channel (a test) the
+/// check runs inline.
+pub(crate) async fn begin_admit(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    request: AgentLaunchRequest,
+    pr: Option<PullRequest>,
+    node: Option<String>,
+) -> Result<(), SourceError> {
+    let tx = view.admit_tx.clone();
+    let Some(l) = view.launcher.as_mut() else {
+        return Ok(());
+    };
+    l.checking = true;
+    let squad = l.squad;
+    let work = async move {
+        let result = admit(&request.cwd, pr.as_ref(), node.as_deref()).await;
+        AdmitDone::new(squad, request, result)
+    };
+    match tx {
+        Some(tx) => {
+            tokio::spawn(async move {
+                tx.send(work.await).ok();
+            });
+            Ok(())
+        }
+        None => finish_admit(view, sock_w, work.await).await,
+    }
 }
 
 /// What the off-loop source check returns for one armed launch.
@@ -803,7 +851,10 @@ mod tests {
             r#"[{"number":3,"title":"a","headRefName":"f","headRefOid":"abc","isCrossRepository":true}]"#,
         )
         .unwrap();
-        assert_eq!(prs[0].local_name(), "pr-3");
+        assert_eq!(
+            prs.first().map(PullRequest::local_name).as_deref(),
+            Some("pr-3")
+        );
         assert!(parse_prs("nope").is_err());
         let claims = parse_claims(
             r#"[{"key":"node:x-1","state":"live","holder":"h"},{"key":"node:x-2","state":"suspect","holder":"h"}]"#,

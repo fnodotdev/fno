@@ -1501,24 +1501,9 @@ async fn submit(
             return Ok(());
         }
     };
-    // A PR launch runs on a branch made local on THIS machine and checked
-    // out in a worktree; a remote host or an unticked box would cut the
-    // branch fresh from origin/main instead. Refuse before any git runs.
-    let picked = view
-        .launcher
-        .as_ref()
-        .map(|l| (l.draft.pr.clone(), l.draft.source_node.clone()))
-        .filter(|(pr, node)| pr.is_some() || node.is_some());
-    if picked.as_ref().is_some_and(|(pr, _)| pr.is_some()) {
-        if let Some(refusal) = source_picker::pr_refusal(request.host.is_some(), request.worktree) {
-            if let Some(l) = view.launcher.as_mut() {
-                l.phase = Phase::Refused {
-                    request_id,
-                    reason: refusal.to_string(),
-                };
-            }
-            return Ok(());
-        }
+    let picked = source_picker::picked(view);
+    if source_picker::refuse_pr(view, &request, picked.as_ref()) {
+        return Ok(());
     }
     let Some(l) = view.launcher.as_mut() else {
         return Ok(());
@@ -1564,25 +1549,9 @@ async fn submit(
     remember_harness(&selected);
     grammar::remember_launch(&l.draft);
     if let Some((pr, node)) = picked {
-        // The occupancy re-read and the PR fetch can take a minute: they run
-        // off the UI loop and the result lands through `finish_admit`.
-        l.checking = true;
-        let (squad, tx) = (l.squad, view.admit_tx.clone());
-        let work = async move {
-            let result = source_picker::admit(&request.cwd, pr.as_ref(), node.as_deref()).await;
-            source_picker::AdmitDone::new(squad, request, result)
-        };
-        return match tx {
-            Some(tx) => {
-                tokio::spawn(async move {
-                    let _ = tx.send(work.await);
-                });
-                Ok(())
-            }
-            None => source_picker::finish_admit(view, sock_w, work.await)
-                .await
-                .map_err(|e| e.to_string()),
-        };
+        return source_picker::begin_admit(view, sock_w, request, pr, node)
+            .await
+            .map_err(|e| e.to_string());
     }
     source_picker::send_launch(view, sock_w, request)
         .await

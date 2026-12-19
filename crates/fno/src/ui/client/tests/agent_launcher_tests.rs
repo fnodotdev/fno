@@ -2794,7 +2794,9 @@ mod source_picker_cases {
         let mut cat = catalog(&[("claude", true, true)]).unwrap();
         if let CatalogOutcome::Ok(_, _, facts) = &mut cat {
             *facts = git_facts("external");
-            facts[0].branches = vec!["main".into(), "idle".into(), "busy".into()];
+            for f in facts.iter_mut() {
+                f.branches = vec!["main".into(), "idle".into(), "busy".into()];
+            }
         }
         v.launcher_catalog = Some(cat);
         sync_catalog(&mut v);
@@ -2850,11 +2852,14 @@ mod source_picker_cases {
         assert!(branches.contains(&("busy".into(), "in use by worker-a".into(), false)));
         let prs = entries(&v, SourceTab::Pr);
         assert_eq!(prs.len(), 3);
-        assert!(prs[0].2, "idle's PR is free: {prs:?}");
+        let [free, fork, busy] = prs.as_slice() else {
+            panic!("three PR rows: {prs:?}");
+        };
+        assert!(free.2, "idle's PR is free: {prs:?}");
         // The fork's local name is pr-12, so the same-named branch's agent
         // does not occupy it; the same-repo PR on `busy` is occupied.
-        assert!(prs[1].2 && prs[1].1 == "fork busy", "{prs:?}");
-        assert!(!prs[2].2 && prs[2].1 == "in use by worker-a", "{prs:?}");
+        assert!(fork.2 && fork.1 == "fork busy", "{prs:?}");
+        assert!(!busy.2 && busy.1 == "in use by worker-a", "{prs:?}");
     }
 
     #[test]
@@ -2870,7 +2875,11 @@ mod source_picker_cases {
             .unchecked = true;
         for tab in [SourceTab::Pr, SourceTab::Branch, SourceTab::Node] {
             let rows = entries(&v, tab);
-            assert_eq!(rows[0].0, "could not check what is in use", "{tab:?}");
+            assert_eq!(
+                rows.first().map(|r| r.0.as_str()),
+                Some("could not check what is in use"),
+                "{tab:?}"
+            );
             // The fixture has no backlog cards, so only PR and Branch hold rows.
             if tab != SourceTab::Node {
                 assert!(rows.iter().skip(1).any(|r| r.2), "{tab:?}: {rows:?}");

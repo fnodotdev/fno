@@ -3678,7 +3678,7 @@ async fn attach_and_run(
             let tx = source_tx.clone();
             tokio::spawn(async move {
                 let read = agent_launcher::source_picker::read(cwd.clone()).await;
-                let _ = tx.send((cwd, read));
+                tx.send((cwd, read)).ok();
             });
         }
         // Kick the harness-flags capture when the rows in hand are stale.
@@ -4325,7 +4325,11 @@ async fn attach_and_run(
                 }
             }
             Some(done) = admit_rx.recv() => {
-                let _ = agent_launcher::source_picker::finish_admit(&mut view, &mut sock_w, done).await;
+                if let Err(e) =
+                    agent_launcher::source_picker::finish_admit(&mut view, &mut sock_w, done).await
+                {
+                    view.set_notice(e.to_string());
+                }
                 if let Err(e) = compositor.draw(&view.compose()) {
                     break Err(format!("draw: {e}"));
                 }
