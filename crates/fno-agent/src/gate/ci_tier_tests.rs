@@ -73,7 +73,9 @@ fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry
     let retained = plan(&ranked, 2, &HashSet::new(), &holders);
     assert_eq!(retained.active, vec![6, 2]);
     let mut repair = ranked.clone();
-    repair[1].0 .0 = false;
+    if let Some((rank, _)) = repair.get_mut(1) {
+        rank.0 = false;
+    }
     assert_eq!(plan(&repair, 1, &HashSet::new(), &holders).active, vec![2]);
     // Green 1 and idle red 4 hold no slot.
     assert_eq!(result.active, vec![2, 3]);
