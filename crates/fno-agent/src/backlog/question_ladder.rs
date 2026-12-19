@@ -334,8 +334,12 @@ pub(crate) fn push_line(qid: &str, payload: &str) -> String {
 
 /// Whether only the user rules this row: `class` or `why_user` names a class
 /// in `questions.rules.deny`, a row with neither word reads its `why_user`
-/// prose, and a gate override about a hold the user set is the user's.
+/// prose, and a gate override about a hold the user set is the user's. A
+/// worker's permission ask holds its call for the user, so it is theirs too.
 fn needs_user(data: &Value, rules: &Rules) -> bool {
+    if crate::needs::live_request(data) {
+        return true;
+    }
     let text = |key: &str| data.pointer(key).and_then(Value::as_str);
     let mut classes = ["/class", "/why_user"]
         .into_iter()

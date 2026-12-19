@@ -81,6 +81,13 @@ fn an_unanswered_row_climbs_a_level_per_beat_and_only_the_users_class_reaches_th
     let taste = held_by("s-0", "proj-a,proj-b", "taste");
     assert!(needs_user(&taste, &rules));
     assert_eq!(late(&taste, true), Step::Move(None));
+
+    let mark = crate::thread_permission::SUBJECT_MARK;
+    let permission = json!({"node": "n-1", "subject": format!("worker-a{mark}req-1")});
+    assert!(
+        needs_user(&permission, &rules),
+        "the call waits on the user"
+    );
 }
 
 /// A holder that is gone misses its beat at once: its scope's successor

@@ -116,8 +116,8 @@ fn shape_ask(args: Vec<String>) -> Result<Vec<String>, i32> {
         if tok == "--to-project" || tok.starts_with("--to-project=") {
             to_project = true;
         }
-        let takes_value =
-            is_value_flag(&tok) || matches!(tok.as_str(), "--to-project" | "--answer");
+        let takes_value = is_value_flag(&tok)
+            || matches!(tok.as_str(), "--to-project" | "--answer" | "--approval");
         if !tok.starts_with('-') {
             positionals += 1;
         }

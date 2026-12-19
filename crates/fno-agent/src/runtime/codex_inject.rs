@@ -2239,8 +2239,20 @@ async fn discover(sock: &Path) -> Result<Vec<LoadedThread>, &'static str> {
     Ok(threads)
 }
 
-/// Read Text frames until one whose `id` equals `want`, returning its raw text.
-/// Skips notifications (no `id`) and frames for other ids; ignores non-Text
+/// A frame the server started: a notification, or a request that awaits OUR
+/// response. Server request ids are small integers of the server's own, so an
+/// `id` alone never says whose request a frame belongs to.
+pub(crate) fn is_server_message(frame: &serde_json::Value) -> bool {
+    frame.pointer("/method").is_some()
+}
+
+/// The response to fno's own request `id`.
+pub(crate) fn is_response_to(frame: &serde_json::Value, id: &serde_json::Value) -> bool {
+    !is_server_message(frame) && frame.pointer("/id") == Some(id)
+}
+
+/// Read Text frames until the response whose `id` equals `want`, returning its raw text.
+/// Skips server messages and frames for other ids; ignores non-Text
 /// frames. Bounded by [`MAX_FRAMES`]; a read error / closed stream is `"io-error"`.
 pub(crate) async fn read_until_id<S>(
     stream: &mut S,
@@ -2253,7 +2265,7 @@ where
         match stream.next().await {
             Some(Ok(Message::Text(t))) => {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
-                    if v.get("id") == Some(want) {
+                    if is_response_to(&v, want) {
                         return Ok(t.to_string());
                     }
                 }

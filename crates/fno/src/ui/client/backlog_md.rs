@@ -181,6 +181,17 @@ mod tests {
         assert!(!lines.iter().any(|l| l.text.contains("status:")));
     }
 
+    /// A person grants the command this page shows, so nothing may drop.
+    #[test]
+    fn a_permission_question_shows_every_character_of_its_command() {
+        let command = "echo `rm -rf ~/x` [safe](rm) **b** __c__ a***_b  two\n# x\n- y | > z";
+        let shown = fno_agent::permission_quoted(command);
+        let page = md_lines(&format!("asks to run bash on {shown}. Allow it?"), 2000);
+        let page: Vec<&str> = page.iter().map(|l| l.text.as_str()).collect();
+        assert!(page.concat().contains(&shown), "{page:?}");
+        assert_eq!(serde_json::from_str::<String>(&shown).unwrap(), command);
+    }
+
     #[test]
     fn headings_strip_hashes_and_get_a_blank_line_before() {
         let doc = "intro text\n## Step one\nmore";

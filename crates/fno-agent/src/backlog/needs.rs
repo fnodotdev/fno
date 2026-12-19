@@ -1193,16 +1193,206 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
     std::panic::catch_unwind(|| held_nodes(&question_journals(fno_dir, cwd))).unwrap_or_default()
 }
 
-/// The held rows: one per blocked node, oldest question first. Journals fold
-/// in order without concatenation: a space journal plus the global pair
-/// reaches 53MB here, and the raw carrier was the whole cost.
-fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
-    let mut rows = HeldFold::default();
-    for path in journals {
-        let content = crate::event_store::journal_text(path, crate::needs::QUESTION_TYPES);
-        rows.absorb(&content);
+/// One shared answer for the held-node read and the question sweep.
+struct QuestionSnapshot {
+    raw: String,
+    held: Vec<HeldRow>,
+}
+
+#[derive(Default)]
+struct QuestionJournal {
+    revision: u64,
+    identity: Option<(u64, u64, i64)>,
+    cursor: i64,
+    raw: String,
+    fold: HeldFold,
+}
+
+#[derive(Default)]
+struct QuestionCache {
+    revisions: Vec<u64>,
+    answer: Option<std::sync::Arc<QuestionSnapshot>>,
+}
+
+#[derive(Default)]
+struct QuestionCaches {
+    journals: std::collections::BTreeMap<PathBuf, QuestionJournal>,
+    answers: std::collections::BTreeMap<Vec<PathBuf>, QuestionCache>,
+}
+
+static QUESTION_CACHE: std::sync::LazyLock<std::sync::Mutex<QuestionCaches>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(QuestionCaches::default()));
+
+fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
+    let mut local = QuestionCaches::default();
+    let mut shared = match QUESTION_CACHE.try_lock() {
+        Ok(cache) => Some(cache),
+        Err(std::sync::TryLockError::Poisoned(poison)) => Some(poison.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    // A background rebuild never makes a foreground reader wait for it.
+    let caches = shared.as_deref_mut().unwrap_or(&mut local);
+    // A daemon visits many checkout paths over its lifetime.
+    if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
+        *caches = QuestionCaches::default();
     }
-    rows.finish()
+    let mut readable = true;
+    for path in journals {
+        let held = caches.journals.entry(path.clone()).or_default();
+        readable &= held.refresh(path);
+    }
+
+    let revisions: Vec<_> = journals
+        .iter()
+        .map(|p| {
+            caches
+                .journals
+                .get(p)
+                .expect("every requested journal was read")
+                .revision
+        })
+        .collect();
+    let cache = caches.answers.entry(journals.to_vec()).or_default();
+    let changed = cache.answer.is_none() || cache.revisions != revisions;
+    if changed {
+        let mut fold = HeldFold::default();
+        let mut recovery_raw = String::new();
+        let recovery = journals.iter().any(|p| {
+            caches
+                .journals
+                .get(p)
+                .expect("every requested journal was read")
+                .raw
+                .contains("\"_history_only\":true")
+        });
+        for path in journals {
+            let journal = caches
+                .journals
+                .get(path)
+                .expect("every requested journal was read");
+            fold.asked.extend(journal.fold.asked.clone());
+            fold.closed.extend(journal.fold.closed.iter().cloned());
+            if recovery {
+                recovery_raw.push_str(&journal.raw);
+                recovery_raw.push('\n');
+            }
+        }
+        let raw = if recovery {
+            let mut active = HeldFold::default();
+            active.absorb(&crate::event_store::activity_text(&recovery_raw));
+            active.question_text()
+        } else {
+            fold.question_text()
+        };
+        let answer = std::sync::Arc::new(QuestionSnapshot {
+            raw,
+            held: fold.finish(),
+        });
+        if !readable {
+            caches.answers.entry(journals.to_vec()).or_default().answer = None;
+            return answer;
+        }
+        let cache = caches.answers.entry(journals.to_vec()).or_default();
+        cache.revisions = revisions;
+        cache.answer = Some(answer);
+    }
+    caches
+        .answers
+        .get(journals)
+        .expect("a question read installs its cache")
+        .answer
+        .as_ref()
+        .expect("a changed question read installs an answer")
+        .clone()
+}
+
+impl QuestionJournal {
+    fn refresh(&mut self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let mut readable = true;
+        let previous_revision = self.revision;
+        let store = crate::event_store::store_path(path);
+        let identity = std::fs::metadata(&store).ok().map(|m| {
+            (
+                m.dev(),
+                m.ino(),
+                crate::event_store::store_telemetry_prune_mark(&store),
+            )
+        });
+        let boundary = crate::event_store::max_seq(path);
+        // Legacy families include un-ingested rotated bytes. Keep their cold
+        // reader until those files have moved into the store.
+        let routed = store != path.with_extension("db");
+        let legacy = if routed {
+            path.is_file() && crate::event_store::stray_has_uningested_bytes(path, &store)
+        } else {
+            let prefix = format!(
+                "{}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            path.exists()
+                || path
+                    .parent()
+                    .and_then(|p| std::fs::read_dir(p).ok())
+                    .is_some_and(|entries| {
+                        entries.flatten().any(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .strip_prefix(&prefix)
+                                .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+                        })
+                    })
+        };
+        let incremental = identity.is_some()
+            && identity == self.identity
+            && boundary.as_ref().is_ok_and(|seq| *seq >= self.cursor)
+            && !legacy;
+        let mut query = crate::event_store::EventQuery::of_types(QUESTION_TYPES);
+        if incremental {
+            query.after_seq = Some(self.cursor);
+            query.until_seq = boundary.as_ref().ok().copied();
+        }
+        let mut journal_changed = false;
+        match crate::event_store::journal_text_checked(path, &query) {
+            Ok(text) => {
+                if incremental {
+                    if !text.is_empty() {
+                        self.fold.absorb(&text);
+                        self.raw.push_str(&text);
+                        journal_changed = true;
+                    }
+                } else if self.raw != text {
+                    self.fold = HeldFold::default();
+                    self.fold.absorb(&text);
+                    self.raw = text;
+                    journal_changed = true;
+                }
+                self.identity = identity;
+                self.cursor = boundary.unwrap_or(0);
+            }
+            Err(_) => {
+                // Never retain yesterday's hold after an unreadable source.
+                *self = QuestionJournal::default();
+                self.raw = crate::event_store::journal_text(path, QUESTION_TYPES);
+                self.fold.absorb(&self.raw);
+                journal_changed = true;
+                readable = false;
+            }
+        }
+        if journal_changed {
+            self.revision = previous_revision.wrapping_add(1);
+        }
+        readable
+    }
+}
+
+pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
+    question_snapshot(journals).raw.clone()
+}
+
+fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
+    question_snapshot(journals).held.clone()
 }
 
 /// The asked/closed fold over question journals, in journal order. Latest
@@ -1215,6 +1405,28 @@ struct HeldFold {
 }
 
 impl HeldFold {
+    fn question_text(&self) -> String {
+        let mut text = String::new();
+        let mut asked: Vec<_> = self.asked.iter().collect();
+        asked.sort_by_key(|(id, _)| *id);
+        for (_, (_, ts, data)) in asked {
+            text.push_str(
+                &json!({"type": "operator_question", "ts": ts, "data": data}).to_string(),
+            );
+            text.push('\n');
+        }
+        let mut closed: Vec<_> = self.closed.iter().collect();
+        closed.sort();
+        for id in closed {
+            text.push_str(
+                &json!({"type": "operator_question_closed", "data": {"question_id": id}})
+                    .to_string(),
+            );
+            text.push('\n');
+        }
+        text
+    }
+
     fn absorb(&mut self, raw: &str) {
         for line in raw.lines() {
             if line.trim().is_empty() || !line.contains("operator_question") {
@@ -1641,12 +1853,20 @@ fn closed_node<'a>(
 /// open and asks the node's lead whether it still stands. A row with no class
 /// is a legacy ask and keeps the old reading.
 fn user_owed(data: &Value) -> bool {
-    if user_only(data) {
+    if user_only(data) || live_request(data) {
         return true;
     }
     let rules = crate::question_ladder::Rules::default();
     crate::question_judge::row_class(data).is_some_and(|class| !rules.asker_decides(class))
         && crate::question_ladder::rung_is_user(Some(&data["rung"]).filter(|r| !r.is_null()))
+}
+
+/// A worker's call waits on this row. Its text quotes a command, which can name
+/// any PR, and its subject names the worker, which can too. Neither answers it.
+pub(crate) fn live_request(data: &Value) -> bool {
+    data.pointer("/subject")
+        .and_then(Value::as_str)
+        .is_some_and(|subject| subject.contains(crate::thread_permission::SUBJECT_MARK))
 }
 
 /// Only the user answers this row: the stored `class` names a deny-class

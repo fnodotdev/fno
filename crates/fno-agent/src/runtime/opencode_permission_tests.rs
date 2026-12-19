@@ -56,6 +56,7 @@ fn pending(sid: &str) -> Pending {
         session_id: sid.into(),
         action: "shell".into(),
         resources: vec!["touch /tmp/x".into()],
+        details: Map::new(),
     }
 }
 
@@ -114,7 +115,10 @@ fn each_contract_lists_the_session_ask_and_replies_in_its_shape() {
     let cwd = Path::new("/w x");
     let dir = tempfile::tempdir().unwrap();
     let listed = list_pending(&serve, cwd, "ses_a").unwrap();
-    assert_eq!(listed, vec![pending("ses_a")]);
+    let mut want = pending("ses_a");
+    want.details
+        .extend([("metadata".into(), json!({})), ("always".into(), json!([]))]);
+    assert_eq!(listed, vec![want]);
     let note = Answer::ModelNote("fno held it".into());
     answer(&serve, cwd, &listed[0], &note, &dir.path().join("e.jsonl")).unwrap();
     let seen = fake.seen.lock().unwrap();
@@ -157,7 +161,7 @@ fn a_failed_reply_journals_and_never_retries_with_always() {
     // A hold sends nothing at all.
     drop(seen);
     let held = Answer::HoldForUser {
-        question_id: "q".into(),
+        question_id: Some("q".into()),
     };
     answer(&serve, Path::new("/w"), &pending("ses_a"), &held, &events).unwrap();
     assert_eq!(fake.seen.lock().unwrap().len(), 1);

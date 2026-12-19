@@ -1620,7 +1620,7 @@ pub(crate) struct QuestionFile<'a> {
 /// sections in the template's order.
 pub(crate) fn question_file_text(f: QuestionFile) -> String {
     let mut out = format!(
-        "---\nrecommend: {}\n\n{}\n\n## Options\n",
+        "---\nrecommend: {}\n---\n\n{}\n\n## Options\n",
         f.recommend, f.question
     );
     for (i, (choice, next)) in f.options.iter().enumerate() {
@@ -1706,8 +1706,13 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     };
     let who = crate::backlog::birth::display_name(&crate::paths::worktree_repo_root(&cwd));
     // Under the ladder the row sits with the asker's lead first; no lead with
-    // a session to wake is the user rung, today's behavior.
-    let placed = (!template && crate::question_ladder::ladder_on(&cwd)).then(|| {
+    // a session to wake is the user rung, today's behavior. A permission ask
+    // holds a worker's call for the user, so no lead's beat delays it.
+    let permission_ask = subject
+        .as_deref()
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    let laddered = !template && !permission_ask && crate::question_ladder::ladder_on(&cwd);
+    let placed = laddered.then(|| {
         let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
         let session = ident.session_id.as_deref();
         crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
