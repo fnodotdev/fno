@@ -27,7 +27,7 @@ Status only reads the stored judgment. `architect_not_run` and `architect_unavai
 
 ## Merge time and another running flow
 
-The merge receipt names the stages and the slow steps inside `decide`. The flow ceiling counts active work; lock waiting and the architect reader have separate bounds. The reader runs with the repository merge lock released, and the flow checks current gates again before the merge.
+The merge receipt names the stages and the slow steps inside `decide`. The flow ceiling counts active work. Lock waiting and the architect reader have separate bounds. The reader runs with the repository merge lock released, and the flow checks current gates again before the merge.
 
 If another merge flow already owns this PR, the command answers `held` with exit 2 and names its pid. Wait for that flow to finish before trying again.
 
