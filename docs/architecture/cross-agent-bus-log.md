@@ -212,10 +212,10 @@ One announcement is ONE `kind: "announce"` envelope on the shared bus. It is app
 | :--- | :--- |
 | Envelope + locked writer + rotation (`chats bus-append`, `chats stage`) | `crates/fno-agent/src/runtime/chats.rs`, `crates/fno-agent/src/backlog/announce.rs` |
 | Reader: rows, unread scan, control sets, cursors (`chats bus-read`) | `crates/fno-agent/src/runtime/chats.rs`, `crates/fno-agent/src/runtime/mail_control_drain.rs` |
-| Loop-boundary addressed drain + self-name resolver | `cli/src/fno/agents/nudge.py` |
-| `bus_dir` resolver | `cli/src/fno/paths.py`, `config.paths.bus_dir`, `crates/fno-agent/src/eval/intel.rs` |
-| `--to-project` resolver + dispatch | `cli/src/fno/agents/dispatch.py` |
-| `inbox` / `ack` / `send --to-project` commands | `cli/src/fno/agents/cli.py` |
+| Loop-boundary addressed drain + self-name resolver | `crates/fno-agent/src/runtime/mail_cli/drain_self.rs` |
+| `bus_dir` resolver | `crates/fno-agent/src/paths.rs`, `config.paths.bus_dir`, `crates/fno-agent/src/eval/intel.rs` |
+| `--to-project` resolver + dispatch | `crates/fno-agent/src/runtime/mail_cli/send/engine.rs` |
+| `inbox` / `ack` / `send --to-project` commands | `crates/fno-agent/src/runtime/mail_cli/unread.rs`, `crates/fno-agent/src/runtime/mail_cli/ack.rs`, `crates/fno-agent/src/runtime/mail_cli/send/mod.rs` |
 | peer-project hint reader | `crates/fno-agent/src/runtime/inbox_peers.rs` |
 
 See also [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md) (the addressing authority).

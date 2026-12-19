@@ -962,8 +962,8 @@ The bundled binary's `fno agent loop verify-evidence` command exposes three sub-
 (`child-promise`, `has-nonclaude`, `receipt`); the per-agent `event` sub-command and
 its `subagent_spawn` / `subagent_complete` pair verifier were removed for cause
 (production sigma dispatch goes through the raw Task tool and never reached the
-wrapper). See `crates/fno-agent/tests/verify_evidence_parity.rs` for the
-contract tests against golden output captured before the bash oracle was deleted.
+wrapper). See `crates/fno-agent/src/gate/verify_evidence.rs` for the
+implementation and its tests.
 
 ## Failover hardening (Plan A)
 
