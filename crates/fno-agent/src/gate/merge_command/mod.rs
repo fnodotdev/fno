@@ -1125,7 +1125,9 @@ fn flow_decision(
         Duration::from_secs(budget),
     ) {
         Ok(answer) => answer,
-        Err(error) => return json!({"outcome":"unknown", "detail":error.message}),
+        Err(error) => {
+            return json!({"outcome":"unknown", "detail":format!("the authorized-merge owner could not be reached ({}); refusing to merge on an unread authorization", error.message)})
+        }
     };
     let reply = serde_json::from_value::<JudgmentReply>(preflight.clone());
     if !matches!(reply, Ok(JudgmentReply { outcome }) if outcome == "judgment_needed") {
@@ -1151,7 +1153,9 @@ fn flow_decision(
     ceiling.excluded += elapsed;
     let answer = match result {
         Ok(answer) => answer,
-        Err(error) => return json!({"outcome":"unknown", "detail":error.message}),
+        Err(error) => {
+            return json!({"outcome":"unknown", "detail":format!("the authorized-merge owner could not be reached ({}); refusing to merge on an unread authorization", error.message)})
+        }
     };
     let reply = serde_json::from_value::<JudgmentReply>(answer.clone());
     if !matches!(reply, Ok(JudgmentReply { outcome }) if outcome == "judged") {
@@ -1176,7 +1180,9 @@ fn flow_decision(
         ceiling.clamp(Duration::from_secs(budget)),
     ) {
         Ok(answer) => answer,
-        Err(error) => json!({"outcome":"unknown", "detail":error.message}),
+        Err(error) => {
+            json!({"outcome":"unknown", "detail":format!("the authorized-merge owner could not be reached ({}); refusing to merge on an unread authorization", error.message)})
+        }
     }
 }
 
