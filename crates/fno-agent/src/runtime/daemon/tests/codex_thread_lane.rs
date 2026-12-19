@@ -49,9 +49,10 @@ fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
 
 /// AC16: a codex PANE row (mux ref set) must refuse from the ask lane
 /// naming the pane command, never reach ensure_codex_thread_handle and die
-/// with the confusing "is not a Codex thread".
+/// with the confusing "is not a Codex thread". A thread row refuses a grant
+/// with no user stamp, and an unknown answer word, before any resume.
 #[tokio::test(flavor = "current_thread")]
-async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
+async fn ask_refuses_a_codex_pane_row_and_an_unproven_or_unknown_answer() {
     let home = tmp_home("codex-pane-ask");
     state::update_registry(&home.registry_json(), |registry| {
         let mut entry = thread_entry("t-pane", AgentStatus::Live, None);
@@ -61,9 +62,21 @@ async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
         });
         entry.log_path = Some("/tmp/t-pane.log".into());
         registry.entries.push(entry);
+        registry
+            .entries
+            .push(thread_entry("t-ask", AgentStatus::Live, None));
     })
     .unwrap();
     let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    for (answer, want) in [
+        ("allow_once", "only the user at their terminal"),
+        ("maybe", "allow_once, allow_always or deny"),
+    ] {
+        let params = json!({"name": "t-ask", "answer": answer, "answer_caller": "w2"});
+        let resp = handle_ask(&ctx, &Request::new(1, "agent.ask", params)).await;
+        let error = resp.error().expect("refused");
+        assert!(error.message.contains(want), "{}", error.message);
+    }
     let resp = handle_ask(
         &ctx,
         &Request::new(1, "agent.ask", json!({"name": "t-pane", "message": "hi"})),
@@ -84,35 +97,6 @@ async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
             );
         }
         _ => panic!("a pane row must refuse, got: {resp:?}"),
-    }
-    std::fs::remove_dir_all(home.root()).ok();
-}
-
-/// A grant needs the user's stamp, and an unknown word is refused by name.
-/// Both refuse before the thread is resumed, and neither reads as a message.
-#[tokio::test(flavor = "current_thread")]
-async fn an_unproven_grant_and_an_unknown_answer_are_refused() {
-    let home = tmp_home("codex-answer-gate");
-    state::update_registry(&home.registry_json(), |registry| {
-        registry
-            .entries
-            .push(thread_entry("t-ask", AgentStatus::Live, None));
-    })
-    .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
-    for (params, want) in [
-        (
-            json!({"name": "t-ask", "answer": "allow_once", "answer_caller": "w2"}),
-            "only the user at their terminal",
-        ),
-        (
-            json!({"name": "t-ask", "answer": "maybe"}),
-            "allow_once, allow_always or deny",
-        ),
-    ] {
-        let resp = handle_ask(&ctx, &Request::new(1, "agent.ask", params)).await;
-        let error = resp.error().expect("refused");
-        assert!(error.message.contains(want), "{}", error.message);
     }
     std::fs::remove_dir_all(home.root()).ok();
 }
