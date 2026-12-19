@@ -771,5 +771,16 @@ fn route_body_names_the_asking_harness_session() {
         "",
         None,
     );
-    assert!(body.contains(&format!("\nasker: {session}\nread-proof:")));
+    assert!(body.ends_with(&format!("\nasker: {session}")));
+    let body = route_body(
+        "run-id",
+        None,
+        HelpClass::Question,
+        "turn",
+        "help",
+        None,
+        "",
+        None,
+    );
+    assert!(body.ends_with("\nasker: none"));
 }

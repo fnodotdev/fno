@@ -664,7 +664,7 @@ fn reply_to_help_router_reaches_asker() {
     );
     row.as_object_mut().expect("bus row").insert(
         "body".into(),
-        serde_json::json!(format!("help\nasker: {asker}\nread-proof: marker")),
+        serde_json::json!(format!("help\nread-proof: marker\nasker: {asker}")),
     );
     seed_bus(&root, &[row]);
     let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
@@ -693,7 +693,7 @@ fn reply_to_help_router_reaches_asker() {
     row.as_object_mut().expect("bus row").insert(
         "body".into(),
         serde_json::json!(format!(
-            "evidence: text\nasker: {asker}\nasker: none\nread-proof: marker"
+            "evidence: text\nasker: {asker}\nread-proof: fake\nread-proof: real"
         )),
     );
     seed_bus(&root, &[row]);

@@ -407,9 +407,8 @@ fn hold_for_sweep(
 const LADDER_TOP: u64 = 2;
 
 /// The mail body: the route text, the node, and the evidence receipt, so
-/// the recipient can act without opening the row. The last line is the
-/// read proof: it lands in the recipient's transcript with the mail, where
-/// the sweep looks for it.
+/// the recipient can act without opening the row. The read proof lands in
+/// the recipient transcript, and the last line names the asking session.
 #[allow(clippy::too_many_arguments)]
 fn route_body(
     run: &str,
@@ -437,9 +436,8 @@ fn route_body(
     let session = harness_session
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("none");
-    body.push_str(&format!("\nasker: {session}"));
     body.push_str(&format!(
-        "\nread-proof: {}",
+        "\nread-proof: {}\nasker: {session}",
         read_proof(run, class, turn_key)
     ));
     body
