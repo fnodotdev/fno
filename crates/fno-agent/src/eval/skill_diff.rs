@@ -1130,7 +1130,7 @@ fn file_no_diff_node(
     .map(|s| s.to_string())
     .collect();
     argv.extend(crate::backlog::create_cli::machine_filing_args(reason));
-    argv.push("--separate".into());
+
     let out = Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo_root)

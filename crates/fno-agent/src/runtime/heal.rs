@@ -2250,7 +2250,6 @@ fn file_flake_node(a: &Args, key: &str) -> Option<String> {
         "from_observation".into(),
         "--type".into(),
         "bug".into(),
-        "--separate".into(),
     ];
     args.extend(crate::backlog::create_cli::machine_filing_args(&msg));
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
