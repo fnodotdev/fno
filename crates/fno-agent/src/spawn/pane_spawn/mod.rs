@@ -727,6 +727,11 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         }
     }
 
+    if let ArmBind::Died { reason } = &bind {
+        eprintln!("agent {name} failed during harness boot: {reason}");
+        return EXIT_SPAWN_FAILED;
+    }
+
     let receipt = PaneReceipt::new(name, ctx, &pane, &bind);
     println!("{}", receipt.to_json());
     // The unfiltered channel: the plain twin rides stderr even when a filter
@@ -1316,7 +1321,7 @@ pub fn write_pane_row(
         .as_ref()
         .map(|_| "requested".to_string())
         .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
-    let entry = RegistryEntry {
+    let mut entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
         // An opencode pane runs on the vendor its `--model` names, the lane
@@ -1363,6 +1368,9 @@ pub fn write_pane_row(
             Lineage::captured((ctx.spawned_by_session.clone(), None, None)),
         )
     };
+    if matches!(bind, ArmBind::Died { .. }) {
+        entry.exited_at = Some(crate::claude_ask::now_iso());
+    }
     write_pane_row_txn(home, name, entry, replacing)
 }
 
@@ -1669,8 +1677,8 @@ impl PaneReceipt {
         PaneReceipt {
             obj,
             plain: format!(
-                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {name}",
-                pane.pane_id, pane.session
+                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {}",
+                pane.pane_id, pane.session, pane.pane_id
             ),
         }
     }

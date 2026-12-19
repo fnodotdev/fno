@@ -76,7 +76,27 @@ fn lossy_trim(out: &std::process::Output) -> String {
     } else {
         &out.stderr
     };
-    String::from_utf8_lossy(raw).trim().to_string()
+    let mut text = String::from_utf8_lossy(raw)
+        .trim()
+        .replace(['\n', '\r'], " ");
+    for marker in [
+        "ANTHROPIC_API_KEY=",
+        "ANTHROPIC_AUTH_TOKEN=",
+        "OPENAI_API_KEY=",
+    ] {
+        if let Some(start) = text.find(marker) {
+            let value_start = start + marker.len();
+            let value_end = text[value_start..]
+                .find(char::is_whitespace)
+                .map(|offset| value_start + offset)
+                .unwrap_or(text.len());
+            text.replace_range(value_start..value_end, "[redacted]");
+        }
+    }
+    if text.chars().count() > 512 {
+        text = text.chars().skip(text.chars().count() - 512).collect();
+    }
+    text
 }
 
 /// The gate head: `pane wait --timeout 1`. Codes 0 and 11 mean the child is
@@ -116,6 +136,35 @@ fn wait_alive(session: &str, pane_id: u64, mux: &dyn MuxCli) -> Result<(), Readi
         });
     }
     Ok(())
+}
+
+pub(crate) fn wait_alive_for_arm(
+    session: &str,
+    pane_id: u64,
+    mux: &dyn MuxCli,
+) -> Result<(), Readiness> {
+    wait_alive(session, pane_id, mux)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lossy_trim;
+
+    #[test]
+    fn wait_error_tail_is_bounded_and_redacts_auth_values() {
+        let output = std::process::Output {
+            status: std::process::Command::new("sh")
+                .args(["-c", "exit 1"])
+                .status()
+                .unwrap(),
+            stdout: Vec::new(),
+            stderr: format!("ANTHROPIC_API_KEY=secret-value {}", "x".repeat(700)).into_bytes(),
+        };
+        let detail = lossy_trim(&output);
+        assert!(!detail.contains("secret-value"));
+        assert!(detail.contains("[redacted]"));
+        assert!(detail.chars().count() <= 512);
+    }
 }
 
 /// The screen half: `pane read --lines 20`, empty means unpainted (live),
