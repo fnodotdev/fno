@@ -36,7 +36,7 @@ The allowance no longer re-runs the parent. It forks a child with the given scop
 
 ## Gate-safety
 
-`start` is native now. The command runs in `crates/fno-agent/src/gate/target_start.rs` behind the `target-start` hidden door. The front door (`crates/fno/src/main.rs`) claims the literal `do target start` prefix and execs the door. It adds no new repo-root bash shell-out. It execs `fno worktree ensure` for the tree. It calls the sibling binary's own `target-init` door for init. It reaches `setup-worktree.sh` only through a bounded runner that mirrors the exempt `worktree.py` one. The `shellout-drift` guard stays green.
+`start` is native now. The command runs in `crates/fno-agent/src/gate/target_start.rs` behind the `target-start` hidden door. The front door (`crates/fno/src/main.rs`) claims the literal `do target start` prefix and execs the door. It adds no new repo-root bash shell-out. It execs `fno agent workspace worktree ensure` for the tree. It calls the sibling binary's own `target-init` door for init. It reaches `setup-worktree.sh` only through a bounded runner that mirrors the exempt `worktree.py` one. The `shellout-drift` guard stays green.
 
 ## The `--steps` flag
 
