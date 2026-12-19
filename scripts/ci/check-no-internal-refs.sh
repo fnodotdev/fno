@@ -190,13 +190,14 @@ is_test_path() {
     return 1
 }
 
-# Git's ERE word-boundary escape is not portable, so use -w for discovery.
+# PCRE supplies portable word boundaries for Git's search on macOS.
 NODE_PATTERN='(x-[0-9a-f]{4}|ab-[0-9a-f]{8})'
 if [[ "$NODE_ID_RE" == *'x-[0-9]{1,7}'* ]]; then
     NODE_PATTERN='(x-[0-9a-f]{4}|x-[0-9]{1,7}|ab-[0-9a-f]{8})'
 fi
 NODE_BOUNDARY_RE="(^|[^0-9A-Za-z_])${NODE_PATTERN}([^0-9A-Za-z_]|$)"
-if ! git -C "$(dirname "${BASH_SOURCE[0]}")" grep --no-index -nIwP "$NODE_PATTERN" -- "$(basename "${BASH_SOURCE[0]}")" >/dev/null; then
+NODE_PCRE="\\b(?:${NODE_PATTERN})\\b"
+if ! git -C "$(dirname "${BASH_SOURCE[0]}")" grep --no-index -nIP "$NODE_PCRE" -- "$(basename "${BASH_SOURCE[0]}")" >/dev/null; then
     echo "check-no-internal-refs: node-id scan control failed" >&2
     exit 1
 fi
@@ -207,8 +208,8 @@ scan_hits() {
 }
 prose_paths=('docs/' 'mintlify/' 'agents/' 'commands/' 'AGENTS.md' 'README.md' 'CLAUDE.md' 'GEMINI.md')
 internal_hits=$(scan_hits -F 'internal/' -- "${prose_paths[@]}")
-prose_hits=$(scan_hits -wP "$NODE_PATTERN" -- "${prose_paths[@]}")
-code_hits=$(scan_hits -wP "$NODE_PATTERN" -- 'cli/src/' 'crates/' 'hooks/' 'scripts/' 'skills/')
+prose_hits=$(scan_hits -P "$NODE_PCRE" -- "${prose_paths[@]}")
+code_hits=$(scan_hits -P "$NODE_PCRE" -- 'cli/src/' 'crates/' 'hooks/' 'scripts/' 'skills/')
 while IFS= read -r hit; do
     [[ -z "$hit" ]] && continue
     f="${hit%%:*}"
@@ -238,7 +239,7 @@ done <<< "$(printf '%s\n%s' "$prose_hits" "$code_hits")"
 # exists to prevent. To maintain the list: write the terms one per line, then
 #   <terms one per line> | base64 | tr -d '\n'
 # and paste the single-line result below. Matching is case-insensitive and
-# whole-word (git grep -w), so a Capitalized
+# whole-word (PCRE boundaries), so a Capitalized
 # reintroduction fails and ordinary words that merely contain a term as a
 # substring do not.
 COMPETITOR_TERMS_B64='aGVyZHIKY211eApvcmNhCnN1cGVycG93ZXJzCmdldC1zaGl0LWRvbmUKZXZlcnl0aGluZy1jbGF1ZGUtY29kZQplY2MKY2N1c2FnZQphaWRlcgpyZXBvZ3JhbQphdXRvcmVzZWFyY2gKOXJvdXRlcgpjbGF1ZGUtbWVtCmNjLXN3aXRjaAphZ2VudHdvcmtmb3JjZQpjb2RleGJhcgpsaW5lYXJpcwptb3RpYQpjbGF1ZGUtY29kZS1yb3V0ZXIKcmFscGgKY2l0YWRlbAphbnRpZ3Jhdml0eS1mb3ItY2xhdWRlLWNvZGUK'
@@ -267,14 +268,14 @@ fi
 
 # The competitor scan goes through assert-absent.sh: a zero with no live
 # control is a refusal, never a clean pass. `footnote` is the control token
-# (1816 hits under -Iinw across this tree, measured 2026-09-12); it runs in
+# It runs in
 # the same argv as the probe, so it validates the tool that produces the
 # answer. rc=2 lands here as a gate failure, not a swallowed continue.
 ASSERT_ABSENT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/assert-absent.sh"
 
 competitor_pattern=$(printf '%s\n' "$competitor_terms" | paste -sd '|' -)
 helper_rc=0
-helper_out=$(bash "$ASSERT_ABSENT" --control footnote --probe "$competitor_pattern" -- git grep -IinwP -e {}) || helper_rc=$?
+helper_out=$(bash "$ASSERT_ABSENT" --control '(?i)\bfootnote\b' --probe "(?i)\\b(?:${competitor_pattern})\\b" -- git grep -InP -e {}) || helper_rc=$?
 case $helper_rc in
     0) competitor_hits="" ;;
     1) competitor_hits=$helper_out ;;
