@@ -74,6 +74,9 @@ pub(crate) struct SourceRead {
     pub agents: Vec<(String, String)>,
     /// (node id, holder) of every live node claim.
     pub claims: Vec<(String, String)>,
+    /// A worktree, agent or claim read failed: occupancy is unknown, so the
+    /// empty lists above must not read as "everything is free".
+    pub unchecked: bool,
 }
 
 /// The picker's state on the launcher. `read` belongs to `cwd`; a read for a
@@ -167,6 +170,18 @@ fn note(rows: &mut Vec<PopupRow>, actions: &mut Vec<Option<PickerAction>>, text:
     push_entry(rows, actions, "\u{2022}", text, "", false, None);
 }
 
+/// One line above the rows when occupancy could not be read. Rows stay
+/// pickable: the read failing is not a reason to refuse a launch.
+pub(crate) fn unchecked_note(
+    read: Option<&SourceRead>,
+    rows: &mut Vec<PopupRow>,
+    actions: &mut Vec<Option<PickerAction>>,
+) {
+    if read.is_some_and(|r| r.unchecked) {
+        note(rows, actions, "could not check what is in use");
+    }
+}
+
 fn in_use(agent: &str) -> String {
     format!("in use by {agent}")
 }
@@ -188,6 +203,7 @@ pub(crate) fn pr_rows(
         note(rows, actions, "loading pull requests...");
         return;
     };
+    unchecked_note(Some(read), rows, actions);
     match &read.prs {
         Err(why) => note(rows, actions, &format!("could not read PRs: {why}")),
         Ok(prs) if prs.is_empty() => note(rows, actions, "no open pull requests"),
@@ -220,11 +236,12 @@ pub(crate) fn node_rows(
     rows: &mut Vec<PopupRow>,
     actions: &mut Vec<Option<PickerAction>>,
 ) {
+    let read = l.source.read_for(&l.draft.cwd());
+    unchecked_note(read, rows, actions);
     if backlog.is_empty() {
         note(rows, actions, "no backlog cards");
         return;
     }
-    let read = l.source.read_for(&l.draft.cwd());
     for card in backlog {
         let user = read.and_then(|r| r.node_user(&card.id));
         let picked = l.draft.source_node.as_deref() == Some(card.id.as_str());
@@ -288,7 +305,7 @@ pub(crate) fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
     out
 }
 
-fn parse_agents(json: &str) -> Vec<(String, String)> {
+fn parse_agents(json: &str) -> Option<Vec<(String, String)>> {
     #[derive(Deserialize)]
     struct Row {
         name: String,
@@ -309,10 +326,10 @@ fn parse_agents(json: &str) -> Vec<(String, String)> {
                 .map(|a| (a.name, a.cwd))
                 .collect()
         })
-        .unwrap_or_default()
+        .ok()
 }
 
-fn parse_claims(json: &str) -> Vec<(String, String)> {
+fn parse_claims(json: &str) -> Option<Vec<(String, String)>> {
     #[derive(Deserialize)]
     struct Row {
         key: String,
@@ -328,7 +345,7 @@ fn parse_claims(json: &str) -> Vec<(String, String)> {
                 .filter_map(|r| Some((r.key.strip_prefix("node:")?.to_string(), r.holder)))
                 .collect()
         })
-        .unwrap_or_default()
+        .ok()
 }
 
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
@@ -344,11 +361,15 @@ async fn read_occupancy(cwd: &str, fno: &str, deadline: tokio::time::Instant) ->
     let cl = [fno, "agent", "claim", "list", "--prefix", "node:", "--json"];
     let (wt, ag, cl) = tokio::join!(run(&wt, deadline), run(&ag, deadline), run(&cl, deadline));
     let ok = |r: Option<(bool, String, String)>| r.filter(|r| r.0).map(|r| r.1);
+    let worktrees = ok(wt).map(|s| parse_worktrees(&s));
+    let agents = ok(ag).and_then(|s| parse_agents(&s));
+    let claims = ok(cl).and_then(|s| parse_claims(&s));
     SourceRead {
         prs: Ok(Vec::new()),
-        worktrees: ok(wt).map(|s| parse_worktrees(&s)).unwrap_or_default(),
-        agents: ok(ag).map(|s| parse_agents(&s)).unwrap_or_default(),
-        claims: ok(cl).map(|s| parse_claims(&s)).unwrap_or_default(),
+        unchecked: worktrees.is_none() || agents.is_none() || claims.is_none(),
+        worktrees: worktrees.unwrap_or_default(),
+        agents: agents.unwrap_or_default(),
+        claims: claims.unwrap_or_default(),
     }
 }
 
@@ -515,6 +536,7 @@ mod tests {
             ),
             agents: vec![("w1".into(), "/r/wt/a/crates".into())],
             claims: vec![("x-1".into(), "t:1".into())],
+            unchecked: false,
         };
         assert_eq!(read.branch_user("a"), Some("w1"));
         assert_eq!(read.branch_user("b"), None);
@@ -534,7 +556,9 @@ mod tests {
         assert!(parse_prs("nope").is_err());
         let claims = parse_claims(
             r#"[{"key":"node:x-1","state":"live","holder":"h"},{"key":"node:x-2","state":"suspect","holder":"h"}]"#,
-        );
+        )
+        .unwrap();
+        assert!(parse_claims("nope").is_none() && parse_agents("nope").is_none());
         assert_eq!(claims, vec![("x-1".to_string(), "h".to_string())]);
     }
 

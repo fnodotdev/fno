@@ -2817,6 +2817,7 @@ mod source_picker_cases {
             ],
             agents: vec![("worker-a".into(), format!("{cwd}/wt/busy/src"))],
             claims: vec![("x-9".into(), "target-session:1".into())],
+            unchecked: false,
         };
         let l = v.launcher.as_mut().unwrap();
         l.source.cwd = cwd;
@@ -2857,6 +2858,27 @@ mod source_picker_cases {
     }
 
     #[test]
+    fn a_failed_occupancy_read_says_so_and_keeps_rows_pickable() {
+        let mut v = fixture();
+        v.launcher
+            .as_mut()
+            .unwrap()
+            .source
+            .read
+            .as_mut()
+            .unwrap()
+            .unchecked = true;
+        for tab in [SourceTab::Pr, SourceTab::Branch, SourceTab::Node] {
+            let rows = entries(&v, tab);
+            assert_eq!(rows[0].0, "could not check what is in use", "{tab:?}");
+            // The fixture has no backlog cards, so only PR and Branch hold rows.
+            if tab != SourceTab::Node {
+                assert!(rows.iter().skip(1).any(|r| r.2), "{tab:?}: {rows:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_stale_lookup_never_fills_another_project() {
         let mut v = fixture();
         land(
@@ -2867,6 +2889,7 @@ mod source_picker_cases {
                 worktrees: vec![],
                 agents: vec![],
                 claims: vec![],
+                unchecked: false,
             },
         );
         let l = v.launcher.as_ref().unwrap();

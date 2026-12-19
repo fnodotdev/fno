@@ -3871,6 +3871,7 @@ pub(crate) fn picker_rows(
             rows.push(source_picker::tab_header(l.source.tab));
             actions.push(None);
             let read = l.source.read_for(&l.draft.cwd());
+            source_picker::unchecked_note(read, &mut rows, &mut actions);
             let facts = l.draft.facts(catalog);
             let current = facts.and_then(|f| f.current.clone());
             push_entry(
