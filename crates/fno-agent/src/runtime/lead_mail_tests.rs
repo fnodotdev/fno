@@ -147,3 +147,41 @@ fn a_split_team_refuses_instead_of_mailing_two_holders() {
     assert!(err.contains("split team"), "{err}");
     assert!(!bus_path(tmp.path()).exists());
 }
+
+#[test]
+fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _pin = pin_home(tmp.path());
+    write_registry(
+        tmp.path(),
+        json!([
+            team_row("lead-a", "x-dddd", 2, "live"),
+            worker_row("worker-1")
+        ]),
+    );
+    let stored = store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "lead-a",
+        "[fno:run_summary] run=r1",
+    )
+    .unwrap();
+    assert!(stored);
+    let rows = read_bus(tmp.path());
+    assert_eq!(rows[0]["to"], json!("sess-lead-a"));
+    assert_eq!(rows[0]["routine"], json!(true));
+    // A receiver that holds no role keeps the live path.
+    let stored = store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "worker-1",
+        "[fno:run_summary] run=r2",
+    )
+    .unwrap();
+    assert!(!stored);
+    assert_eq!(read_bus(tmp.path()).len(), 1);
+}

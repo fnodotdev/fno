@@ -18,8 +18,8 @@ fn temp_store(name: &str) -> PathBuf {
 
 type Log = Rc<RefCell<Vec<String>>>;
 
-fn mail_log(log: Log) -> impl FnMut(&str, &str) -> bool {
-    move |scope: &str, text: &str| {
+fn mail_log(log: Log) -> impl FnMut(&str, &str, bool) -> bool {
+    move |scope: &str, text: &str, _routine: bool| {
         log.borrow_mut().push(format!("{scope}: {text}"));
         true
     }
@@ -100,7 +100,7 @@ fn a_failed_send_retries_the_next_pass() {
     let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
     let log = Log::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&log);
-    let mut mail = move |scope: &str, text: &str| -> bool {
+    let mut mail = move |scope: &str, text: &str, _routine: bool| -> bool {
         sink.borrow_mut().push(format!("{scope}: {text}"));
         false
     };

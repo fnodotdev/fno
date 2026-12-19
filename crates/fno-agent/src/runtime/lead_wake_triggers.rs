@@ -703,7 +703,10 @@ pub(crate) fn build_seams(
             .filter(|m| crate::chats::required_fields_present(&m.row))
             .map(|m| m.row.clone())
             .collect();
-        crate::mail_control_drain::unread_count(&bus_dir, &msgs, address) > 0
+        // A routine row waits for the next prompt's drain and never wakes.
+        crate::mail_control_drain::unread_messages(&bus_dir, &msgs, address)
+            .iter()
+            .any(|m| m.get("routine").and_then(Value::as_bool) != Some(true))
     });
     let answered: Arc<dyn Fn() -> Vec<Value> + Send + Sync> = {
         let questions_path = questions_path.clone();
