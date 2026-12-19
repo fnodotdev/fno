@@ -65,7 +65,7 @@ The user said it on 2026-09-27: "i think of workspaces as an object that houses 
 
 The address sense in skill prose is `user`. `scripts/ci/check-operator-address.sh` prevents drift.
 
-Read the tables first. Every row except the authority sense, which is done, is out of scope by decision, not by oversight. A rename of the address sense goes through `UserBlock` in `cli/src/fno/config/__init__.py`, the native reader `display_name()` in `crates/fno-agent/src/backlog/birth.rs`, the three address strings that use it, and the `fno inbox user` command. It does not touch the reserved senses, the wire values, the graph rows, the shipped config keys, or the shell homonym.
+Read the tables first. Every row except the authority sense, which is done, is out of scope by decision, not by oversight. A rename of the address sense goes through the native reader `display_name()` in `crates/fno-agent/src/backlog/birth.rs`, the three address strings that use it, and the `fno inbox user` command. It does not touch the reserved senses, the wire values, the graph rows, the shipped config keys, or the shell homonym.
 
 ## Role vocabulary
 
