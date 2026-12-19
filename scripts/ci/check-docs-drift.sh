@@ -170,5 +170,5 @@ if [ "$drift" -gt 0 ]; then
   echo "check-docs-drift: $drift claim(s) in $claims no longer resolve (mark a deliberate mention with docs-drift-ok)"
   exit 1
 fi
-echo "check-docs-drift: ok ($claims fno claim(s) resolved)"
+echo "check-docs-drift: ok ($claims fno claim(s) checked)"
 exit 0
