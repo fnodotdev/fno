@@ -90,7 +90,7 @@ Entry page: `docs/fleet.md`. It starts from `docs/guides/agents-quickstart.md` a
 
 The reader changes fno itself, as a person or as an agent. The question: how is this built, which rules and gates apply, and where does my new doc go?
 
-Touchpoints: `CONTRIBUTING.md`, `AGENTS.md:183` `## Deep-dive docs`, `fno lint style`, the CI guards.
+Touchpoints: `CONTRIBUTING.md`, `AGENTS.md:183` `## Deep-dive docs`, `fno doctor lint style`, the CI guards.
 
 Docs that answer today: `docs/style-rules.md`, `docs/code-standards.md`, `docs/testing-guide.md`, `docs/state-root-inventory.md`, 166 pages under `docs/architecture/`, 15 under `docs/test-audit/`.
 
