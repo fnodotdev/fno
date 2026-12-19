@@ -15,7 +15,14 @@ fn linked_receipt_names_score_and_undo() {
     );
     let node = json!({"id": "ab-new", "title": "Deployment pipeline hardening phase two",
                           "type": "feature", "domain": "code"});
-    let entries = vec![epic_row, node.clone()];
+    let mut foreign = epic(
+        "x-foreign",
+        "Deployment pipeline hardening phase two",
+        "code",
+        "ready",
+    );
+    foreign["project"] = json!("other-project");
+    let entries = vec![epic_row, foreign, node.clone()];
     let mut stored = node.clone();
     let applied = apply(&mut stored, &entries);
     assert_eq!(stored["parent"], "x-e0aa0001");

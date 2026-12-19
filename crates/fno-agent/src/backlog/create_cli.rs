@@ -1751,7 +1751,22 @@ pub(crate) fn create_node(
                 let candidates = resolution
                     .candidates
                     .iter()
-                    .map(|(id, score, title)| format!("  {id} {score:.2} {title}"))
+                    .map(|(id, score, _)| {
+                        #[derive(serde::Deserialize, Default)]
+                        struct Candidate {
+                            #[serde(default)]
+                            id: String,
+                            #[serde(default)]
+                            title: String,
+                        }
+                        let title = rows
+                            .iter()
+                            .filter_map(|row| serde_json::from_value::<Candidate>(row.clone()).ok())
+                            .find(|row| row.id == *id)
+                            .map(|row| row.title)
+                            .unwrap_or_default();
+                        format!("  {id} {score:.2} {title}")
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
                 return Err(refused(format!("Error: name an epic or explain why this stands alone. No id was minted.\n{candidates}\nUse --parent <id>, file a new small epic with fno backlog idea <title> --type epic --audience internal --why <goal>, or --no-epic \"<why it stands alone>\"."), 2));

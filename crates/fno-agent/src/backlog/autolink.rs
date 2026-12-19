@@ -207,6 +207,23 @@ pub fn resolve(node: &Value, entries: &[Value], role_scope: Option<String>) -> R
         return exempt_with("parent already set");
     }
 
+    #[derive(serde::Deserialize, Default)]
+    struct Project {
+        #[serde(default)]
+        project: Option<String>,
+    }
+    let project = |row: &Value| {
+        serde_json::from_value::<Project>(row.clone())
+            .unwrap_or_default()
+            .project
+    };
+    let own_project = project(node);
+    let local_entries: Vec<Value> = entries
+        .iter()
+        .filter(|row| project(row) == own_project)
+        .cloned()
+        .collect();
+    let entries = local_entries.as_slice();
     let candidates = epic_candidates(node, entries, 3, None);
     if candidates.is_empty() {
         // "This serves no mission" is only advice worth giving when missions
