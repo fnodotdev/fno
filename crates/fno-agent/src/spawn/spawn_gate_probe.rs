@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 /// cadence: both read the whole fleet, both amortize one compute across
 /// every client of the daemon.
 pub(crate) const GATE_PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(crate) const LANES_CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// The payload the mux client sends, as the daemon-side default.
 fn default_probe_payload() -> Value {
@@ -69,7 +70,10 @@ pub(crate) fn gate_probe_rpc<C>(_ctx: &C, req: &Request) -> Response {
             "only `mode: \"probe\"` answers over the socket",
         );
     }
-    let (answer, cached_s) = match cache().serve(cwd, &payload) {
+    let key = format!("gate-probe:{cwd}");
+    let (answer, cached_s) = match cache().serve(&key, GATE_PROBE_CACHE_TTL, || {
+        crate::spawn_gate_command::probe_answer_at(Some(Path::new(cwd)), &payload)
+    }) {
         Ok(served) => served,
         // A compute is in flight for this cwd's first read: one error sends
         // the client to its spawn fallback for this TTL, never a queue.
@@ -82,6 +86,41 @@ pub(crate) fn gate_probe_rpc<C>(_ctx: &C, req: &Request) -> Response {
         }
     };
     Response::ok(req.id, json!({"answer": answer, "cached_s": cached_s}))
+}
+
+pub(crate) fn lanes_rpc<C>(_ctx: &C, req: &Request) -> Response {
+    let Some(cwd) = req.params.get("cwd").and_then(Value::as_str) else {
+        return Response::err(
+            req.id,
+            ErrorCode::InvalidParams,
+            "missing `cwd`: the lane reading uses the caller's config root",
+        );
+    };
+    if cwd.is_empty() {
+        return Response::err(req.id, ErrorCode::InvalidParams, "`cwd` is empty");
+    }
+    let key = format!("lanes:{cwd}");
+    let (answer, cached_s) = match cache().serve(&key, LANES_CACHE_TTL, || {
+        crate::fleet_lanes::read_lanes_at(Path::new(cwd)).to_json()
+    }) {
+        Ok(served) => served,
+        Err(()) => {
+            return Response::err(
+                req.id,
+                ErrorCode::Internal,
+                "a compute is in flight and no cached answer exists yet",
+            )
+        }
+    };
+    Response::ok(req.id, json!({"answer": answer, "cached_s": cached_s}))
+}
+
+pub(crate) fn rpc<C>(ctx: &C, req: &Request) -> Response {
+    if req.method == "agent.lanes" {
+        lanes_rpc(ctx, req)
+    } else {
+        gate_probe_rpc(ctx, req)
+    }
 }
 
 /// One cwd-keyed answer cache with a single compute. `serve` returns the
@@ -107,31 +146,36 @@ impl GateProbeCache {
 
     /// A fresh entry's `(answer, age_s)`, else `None`. Poison recovery
     /// takes the inner map: a panicked reader must not wedge the glance.
-    fn fresh(&self, key: &str) -> Option<(Value, u64)> {
-        self.entry(key, true)
+    fn fresh(&self, key: &str, ttl: Duration) -> Option<(Value, u64)> {
+        self.entry(key, true, ttl)
     }
 
     /// Any entry regardless of age - the contended path serves stale rather
     /// than queues, and the age word renders the honesty.
     fn stale(&self, key: &str) -> Option<(Value, u64)> {
-        self.entry(key, false)
+        self.entry(key, false, Duration::ZERO)
     }
 
-    fn entry(&self, key: &str, fresh_only: bool) -> Option<(Value, u64)> {
+    fn entry(&self, key: &str, fresh_only: bool, ttl: Duration) -> Option<(Value, u64)> {
         let map = self
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (at, answer) = map.get(key)?;
         let age = at.elapsed();
-        if fresh_only && age >= GATE_PROBE_CACHE_TTL {
+        if fresh_only && age >= ttl {
             return None;
         }
         Some((answer.clone(), age.as_secs()))
     }
 
-    pub(crate) fn serve(&self, cwd: &str, payload: &Value) -> Result<(Value, u64), ()> {
-        if let Some(hit) = self.fresh(cwd) {
+    pub(crate) fn serve(
+        &self,
+        key: &str,
+        ttl: Duration,
+        compute: impl FnOnce() -> Value,
+    ) -> Result<(Value, u64), ()> {
+        if let Some(hit) = self.fresh(key, ttl) {
             return Ok(hit);
         }
         let _gate: MutexGuard<'_, ()> = match self.compute.try_lock() {
@@ -141,14 +185,14 @@ impl GateProbeCache {
             // caller errors and its client falls back to the spawn for one
             // TTL - the rare case of two first-ever computes racing across
             // cwds, never a wedged glance.
-            Err(_contended) => return self.stale(cwd).ok_or(()),
+            Err(_contended) => return self.stale(key).ok_or(()),
         };
-        let answer = crate::spawn_gate_command::probe_answer_at(Some(Path::new(cwd)), payload);
+        let answer = compute();
         let mut map = self
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.insert(cwd.to_string(), (Instant::now(), answer.clone()));
+        map.insert(key.to_string(), (Instant::now(), answer.clone()));
         Ok((answer, 0))
     }
 }

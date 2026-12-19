@@ -1800,7 +1800,7 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         Some("truth") => run_blocking(ctx, req, crate::truth_probe::truth_rpc).await,
         // Probe readings and the rule set, each built once per TTL or store
         // change and served over the socket, never once per client or call.
-        Some("gate-probe") => run_blocking(ctx, req, crate::spawn_gate_probe::gate_probe_rpc).await,
+        Some("gate-probe" | "lanes") => run_blocking(ctx, req, crate::spawn_gate_probe::rpc).await,
         Some("rule-set") => run_blocking(ctx, req, crate::rules_source::rule_set_rpc).await,
         Some("reconcile") => run_blocking(ctx, req, handle_reconcile).await,
         // Label rename: the registry transaction under the flock, off-loop.
