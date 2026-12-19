@@ -730,4 +730,11 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
     std::fs::rename(&store, store.with_extension("old")).unwrap();
     crate::event_store::append_envelope(&journals[1], &ask("q-three", "node-three"), None).unwrap();
     check();
+    std::fs::write(
+        journals[0].with_extension("jsonl.2"),
+        ask("q-legacy", "legacy-node") + "\n",
+    )
+    .unwrap();
+    std::fs::write(&journals[0], ask("q-tail", "tail-node") + "\n{torn").unwrap();
+    check();
 }

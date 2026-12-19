@@ -1245,7 +1245,28 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         let boundary = crate::event_store::max_seq(path);
         // Legacy families include un-ingested rotated bytes. Keep their cold
         // reader until those files have moved into the store.
-        let legacy = path.exists() || path.with_extension("jsonl.1").exists();
+        let routed = store != path.with_extension("db");
+        let legacy = if routed {
+            path.is_file() && crate::event_store::stray_has_uningested_bytes(path, &store)
+        } else {
+            let prefix = format!(
+                "{}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            path.exists()
+                || path
+                    .parent()
+                    .and_then(|p| std::fs::read_dir(p).ok())
+                    .is_some_and(|entries| {
+                        entries.flatten().any(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .strip_prefix(&prefix)
+                                .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+                        })
+                    })
+        };
         let incremental = identity.is_some()
             && identity == held.identity
             && boundary.as_ref().is_ok_and(|seq| *seq >= held.cursor)
@@ -1276,6 +1297,8 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
             Err(_) => {
                 // Never retain yesterday's hold after an unreadable source.
                 *held = QuestionJournal::default();
+                held.raw = crate::event_store::journal_text(path, QUESTION_TYPES);
+                held.fold.absorb(&held.raw);
                 journal_changed = true;
                 readable = false;
             }
