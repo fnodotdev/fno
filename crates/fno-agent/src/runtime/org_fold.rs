@@ -636,6 +636,65 @@ fn with_epic_load(
     }
 }
 
+const FOLD_FIELDS: [&str; 26] = [
+    "deferred_kind",
+    "id",
+    "type",
+    "parent",
+    "project",
+    "status",
+    "cwd",
+    "slug",
+    "pr_number",
+    "sessions",
+    "session_id",
+    "cost_sessions",
+    "locked_by_harness_session",
+    "created_at",
+    "blocked_by",
+    "blocked_reason",
+    "title",
+    "completed_at",
+    "superseded_by",
+    "deferred_at",
+    "plan_path",
+    "dispatch_hold",
+    "contained_in",
+    "encounters",
+    "tags",
+    "difficulty",
+];
+
+fn projected_rows(source: &std::sync::Arc<Vec<Value>>) -> std::sync::Arc<Vec<Value>> {
+    type Held = (std::sync::Weak<Vec<Value>>, std::sync::Arc<Vec<Value>>);
+    static PROJECTED: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let mut held = PROJECTED.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((previous, rows)) = held.as_ref() {
+        if std::sync::Weak::ptr_eq(previous, &std::sync::Arc::downgrade(source)) {
+            return rows.clone();
+        }
+    }
+    let fields = FOLD_FIELDS;
+    let mut rows: Vec<Value> = source
+        .iter()
+        .map(|row| {
+            let object: serde_json::Map<String, Value> = fields
+                .iter()
+                .filter_map(|key| {
+                    row.as_object()?
+                        .get(*key)
+                        .map(|value| ((*key).to_string(), value.clone()))
+                })
+                .collect();
+            Value::Object(object)
+        })
+        .collect();
+    crate::graph_store::apply_readiness_overlay(&mut rows);
+    let rows = std::sync::Arc::new(rows);
+    *held = Some((std::sync::Arc::downgrade(source), rows.clone()));
+    rows
+}
+
 /// The whole read: fold every team, then answer as JSON.
 pub fn org_fold(
     graph_path: &PathBuf,
@@ -644,48 +703,17 @@ pub fn org_fold(
     registry_path: &std::path::Path,
     teams: &[Value],
 ) -> Result<Value, String> {
-    let entries: Vec<Value> = if crate::runtime::arm_pass::current_lane().is_some() {
-        crate::gc_sweep::graph_snapshot::working_rows(graph_path)
-            .map_err(|e| format!("graph unreadable: {}", e.0))?
-            .as_ref()
-            .clone()
-    } else {
+    if crate::runtime::arm_pass::current_lane().is_some() {
+        let source = crate::gc_sweep::graph_snapshot::working_rows(graph_path)
+            .map_err(|e| format!("graph unreadable: {}", e.0))?;
+        let entries = projected_rows(&source);
+        return fold_entries(&entries, graph_path, cwd, claims_dir, registry_path, teams);
+    }
+    let entries: Vec<Value> = {
         crate::graph_store::read_rows_where(
             graph_path,
             &crate::backlog::RowQuery {
-                fields: Some(
-                    [
-                        "deferred_kind",
-                        "id",
-                        "type",
-                        "parent",
-                        "project",
-                        "status",
-                        "cwd",
-                        "slug",
-                        "pr_number",
-                        "sessions",
-                        "session_id",
-                        "cost_sessions",
-                        "locked_by_harness_session",
-                        "created_at",
-                        "blocked_by",
-                        "blocked_reason",
-                        "title",
-                        "completed_at",
-                        "superseded_by",
-                        "deferred_at",
-                        "plan_path",
-                        "dispatch_hold",
-                        "contained_in",
-                        "encounters",
-                        "tags",
-                        "difficulty",
-                    ]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-                ),
+                fields: Some(FOLD_FIELDS.into_iter().map(str::to_string).collect()),
                 with_blockers: true,
                 ..Default::default()
             },
@@ -710,6 +738,17 @@ pub fn org_fold_entries(
     teams: &[Value],
 ) -> Result<Value, String> {
     crate::graph_store::apply_readiness_overlay(&mut entries);
+    fold_entries(&entries, graph_path, cwd, claims_dir, registry_path, teams)
+}
+
+fn fold_entries(
+    entries: &[Value],
+    graph_path: &PathBuf,
+    cwd: &PathBuf,
+    claims_dir: Option<&PathBuf>,
+    registry_path: &std::path::Path,
+    teams: &[Value],
+) -> Result<Value, String> {
     let projects = crate::org_board::project_map(cwd);
     let now_secs = (crate::claims::now_ms() / 1000).max(0) as u64;
     // One owner read for the whole answer: the registry's live teams, never
