@@ -76,7 +76,6 @@ while IFS= read -r doc; do
     /^[ \t]*(```|~~~)/ { fence = !fence; prev = $0; next }
     fence { prev = $0; next }
     {
-      ln++
       ok = ($0 ~ /docs-drift-ok/ || prev ~ /docs-drift-ok/)
       prev = $0
       if (ok) next
@@ -90,7 +89,7 @@ while IFS= read -r doc; do
           if (w[j] !~ /^[a-z][a-z0-9-]*$/) break
           chain = chain (chain == "" ? "" : " ") w[j]
         }
-        if (chain != "") printf "%s\t%d\t%s\t%s\n", DOC, ln, span, chain
+        if (chain != "") printf "%s\t%d\t%s\t%s\n", DOC, FNR, span, chain
       }
     }
   ' "$doc"
