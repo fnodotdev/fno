@@ -50,12 +50,13 @@ pub fn arms_attention(
 /// The degraded status payload (daemon down or unreachable): the arms readout
 /// stands on its own, carrying both the full row list and the Rust-owned
 /// attention set, so a daemon's health never changes the payload schema.
-pub fn degraded_status_payload(arms: &[crate::tick_ledger::ArmStatus]) -> Value {
+pub fn degraded_status_payload(home: &AgentsHome, arms: &[crate::tick_ledger::ArmStatus]) -> Value {
     json!({
         "schema_version": 1,
         "daemon": null,
         "arms": arms,
         "arms_attention": arms_attention(arms),
+        "background_band": crate::priority_band::status_value(home, None),
         "stuck_work": crate::stuck_work::status_value(
             &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         ),

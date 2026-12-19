@@ -2,51 +2,97 @@
 //! outside-load ask, and the concurrency budget guess.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use crate::pid::Pid;
 use serde_json::Value;
 
 use crate::census::ProcRow;
+use crate::loop_runtime::Journal;
+use crate::priority_band::{
+    pid_is_gone, Band, Bands, LiveBands, REASON_RESTORE, REASON_SERVER, REASON_USER,
+};
 use crate::question_intake::IntakeRequest;
 
-pub(crate) fn runaway_candidates(pids: &[u32], procs: &[ProcRow]) -> Vec<u32> {
-    pids.iter()
-        .copied()
-        .filter(|pid| {
-            if pids.iter().filter(|other| *other == pid).count() != 1 {
-                return false;
-            }
-            let Some(proc) = procs.iter().find(|proc| proc.pid == *pid) else {
-                return false;
-            };
-            let mut words = proc.command.split_whitespace();
-            let binary = words.next().unwrap_or("").rsplit('/').next().unwrap_or("");
-            let args: Vec<_> = words.collect();
-            !(binary.starts_with("codex") && args.contains(&"app-server")
-                || binary == "opencode" && args.contains(&"serve"))
-        })
-        .collect()
+const CODEX_SERVER: &str = "codex app server";
+const OPENCODE_SERVER: &str = "opencode server";
+const FNO_DAEMON: &str = "fno daemon";
+const MUX_SERVER: &str = "mux server";
+const CLAUDE_DAEMON: &str = "claude daemon";
+const SHARED_PID: &str = "one pid, several agents";
+
+/// The server kind a command line names, for a server with no pid record.
+fn server_kind(command: &str) -> Option<&'static str> {
+    let mut words = command.split_whitespace();
+    let program = words.next()?;
+    let binary = program.rsplit('/').next().unwrap_or("");
+    let args: Vec<_> = words.collect();
+    if binary.starts_with("codex") && args.contains(&"app-server") {
+        Some(CODEX_SERVER)
+    } else if binary == "opencode" && args.contains(&"serve") {
+        Some(OPENCODE_SERVER)
+    } else if binary == "fno"
+        && (args.starts_with(&["--server"]) || args.starts_with(&["mux", "server"]))
+    {
+        Some(MUX_SERVER)
+    } else if (binary == "claude" || program.contains("/claude/versions/"))
+        && args.starts_with(&["daemon", "run"])
+    {
+        Some(CLAUDE_DAEMON)
+    } else {
+        None
+    }
 }
 
-pub(crate) fn restore_runaway_records(
-    records: &[(u32, u64)],
-    birth: impl Fn(u32) -> Option<u64>,
-    gone: impl Fn(u32) -> bool,
-    mut restore: impl FnMut(u32) -> bool,
-) -> Vec<(u32, u64)> {
-    records
-        .iter()
-        .copied()
-        .filter(|(pid, started)| match birth(*pid) {
-            Some(actual) if actual == *started => !restore(*pid),
-            Some(_) => false,
-            None => !gone(*pid),
-        })
-        .collect()
+/// Every server many workers run in. A pid record names its server first, then
+/// the command line, then a pid that more than one registry row carries.
+fn classify_servers(
+    recorded: &[(u32, &'static str)],
+    row_pids: &[u32],
+    table: &[ProcRow],
+) -> BTreeMap<u32, &'static str> {
+    let mut servers: BTreeMap<u32, &'static str> = recorded.iter().copied().collect();
+    for row in table {
+        if let Some(kind) = server_kind(&row.command) {
+            servers.entry(row.pid).or_insert(kind);
+        }
+    }
+    let mut seen = HashSet::new();
+    for pid in row_pids {
+        if !seen.insert(pid) {
+            servers.entry(*pid).or_insert(SHARED_PID);
+        }
+    }
+    servers
 }
 
+pub(crate) fn shared_servers(
+    home: &crate::paths::AgentsHome,
+    table: &[ProcRow],
+    daemon: Option<u32>,
+) -> BTreeMap<u32, &'static str> {
+    let snapshot: BTreeSet<u32> = table.iter().map(|row| row.pid).collect();
+    let (codex, _) = crate::footprint_cause::codex_app_server_serve(&snapshot);
+    let opencode = crate::footprint_cause::live_shared_serve_root_pids(&snapshot)
+        .map(|(pids, _)| pids)
+        .unwrap_or_default();
+    let recorded: Vec<(u32, &'static str)> = codex
+        .into_iter()
+        .map(|pid| (pid, CODEX_SERVER))
+        .chain(opencode.into_iter().map(|pid| (pid, OPENCODE_SERVER)))
+        .chain(daemon.map(|pid| (pid, FNO_DAEMON)))
+        .collect();
+    let mut warnings = Vec::new();
+    let row_pids: Vec<u32> = crate::spawn_gate::live_rows(&home.registry_json(), &mut warnings)
+        .into_iter()
+        .filter_map(|row| row.pid)
+        .collect();
+    classify_servers(&recorded, &row_pids, table)
+}
+
+/// `automatic` holds every process that still needs a lift: what an older
+/// build lowered, and any lift that failed.
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RunawayPriorities {
     automatic: Vec<(u32, u64)>,
@@ -89,84 +135,116 @@ fn write_runaway(state: &RunawayPriorities) -> std::io::Result<()> {
     std::fs::rename(temp, path)
 }
 
-fn task_policy(pid: u32, flag: &str) -> bool {
-    std::process::Command::new("/usr/sbin/taskpolicy")
-        .args([flag, "-p", &pid.to_string()])
-        .status()
-        .is_ok_and(|status| status.success())
+fn with_descendants(table: &[ProcRow], pid: u32) -> Vec<u32> {
+    let mut tree = crate::census::descendants(table, pid);
+    tree.push(pid);
+    tree
 }
 
-pub(crate) fn demote_runaway(cwd: &std::path::Path, pids: &[u32], procs: &[ProcRow]) {
-    if !cfg!(target_os = "macos") || !crate::agents_config::worker_qos_enabled(cwd) {
-        return;
+/// Lift what the record owes and every shared server found in the band, one
+/// pid at a time, because a lift does not reach children.
+///
+/// The children of a Codex or opencode server are worker commands, so a low
+/// one is lifted even when its server is not low. Another server's children
+/// can hold a process that the user lowered by hand, so they are lifted only
+/// with the server.
+fn lift_pass(
+    state: &mut RunawayPriorities,
+    servers: &BTreeMap<u32, &'static str>,
+    table: &[ProcRow],
+    bands: &mut impl Bands,
+) {
+    state.user_selected.retain(|(pid, birth)| {
+        !servers.contains_key(pid)
+            && match bands.birth(*pid) {
+                Some(actual) => actual == *birth,
+                None => !bands.gone(*pid),
+            }
+    });
+    let chosen: HashSet<u32> = state
+        .user_selected
+        .iter()
+        .flat_map(|(pid, _)| with_descendants(table, *pid))
+        .collect();
+    let mut wanted: BTreeMap<u32, &'static str> = BTreeMap::new();
+    for (pid, recorded) in std::mem::take(&mut state.automatic) {
+        match bands.birth(pid) {
+            Some(actual) if actual == recorded => {
+                for pid in with_descendants(table, pid) {
+                    wanted.insert(pid, REASON_RESTORE);
+                }
+            }
+            Some(_) => {}
+            None if bands.gone(pid) => {}
+            None => state.automatic.push((pid, recorded)),
+        }
     }
-    let Ok(mut state) = read_runaway() else {
-        return;
-    };
-    for pid in runaway_candidates(pids, procs) {
-        let Some(birth) = crate::daemon::process_start_time(pid) else {
-            continue;
-        };
-        let key = (pid, birth);
-        if state.automatic.contains(&key) || state.user_selected.contains(&key) {
-            continue;
-        }
-        state.automatic.push(key);
-        if write_runaway(&state).is_err() {
-            return;
-        }
-        if crate::daemon::process_start_time(pid) != Some(birth) || !task_policy(pid, "-b") {
-            state.automatic.retain(|entry| *entry != key);
-            if write_runaway(&state).is_err() {
-                return;
+    for (pid, kind) in servers {
+        let runs_commands = matches!(*kind, CODEX_SERVER | OPENCODE_SERVER);
+        if runs_commands || bands.band(*pid) == Band::Outside {
+            for pid in with_descendants(table, *pid) {
+                wanted.entry(pid).or_insert(REASON_SERVER);
             }
         }
     }
-}
-
-fn pid_is_gone(pid: u32) -> bool {
-    Pid::new(pid).is_none_or(|pid| matches!(pid.signal(0), crate::pid::SignalResult::AlreadyGone))
-}
-
-pub(crate) fn restore_runaway() {
-    let Ok(mut state) = read_runaway() else {
-        return;
-    };
-    let previous = state.clone();
-    state.automatic = restore_runaway_records(
-        &state.automatic,
-        crate::daemon::process_start_time,
-        pid_is_gone,
-        |pid| task_policy(pid, "-B"),
-    );
-    state.user_selected.retain(
-        |(pid, birth)| match crate::daemon::process_start_time(*pid) {
-            Some(actual) => actual == *birth,
-            None => !pid_is_gone(*pid),
-        },
-    );
-    if state != previous {
-        if let Err(error) = write_runaway(&state) {
-            tracing::warn!(%error, "runaway priority restore record failed");
+    for (pid, reason) in wanted {
+        if chosen.contains(&pid) && !servers.contains_key(&pid) {
+            continue;
+        }
+        let Some(birth) = bands.birth(pid) else {
+            continue;
+        };
+        let owed = match bands.band(pid) {
+            Band::Clean | Band::Itself => false,
+            Band::Outside => !bands.lift(pid, birth, reason),
+            Band::Unreadable => true,
+        };
+        if owed {
+            state.automatic.push((pid, birth));
         }
     }
 }
 
-fn preserve_user_demotions(pids: &[u32]) -> bool {
-    let Ok(mut state) = read_runaway() else {
-        return false;
+/// The lift half of every machine tick, whatever its verdict. An unreadable
+/// record still lets the servers be lifted, and is left as it is.
+pub(crate) fn lift_background_band(home: &crate::paths::AgentsHome, journal: &Journal) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let (table, _) = crate::census::process_table();
+    let servers = shared_servers(home, &table, Some(std::process::id()));
+    let previous = read_runaway();
+    let mut state = match &previous {
+        Ok(state) => state.clone(),
+        Err(error) => {
+            tracing::warn!(%error, "priority record is unreadable");
+            RunawayPriorities::default()
+        }
     };
+    lift_pass(&mut state, &servers, &table, &mut LiveBands { journal });
+    if previous.is_ok_and(|previous| previous != state) {
+        if let Err(error) = write_runaway(&state) {
+            tracing::warn!(%error, "priority record write failed");
+        }
+    }
+}
+
+/// Record the user's choice before it is acted on. `None` when it could not
+/// be recorded.
+fn preserve_user_demotions(pids: &[u32]) -> Option<Vec<(u32, u64)>> {
+    let mut state = read_runaway().ok()?;
+    let mut chosen = Vec::new();
     for pid in pids {
         let Some(birth) = crate::daemon::process_start_time(*pid) else {
             if pid_is_gone(*pid) {
                 continue;
             }
-            return false;
+            return None;
         };
-        let key = (*pid, birth);
-        state.preserve_user_choice(key);
+        state.preserve_user_choice((*pid, birth));
+        chosen.push((*pid, birth));
     }
-    write_runaway(&state).is_ok()
+    write_runaway(&state).is_ok().then_some(chosen)
 }
 
 /// The arm's pending-ask file name, placed by the same layout rule as the
@@ -445,8 +523,15 @@ fn pids_for_group(name: &str, recorded: &[(u32, u64)]) -> Vec<u32> {
 
 /// One answered outside-load option, acted on. Re-resolves the group's
 /// pids at apply time; records the answer as applied so the arm never
-/// acts on it twice. Returns the outcome line for the tick detail.
-pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
+/// acts on it twice. Returns the outcome line for the tick detail. `fleet` is
+/// never signalled or lowered: the ask is about load that is not fno's, and a
+/// name such as `codex` also matches the shared server.
+pub(crate) fn apply_answer(
+    answer: &str,
+    pending: &mut PendingAsk,
+    fleet: &HashSet<u32>,
+    journal: &Journal,
+) -> String {
     let text = answer.trim();
     if text.is_empty() || text.eq_ignore_ascii_case("leave everything alone") {
         return "left alone".to_string();
@@ -468,7 +553,13 @@ pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
         .iter()
         .map(|(pid, birth)| (*pid, *birth))
         .collect();
-    let pids = pids_for_group(name, &recorded);
+    let (skipped, pids): (Vec<u32>, Vec<u32>) = pids_for_group(name, &recorded)
+        .into_iter()
+        .partition(|pid| fleet.contains(pid));
+    let skipped = match skipped.len() {
+        0 => String::new(),
+        count => format!("; skipped {count} fleet process(es)"),
+    };
     match action {
         "quit" => {
             if group.bundle {
@@ -483,7 +574,7 @@ pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
                     }
                 }
             }
-            format!("quit {name}")
+            format!("quit {name}{skipped}")
         }
         "pause" => {
             for pid in pids {
@@ -493,40 +584,36 @@ pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
                 }
                 pending.paused_pids.push((pid, birth));
             }
-            format!("paused {name}")
+            format!("paused {name}{skipped}")
         }
         _ => {
-            if !preserve_user_demotions(&pids) {
+            let Some(chosen) = preserve_user_demotions(&pids) else {
                 return format!("could not record priority choice for {name}");
+            };
+            for (pid, birth) in chosen {
+                crate::priority_band::lower(journal, pid, birth, REASON_USER);
             }
-            for pid in pids {
-                demote_pid(pid);
-            }
-            format!("lowered priority of {name}")
+            format!("lowered priority of {name}{skipped}")
         }
     }
 }
 
-/// The demotion argv, the same one the spawn gate uses (`taskpolicy -b -p`
-/// on macOS, `renice 10 -p` on Linux); the user chose it, so no config
-/// gate applies here.
-fn demote_pid(pid: u32) {
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/sbin/taskpolicy")
-            .args(["-b", "-p", &pid.to_string()])
-            .status()
-    } else if cfg!(target_os = "linux") {
-        std::process::Command::new("/usr/bin/renice")
-            .args(["10", "-p", &pid.to_string()])
-            .status()
-    } else {
-        return;
-    };
-    let _ = status;
+/// Every pid an outside-load answer must leave alone.
+fn fleet_pids(home: &crate::paths::AgentsHome) -> HashSet<u32> {
+    let (table, _) = crate::census::process_table();
+    let roots = crate::session_cost::session_roots(home, &table);
+    let mut fleet = crate::session_cost::owned_pids(&table, &roots);
+    fleet.extend(shared_servers(home, &table, Some(std::process::id())).into_keys());
+    fleet
 }
+
 /// The answer fold for one arm tick: every fresh answer for the pending
 /// qid, applied once (the applied list rides the pending file).
-pub fn poll_answers(home: &crate::paths::AgentsHome, cwd: &std::path::Path) -> Option<String> {
+pub(crate) fn poll_answers(
+    home: &crate::paths::AgentsHome,
+    cwd: &std::path::Path,
+    journal: &Journal,
+) -> Option<String> {
     let mut pending = pending_ask()?;
     let qid = pending.qid.clone()?;
     let raw = journals_raw(home, cwd);
@@ -545,7 +632,7 @@ pub fn poll_answers(home: &crate::paths::AgentsHome, cwd: &std::path::Path) -> O
                 .and_then(|word| word.parse::<u32>().ok());
             apply_budget_answer(&a.answer, value, &mut pending)
         } else {
-            apply_answer(&a.answer, &mut pending)
+            apply_answer(&a.answer, &mut pending, &fleet_pids(home), journal)
         };
         if line.starts_with("could not record priority choice for ") {
             retry = true;

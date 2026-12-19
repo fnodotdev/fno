@@ -124,6 +124,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_orphans(&view, err);
     emit_pr_watch(&view, err);
     emit_control_plane_arms(&view, err);
+    for line in background_band_lines(view.background_band.as_ref()) {
+        emit(err, &line);
+    }
     emit_web_bridge(rep, err);
     emit_observer_unavailable(&view, err);
     emit_fd_limit(&view, err);
@@ -494,6 +497,35 @@ fn emit_pr_watch(view: &de::DoctorReport, err: bool) {
             &format!("fno doctor: pr-watch installed, awaiting first tick ({detail})."),
         );
     }
+}
+
+/// One line per fleet process in the macOS background band, and the count that
+/// could not be read. A clean fleet prints nothing.
+fn background_band_lines(band: Option<&de::BandSection>) -> Vec<String> {
+    let Some(band) = band else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = band
+        .rows
+        .iter()
+        .flatten()
+        .map(|row| {
+            format!(
+                "fno doctor: pid {} ({}, {}) is in the macOS background band and gets almost no processor time. Cause: {}. Fix: {}",
+                row.pid.unwrap_or(0),
+                row.kind.as_deref().unwrap_or("?"),
+                row.command.as_deref().unwrap_or("?"),
+                row.cause.as_deref().unwrap_or("unknown"),
+                row.remedy.as_deref().unwrap_or("unknown"),
+            )
+        })
+        .collect();
+    if let Some(count) = band.unreadable.filter(|count| *count > 0) {
+        lines.push(format!(
+            "fno doctor: the priority of {count} fleet process(es) could not be read, so the background band is unmeasured for them."
+        ));
+    }
+    lines
 }
 
 fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
@@ -1351,5 +1383,25 @@ pub(crate) fn emit_codex_bind_report(result: &Value) {
             false,
             &format!("fno doctor: codex bind: FAILED codex={version}: {error}"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_band_lines_name_each_process_and_the_unread_count() {
+        let view = de::parse::<de::DoctorReport>(&serde_json::json!({"background_band": {
+            "rows": [{"pid": 7, "command": "claude", "kind": "worker",
+                "cause": "fno lowered it (user answer)", "remedy": "taskpolicy -B -p 7"}],
+            "unreadable": 2,
+        }}));
+        let lines = background_band_lines(view.background_band.as_ref());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("pid 7 (worker, claude)"), "{}", lines[0]);
+        assert!(lines[0].contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
+        assert!(lines[1].contains("2 fleet process(es) could not be read"));
+        assert!(background_band_lines(None).is_empty());
     }
 }
