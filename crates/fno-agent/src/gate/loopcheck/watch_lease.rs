@@ -10,6 +10,53 @@ use crate::harness::Harness;
 
 pub(super) const WATCH_SLACK_MS: i64 = 20 * 60_000;
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn park_ci_tier(
+    manifest: &str,
+    session_id: &str,
+    harness_session: Option<&str>,
+    harness: Option<&str>,
+    cwd: &std::path::Path,
+    project_events: &std::path::Path,
+    global_events: &std::path::Path,
+    now_ms: i64,
+) -> bool {
+    if !harness_can_idle(harness, std::env::var("FNO_DRIVER_LIB").is_ok()) {
+        return false;
+    }
+    let thread = codex_watch_target(harness, manifest, harness_session.unwrap_or(session_id));
+    if thread
+        .as_ref()
+        .is_some_and(|id| crate::codex_inject::thread_loaded(id) != Ok(true))
+    {
+        return false;
+    }
+    let Some((key, holder)) = claim_pair(manifest) else {
+        return false;
+    };
+    let lease_ms = 15 * 60_000 + WATCH_SLACK_MS;
+    if !renewal_holds(
+        &key,
+        &holder,
+        &crate::claims::renew(&key, &holder, lease_ms, None),
+        None,
+    ) {
+        return false;
+    }
+    let row = serde_json::json!({
+        "session_id": session_id, "pr": null, "blocker": "ci_tier", "reason": "ci_tier",
+        "expires_at_ms": now_ms + 15 * 60_000, "lease_ms": lease_ms,
+        "harness": harness, "harness_session_id": harness_session, "cwd": cwd, "codex_thread_id": thread,
+    });
+    super::fire_history::emit_to_both_checked(
+        project_events,
+        global_events,
+        "loop_check_watch_idle",
+        row,
+    )
+    .is_ok()
+}
+
 /// How long a build park lasts before the daemon wakes the session anyway:
 /// the longest one agent cargo holds an admission claim by default.
 const BUILD_PARK_MS: i64 = 60 * 60_000;
