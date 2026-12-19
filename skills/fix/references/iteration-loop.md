@@ -142,7 +142,7 @@ When your only outstanding work is a wait, do NOT keep waking every stop tick to
 
    A watcher dies with the host that runs it. After a resume, arm a new one. Wait on a pid with `kill -0 <pid>`, never on a `pgrep` pattern that another shell can match.
 
-4. **A wait on a person arms no watcher.** A question waits on somebody's act. So do an order from your lead and a merge freeze. End the turn with `<watching reason="person" on="<question id>|lead|freeze">` and nothing else. The gate refuses a name that is closed or unknown, and it prints the recorded answer. Otherwise the session parks with no timer until the answer, a mail or a new head wakes it. If a review or an outside hold is still pending at two stops in a row, the gate asks your lead about it. Your watcher keeps running.
+4. **A wait on a person arms no watcher.** A question waits on somebody's act. So do an order from your lead and a merge freeze. End the turn with `<watching reason="person" on="<question id>|lead|freeze">` and nothing else. The gate refuses a name that is closed or unknown, and it prints the recorded answer. Otherwise the session parks with no timer until the answer, a mail or a new head wakes it. If a review wait repeats with nothing changed, the gate asks your lead. An outside hold does the same. Your watcher keeps running.
 
 **Residual-turn austerity.** The few turns that remain (the initial arm-and-tag, a timeout re-arm) must be near-empty: the tag plus at most one short line. No status recap, no "waiting for it to settle" narration, no restating what you armed. The transcript is the user's review artifact. The wait machinery's job is to be invisible in it.
 
