@@ -567,11 +567,11 @@ pub(crate) fn apply_answer(
                 let _ = std::process::Command::new("osascript")
                     .args(["-e", &script])
                     .output_bounded(LOCAL_SECS);
-            } else {
-                for pid in pids {
-                    if let Some(pid) = Pid::new(pid) {
-                        pid.signal(libc::SIGTERM);
-                    }
+                return format!("quit {name}");
+            }
+            for pid in pids {
+                if let Some(pid) = Pid::new(pid) {
+                    pid.signal(libc::SIGTERM);
                 }
             }
             format!("quit {name}{skipped}")

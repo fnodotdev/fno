@@ -144,7 +144,7 @@ The mux shows a standing hold without a command. The status row reads `fleet-sto
 
 macOS can put a process in the background band (`taskpolicy -b`). The process then runs at priority 4 and gets almost no processor time on a busy machine. fno never puts a fleet process there. Only the user's own "lower priority of X" answer lowers a process, and that answer skips fleet processes and shared servers.
 
-The machine tick used to lower every live worker on a runaway. The Codex rows carry the pid of the shared Codex app server. So on 2026-12-19 the tick lowered that server, and every Codex command inherited the band. Now the tick only lifts. On every verdict it lifts a shared server that it finds in the band, and any worker that an older build lowered. The shared servers are the Codex app server, the opencode server, the mux server, the fno daemon, the Claude daemon and any pid that two live rows share. A lift that fails stays in `state/machine-runaway-priorities.json` for the next tick.
+The machine tick used to lower every live worker on a runaway. The Codex rows carry the pid of the shared Codex app server. So on 2026-12-19 the tick lowered that server, and every Codex command inherited the band. Now the tick only lifts. On every verdict it lifts a shared server that it finds in the band, and any worker that an older build lowered. The shared servers are the Codex app server, the opencode server, the mux server, the fno daemon and the Claude daemon. Any pid that two live rows share counts too. A lift that fails stays in `state/machine-runaway-priorities.json` for the next tick.
 
 Measured shares of one core, for one command that uses all the time it can get for 60 seconds. The machine has 16 cores.
 
@@ -153,7 +153,7 @@ Measured shares of one core, for one command that uses all the time it can get f
 | 2026-12-19 15:30Z, load 190 to 208 | 36% | 64% | 0.4% |
 | NORMAL_ROW |
 
-The stated minimum is 50 percent of a core at normal load and 20 percent at overload. Overload is more than 4 waiting jobs per core. The throughput and latency tiers (`taskpolicy -t` and `-l`) gave 33 to 36 percent in the same overload reading, so they are no use as a softer brake.
+The stated minimum is 50 percent of a core at normal load and 20 percent at overload. Overload is more than 4 waiting jobs per core. The tiers (`taskpolicy -t` and `-l`) gave 33 to 36 percent in the same overload reading. So they are no use as a softer brake.
 
 Four facts to know before you touch a priority:
 

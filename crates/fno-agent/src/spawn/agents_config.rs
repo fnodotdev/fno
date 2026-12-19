@@ -1277,8 +1277,8 @@ fn positive_seconds(cwd: &Path, key: &str, default: u64) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Resolve `agents.worker_qos`: `true` = demote workers (the `utility` default),
-/// `"off"` = no demotion. Any other value coerces to the default.
+/// Resolve `agents.worker_qos`: `true` = launch workers behind [`crate::spawn_gate::qos_wrap`]
+/// (the `utility` default), `"off"` = no wrap. Any other value coerces to the default.
 pub fn worker_qos_enabled(cwd: &Path) -> bool {
     !matches!(
         resolve_agents_value(cwd, "worker_qos").as_deref(),

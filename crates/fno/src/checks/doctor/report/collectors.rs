@@ -511,7 +511,7 @@ fn agent_status() -> AgentStatus {
 /// The fleet processes in the macOS background band, as fno-agent names them.
 /// An older fno-agent carries no such field.
 fn background_band_report(status: &AgentStatus) -> Value {
-    let reason = match status {
+    let reason: &str = match status {
         AgentStatus::Read(payload) => match payload.pointer("/background_band") {
             Some(band) if band.is_object() => return band.clone(),
             _ => "status payload carries no background_band",

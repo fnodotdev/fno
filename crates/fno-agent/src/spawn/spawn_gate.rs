@@ -7,7 +7,7 @@
 //! The gate is READ-ONLY: the `max_live` slot cap counts the fno registry
 //! (worker provenance) and the RAM floor reads system `vm_stat`/meminfo. The
 //! claude daemon roster is consulted only as a LIVENESS ORACLE for fno bg rows
-//! that carry no local pid, and by the post-spawn QoS demotion helper — never
+//! that carry no local pid, never
 //! as a population to count (: the roster's non-work sessions must not
 //! consume worker slots; only rows that are ALSO in the fno registry count).
 //! The gate's only writes are its own claims (`spawn-gate` check→dispatch mutex,
@@ -1182,7 +1182,7 @@ fn gate_claims_root() -> Option<PathBuf> {
 /// Flags the spawn arm parses for the gate.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GateFlags {
-    /// Bypass cap AND RAM floor (still QoS-demotes); prints a forced line.
+    /// Bypass cap AND RAM floor (the QoS wrap still applies); prints a forced line.
     pub force: bool,
     /// Fail immediately at cap instead of queueing.
     pub no_wait: bool,
