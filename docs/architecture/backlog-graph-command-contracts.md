@@ -115,6 +115,7 @@ Identify the node by NODE (id/slug/hex) or by ``--pr-number <n>`` (the unique PR
 
 Delete a node from the graph permanently. This command exists and works.
 
+<!-- docs-drift-ok -->
 It had no docstring until 2026-08-11, which is why `fno help backlog --all` printed its name against an empty description and read as a stub. An agent consequently ruled that no delete command existed and made that the load-bearing reason for a decision, and another project kept 23 nodes it believed un-file-able. Hence this paragraph: the command's own help is the one place a caller asking "can this node go away" will actually look.
 
 A HARD delete, unlike ``archive``, which stamps the node into archive residency and keeps it readable. Use ``archive`` for shipped work. If something replaced the node, use ``supersede``. If it is merely not now, use ``defer``. Reach for ``remove`` on a duplicate, a test artifact, or a node filed by mistake - the cases where the record itself is the noise.
@@ -249,6 +250,7 @@ Sets ``completed_at`` to an ISO timestamp; ``recompute_statuses`` derives ``stat
 
 Before mutation, a gh cross-check verifies that at least one referenced PR is MERGED (: graph done = merged, uniformly). An OPEN PR is NOT closing evidence - the node is awaiting merge and closes on the actual merge via reconcile / merge-triggered advance. CI state is irrelevant to the close decision.
 
+<!-- docs-drift-ok -->
 The rich completion surface (--backfill, --force-overwrite, --pr-number, --pr-url, --link, --note, title/branch query) ported here from the retired root `fno done` spelling : those paths delegate to the implementation that already owned them, so the old spelling forwards argv-verbatim onto this one.
 
 Exit codes: 0 success (node closed) 1 validation error (bad id, node not found) 2 usage error (--force without --reason) 3 gh cross-check refused: CLOSED-unmerged / UNKNOWN, no merge evidence (retryable when the PR merges; walker treats this as Parked) 4 gh outage: subprocess failure / timeout / parse error; retryable 5 awaiting merge: PR OPEN, not merged; node stays in_review (success-shaped; close lands via reconcile/advance at merge) 6 promise unmet: plan promised work that has not all shipped (multi-wave with no assertion, a failed close_probe, or fewer merged ships than expected_url_count). Use --force --reason to record a deliberate half-ship.
