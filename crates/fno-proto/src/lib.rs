@@ -593,6 +593,7 @@ pub enum BlockDir {
 /// every mouse-reporting terminal reports and cmd never is (SGR has no cmd
 /// bit): an alt click on a mouse-owning pane is the mux's link-open gesture
 /// there. `#[serde(default)]` keeps a pre-v112 peer decoding.
+/// CI regeneration probe.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
