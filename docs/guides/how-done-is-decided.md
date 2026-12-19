@@ -13,7 +13,7 @@ Four questions are separate. A yes to one is not a yes to the next.
 | Is the run done? | The first two answers, plus the checks below. |
 | Can the PR merge? | The merge gate. The merge is yours unless you turn on auto-merge. |
 
-A run ends as `DonePRGreen` when all of these are true:
+A run ends as `DonePRGreen` only after all of these are true:
 
 1. A PR exists, and it contains your latest local commit.
 2. Each required check on that PR passed.

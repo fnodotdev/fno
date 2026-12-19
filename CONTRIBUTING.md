@@ -76,7 +76,7 @@ Open a GitHub issue before sending a pull request. The issue states the problem:
 
 CI runs these on every PR (`.github/workflows/`):
 
-- **cli-ci** runs the `fno-agent` Rust tests, the Python contract tests under `tests/py/`, the shell tests, and the check that generated files match their sources.
+- **cli-ci** runs the `fno-agent` Rust tests, the Python contract tests and the shell tests. It also checks that generated files match their sources.
 - **rust-ci** runs `cargo fmt --check`, `cargo check` and `clippy` on the crates.
 - **guards** runs the small repository checks in `scripts/ci/`.
 

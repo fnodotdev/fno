@@ -34,7 +34,7 @@ fno agent spawn --name helper -H codex --as pane --at current --split down "fix 
 
 `--portal N` shows the thread in portal N. `--portal new` takes the next free number. Portals work with threads only.
 
-`--at` works with `--as pane` only. On a thread, the command refuses it and names `--from`. `--at current` finds the calling pane from `FNO_PANE`, so run it inside a mux pane. It needs `--split`, and it refuses if that pane is gone.
+`--at` works with `--as pane` only. On a thread, the command refuses it and names `--from`. `--at current` finds the calling pane from `FNO_PANE`, so run it inside a mux pane. It needs `--split`. If that pane is gone, the command refuses.
 
 `--bounded-placement` (hidden) is the spawn-side lane for automated placement, such as the outage handoff's successor spawn. Placement serializes under the mux lease. The selector picks a stable tab with room. At most four panes per tab are enforced.
 

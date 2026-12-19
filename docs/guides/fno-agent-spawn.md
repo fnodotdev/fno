@@ -118,7 +118,7 @@ fno agent spawn --name digger \
   -H codex --as pane --at current --split down "investigate the failing test"
 ```
 
-`--at current` resolves the calling pane from the `FNO_PANE` environment variable the mux server sets in every pane, and requires `--split` and `--as pane`. It opts into *strict* placement: if the anchor pane is gone, a selector names a workspace or tab the anchor is not in, or the split cannot fit the minimum pane size, the spawn refuses (nonzero exit) rather than substituting focus or minting a new tab.
+`--at current` resolves the calling pane from the `FNO_PANE` environment variable the mux server sets in every pane, and requires `--split` and `--as pane`. This placement is strict, and the spawn exits nonzero in three cases. The calling pane is gone. A selector names a workspace or tab without that pane. The split cannot fit the minimum pane size. The spawn never picks another pane or opens a new tab instead.
 The mux server never creates a tab and never steals the viewer's focus on this path.
 On a strict spawn the `--json` receipt carries `placement` with the server-committed `anchor`, `direction`, `fallback` (`refuse`), `squad` (the receipt's field name for the workspace), and `tab`, so automation captures real identities instead of predicting pane ids.
 A provider that exits before it is ready is treated as a launch failure: the spawned pane is reaped, the split collapses through normal tree normalization, and no agent registry row is written.

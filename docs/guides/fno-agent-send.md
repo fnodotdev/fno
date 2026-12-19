@@ -80,7 +80,7 @@ The process still exits 0.
 
 Send resolves delivery in order:
 
-**claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. Claude peers are never PTY-injected (Locked Decision 9); the daemon's `agent.deliver` RPC returns `delivered: false, reason: "claude-routes-via-socket"` for claude names, and the client handles the socket delivery directly.
+**claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. The daemon never writes to the terminal of a Claude peer. Its `agent.deliver` call answers `delivered: false, reason: "claude-routes-via-socket"`, and the client delivers over the socket.
 
 **codex and gemini hosted peers.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. The daemon checks the per-provider injection gate, then writes the bracketed-paste frame into the worker's PTY socket. If the daemon is unreachable, `_daemon_rpc` returns None and the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 

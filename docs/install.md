@@ -233,7 +233,7 @@ fno agent audit restart       # restart the daemon on the new build
 
 A running process keeps its old code until it restarts. `fno agent audit restart` restarts the agents daemon. It also restarts each mux server that has an old protocol version and shows no live pane. Your workers keep running.
 
-> **Warning:** `fno agent audit restart --mux` restarts every live mux server, including those that show live panes. Each attached screen disconnects, so attach again afterward. The panes keep running, and the command refuses to end a pane that cannot survive the restart. Use it only when `fno doctor` reports that a running mux server is older than the installed binary.
+> **Warning:** `fno agent audit restart --mux` restarts every live mux server, including those that show live panes. Each attached screen disconnects, so attach again afterward. The panes keep running, and the command refuses to end a pane that cannot survive the restart. If `fno doctor` reports that a running mux server is older than the installed binary, use it. Otherwise, leave it out.
 
 In a running Claude Code session, update the plugin or start a new session to load new skills and hooks.
 
@@ -241,7 +241,7 @@ In a running Claude Code session, update the plugin or start a new session to lo
 
 The wheel from `uv tool install fno` is frozen at 0.4.8. Run `fno update` twice. The first run upgrades the wheel. The second run installs the release binaries in `~/.fno/install/bin`.
 
-- If the first run stops with "Could not locate the fno CLI source", run `uv tool upgrade fno`. Then run `fno update` again. Version 0.4.4 and older stop this way.
+- If the first run stops with `Could not locate the fno CLI source`, run `uv tool upgrade fno`. Then run `fno update` again. Version 0.4.4 and older stop this way.
 - If the move fails, `fno` names the command and waits one hour before it tries again.
 
 ## Uninstall

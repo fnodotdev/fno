@@ -375,7 +375,7 @@ For the full field list see [architecture/control-plane-loop.md](architecture/co
 
 #### Completion (external truth, not gates)
 
-There are no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. A session is done when external reality agrees: a PR exists, CI is green, and the required review is complete. The plan's `done_probes` must also pass. A spent budget ends the run with its own reason. That decision is made by the read-only `fno agent loop check` command (see [architecture/control-plane-loop.md](architecture/control-plane-loop.md)); terminal side effects (ledger record, plan stamp/graduate, handoff) are written by `fno agent loop finalize`. The `<promise>` tag signals the agent's belief that work is complete; the loop only terminates when `loop-check` confirms it against the world.
+There are no completion gates. The read-only `fno agent loop check` command decides from the PR, CI, the review and the plan's `done_probes`. The `<promise>` tag is the agent's claim that the work is complete, and the command checks that claim. After the run ends, `fno agent loop finalize` writes the ledger record, the plan stamp and the handoff. [The control plane loop](architecture/control-plane-loop.md) has the full rules.
 
 ### STATE.md
 

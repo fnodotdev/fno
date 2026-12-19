@@ -4,7 +4,7 @@ Use `/fno:think` to answer a question with evidence. Use `/fno:blueprint` to wri
 
 ## The path of one file
 
-1. Run `/fno:think "How should we notify users about failed payments?"`. Think writes its findings to one Markdown file and prints the path.
+1. Run `/fno:think "How do we tell users about a failed payment?"`. Think writes its findings to one Markdown file and prints the path.
 2. Run `/fno:blueprint <path>` with that path. Blueprint adds the plan to the same file.
 3. Run `/fno:target <path>`. Target builds the plan, reviews it and opens the pull request (PR).
 

@@ -428,7 +428,7 @@ A target run uses three files. The manifest is in the state folder of the projec
 - `fno do target init` creates the manifest with the session inputs.
 - Nothing changes the manifest after init, except the writes that the init contract allows (`tests/hooks/test_manifest_immutable.sh`).
 - `STATE.md` follows valid task states (PENDING -> IN_PROGRESS -> DONE).
-- Recovery works when a file is damaged or missing (`tests/test-target-state-recovery.sh`).
+- Recovery works from a damaged or missing file (`tests/test-target-state-recovery.sh`).
 
 ### Hook Testing
 

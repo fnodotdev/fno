@@ -32,7 +32,7 @@ There were no `fno_invoked` or `fno_completed` events in `.fno/events.jsonl` to 
 
 2. **Probe hardening.** Each subprocess invocation runs with `timeout=10s`. Probes that return non-zero, time out, or signal-kill (negative returncode) are dropped from the sample rather than averaged in as fast 0ms runs. If more than 25% of probes fail the run aborts with a clear `RuntimeError`. This guard was added after sigma-review caught the silent-failure mode.
 
-3. **Per-session estimation.** The harness multiplies the median per-call latency by the per-command expected count per phase, tallied by grepping the skills, the hooks and the do/check-pr/sigma-review skill bodies for `fno <command>` invocations.
+3. **Per-session estimation.** The harness multiplied the median call time by the expected number of calls per phase. A search of the skills and hooks gave that number.
 
 4. **Session sample.** Sampled sessions come from `.fno/ledger.json`, filtered to those with the `do` phase and duration greater than 3 minutes. Eight sessions met the criteria, ranging from 3.4 min to 121 min total wall time.
 
