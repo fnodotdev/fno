@@ -86,6 +86,45 @@ fn the_wake_ladder_and_the_parked_gate_walk_together() {
         plans.is_empty(),
         "one operator notice per lapse; a fresh check-in re-arms"
     );
+    // An active lead with nothing due is counted from its activity: no wake.
+    // Silent past the line it gets the one-line wake, once. Work due, or a
+    // check-in row near two beats old, asks for the full check-in.
+    let sig = |quiet_idle, work_due, last_quiet_wake| {
+        BTreeMap::from([(
+            "x-aaa".to_string(),
+            ActivitySignal {
+                quiet_idle,
+                work_due,
+                last_quiet_wake,
+            },
+        )])
+    };
+    let mut plan_with = |signals: &BTreeMap<String, ActivitySignal>, last: i64| {
+        let beats = BTreeMap::from([("x-aaa".to_string(), Some(last))]);
+        plan_wakes_with(
+            &teams,
+            &beats,
+            &BTreeMap::new(),
+            &no_parks,
+            signals,
+            beat,
+            now,
+            &mut unplanned,
+        )
+        .into_iter()
+        .map(|p| (p.quiet, p.operator))
+        .collect::<Vec<_>>()
+    };
+    let fifty = now - 3000;
+    assert!(plan_with(&sig(600, false, None), fifty).is_empty());
+    assert_eq!(plan_with(&sig(3100, false, None), fifty), [(true, false)]);
+    assert!(plan_with(&sig(3100, false, Some(now - 60)), fifty).is_empty());
+    assert_eq!(plan_with(&sig(600, true, None), fifty), [(false, false)]);
+    assert_eq!(
+        plan_with(&sig(600, false, None), now - 5000),
+        [(false, false)],
+        "a check-in row near two beats old is asked for in full"
+    );
     // The parked gate walks the same map: a held park sleeps inside the
     // heartbeat window, an unreadable recheck also sleeps (fail-closed),
     // a moved set lifts in either direction, the lift's receipt holds
@@ -268,4 +307,25 @@ fn a_lead_with_no_readable_beat_is_named_not_none_overdue() {
     let outcome = outcome.unwrap();
     assert_eq!(outcome.skip_reason.as_deref(), Some("beat_unread"));
     assert!(outcome.detail.contains("alpha"), "{}", outcome.detail);
+    // work due reads the id lists a real beat row stamps
+    {
+        let view = |data: &serde_json::Map<String, Value>| {
+            crate::runtime::lead_checkin::de::BeatData::snapshot(data)
+        };
+        let quiet = serde_json::json!({
+            "open_prs": 0, "free_claim_no_driver": 0, "blocked": 0,
+            "blueprint_starts": [], "blueprint_target_ready": [], "blueprint_plan_ready": null,
+        });
+        let quiet = quiet.as_object().unwrap();
+        assert!(!beat_work_due(quiet, &view(quiet)));
+        for key in [
+            "blueprint_starts",
+            "blueprint_target_ready",
+            "blueprint_plan_ready",
+        ] {
+            let mut busy = quiet.clone();
+            busy.insert(key.to_string(), serde_json::json!(["x-aaaa"]));
+            assert!(beat_work_due(&busy, &view(&busy)), "{key}");
+        }
+    }
 }

@@ -147,3 +147,73 @@ fn a_split_team_refuses_instead_of_mailing_two_holders() {
     assert!(err.contains("split team"), "{err}");
     assert!(!bus_path(tmp.path()).exists());
 }
+
+#[test]
+fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _pin = pin_home(tmp.path());
+    let mut sessionless = team_row("lead-b", "x-eeee", 2, "live");
+    sessionless
+        .as_object_mut()
+        .unwrap()
+        .insert("harness_session_id".into(), json!(""));
+    write_registry(
+        tmp.path(),
+        json!([
+            team_row("lead-a", "x-dddd", 2, "live"),
+            worker_row("worker-1"),
+            sessionless
+        ]),
+    );
+    // A holder with no session id has no address the prompt drain reads.
+    assert!(!store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "lead-b",
+        "[fno:run_summary] run=r0",
+    ));
+    let stored = store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "lead-a",
+        "[fno:run_summary] run=r1",
+    );
+    assert!(stored);
+    let rows = read_bus(tmp.path());
+    // The routine row alone wakes nothing; a plain row beside it does.
+    assert!(!crate::lead_wake_triggers::has_wake_mail(
+        tmp.path(),
+        &rows,
+        "sess-lead-a"
+    ));
+    let mut plain = rows.clone();
+    plain.push(json!({"id": "plain-1", "to": "sess-lead-a", "from": "w", "body": "x"}));
+    assert!(crate::lead_wake_triggers::has_wake_mail(
+        tmp.path(),
+        &plain,
+        "sess-lead-a"
+    ));
+    assert_eq!(
+        rows.first().and_then(|r| r.pointer("/to")),
+        Some(&json!("sess-lead-a"))
+    );
+    assert_eq!(
+        rows.first().and_then(|r| r.pointer("/routine")),
+        Some(&json!(true))
+    );
+    // A receiver that holds no role keeps the live path.
+    let stored = store_routine_at(
+        &registry_path(tmp.path()),
+        &bus_path(tmp.path()),
+        &chats_dir(tmp.path()),
+        "events-push",
+        "worker-1",
+        "[fno:run_summary] run=r2",
+    );
+    assert!(!stored);
+    assert_eq!(read_bus(tmp.path()).len(), 1);
+}

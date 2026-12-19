@@ -15,8 +15,9 @@ use crate::session_activity::{
     error_class, ActivityFold, Tokens,
 };
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The most transcript a receipt reads, from the end of the file. A turn that
 /// starts before the cut reports `unmeasured: turn exceeds the tail`.
@@ -132,19 +133,87 @@ pub(crate) fn receipt(harness: &str, session_id: &str) -> Value {
     };
     let book = crate::model_price::price_book(&crate::model_price::state_dir());
     match store {
-        Store::File(path) => match tail(&path, RECEIPT_TAIL_BYTES) {
-            Ok((text, truncated)) => from_text(
-                harness,
-                session_id,
-                &text,
-                truncated,
-                now_epoch(),
-                book.as_deref(),
-            ),
-            Err(why) => unmeasured(&why),
-        },
+        Store::File(path) => file_receipt(harness, session_id, &path, book, now_epoch()),
         Store::Rendered(text) => from_text(harness, session_id, &text, false, now_epoch(), None),
     }
+}
+
+/// What one reading was folded from. The transcript is append-only, so an
+/// unmoved size and time is an unread tail.
+struct ReadingKey {
+    len: u64,
+    modified: std::time::SystemTime,
+    book: Option<Arc<crate::model_price::PriceBook>>,
+}
+
+impl PartialEq for ReadingKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.modified == other.modified
+            && self.book.as_ref().map(Arc::as_ptr) == other.book.as_ref().map(Arc::as_ptr)
+    }
+}
+
+/// Readings held at once. Past it the map starts over: the fleet's live
+/// sessions number in the tens.
+const READINGS_CAP: usize = 256;
+
+/// The receipt of one transcript file, folded once per change to it. Only
+/// the turn's age reads the clock, and it is set on every call.
+fn file_receipt(
+    harness: &str,
+    session_id: &str,
+    path: &Path,
+    book: Option<Arc<crate::model_price::PriceBook>>,
+    now: f64,
+) -> Value {
+    static READINGS: Mutex<BTreeMap<(String, PathBuf), (ReadingKey, Value)>> =
+        Mutex::new(BTreeMap::new());
+    let slot = (session_id.to_string(), path.to_path_buf());
+    let key = std::fs::metadata(path).ok().and_then(|meta| {
+        Some(ReadingKey {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            book: book.clone(),
+        })
+    });
+    if let Some(key) = &key {
+        let held = READINGS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, value)) = held.get(&slot).filter(|(at, _)| at == key) {
+            return aged(value.clone(), now);
+        }
+    }
+    let (text, truncated) = match tail(path, RECEIPT_TAIL_BYTES) {
+        Ok(read) => read,
+        Err(why) => return unmeasured(&why),
+    };
+    let value = from_text(harness, session_id, &text, truncated, now, book.as_deref());
+    if let Some(key) = key {
+        let mut held = READINGS.lock().unwrap_or_else(|e| e.into_inner());
+        if held.len() >= READINGS_CAP {
+            held.clear();
+        }
+        held.insert(slot, (key, value.clone()));
+    }
+    value
+}
+
+/// A held reading with its last turn's age read against `now`.
+fn aged(mut value: Value, now: f64) -> Value {
+    let started = value
+        .pointer("/last_turn/started_at")
+        .and_then(|at| turn_ts_epoch(&json!({ "timestamp": at })));
+    let turn = value
+        .pointer_mut("/last_turn")
+        .and_then(Value::as_object_mut);
+    if let (Some(started), Some(turn)) = (started, turn) {
+        turn.insert("age_s".into(), json!(age_s(started, now)));
+    }
+    value
+}
+
+fn age_s(started: f64, now: f64) -> u64 {
+    (now - started).max(0.0).round() as u64
 }
 
 /// The short word for who woke a turn, as `fno agent top` prints it.
@@ -329,7 +398,7 @@ pub(crate) fn from_text(
             let (calls, files) = calls_and_files(turn);
             let mut out = json!({
                 "started_at": turn_stamp(&rows[b]),
-                "age_s": start.map(|s| (now - s).max(0.0).round() as u64),
+                "age_s": start.map(|s| age_s(s, now)),
                 "provenance": prov.label(),
                 "woke_by": woke_by(prov),
                 "duration_s": start.zip(end).map(|(s, e)| (e - s).max(0.0).round() as u64),

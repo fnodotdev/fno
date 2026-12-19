@@ -13,8 +13,8 @@ Not for: a first run. That is the [quickstart](quickstart.md). For several agent
 | Ship a feature from an idea | `/fno:target "the idea"` | [target](guides/target.md) |
 | Ship a plan you already have | `/fno:target path/to/plan.md` | [target](guides/target.md) |
 | Ship a backlog node | `/fno:target <node-id>` | [backlog](backlog-usage.md) |
-| Explore a design before building | `/fno:think "X"` | [think and plan](guides/think-and-plan.md) |
-| Turn a design into a plan | `/fno:blueprint "X"` | [think and plan](guides/think-and-plan.md) |
+| Research a question before building | `/fno:think "X"` | [think and plan](guides/think-and-plan.md) |
+| Turn findings or an idea into a plan | `/fno:blueprint <path>` or `/fno:blueprint "X"` | [think and plan](guides/think-and-plan.md) |
 | Run a plan with no review and no PR | `/fno:execute path/to/plan.md` | [think and plan](guides/think-and-plan.md) |
 | Review a diff before you push | `/fno:review` | [review](guides/review.md) |
 | Open, check and close out a PR by hand | `/fno:ship pr create`, `check`, `merged` | [PR lifecycle](guides/pr-lifecycle.md) |
@@ -26,9 +26,9 @@ Not for: a first run. That is the [quickstart](quickstart.md). For several agent
 
 | Command | What it's for |
 |---------|---------------|
-| `/fno:think "X"` | Explore a design before building. Routes: default (design + acceptance criteria), `what-if` (stress-test failure modes), `panel` (multi-persona debate). |
-| `/fno:blueprint "X"` | Turn an approved design into an executable plan with waves and tasks. |
-| `/fno:target "X"` | The flagship loop: think to plan to code to review to a merge-ready PR. Point it at a feature, a plan path, or a backlog node id. |
+| `/fno:think "X"` | Research a question and write cited findings to one Markdown file. `what-if` asks how X breaks, `panel` reads X from several points of view, and `class` finds the code that owns X. |
+| `/fno:blueprint <path>` | Add the plan to the findings file. Give it an idea in quotes instead, and it writes a new file. |
+| `/fno:target "X"` | The flagship loop: plan to code to review to a merge-ready PR. Point it at a feature, a plan path, or a backlog node id. |
 | `/fno:execute` | Execute a plan: `flat` (default) or `waves`. No review, no PR. Target uses it for its build phase. |
 
 Size profiles set how much ceremony target runs. `S` is build and PR only. `M` (the default) adds docs and external review. `L` adds adversarial review, browser checks and a clean pass. Example: `/fno:target L "rebuild billing"`.

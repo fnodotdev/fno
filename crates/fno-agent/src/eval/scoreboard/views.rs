@@ -117,7 +117,7 @@ pub(crate) fn classify_deliveries(
 /// One classify call per command run, shared by every view fold.
 pub(crate) struct RunInputs {
     pub rows: Vec<Value>,
-    pub graph_nodes: std::sync::Arc<Vec<Value>>,
+    pub graph_nodes: Vec<Value>,
     pub events_paths: Vec<std::path::PathBuf>,
     pub classified: Value,
     pub by_node: Value,
@@ -138,7 +138,7 @@ pub(crate) fn load_run(project: Option<&str>) -> Result<RunInputs, String> {
     Ok(RunInputs {
         events_paths: super::readers::events_paths(&runs_journal),
         rows,
-        graph_nodes: std::sync::Arc::new(graph_nodes),
+        graph_nodes,
         classified,
         by_node,
     })

@@ -443,3 +443,49 @@ fn an_unarmed_pr_gets_no_disarm_write_on_a_hold_read() {
     assert!(disarm_note(Path::new("/repo"), &f, true).is_some());
     assert_eq!(disarm_note(Path::new("/repo"), &f, false), None);
 }
+
+/// The store read is narrowed to a light projection plus the ladder's own
+/// rows. The light row of an ancestor must not win over its full one.
+#[test]
+fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str, extra: Value| {
+        let mut row = json!({"id": id, "slug": id, "title": id, "type": "feature",
+                             "status": "in_review", "priority": "p2", "project": "fno",
+                             "cwd": "/repo"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            node(
+                "x-00aa",
+                json!({"type": "epic", "dispatch_hold": {
+                    "held": true, "reason": "awaiting ops", "set_by": "lead",
+                    "release_when": "ops done", "review_on": "2026-10-06"}}),
+            ),
+            node(
+                "x-00bb",
+                json!({"parent": "x-00aa", "pr_number": 9,
+                       "pr_url": "https://github.com/o/r/pull/9"}),
+            ),
+        ],
+    )
+    .unwrap();
+    let light = crate::authorized_merge::node_projection(&graph).unwrap();
+    let out = dispatch_hold_narrowed(Path::new("/repo"), &facts(9), &graph, &light, false);
+    assert!(
+        matches!(&out, ProbeOutcome::Refused(why) if why.contains("dispatch-hold:x-00aa")),
+        "{out:?}"
+    );
+
+    let broken = dir.path().join("broken/graph.json");
+    let db = crate::backlog::database_path(&broken);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    std::fs::write(&db, "not a database, and long enough to say so").unwrap();
+    assert!(crate::authorized_merge::node_projection(&broken).is_err());
+}

@@ -712,10 +712,10 @@ fn render_node_seed(
         .unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
         });
-    let floor = crate::agents_config::config_lookup(&cfg_root, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor_root = crate::backlog::settings::node_row_checkout(row)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| cfg_root.clone());
+    let floor = crate::backlog_ready::blueprint_floor_for(&floor_root);
     let (command, lifecycle) = node_seed_command(row, &floor, named)?;
     let brief = crate::backlog::autobrief::resolve_dispatch_brief(row);
     let stage = lifecycle.0.clone().unwrap_or_else(|| command.clone());
@@ -815,6 +815,16 @@ pub(crate) fn node_seed_command(
     let lifecycle =
         crate::backlog_ready::effective_command_with_floor(row, floor).map_err(|e| (e, 2))?;
     if let Some(named) = named {
+        if named == "/target" && lifecycle.0.as_deref() == Some("/blueprint") {
+            let node = row
+                .pointer("/id")
+                .and_then(Value::as_str)
+                .unwrap_or("this node");
+            return Err((
+                crate::backlog::node_seed::owes_plan_message(node, &lifecycle.1),
+                2,
+            ));
+        }
         let note = format!("command=named({named}; {})", lifecycle.1);
         return Ok((named.to_string(), (Some(named.to_string()), note)));
     }

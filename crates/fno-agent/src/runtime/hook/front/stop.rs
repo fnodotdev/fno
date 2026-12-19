@@ -243,6 +243,11 @@ fn pressure_check(
         general_trigger
     };
     let (fire_ctx, preparation) = probe.fire(trigger);
+    // A reading back under the trigger means the session compacted: free its
+    // band latches so the next climb nudges again. No reading clears nothing.
+    if !fire_ctx && probe.used_pct.is_some_and(|p| p < trigger) {
+        cx.latches.clear_ctx();
+    }
     if !fire_ctx || cx.latches.ctx.exists() {
         return None;
     }
@@ -1086,6 +1091,8 @@ fn foreign_rooted_writers(
 /// The latch files for one transcript and band, byte-for-byte the shell
 /// names so old and new sessions share one state.
 struct Latches {
+    dir: PathBuf,
+    ctx_prefix: String,
     ctx: PathBuf,
     orphan: PathBuf,
     flush: PathBuf,
@@ -1099,11 +1106,31 @@ struct Latches {
 impl Latches {
     fn new(dir: &Path, tbase: &str, band: u64) -> Self {
         Latches {
+            dir: dir.to_path_buf(),
+            ctx_prefix: format!(".context-nudge-ctx-{tbase}-"),
             ctx: dir.join(format!(".context-nudge-ctx-{tbase}-{band}")),
             orphan: dir.join(format!(".context-nudge-orphan-{tbase}-{band}")),
             flush: dir.join(format!(".context-nudge-flush-latch-{tbase}-{band}")),
             foreign: dir.join(format!(".context-nudge-flush-foreign-{tbase}-{band}")),
             flush_state: dir.join(format!(".context-nudge-flush-{tbase}")),
+        }
+    }
+}
+
+impl Latches {
+    /// Remove every band's context latch for this transcript.
+    fn clear_ctx(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&self.ctx_prefix)
+            {
+                std::fs::remove_file(entry.path()).ok();
+            }
         }
     }
 }

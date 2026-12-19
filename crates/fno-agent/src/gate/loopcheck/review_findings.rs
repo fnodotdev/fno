@@ -182,7 +182,11 @@ pub(super) fn review_journal_text(
     repo_slug: &str,
 ) -> String {
     let project_text = crate::event_store::review_text(events_path);
-    let global_text = crate::event_store::review_text(global_events_path);
+    let global_text = if repo_slug.is_empty() {
+        String::new()
+    } else {
+        crate::event_store::repo_attestation_text(global_events_path, repo_slug)
+    };
     merge_attestation_text(
         &project_text,
         &global_text,

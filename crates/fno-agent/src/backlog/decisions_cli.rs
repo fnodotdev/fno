@@ -226,13 +226,17 @@ pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
         Err(e) => {
-            eprintln!(
-                "decide: the graph could not be read ({e}), so a subject only \
-                 matches the exact string it was recorded under."
-            );
+            note_unread_graph(&e);
             None
         }
     }
+}
+
+pub(crate) fn note_unread_graph(reason: &str) {
+    eprintln!(
+        "decide: the graph could not be read ({reason}), so a subject only \
+         matches the exact string it was recorded under."
+    );
 }
 
 /// The soft graph read a subject query takes up front, exactly once. A

@@ -337,6 +337,17 @@ write_transcript "$SBX/t.jsonl" 600000
 run_hook "$(payload "$SBX/t.jsonl")"
 assert_contains "AC7: next band blocks again" "$OUT" '60% used'
 
+# a compact (reading back under the trigger) frees the latches: the next climb
+# nudges again at a band that already fired, and a stop inside it stays quiet
+write_transcript "$SBX/t.jsonl" 90000
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_absent "AC7: below trigger after a compact asks nothing" "$OUT" '"decision":"block"'
+write_transcript "$SBX/t.jsonl" 500000
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_contains "AC7: re-climb nudges again" "$OUT" '50% used'
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_absent "AC7: same band after the re-climb stays latched" "$OUT" '"decision":"block"'
+
 # === AC17: every-session context nudge (unpromoted) ============================
 # The probe ran for every session at the old role gate and was discarded; now
 # an unpromoted session past the GENERAL trigger (50) blocks with its own message

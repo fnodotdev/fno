@@ -105,7 +105,6 @@ How a feature flows from idea through the target pipeline to shipped PR:
 sequenceDiagram
     participant U as User
     participant R as /target
-    participant T as /think
     participant P as /blueprint
     participant O as /execute waves or /execute
     participant A as Agents (target/archer)
@@ -115,38 +114,34 @@ sequenceDiagram
     participant SH as Stop Hook
 
     U->>R: "build auth feature"
-    R->>R: Initialize target-state.md<br/>(status: IN_PROGRESS)
+    R->>R: Write the session manifest<br/>(inputs only, no status)
 
-    Note over R: Phase 1 - Think
-    R->>T: Design exploration
-    T-->>R: Design notes + BDD criteria
-
-    Note over R: Phase 2 - Plan
+    Note over R: Phase 1 - Plan (idea input only)
     R->>P: Create implementation plan
-    P-->>R: 00-INDEX.md + phase files
+    P-->>R: One Markdown plan file
 
-    Note over R: Phase 3 - Execute
+    Note over R: Phase 2 - Execute
     R->>O: Execute plan waves
     O->>A: Dispatch tasks to agents
     A-->>O: RESULT: SUCCESS + commit hash
     O-->>R: All waves complete
 
-    Note over R: Phase 4 - Review
-    R->>CR: Run 6 parallel review agents
-    CR-->>R: Review findings
+    Note over R: Phase 3 - Review
+    R->>CR: Run one reviewer inline
+    CR-->>R: Findings + a verdict for this commit
 
-    Note over R: Phase 5 - Verify
+    Note over R: Phase 4 - Verify
     R->>GV: Independent goal verification
     GV-->>R: 3-level verification results
 
-    Note over R: Phase 6 - Ship
+    Note over R: Phase 5 - Ship
     R->>PR: Create PR (Haiku fork)
     PR-->>R: PR URL
 
-    R->>R: Update target-state.md<br/>(all gates passed)
-    R->>U: <promise>MISSION COMPLETE</promise>
+    R->>SH: <promise>MISSION COMPLETE</promise>
 
-    Note over SH: Stop hook checks<br/>target-state.md on every<br/>exit attempt. Blocks if<br/>status: IN_PROGRESS and<br/>no promise tag found.
+    Note over SH: The stop hook reads the PR,<br/>CI, review and plan checks.<br/>If one is missing, it blocks<br/>the exit and names it.
+    SH-->>U: Run ends when all agree
 ```
 
 ---
@@ -225,7 +220,7 @@ graph LR
     end
 
     subgraph "Heavy - /execute waves"
-        OP_IN["Plan path<br/>(00-INDEX.md)"] --> OP_PARSE["Parse waves<br/>(fno agent internal target wave ready)"]
+        OP_IN["Plan path<br/>(one .md file)"] --> OP_PARSE["Parse waves<br/>(fno agent internal target wave ready)"]
         OP_PARSE --> OP_W1["Wave 1<br/>(sequential)"]
         OP_W1 --> OP_W2["Wave 2<br/>(parallel subagents)"]
         OP_W2 --> OP_WN["Wave N..."]
@@ -234,14 +229,13 @@ graph LR
     end
 
     subgraph "Autonomous - /target"
-        RA_IN["Feature string<br/>or plan path"] --> RA_INIT["Init target-state.md"]
-        RA_INIT --> RA_THINK["Think"]
-        RA_THINK --> RA_PLAN["Plan"]
+        RA_IN["Feature string<br/>or plan path"] --> RA_INIT["Write the manifest"]
+        RA_INIT --> RA_PLAN["Plan"]
         RA_PLAN --> RA_DO["Execute<br/>(/execute waves or /execute)"]
-        RA_DO --> RA_REVIEW["Code Review<br/>(6 agents)"]
+        RA_DO --> RA_REVIEW["Code Review<br/>(one inline reviewer)"]
         RA_REVIEW --> RA_VERIFY["Goal Verify<br/>(3-level)"]
         RA_VERIFY --> RA_SHIP["Ship PR"]
-        RA_SHIP --> RA_GATES{"All gates<br/>passed?"}
+        RA_SHIP --> RA_GATES{"PR, CI, review<br/>and plan checks agree?"}
         RA_GATES -->|No| RA_DO
         RA_GATES -->|Yes| RA_PROMISE["promise tag"]
     end
@@ -255,10 +249,10 @@ graph LR
 
 | Aspect | /execute (Lightweight) | /execute waves (Heavy) | /target (Autonomous) |
 |--------|-------------------|--------------------|---------------------|
-| Input | Flat plan file | 00-INDEX.md with waves | Feature string or plan path |
+| Input | Plan file | Plan file that declares waves | Feature string or plan path |
 | Session | Single | Single | Multi-iteration, stop-hook enforced |
 | Parallelism | None | Wave-based via subagents | Inherits from /execute waves |
-| State tracking | None | STATE.md | target-state.md + STATE.md |
+| State tracking | None | STATE.md | STATE.md (the manifest holds inputs only) |
 | Completion | Manual | Manual | External truth: PR green + reviewed (loop-check) |
 | Exit control | Normal | Normal | Stop hook blocks until loop-check confirms done |
 
@@ -417,7 +411,7 @@ Hooks intercept CLI lifecycle events to enforce behavior. The footnote plugin us
 
 | Script | Event | Purpose |
 |--------|-------|---------|
-| `target-stop-hook.sh` | Stop | Blocks exit when target-state.md is IN_PROGRESS and no promise tag |
+| `target-stop-hook.sh` | Stop | Passes the stop event to `fno agent hook stop`, which decides from the PR, CI and review |
 | `session-start.sh` | SessionStart | Cross-platform wrapper that injects vision |
 | `inject-project-vision.sh` | SessionStart | Loads project context into session |
 | `spend-drift-monitor.sh` (front leg) | PostToolUse | Interactive spend cap + model-drift check (Claude Code only) |
@@ -425,16 +419,16 @@ Hooks intercept CLI lifecycle events to enforce behavior. The footnote plugin us
 
 ### Stop Hook Blocking Mechanism
 
-The stop hook is the core enforcement mechanism for autonomous loops:
+The stop hook keeps an autonomous run going until the facts prove that it is done:
 
-1. Hook reads JSON from stdin (transcript path, last assistant message)
-2. Detects platform via environment variables (`CLAUDE_PLUGIN_ROOT`, `GEMINI_PROJECT_DIR`, `CODEX_PLUGIN_ROOT`)
-3. Checks `target-state.md` for `status: IN_PROGRESS`
-4. Scans last assistant output for `<promise>` tag
-5. If in-progress and no promise: emits `block` decision with reason (becomes next user message)
-6. If complete or promise found: emits `allow` decision
+1. `hooks/target-stop-hook.sh` passes the event to `fno agent hook stop`. The script holds no policy.
+2. The handler finds the manifest of this session. A session with no manifest of its own can stop.
+3. If a cancel signal exists, the run ends as `Interrupted`.
+4. If the last message carries a `<promise>` tag, the handler reads the PR, CI, the review and the plan's `done_probes`.
+5. If one of them is missing, the handler blocks the stop. The reason becomes the next message to the agent.
+6. If all of them agree, the run ends. A spent budget or a run with no progress also ends it, with its own reason.
 
-**Age-based state preservation (infinite loop fix):** `init-target-state.sh` will reset a `COMPLETE` or `BLOCKED` state file only when the `created_at` timestamp is older than 300 seconds. States created within the same session are preserved as-is. This prevents the stop hook from re-blocking a session that just finished: without the age check, the hook would see `IN_PROGRESS` (after an erroneous reset), feed a `--resume` message, and loop indefinitely.
+[The control plane loop](architecture/control-plane-loop.md) has the full rules.
 
 Platform-specific output formats:
 - **Claude Code**: `{"decision":"block","reason":"...","systemMessage":"..."}`
@@ -487,7 +481,9 @@ Degradation is resolved per wave at dispatch time, not stamped into the session 
 
 `fno agent internal target wave ready` (`crates/fno-agent/src/backlog/wave_ready.rs`) parses the plan and prints the tasks `/execute waves` dispatches to agents.
 
-### 00-INDEX.md Format
+### Execution Strategy Format
+
+The plan file holds this block under its `## Execution Strategy` heading.
 
 ```yaml
 execution_mode: mixed    # sequential | parallel | mixed
@@ -532,7 +528,7 @@ HIDDEN_SHARED_OUTPUT_ROOTS = (
 
 ```mermaid
 graph TD
-    IDX["Parse 00-INDEX.md"] --> W1["Wave 1"]
+    IDX["Parse the plan file"] --> W1["Wave 1"]
     W1 --> W1_CHK{"Sequential<br/>or parallel?"}
     W1_CHK -->|Sequential| W1_SEQ["Execute tasks in order"]
     W1_CHK -->|Parallel| W1_PAR{"File or shared-output<br/>conflicts?"}

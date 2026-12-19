@@ -55,7 +55,7 @@ A failed reader prints `READER FAILED <name>: <reason>` on its own line, and the
 
 ## Between beats
 
-Keep a worker on the territory's top unplanned node. Run the command the line names: `start /fno:blueprint subagent <id>` or `target-ready: fno agent spawn "/fno:target <id>"` or `plan-ready: fno agent spawn "/fno:target <id>"`. Leave out `--name`. Spawn then names the worker for the node's slug, for example `t-visual-approval-gate`. A name carries no model. The registry row records the model the lane launched. This designs or builds work without a user request. The floor is `dispatch.blueprint_floor`. A lead can still blueprint one medium node by hand.
+Keep a worker on the territory's top unplanned node. Run the command the line names: `start /fno:blueprint subagent <id>` or `target-ready: fno agent spawn "/fno:target <id>"` or `plan-ready: fno agent spawn "/fno:target <id>"`. Leave out `--name`. Spawn then names the worker for the node's slug, for example `t-visual-approval-gate`. A name carries no model. The registry row records the model the lane launched. This designs or builds work without a user request. The floor is `dispatch.blueprint_floor`. A lead can still blueprint one medium node by hand. The spawn door refuses a `/fno:target` worker on a node that owes a plan (D3350, D1527): run `/fno:blueprint subagent <id>` from the lead first, or record `dispatch_command=/fno:target` on the node to build it unplanned on purpose.
 
 For each `seat-lead`, `start`, `target-ready` or `plan-ready` line, run the command it names, in check-in order. Do not start nodes the check-in omits. Its list is the ceiling. A `skip` needs no action. The row records it. A chat ask blocks Stop (rule chat_ask_unfiled).
 
