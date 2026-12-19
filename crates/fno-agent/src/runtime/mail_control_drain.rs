@@ -462,6 +462,10 @@ pub struct Landed {
 
 /// One control pass over the bus for one session. `None` is a clean no-op.
 pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
+    #[derive(serde::Deserialize)]
+    struct ControlIdentity {
+        id: String,
+    }
     let forms = address_forms(session);
     // Cheap gate: no pending flag, nothing to land; today's prompt-boundary
     // delivery still owns the body.
@@ -531,9 +535,9 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
         let confirmed = controls
             .iter()
             .take_while(|m| {
-                present
-                    .as_ref()
-                    .is_some_and(|p| p.contains(m.get("id").and_then(Value::as_str).unwrap_or("")))
+                serde_json::from_value::<ControlIdentity>(Value::clone(**m))
+                    .ok()
+                    .is_some_and(|row| present.as_ref().is_some_and(|p| p.contains(&row.id)))
             })
             .count();
         let last_id = confirmed
