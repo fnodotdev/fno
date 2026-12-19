@@ -417,7 +417,8 @@ fn doctor_test_rust_cargo_argv(argv: &[String]) -> Option<Vec<String>> {
             continue;
         }
         if !saw_rust {
-            if let Some(name) = tok.strip_prefix("crates/").filter(|n| !n.contains('/')) {
+            let path = tok.strip_prefix("./").unwrap_or(tok).trim_end_matches('/');
+            if let Some(name) = path.strip_prefix("crates/").filter(|n| !n.contains('/')) {
                 saw_rust = true;
                 tail.push("--manifest-path".to_string());
                 tail.push(format!("crates/{name}/Cargo.toml"));
