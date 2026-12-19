@@ -854,6 +854,22 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
     _FM_OURS=1
   fi
   if [[ -z "$_FM_OURS" ]]; then
+    _FM_ORPHAN=""
+    if [[ -n "$_FM_HSID" && "$_FM_HSID" != null && -n "${_FM_NODE_ID:-}" ]]; then
+      _FM_REGISTRY=$(fno agent internal registry-json 2>/dev/null) && _FM_REG_RC=0 || _FM_REG_RC=$?
+      if (( _FM_REG_RC == 0 )); then
+        _FM_REG_STATUS=$(printf '%s' "$_FM_REGISTRY" | jq -r --arg sid "$_FM_HSID" '(.sessions // .) | if type == "array" then [.[] | select((.harness_session_id // .session_id) == $sid)][0].status // "missing" else .[$sid].status // "missing" end' 2>/dev/null) || _FM_REG_STATUS=""
+        if [[ "$_FM_REG_STATUS" == exited || "$_FM_REG_STATUS" == missing ]]; then
+          _FM_NODE_CLAIM=$(fno agent claim status "node:$_FM_NODE_ID" --json --no-roster 2>/dev/null) && _FM_CLAIM_RC=0 || _FM_CLAIM_RC=$?
+          if (( _FM_CLAIM_RC == 0 )) && [[ $(printf '%s' "$_FM_NODE_CLAIM" | jq -r --arg sid "${TARGET_SESSION_ID:-}" '.session_id // empty' 2>/dev/null) == "${TARGET_SESSION_ID:-}" ]]; then
+            _FM_ORPHAN=1
+          fi
+        fi
+      fi
+    fi
+    if [[ -n "$_FM_ORPHAN" ]] && "${FNO_AGENT_BIN:-fno-agent}" state-cli archive --path "$STATE_FILE" --type target >/dev/null 2>&1; then
+      echo "[init-target-state] archived foreign manifest for stopped session $_FM_HSID; continuing fresh init" >&2
+    else
     _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
     {
       echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
@@ -874,6 +890,7 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
       echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
     } >&2
     exit 1
+    fi
   fi
   unset _FM_FNO_ID _FM_CREATED_AT _FM_HSID _FM_CUR_ID _FM_CUR_HARNESS _FM_OURS
 fi
