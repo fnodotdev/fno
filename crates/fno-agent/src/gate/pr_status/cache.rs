@@ -400,9 +400,7 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if fresh {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }

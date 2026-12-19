@@ -2623,11 +2623,7 @@ fn run_bounded_init(
     deadline: Instant,
     node: &str,
 ) -> Result<i32, Fail> {
-    let Ok(self_exe) = std::env::current_exe() else {
-        return Err(refuse(
-            "fno do target start: could not resolve the init door (own binary)",
-        ));
-    };
+    let self_exe = crate::agent_binary::resolve();
     // The progress file names the init step in flight for the timeout
     // receipt: the door and the bash helper append markers when the variable
     // is set, and this parent reads the last line after the kill. Temp +

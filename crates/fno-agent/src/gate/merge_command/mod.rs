@@ -1334,10 +1334,7 @@ fn manifest_field(repo: &Path, field: &str) -> Option<String> {
 }
 
 fn resolve_agents_bin() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("FNO_AGENT_BIN").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
-    }
-    std::env::current_exe().ok()
+    Some(crate::agent_binary::resolve())
 }
 
 /// One command hop into the fno-agent binary: `[bin, command]` with the JSON
