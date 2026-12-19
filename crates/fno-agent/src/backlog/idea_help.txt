@@ -83,3 +83,5 @@ Options:
 
   Paired command: `fno backlog remove <id>` deletes it (hidden; run its own
   --help).
+
+Agent filings name an epic with --parent <id>, or explain why they stand alone with --no-epic <reason> (at least 8 characters). A new small epic is another answer.

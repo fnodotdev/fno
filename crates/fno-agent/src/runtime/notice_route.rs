@@ -1376,10 +1376,15 @@ fn execute_fold(
                     // prompt: --separate always mints its own node.
                     "--separate",
                     "-J", "--details", &details,
-                ]);
+                ]).args(crate::backlog::create_cli::machine_filing_args(&details));
                 let new_node = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
                     .ok()
-                    .filter(|o| o.status.success())
+                    .filter(|o| {
+                        if !o.status.success() {
+                            eprintln!("notice filing refused: {}", String::from_utf8_lossy(&o.stderr));
+                        }
+                        o.status.success()
+                    })
                     .and_then(|o| receipt_id(&String::from_utf8_lossy(&o.stdout)));
                 let entry = state.keys.entry(key.clone()).or_default();
                 entry.node = new_node.clone();

@@ -262,6 +262,9 @@ fn file_nodes(
             "--details",
             &details,
         ])
+        .args(crate::backlog::create_cli::machine_filing_args(
+            "Repair repeated filing refusals",
+        ))
         .stdin(Stdio::null());
         let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
             .map_err(|e| format!("refusal fold idea {key}: {e}"))?;
