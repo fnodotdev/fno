@@ -314,7 +314,7 @@ fn work_due_reads_the_id_lists_a_real_beat_row_stamps() {
     let view = |data: &serde_json::Map<String, Value>| {
         crate::runtime::lead_checkin::de::BeatData::snapshot(data)
     };
-    let quiet = json!({
+    let quiet = serde_json::json!({
         "open_prs": 0, "free_claim_no_driver": 0, "blocked": 0,
         "blueprint_starts": [], "blueprint_target_ready": [], "blueprint_plan_ready": null,
     });
@@ -326,7 +326,7 @@ fn work_due_reads_the_id_lists_a_real_beat_row_stamps() {
         "blueprint_plan_ready",
     ] {
         let mut busy = quiet.clone();
-        busy.insert(key.to_string(), json!(["x-aaaa"]));
+        busy.insert(key.to_string(), serde_json::json!(["x-aaaa"]));
         assert!(beat_work_due(&busy, &view(&busy)), "{key}");
     }
 }
