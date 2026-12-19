@@ -129,6 +129,57 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let groups: &[&[&str]] = &[
+        &["config"],
+        &["doctor"],
+        &["do"],
+        &["do", "target"],
+        &["mux", "pane"],
+    ];
+    let mut failures = Vec::new();
+    let mut walked = 0;
+    for group in groups {
+        let mut args = group.to_vec();
+        args.push("--help");
+        let out = run(bin, &args);
+        assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
+        let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
+        let rows = menu
+            .split_once("Commands:")
+            .expect("group help has command rows")
+            .1;
+        for line in rows.lines().skip_while(|line| line.trim().is_empty()) {
+            let Some(row) = line.strip_prefix("  ") else {
+                break;
+            };
+            let Some((name, _)) = row.split_once("  ") else {
+                continue;
+            };
+            if name.is_empty() || name == "help" {
+                continue;
+            }
+            let expected = format!("fno {} {name}", group.join(" "));
+            let mut args = group.to_vec();
+            args.extend([name, "--help"]);
+            let out = run(bin, &args);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if out.status.code() != Some(0) || !stdout.contains(&expected) {
+                failures.push(format!(
+                    "{expected}: exit {:?}, stdout: {}, stderr: {}",
+                    out.status.code(),
+                    stdout,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            walked += 1;
+        }
+    }
+    assert!(walked >= 70, "walked only {walked} advertised commands");
+    assert!(
+        failures.is_empty(),
+        "advertised help failures:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// The transcript door's own command table, walked against the real binary:
