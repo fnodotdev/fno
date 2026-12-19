@@ -961,7 +961,7 @@ fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
 /// graph keeps every row: the fail-open posture of every reader.
 pub fn drop_expired(index: &mut Index, graph: &Path) {
     drop_expired_via(index, |ids| {
-        if !graph.exists() {
+        if !crate::backlog::database_path(graph).exists() {
             return None;
         }
         let mut closed = std::collections::HashSet::new();
