@@ -2,7 +2,7 @@
 
 Every node carries ONE `current_state` object next to its `details`: `{body, revision, updated_at, source_session_id, source_harness}`, plus a thread of note rows. `fno backlog note <id> <text>` APPENDS a comment row to the thread (one feed, oldest first, stamped with the writer's session identity) and leaves `current_state` alone. The thread is the live reading: `fno backlog note comment <id> --list` renders it oldest first. The journal keeps every pre-image, and the first append rides the node's journal into the thread. The hot row stays bounded and no history is lost.
 
-Owner: `crates/fno-agent/src/backlog/node_state.rs` (policy), `note_history.rs` (journal), `note_migrate.rs` (inventory, migration, readback). The public writer is `fno backlog note`. The public reader is `fno backlog notes history <id>`. Their bridges and the shipped recipient walk live in `cli/src/fno/graph/note_cli.py` and `cli/src/fno/backlog/note_notify.py`.
+Owner: `crates/fno-agent/src/backlog/node_state.rs` (policy), `note_history.rs` (journal), `note_migrate.rs` (inventory, migration, readback). The public writer is `fno backlog note`. The public reader is `fno backlog notes history <id>`. The public command, recipient selection, and write operation live in `crates/fno-agent/src/backlog/note_public.rs` and `crates/fno-agent/src/backlog/note_cli.rs`; the history reader lives in `crates/fno-agent/src/backlog/note_history.rs`.
 
 ## The rules
 
