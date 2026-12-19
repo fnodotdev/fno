@@ -109,7 +109,9 @@ fn hold_seat(path: &std::path::Path, seat: &str, refusal: &SeatRefusal, now: f64
     holds.retain(|_, t| *t > now);
     holds.insert(seat.to_string(), until);
     if let Ok(text) = serde_json::to_string(&holds) {
-        let _ = std::fs::write(path, text);
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("evals: seat hold not saved to {}: {e}", path.display());
+        }
     }
     until
 }
