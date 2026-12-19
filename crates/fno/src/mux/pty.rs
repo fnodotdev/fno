@@ -1385,13 +1385,7 @@ fn keeper_handshake(
     let Some(left) = time_left() else {
         return Err(expired());
     };
-    stream.set_read_timeout(Some(left)).map_err(|e| {
-        if e.raw_os_error() == Some(libc::EINVAL) {
-            HandshakeError::SocketEnded(format!("keeper child ended: {e}"))
-        } else {
-            HandshakeError::Other(e.to_string())
-        }
-    })?;
+    set_keeper_timeout(&stream, Some(left))?;
     stream
         .write_all(&keeper_frame_identify())
         .map_err(|e| HandshakeError::SocketEnded(e.to_string()))?;
@@ -1444,13 +1438,7 @@ fn keeper_handshake(
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        stream.set_read_timeout(Some(left)).map_err(|e| {
-            if e.raw_os_error() == Some(libc::EINVAL) {
-                HandshakeError::SocketEnded(format!("keeper child ended: {e}"))
-            } else {
-                HandshakeError::Other(e.to_string())
-            }
-        })?;
+        set_keeper_timeout(&stream, Some(left))?;
         let n = match stream.read(&mut read_buf) {
             Ok(n) => n,
             // A signal landing mid-read is not the keeper's answer: read again
@@ -1480,11 +1468,7 @@ fn keeper_handshake(
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        if let Err(error) = stream.set_read_timeout(Some(left.min(quiet))) {
-            if error.raw_os_error() == Some(libc::EINVAL) {
-                break;
-            }
-        }
+        set_keeper_timeout(&stream, Some(left.min(quiet)))?;
         let n = match stream.read(&mut read_buf) {
             Ok(0) => break,
             // The quiet window closing ends the drain; only a spent deadline
@@ -1520,8 +1504,19 @@ fn keeper_handshake(
     // seed the reader, or the tail arrives unanchored and the stream
     // desyncs (a payload byte read as a tag decodes as garbage - observed
     // as a phantom Exited that reaped a live pane).
-    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    set_keeper_timeout(&stream, None)?;
     Ok(Some((stream, reply, ring, buf)))
+}
+
+fn set_keeper_timeout(
+    stream: &std::os::unix::net::UnixStream,
+    timeout: Option<std::time::Duration>,
+) -> Result<(), HandshakeError> {
+    match stream.set_read_timeout(timeout) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+        Err(error) => Err(HandshakeError::Other(error.to_string())),
+    }
 }
 
 /// Wire a handshaken keeper connection into the mux: the reader thread
@@ -2475,6 +2470,48 @@ fn spawn_reader(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeper_handshake_preserves_exit_frame_after_output() {
+        let path =
+            std::env::temp_dir().join(format!("keeper-handshake-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 5];
+            stream.read(&mut request).unwrap();
+            stream
+                .write_all(&keeper_encode(
+                    KEEPER_TAG_IDENTIFY_REPLY,
+                    br#"{"v":1,"child_pid":123}"#,
+                ))
+                .unwrap();
+            stream
+                .write_all(&keeper_encode(KEEPER_TAG_OUTPUT, b"bad flag"))
+                .unwrap();
+            stream
+                .write_all(&keeper_encode(KEEPER_TAG_EXITED, &12i32.to_le_bytes()))
+                .unwrap();
+        });
+        let Some((stream, _, ring, seed)) =
+            keeper_handshake(&path, Duration::from_millis(100), true).unwrap()
+        else {
+            panic!("listener did not accept the handshake");
+        };
+        assert_eq!(ring, b"bad flag");
+        let (out_tx, _out_rx) = tokio::sync::mpsc::channel(4);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let keeper = wire_keeper(stream, Some(123), path.clone(), 9, seed, out_tx, exit_tx);
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while pane.exit_note().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn keeper_exit_frame_retains_child_exit_code() {

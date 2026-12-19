@@ -692,7 +692,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         Err(refusal) => return refuse(&refusal),
     };
 
-    if !matches!(bind, ArmBind::Died { .. }) {
+    if should_write_pane_row(&bind) {
         if let Err(exc) = write_pane_row(
             home,
             name,
@@ -740,6 +740,10 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
     // rewrites or truncates stdout, so the spawn name survives.
     eprintln!("{}", receipt.plain_line());
     0
+}
+
+fn should_write_pane_row(bind: &ArmBind) -> bool {
+    !matches!(bind, ArmBind::Died { .. })
 }
 
 fn refuse(refusal: &PaneRefusal) -> i32 {
@@ -1323,7 +1327,7 @@ pub fn write_pane_row(
         .as_ref()
         .map(|_| "requested".to_string())
         .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
-    let mut entry = RegistryEntry {
+    let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
         // An opencode pane runs on the vendor its `--model` names, the lane
@@ -1370,9 +1374,6 @@ pub fn write_pane_row(
             Lineage::captured((ctx.spawned_by_session.clone(), None, None)),
         )
     };
-    if matches!(bind, ArmBind::Died { .. }) {
-        entry.exited_at = Some(crate::claude_ask::now_iso());
-    }
     write_pane_row_txn(home, name, entry, replacing)
 }
 
@@ -1711,3 +1712,18 @@ mod requested_model_tests;
 #[cfg(test)]
 #[path = "tab_cap_tests.rs"]
 mod tab_cap_tests;
+
+#[cfg(test)]
+mod boot_death_tests {
+    use super::{should_write_pane_row, ArmBind};
+
+    #[test]
+    fn boot_death_does_not_leave_a_registry_row() {
+        assert!(!should_write_pane_row(&ArmBind::Died {
+            reason: "pane exited".into(),
+        }));
+        assert!(should_write_pane_row(&ArmBind::Unbound {
+            reason: "still starting".into(),
+        }));
+    }
+}
