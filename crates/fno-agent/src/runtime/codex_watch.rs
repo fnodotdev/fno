@@ -38,6 +38,7 @@ use crate::paths::AgentsHome;
 use crate::watch_expiry::{self, Evidence, Watch};
 pub(crate) mod quiet;
 mod salvage_prune;
+mod settle_rows;
 mod stall;
 
 /// Poll cadence. One coalesced status read per ci watch per tick: the cache
@@ -363,11 +364,21 @@ pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
         &deliver_settle,
         &crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon"),
     );
-    if let Err(error) = quiet::run(home) {
-        eprintln!("quiet recovery: {error}");
-    }
-    if let Err(error) = stall::run(home) {
-        eprintln!("blueprint stall: {error}");
+    match crate::state::load_registry(&home.registry_json())
+        .map_err(|error| error.to_string())
+        .and_then(|registry| {
+            settle_rows::read(&crate::gc_sweep::graph_path(home), &registry)
+                .map(|rows| (registry, rows))
+        }) {
+        Ok((registry, rows)) => {
+            if let Err(error) = quiet::run(home, &registry, &rows) {
+                eprintln!("quiet recovery: {error}");
+            }
+            if let Err(error) = stall::run(home, &registry, &rows) {
+                eprintln!("blueprint stall: {error}");
+            }
+        }
+        Err(error) => eprintln!("settle recovery: {error}"),
     }
     settled
 }

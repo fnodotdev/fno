@@ -981,7 +981,11 @@ fn vendor_stopped(
         .is_some_and(|word| word.trim() == "stopped")
 }
 
-pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
+pub(super) fn run(
+    home: &AgentsHome,
+    registry: &crate::state::Registry,
+    rows: &[Value],
+) -> Result<(), String> {
     // A fleet stop that holds spawns orders every worker idle: a resume is
     // re-admission, the scope the loop pause reads for the same reason.
     // Hold every nudge, resume, help and stop until the all-clear; an
@@ -990,29 +994,7 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
     {
         return Ok(());
     }
-    let registry = crate::state::load_registry(&home.registry_json()).map_err(|e| e.to_string())?;
-    let rows = crate::graph_store::read_rows_where(
-        &crate::gc_sweep::graph_path(home),
-        &crate::backlog::RowQuery {
-            fields: Some(
-                [
-                    "id",
-                    "status",
-                    "merge_status",
-                    "superseded_by",
-                    "sessions",
-                    "parent",
-                    "project",
-                    "type",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            ),
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
+
     // The live rulings the decisions surface renders, loaded once per tick:
     // the park gate reads the same set `fno backlog decisions` shows.
     let rulings = crate::decision_index::default_store_live()
@@ -1406,7 +1388,9 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                     sid,
                     &mut episode,
                     entry,
-                    &rows,
+                    &crate::gc_sweep::read_graph_rows(home)
+                        .ok_or_else(|| "graph unreadable".to_string())?
+                        .as_slice(),
                     &home.registry_json(),
                     &mut owners,
                     node,

@@ -250,21 +250,11 @@ fn save_episode(dir: &Path, sid: &str, episode: &Episode) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
-pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
-    let registry = crate::state::load_registry(&home.registry_json()).map_err(|e| e.to_string())?;
-    let rows = crate::graph_store::read_rows_where(
-        &crate::gc_sweep::graph_path(home),
-        &crate::backlog::RowQuery {
-            fields: Some(
-                ["id", "status", "merge_status", "superseded_by", "type"]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect(),
-            ),
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
+pub(super) fn run(
+    home: &AgentsHome,
+    registry: &crate::state::Registry,
+    rows: &[Value],
+) -> Result<(), String> {
     let now = chrono::Utc::now().timestamp();
     let watches =
         crate::watch_expiry::read_evidence(home, now * 1000).map_err(|e| e.to_string())?;
@@ -424,7 +414,9 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 if let Some(scope) = crate::burn_watch::node_owner(
                     Path::new(&entry.cwd),
                     &home.registry_json(),
-                    &rows,
+                    &crate::gc_sweep::read_graph_rows(home)
+                        .ok_or_else(|| "graph unreadable".to_string())?
+                        .as_slice(),
                     &mut owners,
                     node,
                 ) {

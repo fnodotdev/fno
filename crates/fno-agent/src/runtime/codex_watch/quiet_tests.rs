@@ -391,7 +391,16 @@ fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
     });
     for _ in 0..3 {
-        run(&home).unwrap();
+        run(
+            &home,
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+            &super::super::settle_rows::read(
+                &crate::gc_sweep::graph_path(&home),
+                &crate::state::load_registry(&home.registry_json()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     }
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     // The emitter commits rows into the events store beside the journal
@@ -552,7 +561,7 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
                 "status": "in_progress",
                 "priority": "p2",
                 "created_at": "2026-11-10T19:00:00+00:00",
-            })],
+            }), json!({"id": "x-unrelated-quiet", "status": "in_progress", "priority": "p2", "created_at": "2026-11-10T19:00:00+00:00"})],
             canonical_path: None,
             base_version: crate::graph_store::base_version(&graph).unwrap(),
             plan_rungs: None,
@@ -560,12 +569,23 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
         crate::graph_store::DEFAULT_LOCK_TIMEOUT,
     )
     .unwrap();
+    let selected = super::super::settle_rows::read(&graph, &registry).unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["id"], "x-quiet-stop-guard");
     VENDOR_LISTING.with(|slot| {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
             crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("stopped")),
         ]))
     });
-    let result = run(&home);
+    let result = run(
+        &home,
+        &crate::state::load_registry(&home.registry_json()).unwrap(),
+        &super::super::settle_rows::read(
+            &crate::gc_sweep::graph_path(&home),
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+        )
+        .unwrap(),
+    );
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     result.unwrap();
     let episode = home
@@ -1276,4 +1296,13 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         stop_skip, None,
         "the pass-through leaves the skip state alone"
     );
+}
+
+#[test]
+fn settle_rows_rejects_an_unreadable_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.db");
+    std::fs::write(&graph, b"invalid database").unwrap();
+    let registry = crate::state::Registry::default();
+    assert!(super::super::settle_rows::read(&graph, &registry).is_err());
 }
