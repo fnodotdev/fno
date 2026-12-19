@@ -140,26 +140,20 @@ pub fn root(all: bool) -> String {
 pub fn classify(args: &[OsString]) -> Option<String> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     match words.as_slice() {
-        ["doctor", command, "--help" | "-h"]
-            if matches!(
-                *command,
-                "bash-census"
-                    | "bundle"
-                    | "builds"
-                    | "disk"
-                    | "evals"
-                    | "harness-matrix"
-                    | "lanes"
-                    | "migrate"
-                    | "observer"
-                    | "reclaim"
-                    | "scratch"
-                    | "skill-diff"
-                    | "stalls"
-                    | "telemetry"
-                    | "test"
-            ) =>
-        {
+        ["doctor", "intel", "--help" | "-h"] => {
+            return Some(
+                "Usage: fno doctor intel\n\nPrint the session provenance report.\n".into(),
+            );
+        }
+        ["doctor", "lint", "--help" | "-h"] => {
+            let mut checks = vec!["style", "menu-caps"];
+            checks.extend_from_slice(crate::repo_lint::CHECKS);
+            return Some(format!(
+                "Usage: fno doctor lint <check> [args]\n\nChecks: {}\n",
+                checks.join(", ")
+            ));
+        }
+        ["doctor", command, "--help" | "-h"] => {
             let usage = match *command {
                 "bash-census" => "[--days N] [--cwd PATH] [--allow] [--json]",
                 "bundle" => "<build|check|lint> [args]",
@@ -175,24 +169,9 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 "stalls" => "[--events FILE]... [--since DATE] [--until DATE] [--json]",
                 "telemetry" => "<status|show|on|off>",
                 "test" => "[pytest-args...] | rust [cargo-args...] | <smoke|changed|census> [args]",
-                _ => "",
+                _ => return None,
             };
-            if !usage.is_empty() {
-                return Some(format!("Usage: fno doctor {command} {usage}\n"));
-            }
-        }
-        ["doctor", "intel", "--help" | "-h"] => {
-            return Some(
-                "Usage: fno doctor intel\n\nPrint the session provenance report.\n".into(),
-            );
-        }
-        ["doctor", "lint", "--help" | "-h"] => {
-            let mut checks = vec!["style", "menu-caps"];
-            checks.extend_from_slice(crate::repo_lint::CHECKS);
-            return Some(format!(
-                "Usage: fno doctor lint <check> [args]\n\nChecks: {}\n",
-                checks.join(", ")
-            ));
+            return Some(format!("Usage: fno doctor {command} {usage}\n"));
         }
         ["config", "paths", "--help" | "-h"] => {
             return Some(
@@ -214,21 +193,7 @@ pub fn classify(args: &[OsString]) -> Option<String> {
         ["do", "phase", "--help" | "-h"] => {
             return Some("Usage: fno do phase kill-check [plan-path]\n".into());
         }
-        ["do", "target", command, "--help" | "-h"]
-            if matches!(
-                *command,
-                "check-contained"
-                    | "check-dispatch-hold"
-                    | "check-review-gate"
-                    | "blast-check"
-                    | "denominator-ratio"
-                    | "request-self-review"
-                    | "resolve-model"
-                    | "resolve-owned-identity"
-                    | "review-invocation"
-                    | "status"
-            ) =>
-        {
+        ["do", "target", command, "--help" | "-h"] => {
             let usage = match *command {
                 "denominator-ratio" => "[--since-days N] [--json]",
                 "blast-check" => "<plan> [--quiet]",
@@ -236,7 +201,11 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 "resolve-model" => "<node> [--harness HARNESS]",
                 "review-invocation" => "[--harness HARNESS]",
                 "status" => "[node] [--plan-path PATH] [--json]",
-                _ => "",
+                "check-contained"
+                | "check-dispatch-hold"
+                | "check-review-gate"
+                | "resolve-owned-identity" => "",
+                _ => return None,
             };
             let (_, note) = DO_TARGET.iter().find(|(name, _)| name == command)?;
             return Some(format!(
@@ -253,18 +222,9 @@ pub fn classify(args: &[OsString]) -> Option<String> {
             ));
         }
         ["mux", "pane", command, "--help" | "-h"]
-            if matches!(
-                *command,
-                "ls" | "read"
-                    | "send"
-                    | "wait"
-                    | "kill"
-                    | "claim"
-                    | "release"
-                    | "split"
-                    | "break"
-                    | "focus"
-            ) =>
+            if crate::cli_args::PANE_COMMANDS_LIST
+                .split('|')
+                .any(|name| name == *command) =>
         {
             return Some(format!(
                 "Usage: fno mux pane {command} [args]\n\n{}",
