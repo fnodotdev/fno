@@ -1580,7 +1580,7 @@ static PROJECTION: Mutex<Option<(Vec<String>, Vec<AttentionItem>, Vec<String>)>>
 /// escalation note's mtime, the operator lane's length and mtime. `None`
 /// when a journal holds bytes its store has not ingested, or a store cannot
 /// be read: then only a full read answers.
-fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
+pub(crate) fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
     let stamp = |path: &Path| {
         std::fs::metadata(path).ok().map(|m| {
             let mtime = m

@@ -2624,6 +2624,52 @@ pub async fn gate_probe_rpc(
         .ok_or_else(|| "agent.gate-probe: answer carried no probe payload".to_string())
 }
 
+/// Read a caller-scoped needs projection from the daemon. The CLI remains the
+/// fallback when the daemon is absent or its bounded round trip fails.
+pub async fn needs_rpc(
+    sock: &std::path::Path,
+    cwd: &std::path::Path,
+    leg: &str,
+    since_epoch: Option<u64>,
+    budget: std::time::Duration,
+) -> Result<serde_json::Value, String> {
+    let mut params = serde_json::json!({"cwd": cwd.to_string_lossy(), "leg": leg});
+    if let Some(since) = since_epoch {
+        params["since_epoch"] = serde_json::json!(since);
+    }
+    let result = tokio::time::timeout(budget, daemon_rpc(sock, "agent.needs", params))
+        .await
+        .map_err(|_| "agent.needs: round trip exceeded the budget".to_string())??;
+    if let Some(error) = result.get("error").and_then(serde_json::Value::as_str) {
+        return Err(error.to_string());
+    }
+    result
+        .get("answer")
+        .cloned()
+        .ok_or_else(|| "agent.needs: answer carried no projection payload".to_string())
+}
+
+/// Read the caller-scoped lane snapshot through the daemon cache.
+pub async fn lanes_rpc(
+    sock: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        daemon_rpc(
+            sock,
+            "agent.lanes",
+            serde_json::json!({"cwd": cwd.to_string_lossy()}),
+        ),
+    )
+    .await
+    .map_err(|_| "agent.lanes: round trip exceeded 8s".to_string())??;
+    result
+        .get("answer")
+        .cloned()
+        .ok_or_else(|| "agent.lanes: answer carried no lane reading".to_string())
+}
+
 /// One probe compute costs ~2s of blocking-pool work daemon-side; the
 /// bound covers a queued compute behind another cwd's, plus the round trip.
 const GATE_PROBE_RPC_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);

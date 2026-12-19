@@ -76,6 +76,7 @@ pub mod daemon;
 pub mod daemon_debug;
 pub mod daemon_memory;
 pub mod daemon_predecessor;
+pub(crate) mod daemon_read_rpc;
 pub mod discovered_sessions;
 pub mod disk_floor;
 pub mod disk_report;

@@ -294,6 +294,22 @@ pub struct FoldOutcome {
 /// failure (timeout, nonzero exit, unparseable JSON) - the caller shows the
 /// degraded notice; `Some(vec)` (possibly empty) is a clean fold.
 pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
+    let started = tokio::time::Instant::now();
+    if let (Ok(cwd), Ok(since)) = (std::env::current_dir(), since_epoch.parse::<u64>()) {
+        if let Ok(answer) = crate::agents_view::needs_rpc(
+            &crate::agents_view::supervisor_sock_path(),
+            &cwd,
+            "window",
+            Some(since),
+            SHELLOUT_TIMEOUT,
+        )
+        .await
+        {
+            if let Ok(items) = serde_json::from_value(answer) {
+                return Some(items);
+            }
+        }
+    }
     let mut command =
         crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
     command
@@ -304,10 +320,8 @@ pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
         // orphan a process on each overlay open.
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
-    let output = tokio::time::timeout(SHELLOUT_TIMEOUT, fut)
-        .await
-        .ok()?
-        .ok()?;
+    let remaining = SHELLOUT_TIMEOUT.saturating_sub(started.elapsed());
+    let output = tokio::time::timeout(remaining, fut).await.ok()?.ok()?;
     if !output.status.success() {
         return None;
     }
@@ -339,6 +353,24 @@ pub async fn mine_now() -> Option<Vec<MineItem>> {
 /// read measured 4.99 s before it). A failure carries a reason: the bell
 /// names it over the last good fold instead of blanking the board.
 pub async fn questions_now() -> Result<QuestionsFold, String> {
+    let started = tokio::time::Instant::now();
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(answer) = crate::agents_view::needs_rpc(
+            &crate::agents_view::supervisor_sock_path(),
+            &cwd,
+            "items",
+            None,
+            QUESTIONS_TIMEOUT,
+        )
+        .await
+        {
+            if let Some(fold) =
+                parse_questions(&serde_json::to_vec(&answer).map_err(|e| e.to_string())?)
+            {
+                return Ok(fold);
+            }
+        }
+    }
     let mut command =
         crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
     command
@@ -347,7 +379,8 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
-    let output = match tokio::time::timeout(QUESTIONS_TIMEOUT, fut).await {
+    let remaining = QUESTIONS_TIMEOUT.saturating_sub(started.elapsed());
+    let output = match tokio::time::timeout(remaining, fut).await {
         Ok(Ok(output)) => output,
         Ok(Err(e)) => return Err(e.to_string()),
         Err(_) => {

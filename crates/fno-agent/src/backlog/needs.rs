@@ -651,6 +651,29 @@ fn default_sources(home: &AgentsHome, cwd: &Path) -> (Vec<PathBuf>, PathBuf) {
     (events, fno_dir.join("events.jsonl"))
 }
 
+fn needs_event_paths(
+    home: &AgentsHome,
+    cwd: &Path,
+    overrides: &[PathBuf],
+) -> (Vec<PathBuf>, PathBuf) {
+    let (default_events, runs_journal) = default_sources(home, cwd);
+    let mut event_paths = if overrides.is_empty() {
+        default_events
+    } else {
+        overrides.to_vec()
+    };
+    if overrides.is_empty() {
+        if let Some(root) = crate::paths::canonical_repo_root(cwd) {
+            let canonical_events = crate::paths::space_dir(&root).join("events.jsonl");
+            let cwd_events = crate::paths::space_dir(cwd).join("events.jsonl");
+            if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
+                event_paths.push(canonical_events);
+            }
+        }
+    }
+    (event_paths, runs_journal)
+}
+
 /// The two kinds that mark a question open or answered, wherever the family
 /// of question readers folds them.
 pub(crate) const QUESTION_TYPES: &[&str] = &["operator_question", "operator_question_closed"];
@@ -692,6 +715,15 @@ struct SourceRead {
 /// surface that delivers or answers an item reads this one projection, so a
 /// store an operator cannot read is a named source, never a silent empty list.
 fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
+    let (payload, status) = items_payload(home, cwd);
+    println!(
+        "{}",
+        serde_json::to_string(&payload).expect("serializing an owned value never fails")
+    );
+    status
+}
+
+pub(crate) fn items_payload(home: &AgentsHome, cwd: &Path) -> (Value, i32) {
     let fno_dir = home
         .root()
         .parent()
@@ -870,18 +902,11 @@ fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
         "items": items,
         "answered": answered,
     });
-    println!(
-        "{}",
-        serde_json::to_string(&payload).expect("serializing an owned value never fails")
-    );
     let any_unreadable = payload["sources"]
         .as_array()
         .map(|a| a.iter().any(|s| s.get("readable") == Some(&json!(false))))
         .unwrap_or(false);
-    if any_unreadable {
-        return 1;
-    }
-    0
+    (payload, if any_unreadable { 1 } else { 0 })
 }
 
 /// Mark only open question/pin items the canonical node-closed fold returned.
@@ -2379,6 +2404,16 @@ pub fn collect_needs_items(
     stamp_liveness(items)
 }
 
+pub(crate) fn window_items(
+    home: &AgentsHome,
+    cwd: &Path,
+    since: u64,
+    fires_floor: u64,
+) -> Vec<NeedItem> {
+    let (event_paths, runs_journal) = needs_event_paths(home, cwd, &[]);
+    collect_needs_items(home, &event_paths, &runs_journal, since, fires_floor, cwd)
+}
+
 fn needs_event_lines(journal: &Path, since: u64) -> Result<String, String> {
     crate::event_store::import_all(journal)?;
     let mut windowed = crate::event_store::EventQuery::of_types(WINDOWED_EVENT_TYPES);
@@ -2434,27 +2469,7 @@ pub async fn run_needs(rest: &[String], home: &AgentsHome) -> i32 {
     if args.items {
         return run_items(home, &cwd);
     }
-    let (default_events, runs_journal) = default_sources(home, &cwd);
-    let explicit_events = !args.events_override.is_empty();
-    let mut event_paths = if explicit_events {
-        args.events_override
-    } else {
-        default_events
-    };
-    // One journal per space: the cwd journal and the canonical journal are the
-    // same file now (the worktree fork is what the spaces move retired), so
-    // this push collapses to a no-op and stays only as the shape's record.
-    let canonical = crate::paths::canonical_repo_root(&cwd);
-    if let Some(root) = &canonical {
-        let canonical_events = crate::paths::space_dir(root).join("events.jsonl");
-        let cwd_events = crate::paths::space_dir(&cwd).join("events.jsonl");
-        if !explicit_events
-            && canonical_events != cwd_events
-            && !event_paths.contains(&canonical_events)
-        {
-            event_paths.push(canonical_events);
-        }
-    }
+    let (event_paths, runs_journal) = needs_event_paths(home, &cwd, &args.events_override);
     let since = args
         .since_epoch
         .unwrap_or_else(|| now_secs().saturating_sub(DEFAULT_WINDOW_SECS));

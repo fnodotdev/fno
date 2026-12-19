@@ -1043,6 +1043,16 @@ fn fno_bin() -> PathBuf {
 /// included. Treating exit 3 as a dead fold would blank the panel at exactly
 /// the moment its refusal is the answer.
 pub async fn fold_now() -> Option<Org> {
+    let started = tokio::time::Instant::now();
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Ok(answer) =
+            crate::agents_view::lanes_rpc(&crate::agents_view::supervisor_sock_path(), &cwd).await
+        {
+            if let Ok(org) = serde_json::from_value(answer) {
+                return Some(org);
+            }
+        }
+    }
     let mut command = crate::process_admission::tokio_command(fno_bin());
     command
         .args(["doctor", "lanes", "--json"])
@@ -1052,10 +1062,8 @@ pub async fn fold_now() -> Option<Org> {
         // can't orphan a Python process on each overlay open.
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
-    let output = tokio::time::timeout(SHELLOUT_TIMEOUT, fut)
-        .await
-        .ok()?
-        .ok()?;
+    let remaining = SHELLOUT_TIMEOUT.saturating_sub(started.elapsed());
+    let output = tokio::time::timeout(remaining, fut).await.ok()?.ok()?;
     parse(&output.stdout)
 }
 
