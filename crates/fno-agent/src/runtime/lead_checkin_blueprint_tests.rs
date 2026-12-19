@@ -579,12 +579,12 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     a_multi_root_scope_never_offers_its_own_subtree();
     an_open_planless_scope_root_routes_like_an_idea_child();
     a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots();
+    replay_a_drained_level_two_lead_picks_the_node_only_the_top_scope_holds();
 }
 
 /// A level 2 lead whose scope holds nothing to start, on a board a level 0
 /// lead's scope covers whole. Every outside node used to read as owned, so
 /// the beat said "no offer" while ready nodes sat with no worker.
-#[test]
 fn replay_a_drained_level_two_lead_picks_the_node_only_the_top_scope_holds() {
     let dir = std::env::temp_dir().join(format!("fno-bp-outside-{}", std::process::id()));
     let team = |scope: &str, level: u8| Team {

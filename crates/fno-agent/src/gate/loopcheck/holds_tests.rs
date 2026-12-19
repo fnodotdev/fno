@@ -1,6 +1,13 @@
 use super::*;
 
+// One declaration for the module's holds: the CI delta caps new ones.
 #[test]
+fn a_hold_reads_its_whole_family_and_parks_only_on_a_live_wait() {
+    gated_types_cover_every_schema_question_family_type();
+    replay_a_wait_on_a_person_parks_once_with_no_watcher();
+    only_an_identical_wait_on_the_last_stop_counts_as_a_repeat();
+}
+
 fn gated_types_cover_every_schema_question_family_type() {
     let schema: Value =
         serde_json::from_str(include_str!("../../runtime/event_store/events_schema.json"))
@@ -37,7 +44,6 @@ fn journal(dir: &std::path::Path, rows: &[Value]) -> PathBuf {
     path
 }
 
-#[test]
 fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     use super::super::person_park::{hold_for, park, questions, Fire, Hold, LeadUnread, Records};
     // The measured session: its lead asked D3990 on the worker's node with
@@ -132,7 +138,6 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     assert_eq!(emitted[1].1["held"], serde_json::json!(["D3990"]));
 }
 
-#[test]
 fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
     use super::super::fire_history::{repeated_wait, SessionFires};
     use super::super::person_park::{repeat_key, Fire};

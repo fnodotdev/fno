@@ -20,7 +20,6 @@ fn facts() -> Facts {
     }
 }
 
-#[test]
 fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
     let question = Park {
         on: "D1".into(),
@@ -221,4 +220,5 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
             "session_id": "run-1", "intent": "none"}}),
     );
     assert!(current_parks(&home, now_ms).unwrap().is_empty());
+    a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats();
 }

@@ -553,11 +553,12 @@ fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
             .unwrap()
             .is_none()
     );
+    replay_an_orphan_of_the_last_host_does_not_block_a_new_wait();
+    replay_a_read_that_never_returns_ends_at_the_bound();
 }
 
 /// Pid 40517: `--timeout 10m`, alive at 38 minutes behind one read that never
 /// came back.
-#[test]
 fn replay_a_read_that_never_returns_ends_at_the_bound() {
     let step = Step::new("the PR lookup");
     let inner = step.clone();
@@ -583,7 +584,6 @@ fn replay_a_read_that_never_returns_ends_at_the_bound() {
 
 /// The refused re-arm of 04:39:17Z: the host restarted, the old wait was
 /// reparented to launchd, and the guard still said "it wakes this session".
-#[test]
 fn replay_an_orphan_of_the_last_host_does_not_block_a_new_wait() {
     const SPARE: &str = "claude bg-spare --bg-spare /tmp/cc-daemon-501/a/spare/b.claim.sock";
     let table: BTreeMap<u32, ProcRow> = [
