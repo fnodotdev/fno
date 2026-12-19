@@ -6,7 +6,7 @@ This document describes the pattern introduced in PR 1 (8 new commands) and the 
 
 ## Why a Wrapper Layer
 
-The pipeline executes from inside skill bodies that source canonical bash scripts directly:
+The pipeline previously sourced bash scripts directly from skill bodies. This historical example is no longer a runnable command:
 
 ```bash
 bash scripts/lib/set-gate.sh --invoked-by canonical-skill .fno/target-state.md \
