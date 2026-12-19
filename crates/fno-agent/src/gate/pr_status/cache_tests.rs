@@ -68,9 +68,11 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
     assert!(stdout.contains("status_lock_busy"), "{stdout}");
 
     assert!(
-        miss_lock(&dir, key, "Owner--Repo", 42, true, Some(1))
-            .expect("a refresh caller is never answered with the wait row")
-            .is_none(),
+        matches!(
+            miss_lock(&dir, key, "Owner--Repo", 42, true, Some(1))
+                .expect("a refresh caller is never answered with the wait row"),
+            MissLock::RefreshUnlocked
+        ),
         "a refresh caller proceeds to its own live read without the lock"
     );
 
@@ -91,9 +93,11 @@ fn an_unopenable_cache_lock_allows_a_live_read() {
     let dir = temp_cache_dir("unopenable");
     let key = "Owner--Repo-42-aaaaaaaa1111";
     std::fs::create_dir(dir.join(format!("{key}.lock"))).unwrap();
-    assert!(miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
-        .expect("an inaccessible lock must not turn a live read into unknown")
-        .is_none());
+    assert!(matches!(
+        miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
+            .expect("an inaccessible lock must not turn a live read into unknown"),
+        MissLock::Unavailable
+    ));
     let _ = std::fs::remove_dir_all(dir);
 }
 

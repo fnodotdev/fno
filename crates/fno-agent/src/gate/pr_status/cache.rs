@@ -584,7 +584,11 @@ pub(crate) fn cached_status_in(
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
     let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
-        Ok(lock) => lock,
+        Ok(MissLock::Acquired(lock)) => Some(lock),
+        Ok(MissLock::RefreshUnlocked) => None,
+        Ok(MissLock::Unavailable) => {
+            return live_through(cwd, pr, None, &slug, &dir, "", Some(&pulls), hold_state);
+        }
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
     let prior = read_row(&dir, &key)
@@ -617,6 +621,13 @@ pub(crate) fn cached_status_in(
 /// retry bound. `tries` is None for the real bound. A busy lock under
 /// `refresh` yields no lock rather than a wait row: the flag bought one live
 /// read, so the caller runs its own.
+#[derive(Debug)]
+enum MissLock {
+    Acquired(crate::gh_budget::FileLock),
+    RefreshUnlocked,
+    Unavailable,
+}
+
 fn miss_lock(
     dir: &Path,
     key: &str,
@@ -624,15 +635,16 @@ fn miss_lock(
     pr: u64,
     refresh: bool,
     tries: Option<u32>,
-) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
+) -> Result<MissLock, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
     match locked {
-        Ok(lock) => Ok(Some(lock)),
-        Err(why) if refresh || why.starts_with("cannot open ") => Ok(None),
+        Ok(lock) => Ok(MissLock::Acquired(lock)),
+        Err(why) if why.starts_with("cannot open ") => Ok(MissLock::Unavailable),
+        Err(_) if refresh => Ok(MissLock::RefreshUnlocked),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }
