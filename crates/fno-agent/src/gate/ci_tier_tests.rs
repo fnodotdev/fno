@@ -7,6 +7,7 @@ fn pr(number: u64, priority: u8) -> Rank {
 fn head(f: &[u64], c: &[u64], failed: bool, passed: usize, total: usize) -> Head {
     let (in_flight, cancelled) = (f.to_vec(), c.to_vec());
     Head {
+        cancellable_in_flight: in_flight.clone(),
         in_flight,
         cancelled,
         failed,
@@ -55,6 +56,66 @@ fn a_head_folds_to_its_latest_run_per_workflow_and_skips_the_queue_gate() {
         head_of(&[run(20, "my-gate", "completed", "success")], "my-gate.yml"),
         head(&[], &[], false, 0, 0)
     );
+}
+
+#[test]
+fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
+    let run = |id: u64, name: &str, status: &str, conclusion: &str| json!({"id": id, "name": name, "status": status, "conclusion": conclusion});
+    let aggregate_only = head_of(
+        &[run(10, "ci-required", "in_progress", "")],
+        "merge-queue-gate.yml",
+    );
+    let code_running = head_of(
+        &[run(20, "rust-ci", "in_progress", "")],
+        "merge-queue-gate.yml",
+    );
+    let tier = plan(
+        &[(pr(1, 0), aggregate_only), (pr(2, 1), code_running)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(tier.active, vec![1]);
+    assert!(tier.rerun.is_empty());
+
+    let aggregate_with_cancelled = head_of(
+        &[
+            run(30, "ci-required", "in_progress", ""),
+            run(31, "rust-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let rerun = plan(
+        &[(pr(3, 0), aggregate_with_cancelled)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(rerun.active, vec![3]);
+    assert_eq!(rerun.rerun, vec![(3, vec![31])]);
+
+    let code_with_cancelled = head_of(
+        &[
+            run(40, "ci-required", "in_progress", ""),
+            run(41, "rust-ci", "in_progress", ""),
+            run(42, "cli-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let busy = plan(
+        &[(pr(4, 0), code_with_cancelled.clone())],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert!(busy.rerun.is_empty());
+    let full = plan(
+        &[(pr(4, 0), code_with_cancelled)],
+        0,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(full.cancel, vec![(4, vec![41])]);
 }
 
 #[test]

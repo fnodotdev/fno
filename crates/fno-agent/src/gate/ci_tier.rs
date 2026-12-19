@@ -40,6 +40,7 @@ pub(crate) type Rank = (bool, bool, u8, u64);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Head {
     pub in_flight: Vec<u64>,
+    pub cancellable_in_flight: Vec<u64>,
     pub cancelled: Vec<u64>,
     pub recancelled: Vec<u64>,
     pub failed: bool,
@@ -111,7 +112,13 @@ pub(crate) fn head_of(runs: &[Value], gate: &str) -> Head {
             // would never rerun, and its code CI would never finish.
             ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {}
             ("completed", _) => head.failed = true,
-            _ => head.in_flight.push(id(run)),
+            _ => {
+                let run_id = id(run);
+                head.in_flight.push(run_id);
+                if word(run, "/name") != crate::pr_status::AGGREGATE_JOB {
+                    head.cancellable_in_flight.push(run_id);
+                }
+            }
         }
     }
     head
@@ -156,23 +163,27 @@ pub(crate) fn plan(
     });
     for ((.., pr), head) in ordered {
         let idle = head.in_flight.is_empty();
+        let rerunnable = head.cancellable_in_flight.is_empty() && !head.cancelled.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
         }
         if approved.contains(pr) {
-            if idle {
+            if rerunnable {
                 plan.rerun.push((*pr, head.cancelled.clone()));
             }
             continue;
         }
         if plan.active.len() < slots {
             plan.active.push(*pr);
-            if idle {
+            if rerunnable {
                 plan.rerun.push((*pr, head.cancelled.clone()));
             }
-        } else if !idle && (head.passed as f64) < SPARE_PASS_SHARE * head.total as f64 {
+        } else if !idle
+            && !head.cancellable_in_flight.is_empty()
+            && (head.passed as f64) < SPARE_PASS_SHARE * head.total as f64
+        {
             // A head at 80 percent passed finishes instead.
-            plan.cancel.push((*pr, head.in_flight.clone()));
+            plan.cancel.push((*pr, head.cancellable_in_flight.clone()));
         }
     }
     plan
