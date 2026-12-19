@@ -220,7 +220,7 @@ pub fn resolve(node: &Value, entries: &[Value], role_scope: Option<String>) -> R
     let own_project = project(node);
     let local_entries: Vec<Value> = entries
         .iter()
-        .filter(|row| project(row) == own_project)
+        .filter(|row| own_project.is_none() || project(row) == own_project)
         .cloned()
         .collect();
     let entries = local_entries.as_slice();

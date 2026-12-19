@@ -7,23 +7,25 @@ fn epic(id: &str, title: &str, domain: &str, status: &str) -> Value {
 
 #[test]
 fn linked_receipt_names_score_and_undo() {
-    let epic_row = epic(
-        "x-e0aa0001",
-        "Deployment pipeline hardening",
-        "code",
-        "ready",
-    );
+    let epic_row = json!({"id": "x-e0aa0001", "title": "Deployment pipeline hardening",
+        "type": "epic", "domain": "code", "status": "ready", "project": "filing-project"});
     let node = json!({"id": "ab-new", "title": "Deployment pipeline hardening phase two",
-                          "type": "feature", "domain": "code"});
+                          "type": "feature", "domain": "code", "project": "filing-project"});
     let foreign = json!({
         "id": "x-foreign", "title": "Deployment pipeline hardening phase two",
         "type": "epic", "domain": "code", "status": "ready", "project": "other-project"
     });
-    let entries = vec![epic_row, foreign, node.clone()];
+    let entries = vec![epic_row.clone(), foreign, node.clone()];
     let mut stored = node.clone();
     let applied = apply(&mut stored, &entries);
     assert_eq!(stored.pointer("/parent"), Some(&json!("x-e0aa0001")));
     assert!(applied.first().is_some_and(|line| line.contains("undo:")));
+    let unscoped = json!({"id": "ab-unscoped", "title": "Deployment pipeline hardening phase two",
+        "type": "feature", "domain": "code"});
+    assert_eq!(
+        resolve(&unscoped, std::slice::from_ref(&epic_row), None).kind,
+        "linked"
+    );
     let r = resolve(&node, &entries, None);
     assert_eq!(r.kind, "linked");
     let lines = receipt_lines(&r, "ab-new", &entries);
