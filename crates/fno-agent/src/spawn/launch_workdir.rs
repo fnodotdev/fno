@@ -113,10 +113,9 @@ fn decide(payload: &Value) -> (Value, Option<String>) {
     }
     let mut result =
         crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ENSURE_TIMEOUT);
-    if matches!(
-        &result,
-        Err(crate::org_board::budget::RunFailure::KilledAtSlice(_))
-    ) {
+    if result.as_ref().is_err_and(|error| {
+        error.over_budget() || error.message().to_ascii_lowercase().contains("timed out")
+    }) {
         result =
             crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ENSURE_TIMEOUT);
     }

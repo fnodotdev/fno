@@ -196,7 +196,7 @@ fn a_picked_branch_rides_the_ensure_argv() {
 }
 
 #[test]
-fn timed_out_ensure_is_retried_once() {
+fn ensure_timeout_refusal_is_retried_once() {
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -208,7 +208,7 @@ fn timed_out_ensure_is_retried_once() {
         .unwrap();
     let marker = dir.path().join("attempted");
     let script = format!(
-        "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; sleep 130; fi\necho /wt/x-eeee\n",
+        "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; echo 'worktree ensure timed out' >&2; exit 1; fi\necho /wt/x-eeee\n",
         marker.display(),
         marker.display()
     );
