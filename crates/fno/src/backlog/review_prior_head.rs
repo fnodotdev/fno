@@ -22,47 +22,16 @@ pub(crate) fn resolve_prior_head(
     head: &str,
     journals: &[PathBuf],
 ) -> Result<Option<PriorHead>, Vec<String>> {
-    let fields = vec![
-        ("verdict".to_string(), "pass".to_string()),
-        ("branch".to_string(), branch.to_string()),
-    ];
-    // A missing, empty, or current head_sha never names a prior round, the
-    // same three exclusions the lane's former jq filter made.
-    let excluded = vec![
-        ("head_sha".to_string(), head.to_string()),
-        ("head_sha".to_string(), String::new()),
-    ];
     let mut refused: Vec<String> = Vec::new();
     let mut newest: Option<PriorHead> = None;
     for journal in journals {
-        let entry = crate::event_cli::fold_journal(
-            journal,
-            Some("review_attestation"),
-            &fields,
-            &excluded,
-            None,
-            None,
-            1,
-            true,
-        );
-        if entry.get("status").and_then(|s| s.as_str()) == Some("unreadable") {
-            refused.push(format!(
-                "{}: {}",
-                journal.display(),
-                entry
-                    .get("error")
-                    .and_then(|e| e.as_str())
-                    .unwrap_or("unreadable")
-            ));
-            continue;
-        }
-        let Some(row) = entry
-            .get("matching_rows")
-            .and_then(|rows| rows.as_array())
-            .and_then(|rows| rows.last())
-            .cloned()
-        else {
-            continue;
+        let row = match branch_row(journal, branch, head) {
+            Ok(Some(row)) => row,
+            Ok(None) => continue,
+            Err(error) => {
+                refused.push(format!("{}: {error}", journal.display()));
+                continue;
+            }
         };
         let ts = row
             .get("ts")
@@ -93,6 +62,56 @@ pub(crate) fn resolve_prior_head(
     } else {
         Err(refused)
     }
+}
+
+fn branch_row(
+    journal: &PathBuf,
+    branch: &str,
+    head: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let store = crate::event_store::store_path(journal);
+    if !journal.exists() && !store.exists() {
+        return Ok(None);
+    }
+    crate::event_store::import_all(journal).map_err(|e| e.to_string())?;
+    let conn = crate::event_store::open_read(&store).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT line FROM events INDEXED BY events_type_ts WHERE type IN ('review_attestation', '') AND reject_reason IS NULL \
+         AND CASE WHEN json_type(line, '$.branch') IS NOT NULL THEN \
+             json_type(line, '$.branch') != 'text' OR json_extract(line, '$.branch') = ?1 \
+           WHEN json_type(line, '$.data.branch') IS NOT NULL THEN \
+             json_type(line, '$.data.branch') != 'text' OR json_extract(line, '$.data.branch') = ?1 \
+           WHEN json_type(line, '$.payload.branch') IS NOT NULL THEN \
+             json_type(line, '$.payload.branch') != 'text' OR json_extract(line, '$.payload.branch') = ?1 \
+           ELSE 0 END ORDER BY seq"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([branch], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut last = None;
+    for line in rows {
+        let line = line.map_err(|e| e.to_string())?;
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if crate::event_cli::envelope_kind(&row).map(|(kind, _)| kind) != Some("review_attestation")
+        {
+            continue;
+        }
+        let matches = |field, value| {
+            crate::event_cli::field_lookup(&row, field)
+                .is_some_and(|actual| crate::event_cli::field_matches(actual, value))
+        };
+        if matches("branch", branch)
+            && matches("verdict", "pass")
+            && crate::event_cli::field_lookup(&row, "head_sha").is_some()
+            && !matches("head_sha", head)
+            && !matches("head_sha", "")
+        {
+            last = Some(row);
+        }
+    }
+    Ok(last)
 }
 
 /// RFC3339 ts to millis for cross-journal ordering; an unparsable ts sorts
@@ -236,13 +255,51 @@ mod tests {
         let rows = [
             att("aaaa", "2026-11-06T10:00:01.000Z"),
             att("bbbb", "2026-11-06T10:00:02.000Z"),
+            att("dddd", "2026-11-06T10:00:03.000Z"),
+            att("cccc", "2026-11-06T10:00:04.000Z").replace("feature/t", "feature/other"),
+            att("eeee", "2026-11-06T10:00:05.000Z")
+                .replace("\"verdict\":\"pass\"", "\"verdict\":\"fail\""),
+            att("ffff", "2026-11-06T10:00:06.000Z").replace(
+                "\"source\":\"target\"",
+                "\"branch\":\"feature/other\",\"source\":\"target\"",
+            ),
         ];
         let journal = dir.path().join("fno-events.jsonl");
         std::fs::write(&journal, (rows.join("\n") + "\n").into_bytes()).unwrap();
+        let fields = vec![
+            ("verdict".into(), "pass".into()),
+            ("branch".into(), "feature/t".into()),
+        ];
+        let excluded = vec![
+            ("head_sha".into(), "dddd".into()),
+            ("head_sha".into(), String::new()),
+        ];
+        let expected = crate::event_cli::fold_journal(
+            &journal,
+            Some("review_attestation"),
+            &fields,
+            &excluded,
+            None,
+            None,
+            1,
+            true,
+        );
+        let expected = expected["matching_rows"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
         let answer = resolve_prior_head("feature/t", "dddd", &[journal]).unwrap();
         let got = answer.expect("a prior head exists");
+        assert_eq!(
+            got.sha,
+            crate::event_cli::field_lookup(expected, "head_sha")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        );
+        assert_eq!(got.ts, expected["ts"].as_str().unwrap());
         assert_eq!(got.sha, "bbbb");
-        assert_eq!(got.ts, "2026-11-06T10:00:02.000Z");
     }
 
     /// One valid passing attestation on the branch the test queries.
