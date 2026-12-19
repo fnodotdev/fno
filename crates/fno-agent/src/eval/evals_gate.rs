@@ -2870,8 +2870,10 @@ fn retry_main(rest: &[String]) -> i32 {
 /// again and posts a fresh status. `gate-retry main` does the same for a main
 /// baseline run that gave up.
 pub(crate) fn retry(rest: &[String]) -> i32 {
-    if rest.first().map(String::as_str) == Some("main") {
-        return retry_main(&rest[1..]);
+    if let Some((head, tail)) = rest.split_first() {
+        if head == "main" {
+            return retry_main(tail);
+        }
     }
     let Some(prefix) = rest.first().filter(|s| s.len() >= 7) else {
         eprintln!("usage: fno-agent evals gate-retry <sha, 7 characters or more> | main [--seat worker|lead]");
