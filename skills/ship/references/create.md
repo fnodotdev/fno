@@ -17,7 +17,7 @@ RESULT: BLOCKED step=<step-name> reason=<one line> draft=.fno/pr-body.md
 
 | Failure | Detected by | Action |
 |---|---|---|
-| no upstream | nothing; `fno do pr push` sets it | proceed |
+| no upstream | nothing; `git push -u origin HEAD` sets it | proceed |
 | no remote | `git remote` prints nothing, or push exit 4 naming fetch | draft, `BLOCKED step=push`, name `git remote add origin <url>` then re-run `/fno:ship pr create` |
 | dirty tree | `git status --short` non-empty | draft from committed work only, list dirty paths, `BLOCKED step=clean-tree` |
 | detached HEAD | `git rev-parse --abbrev-ref HEAD` prints `HEAD` | draft, `BLOCKED step=branch`, name one `git switch -c <name>` from the first commit subject |
