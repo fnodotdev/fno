@@ -1837,7 +1837,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     };
 
     // (2c) A PR below a full CI tier waits for a slot (ci_tier.rs).
-    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target) {
+    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target, &git) {
         eprintln!("pr-push: {refusal}");
         return 3;
     }

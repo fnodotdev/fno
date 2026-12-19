@@ -2237,14 +2237,17 @@ pub(crate) fn decide_with_payload(
                         .any(|b| b == SAME_MODEL_PEER_SENTINEL);
                 let push_wait = pr_open
                     && !head_shipped
-                    && crate::ci_tier::session_push_wait(
-                        &global_events,
-                        &cwd,
-                        &repo_slug,
-                        &session_id,
-                        pr_info.number.unsigned_abs(),
-                        now.timestamp_millis(),
-                    );
+                    && crate::pr_status::cache::git_slug(&cwd).is_some_and(|slug| {
+                        crate::ci_tier::session_push_wait(
+                            &global_events,
+                            &cwd,
+                            &slug,
+                            &session_id,
+                            pr_info.number.unsigned_abs(),
+                            &head_sha,
+                            now.timestamp_millis(),
+                        )
+                    });
                 if push_wait
                     && watch_lease::park_ci_tier(
                         &manifest_content,

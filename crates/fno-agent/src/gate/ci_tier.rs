@@ -304,10 +304,18 @@ fn rows_of(path: &Path, kind: &str, slug: &str, since_ms: i64) -> Result<Vec<Val
         .collect())
 }
 
-fn session_waits_for_wake(holds: &[Value], wakes: &[Value], session: &str, pr: u64) -> bool {
+fn session_waits_for_wake(
+    holds: &[Value],
+    wakes: &[Value],
+    session: &str,
+    pr: u64,
+    head: &str,
+) -> bool {
     holds.iter().any(|held| {
         if word(held, "/data/session_id") != session
             || held.pointer("/data/pr").and_then(Value::as_u64) != Some(pr)
+            || head.is_empty()
+            || word(held, "/data/head") != head
         {
             return false;
         }
@@ -332,6 +340,7 @@ pub(crate) fn session_push_wait(
     slug: &str,
     session: &str,
     pr: u64,
+    head: &str,
     now: i64,
 ) -> bool {
     if session.is_empty() || session == "unknown" || !tier_on(root) {
@@ -349,7 +358,7 @@ pub(crate) fn session_push_wait(
         rows_of(path, HELD_EVENT, slug, since),
         rows_of(path, WAKE_EVENT, slug, since),
     ) {
-        (Ok(holds), Ok(wakes)) => session_waits_for_wake(&holds, &wakes, session, pr),
+        (Ok(holds), Ok(wakes)) => session_waits_for_wake(&holds, &wakes, session, pr, head),
         _ => false,
     }
 }
@@ -485,7 +494,7 @@ pub(crate) fn newest_pass_row(
 /// The refusal for a push of `branch` from `cwd`, or None to push. A tier
 /// that is off never holds. A held push writes one `ci_tier_held` row,
 /// which the arm wakes from.
-pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
+pub(crate) fn push_hold(cwd: &Path, branch: &str, git: &str) -> Option<String> {
     if !tier_on(cwd) {
         return None;
     }
@@ -495,9 +504,23 @@ pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(&path, PASS_EVENT, &slug, now - FRESH_MS).ok()?;
     let (pr, sentence) = hold_reason(passes.last()?, branch, now)?;
+    let head = crate::pr_push::run_labeled(
+        "pr-push",
+        git,
+        &["rev-parse", "HEAD"],
+        cwd,
+        crate::pr_push::READ_TIMEOUT,
+    )
+    .ok()
+    .filter(|(ok, _, _)| *ok)
+    .map(|(_, out, _)| out.trim().to_string())
+    .unwrap_or_default();
+    if head.is_empty() {
+        eprintln!("pr-push: could not read HEAD; this hold cannot park the session");
+    }
     let (session_id, _) = crate::claims::resolve_identity();
     let row = json!({"slug": slug, "branch": branch, "pr": pr,
-        "cwd": cwd.to_string_lossy(), "session_id": session_id});
+        "cwd": cwd.to_string_lossy(), "session_id": session_id, "head": head});
     let emitter = crate::events::EventEmitter::new(path, "rust");
     if let Err(e) = emitter.emit(HELD_EVENT, &row) {
         eprintln!("pr-push: the {HELD_EVENT} row did not land ({e}); no wake for this hold");
