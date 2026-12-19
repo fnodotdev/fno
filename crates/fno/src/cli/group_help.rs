@@ -113,20 +113,6 @@ fn render(head: &str, rows: &[(&str, &str)], foot: &str) -> String {
     out
 }
 
-pub fn mux_leaf_help_header(args: &[OsString]) -> Option<String> {
-    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
-    let ["mux", path @ .., "--help" | "-h"] = words.as_slice() else {
-        return None;
-    };
-    if classify(args).is_some() {
-        return None;
-    }
-    let mut full = vec!["mux"];
-    full.extend_from_slice(path);
-    (!crate::cli_args::render_path_help(&full).is_empty())
-        .then(|| format!("Usage: fno {} [args]\n\n", full.join(" ")))
-}
-
 /// `fno --help`: the live roots with their notes. `all` adds the retired
 /// names and where each one went.
 pub fn root(all: bool) -> String {

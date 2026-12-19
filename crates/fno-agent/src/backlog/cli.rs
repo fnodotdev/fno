@@ -92,7 +92,7 @@ fn resolve_head(args: &[String]) -> Result<Resolved<'_>, String> {
 }
 
 fn help_text() -> String {
-    let mut out = String::from("fno backlog <group> <action> [args...]\n");
+    let mut out = String::from("Usage: fno backlog <group> <action> [args...]\n");
     out.push_str("       fno backlog <legacy-command> [args...]  (compatibility spelling)\n");
     out.push_str("       --tracker-backend <graph|github|linear>  select the tracker backend for this invocation\n\n");
     out.push_str("Commands:\n");
@@ -162,29 +162,9 @@ pub fn run(args: &[String]) -> i32 {
                 for (action, _) in group.actions {
                     println!("  {action}  fno backlog {} {action}", group.name);
                 }
-                if commands::from_legacy(group.name).is_none() {
-                    return 0;
-                }
+                return 0;
             }
         }
-    }
-    if args.len() >= 3
-        && matches!(args.last().map(String::as_str), Some("--help" | "-h"))
-        && args[..args.len() - 1]
-            .iter()
-            .all(|word| !word.starts_with('-'))
-        && GROUPS.iter().any(|group| {
-            group.name == args[0].as_str()
-                && group
-                    .actions
-                    .iter()
-                    .any(|(word, _)| *word == args[1].as_str())
-        })
-    {
-        println!(
-            "Usage: fno backlog {} [args]\n",
-            args[..args.len() - 1].join(" ")
-        );
     }
     // A leading option is the backlog app's own flag (`fno backlog --json
     // decompose ...`): the one app flag rides to the command's own tail.

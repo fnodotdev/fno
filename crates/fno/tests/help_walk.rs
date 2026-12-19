@@ -16,6 +16,7 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.try_clone().expect("clone stdout")))
         .stderr(Stdio::from(stderr.try_clone().expect("clone stderr")))
+        .env("HOME", state.path())
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
@@ -121,6 +122,12 @@ fn fno_clap_tree_answers_help_everywhere_except_tails() {
     }
 }
 
+fn usage_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("usage:"))
+        .collect()
+}
+
 /// The agents table's non-retired leaves, walked in-process and probed
 /// through the real binary: the user path for every command the menu lists.
 #[test]
@@ -136,11 +143,9 @@ fn fno_agents_table_leaves_answer_help() {
             .collect();
         args.push("--help");
         let out = run(bin, &args);
-        let expected = format!("fno agent {}", path.join(" "));
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let header_only = stdout.starts_with(&format!("Usage: {expected} [args]\n\n"))
-            && stdout.lines().skip(3).all(|line| line.trim().is_empty());
-        if out.status.code() != Some(0) || !stdout.contains(&expected) || header_only {
+        let usages = usage_lines(&stdout);
+        if out.status.code() != Some(0) || usages.len() != 1 || usages[0].contains("fno-agent") {
             failures.push(format!(
                 "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
                 path.join(" "),
@@ -195,6 +200,13 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    let unknown_mail = run(bin, &["mail", "bogus", "--help"]);
+    assert_ne!(unknown_mail.status.code(), Some(0));
+    assert!(
+        unknown_mail.stdout.is_empty(),
+        "unknown mail command printed stdout: {}",
+        String::from_utf8_lossy(&unknown_mail.stdout)
+    );
     let seeds: &[&[&str]] = &[
         &[],
         &["mail"],
@@ -247,9 +259,9 @@ fn fno_tsv_rows_answer_help() {
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
-            let header_only = stdout.starts_with(&format!("Usage: {expected} [args]\n\n"))
-                && stdout.lines().skip(2).all(|line| line.trim().is_empty());
-            if out.status.code() != Some(0) || !stdout.contains(&expected) || header_only {
+            let usages = usage_lines(&stdout);
+            if out.status.code() != Some(0) || usages.len() != 1 || usages[0].contains("fno-agent")
+            {
                 failures.push(format!(
                     "{expected}: exit {:?}, stdout: {}, stderr: {}",
                     out.status.code(),
@@ -257,11 +269,7 @@ fn fno_tsv_rows_answer_help() {
                     String::from_utf8_lossy(&out.stderr)
                 ));
             }
-            if name != "help"
-                && out.status.code() == Some(0)
-                && stdout.contains(&expected)
-                && stdout.contains("\nCommands:\n")
-            {
+            if name != "help" && out.status.code() == Some(0) && stdout.contains("\nCommands:\n") {
                 let mut child = group.clone();
                 child.push(name.into());
                 if child.len() > 8 {
