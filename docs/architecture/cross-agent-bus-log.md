@@ -1,6 +1,6 @@
 # Cross-agent bus log
 
-> **Superseded.** This document records the Group 3/4 bus-epic substrate, where the markdown thread was the durable-first write and `fno inbox` / `fno agent send` were the messaging commands. The canon is now flipped (the `messages.jsonl` log is the durable-first write; the markdown is a derived render, regenerable with `fno agent mail admin rebuild-render`) and messaging is one namespace, `fno agent mail` (`fno inbox` and `fno agent send` are retired). The command names and write-order below are historical; the log + cursor substrate itself carries forward unchanged.
+> **Superseded.** This document records the Group 3/4 bus substrate, when the markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno agent mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
 
 The wire contract (envelope, versions, threads, addresses, delivery states, the log and the lanes) is `crates/fno-mail/SPEC.md`. Where this page and that spec differ, the spec wins.
 

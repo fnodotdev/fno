@@ -55,9 +55,7 @@ The defect is the value under the name, not the name alone.
 
 **Review rule.** Treat only a harness value bound to a provider-named identifier as a defect. `anthropic` under `provider` is correct. `claude` under `provider` is the defect. Calling the legal case a defect obscures the distinction this vocabulary exists to preserve.
 
-**Name rule.** A directory named for one axis must not hold another axis's implementation.
-This is the rule the first two cannot reach.
-Both read the contents of files, and a path is only a traversal input. The harness docs live in `docs/harnesses/`.
+**Name rule.** A directory named for one axis must not hold another axis's implementation. The first two rules read file contents, not paths. The harness docs live in `docs/harnesses/`.
 
 ## Named exception: the `agents.defaults.provider` config key
 

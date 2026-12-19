@@ -19,7 +19,7 @@ fno inbox decisions                     # the recent decisions across every subj
 fno backlog decide-reindex                 # backfill records written before the index
 ```
 
-The old `fno decide` spelling remains as a one-release compatibility shim. It prints the new `fno inbox decide` spelling to stderr and is removed next release.
+A compatibility shim directs older callers to `fno inbox decide`.
 
 A question judge verdict is no decision. It carries no authority and no index row. See [the judge](attention-items.md#the-judge).
 
