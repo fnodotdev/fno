@@ -1038,7 +1038,12 @@ pub fn payload(include_subagents: bool, include_pane_stats: bool) -> Value {
         &handles,
         Some(std::time::Instant::now() + TRUTH_BUDGET),
     );
-    let sessions = crate::session_join::sessions_map();
+    let sessions = crate::session_join::sessions_map(
+        c.workers
+            .iter()
+            .filter_map(|w| w.session_id.as_deref())
+            .filter(|s| !s.trim().is_empty()),
+    );
     let roots: Vec<u32> = c
         .workers
         .iter()

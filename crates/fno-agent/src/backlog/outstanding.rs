@@ -572,12 +572,10 @@ fn resolve_liveness(questions: &[Question], budget: Duration) -> HashMap<String,
 pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
     let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     roots.insert(crate::paths::resolve_loose(&src.root));
-    let mut locations: Vec<Value> = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
     if src.backend == "graph" {
         if src.graph.exists() {
-            if let Ok(rows) = crate::graph_store::read_rows(&src.graph) {
-                locations = rows;
-            }
+            dirs = crate::graph_store::read_node_dirs(&src.graph).unwrap_or_default();
         }
     } else if let Ok(dir) = std::fs::read_dir(&src.sidecar_dir) {
         for entry in dir.flatten() {
@@ -589,23 +587,20 @@ pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             {
-                locations.push(v);
+                let named =
+                    ["/cwd", "/source_cwd"].map(|key| v.pointer(key).and_then(Value::as_str));
+                dirs.extend(named.into_iter().flatten().map(str::to_string));
             }
         }
     }
-    for row in &locations {
-        for key in ["cwd", "source_cwd"] {
-            if let Some(raw) = row.get(key).and_then(Value::as_str) {
-                let p = PathBuf::from(raw);
-                if !raw.is_empty() && p.is_dir() {
-                    let abs = if p.is_absolute() {
-                        p
-                    } else {
-                        std::env::current_dir().unwrap_or_default().join(p)
-                    };
-                    roots.insert(abs);
-                }
-            }
+    for dir in dirs.iter().filter(|dir| !dir.is_empty()) {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            roots.insert(if p.is_absolute() {
+                p
+            } else {
+                std::env::current_dir().unwrap_or_default().join(p)
+            });
         }
     }
     roots.into_iter().collect()
