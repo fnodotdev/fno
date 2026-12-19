@@ -51,6 +51,13 @@ fn exempt_when_parent_set_or_bulk_or_no_epics() {
     let borrowed = BTreeMap::new();
     let borrowed: BTreeMap<String, &Value> = borrowed;
     assert!(!is_orphan(&opted_out, &borrowed));
+    let lone = json!({"id":"ab-lone", "type":"feature", "status":"idea"});
+    assert!(is_orphan(&lone, &borrowed));
+    let mission = epic("x-epic", "Mission", "code", "ready");
+    let index = BTreeMap::from([("x-epic".to_string(), &mission)]);
+    let child = json!({"id":"ab-child", "type":"feature", "parent":"x-epic"});
+    assert!(!is_orphan(&child, &index));
+
     assert_eq!(resolve(&opted_out, &[], None).kind, "exempt");
 
     // No live epic in the graph: exempt with the named reason.
