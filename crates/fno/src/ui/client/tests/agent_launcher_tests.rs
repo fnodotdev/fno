@@ -1274,6 +1274,7 @@ fn where_picker_lists_local_and_the_placement_rows() {
     );
     // Committing a split records the placement. The client picks no index.
     let mut l = v.launcher.take().unwrap();
+    l.draft.message = "go".into();
     super::agent_launcher::apply_picker_action(
         &mut l,
         &v.launcher_catalog,
