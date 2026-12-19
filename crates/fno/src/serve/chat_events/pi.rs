@@ -136,7 +136,7 @@ impl PiMapper {
                     origin: if injected {
                         UserOrigin::Meta
                     } else {
-                        UserOrigin::Typed
+                        super::typed_or_mail(super::first_text(&parts))
                     },
                     parts,
                 }]
