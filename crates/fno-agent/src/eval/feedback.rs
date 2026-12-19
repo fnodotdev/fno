@@ -519,6 +519,18 @@ fn render_json(d: &Draft) -> Value {
     })
 }
 
+/// Prepare the same offline feature draft used by the feedback command.
+pub fn draft_feature_offline(words: &str, cwd: &Path) -> Result<Value, String> {
+    let draft = build(
+        &Source::Text(words),
+        Some("feature"),
+        &Ctx::from_machine(cwd),
+        &repo_slug(),
+        None,
+    )?;
+    Ok(render_json(&draft))
+}
+
 fn render_text(d: &Draft) -> String {
     let mut out = format!("Title: {}\n\n{}\n", d.title, d.body);
     out.push_str(&format!(

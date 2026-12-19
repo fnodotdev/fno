@@ -1050,7 +1050,7 @@ async function loadMine() {
         propose.disabled = true;
         draft.replaceChildren(el("p", "Preparing the redacted draft. Nothing has been sent."));
         try {
-          const res = await fetch(base + "hq/mine/propose?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({project: p.project, index})});
+          const res = await fetch(base + "hq/mine/propose?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({project: p.project, view_id: p.view_ids[index], content_hash: p.view_ids[index]})});
           if (!res.ok) { draft.replaceChildren(el("p", "Draft refused: " + await res.text())); return; }
           const d = await res.json();
           const pre = el("pre", d.body);

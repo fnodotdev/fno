@@ -229,6 +229,7 @@ pub(crate) fn mine_json(
             look_project = Some(project.clone());
         }
         let mut refused = Vec::new();
+        let view_ids: Vec<String> = doc.views.iter().map(view_fingerprint).collect();
         let views: Vec<View> = doc
             .views
             .into_iter()
@@ -241,6 +242,7 @@ pub(crate) fn mine_json(
             "project": project,
             "look": doc.look,
             "views": views,
+            "view_ids": view_ids,
             "refused": refused,
         }));
     }
@@ -256,12 +258,19 @@ pub(crate) fn mine_json(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Refused(pub(crate) u16, pub(crate) String);
 
+fn view_fingerprint(view: &View) -> String {
+    use sha2::Digest as _;
+    let bytes = serde_json::to_vec(view).expect("a view contains only JSON-serializable fields");
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
 /// Prepare the stored view, without live-filled rows, for the feedback redactor.
 pub(crate) fn proposal_text(
     root: &Path,
     person: &str,
     project: &str,
-    index: usize,
+    view_id: &str,
+    content_hash: &str,
 ) -> Result<String, Refused> {
     let dir = login_dir(root, person)
         .ok_or_else(|| Refused(403, "personal views need a login".into()))?;
@@ -272,8 +281,15 @@ pub(crate) fn proposal_text(
         .map_err(|e| Refused(409, format!("the store file does not parse: {e}")))?;
     let view = doc
         .views
-        .get(index)
-        .ok_or_else(|| Refused(404, "no such personal view".into()))?;
+        .iter()
+        .find(|view| view_fingerprint(view) == view_id)
+        .filter(|view| view_fingerprint(view) == content_hash)
+        .ok_or_else(|| {
+            Refused(
+                409,
+                "the view changed or was removed; refresh and try again".into(),
+            )
+        })?;
     let mut reads = Vec::new();
     for block in &view.blocks {
         match block {
@@ -463,17 +479,48 @@ mod tests {
         let doc = json!({"look": {"theme": "dark"}, "views": [view]});
         std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
 
-        let proposal = proposal_text(&root, "a@example.com", "fno", 0).unwrap();
+        let id = view_fingerprint(&serde_json::from_value(doc["views"][0].clone()).unwrap());
+        let proposal = proposal_text(&root, "a@example.com", "fno", &id, &id).unwrap();
         assert!(proposal.contains("fno backlog list --json"));
         assert!(proposal.contains("declared"));
         assert!(!proposal.contains("\"two\""));
-        assert_eq!(proposal_text(&root, "token", "fno", 0).unwrap_err().0, 403);
         assert_eq!(
-            proposal_text(&root, "b@example.com", "fno", 0)
+            proposal_text(&root, "token", "fno", &id, &id)
                 .unwrap_err()
                 .0,
-            404
+            403
         );
+        assert_eq!(
+            proposal_text(&root, "b@example.com", "fno", &id, &id)
+                .unwrap_err()
+                .0,
+            409
+        );
+        assert_eq!(
+            proposal_text(&root, "a@example.com", "fno", &id, "changed")
+                .unwrap_err()
+                .0,
+            409
+        );
+
+        let mut reordered = doc.clone();
+        reordered["views"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"title": "different", "blocks": []}));
+        std::fs::write(dir.join("fno.json"), reordered.to_string()).unwrap();
+        assert!(proposal_text(&root, "a@example.com", "fno", &id, &id)
+            .unwrap()
+            .contains("my two"));
+        reordered["views"][1]["title"] = json!("changed");
+        std::fs::write(dir.join("fno.json"), reordered.to_string()).unwrap();
+        assert_eq!(
+            proposal_text(&root, "a@example.com", "fno", &id, &id)
+                .unwrap_err()
+                .0,
+            409
+        );
+        std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
 
         let a = mine_json(&root, &rows, Some(&inv), "a@example.com");
         assert_eq!(a["person"], "login");

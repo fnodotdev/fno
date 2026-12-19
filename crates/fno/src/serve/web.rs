@@ -1403,7 +1403,8 @@ async fn hq_mine(
 #[serde(deny_unknown_fields)]
 struct ProposalBody {
     project: String,
-    index: usize,
+    view_id: String,
+    content_hash: String,
 }
 
 async fn hq_mine_propose(
@@ -1425,7 +1426,12 @@ async fn hq_mine_propose(
     };
     let body: ProposalBody = match serde_json::from_slice(&body) {
         Ok(b) => b,
-        Err(_) => return plain_status(StatusCode::BAD_REQUEST, "expected project and view index"),
+        Err(_) => {
+            return plain_status(
+                StatusCode::BAD_REQUEST,
+                "expected project, view_id and content_hash",
+            )
+        }
     };
     if let Err(r) = viewer(&headers, &st, &st.invites.read()) {
         return refused(&r);
@@ -1434,7 +1440,8 @@ async fn hq_mine_propose(
         &crate::web_mine::store_root(),
         &person,
         &body.project,
-        body.index,
+        &body.view_id,
+        &body.content_hash,
     ) {
         Ok(text) => text,
         Err(crate::web_mine::Refused(code, text)) => {
@@ -1444,25 +1451,17 @@ async fn hq_mine_propose(
             )
         }
     };
-    let args = vec![
-        "do".into(),
-        "feedback".into(),
-        "--text".into(),
-        text,
-        "--kind".into(),
-        "feature".into(),
-        "--json".into(),
-        "--offline".into(),
-    ];
-    let (ok, output) = crate::backlog_write::run_command(&args, None).await;
-    if !ok {
-        return plain_status(StatusCode::UNPROCESSABLE_ENTITY, &output);
-    }
-    match serde_json::from_str::<serde_json::Value>(&output) {
-        Ok(draft) => json_response(&draft),
+    let result = tokio::task::spawn_blocking(move || {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        fno_agent::eval::feedback::draft_feature_offline(&text, &cwd)
+    })
+    .await;
+    match result {
+        Ok(Ok(draft)) => json_response(&draft),
+        Ok(Err(refusal)) => plain_status(StatusCode::UNPROCESSABLE_ENTITY, &refusal),
         Err(_) => plain_status(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "the feedback draft could not be read",
+            "the feedback draft could not be prepared",
         ),
     }
 }
@@ -4623,6 +4622,35 @@ console.log("backlog page helpers: 25 cases ok");
             serde_json::from_str(&std::fs::read_to_string(dir.join("fno.json")).unwrap()).unwrap();
         assert_eq!(doc["look"]["theme"], "dark");
         assert_eq!(doc["history"].as_array().unwrap().len(), 3);
+        let mut doc = doc;
+        doc["views"] = serde_json::json!([{"title": "example", "blocks": [{"kind": "text", "text": "private@example.com"}]}]);
+        std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
+        let head = format!("GET /hq/mine.json?t=right HTTP/1.1\r\nHost: machine.tail1.ts.net\r\nTailscale-User-Login: {login}\r\nConnection: close\r\n\r\n");
+        let response = raw_request(addr, &head, b"").await;
+        let payload: serde_json::Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let id = payload["projects"][0]["view_ids"][0].as_str().unwrap();
+        let body =
+            serde_json::json!({"project": "fno", "view_id": id, "content_hash": id}).to_string();
+        let head = format!("POST /hq/mine/propose?t=right HTTP/1.1\r\nHost: machine.tail1.ts.net\r\nTailscale-User-Login: {login}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let response = raw_request(addr, &head, body.as_bytes()).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let draft: serde_json::Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        for field in ["body", "url"] {
+            let value = draft[field].as_str().unwrap();
+            assert!(
+                !value.contains("private@example.com"),
+                "{field} leaked the email"
+            );
+            assert!(
+                !value.contains("private%40example.com"),
+                "{field} leaked the encoded email"
+            );
+        }
+        assert!(draft["body"].as_str().unwrap().contains("[email]"));
+        assert_eq!(draft["url_has_body"], true);
+        assert!(draft["url"].as_str().unwrap().contains("%5Bemail%5D"));
         let reply = post(
             addr,
             login,
