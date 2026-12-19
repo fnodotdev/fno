@@ -681,10 +681,6 @@ fn reply_to_help_router_reaches_asker() {
         .and_then(serde_json::Value::as_str);
     assert_eq!(to, Some(asker));
     let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn reply_to_help_router_without_asker_stays_on_floor() {
     let root = temp_root("help-no-asker");
     seed_bus(
         &root,
