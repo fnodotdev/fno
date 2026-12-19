@@ -11,6 +11,164 @@ use serde_json::Value;
 use crate::census::ProcRow;
 use crate::question_intake::IntakeRequest;
 
+pub(crate) fn runaway_candidates(pids: &[u32], procs: &[ProcRow]) -> Vec<u32> {
+    pids.iter()
+        .copied()
+        .filter(|pid| {
+            if pids.iter().filter(|other| *other == pid).count() != 1 {
+                return false;
+            }
+            let Some(proc) = procs.iter().find(|proc| proc.pid == *pid) else {
+                return false;
+            };
+            let mut words = proc.command.split_whitespace();
+            let binary = words.next().unwrap_or("").rsplit('/').next().unwrap_or("");
+            let args: Vec<_> = words.collect();
+            !(binary.starts_with("codex") && args.contains(&"app-server")
+                || binary == "opencode" && args.contains(&"serve"))
+        })
+        .collect()
+}
+
+pub(crate) fn restore_runaway_records(
+    records: &[(u32, u64)],
+    birth: impl Fn(u32) -> Option<u64>,
+    gone: impl Fn(u32) -> bool,
+    mut restore: impl FnMut(u32) -> bool,
+) -> Vec<(u32, u64)> {
+    records
+        .iter()
+        .copied()
+        .filter(|(pid, started)| match birth(*pid) {
+            Some(actual) if actual == *started => !restore(*pid),
+            Some(_) => false,
+            None => !gone(*pid),
+        })
+        .collect()
+}
+
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct RunawayPriorities {
+    automatic: Vec<(u32, u64)>,
+    user_selected: Vec<(u32, u64)>,
+}
+
+impl RunawayPriorities {
+    fn preserve_user_choice(&mut self, key: (u32, u64)) {
+        self.automatic.retain(|entry| *entry != key);
+        if !self.user_selected.contains(&key) {
+            self.user_selected.push(key);
+        }
+    }
+}
+
+fn runaway_path() -> PathBuf {
+    crate::machine_watch::brake_path().with_file_name("machine-runaway-priorities.json")
+}
+
+fn read_runaway() -> std::io::Result<RunawayPriorities> {
+    match std::fs::read(runaway_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(RunawayPriorities::default())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_runaway(state: &RunawayPriorities) -> std::io::Result<()> {
+    let path = runaway_path();
+    let temp = path.with_extension("tmp");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(
+        &temp,
+        serde_json::to_vec(state).map_err(std::io::Error::other)?,
+    )?;
+    std::fs::rename(temp, path)
+}
+
+fn task_policy(pid: u32, flag: &str) -> bool {
+    std::process::Command::new("/usr/sbin/taskpolicy")
+        .args([flag, "-p", &pid.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub(crate) fn demote_runaway(cwd: &std::path::Path, pids: &[u32], procs: &[ProcRow]) {
+    if !cfg!(target_os = "macos") || !crate::agents_config::worker_qos_enabled(cwd) {
+        return;
+    }
+    let Ok(mut state) = read_runaway() else {
+        return;
+    };
+    for pid in runaway_candidates(pids, procs) {
+        let Some(birth) = crate::daemon::process_start_time(pid) else {
+            continue;
+        };
+        let key = (pid, birth);
+        if state.automatic.contains(&key) || state.user_selected.contains(&key) {
+            continue;
+        }
+        state.automatic.push(key);
+        if write_runaway(&state).is_err() {
+            return;
+        }
+        if crate::daemon::process_start_time(pid) != Some(birth) || !task_policy(pid, "-b") {
+            state.automatic.retain(|entry| *entry != key);
+            if write_runaway(&state).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn pid_is_gone(pid: u32) -> bool {
+    Pid::new(pid).is_none_or(|pid| matches!(pid.signal(0), crate::pid::SignalResult::AlreadyGone))
+}
+
+pub(crate) fn restore_runaway() {
+    let Ok(mut state) = read_runaway() else {
+        return;
+    };
+    let previous = state.clone();
+    state.automatic = restore_runaway_records(
+        &state.automatic,
+        crate::daemon::process_start_time,
+        pid_is_gone,
+        |pid| task_policy(pid, "-B"),
+    );
+    state.user_selected.retain(
+        |(pid, birth)| match crate::daemon::process_start_time(*pid) {
+            Some(actual) => actual == *birth,
+            None => !pid_is_gone(*pid),
+        },
+    );
+    if state != previous {
+        if let Err(error) = write_runaway(&state) {
+            tracing::warn!(%error, "runaway priority restore record failed");
+        }
+    }
+}
+
+fn preserve_user_demotions(pids: &[u32]) -> bool {
+    let Ok(mut state) = read_runaway() else {
+        return false;
+    };
+    for pid in pids {
+        let Some(birth) = crate::daemon::process_start_time(*pid) else {
+            if pid_is_gone(*pid) {
+                continue;
+            }
+            return false;
+        };
+        let key = (*pid, birth);
+        state.preserve_user_choice(key);
+    }
+    write_runaway(&state).is_ok()
+}
+
 /// The arm's pending-ask file name, placed by the same layout rule as the
 /// brake file.
 pub const MACHINE_LOAD_ASK_NAME: &str = "machine-load-ask.json";
@@ -338,6 +496,9 @@ pub fn apply_answer(answer: &str, pending: &mut PendingAsk) -> String {
             format!("paused {name}")
         }
         _ => {
+            if !preserve_user_demotions(&pids) {
+                return format!("could not record priority choice for {name}");
+            }
             for pid in pids {
                 demote_pid(pid);
             }
@@ -371,6 +532,7 @@ pub fn poll_answers(home: &crate::paths::AgentsHome, cwd: &std::path::Path) -> O
     let raw = journals_raw(home, cwd);
     let answers = crate::attention::answered(&raw, now_secs());
     let mut outcome = String::new();
+    let mut retry = false;
     for a in answers.iter().filter(|a| a.id == qid) {
         if pending.applied.iter().any(|ap| ap == &a.at) {
             continue;
@@ -385,7 +547,11 @@ pub fn poll_answers(home: &crate::paths::AgentsHome, cwd: &std::path::Path) -> O
         } else {
             apply_answer(&a.answer, &mut pending)
         };
-        pending.applied.push(a.at.clone());
+        if line.starts_with("could not record priority choice for ") {
+            retry = true;
+        } else {
+            pending.applied.push(a.at.clone());
+        }
         if !outcome.is_empty() {
             outcome.push_str("; ");
         }
@@ -394,7 +560,7 @@ pub fn poll_answers(home: &crate::paths::AgentsHome, cwd: &std::path::Path) -> O
     if outcome.is_empty() {
         return None;
     }
-    if pending.kind == "outside-load" {
+    if pending.kind == "outside-load" && !retry {
         // The ask is done; the file stays only for the pause bookkeeping.
         pending.qid = None;
     }
