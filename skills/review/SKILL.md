@@ -47,15 +47,15 @@ if FRESHNESS_OUTPUT=$(fno doctor plugin-file "$SKILL_DIR/SKILL.md"); then
 else
   FRESHNESS_EXIT=$?
 fi
-printf '%s\n' "$FRESHNESS_OUTPUT"
 case "$FRESHNESS_OUTPUT" in
   *PLUGIN_FILE_STALE*)
-    exit "$FRESHNESS_EXIT"
+    printf 'review warning: %s; continuing\n' "$FRESHNESS_OUTPUT"
     ;;
   *PLUGIN_FILE_UNKNOWN*)
-    echo "review warning: active skill freshness is unknown; continuing"
+    printf 'review warning: %s; continuing\n' "$FRESHNESS_OUTPUT"
     ;;
   *PLUGIN_FILE_FRESH*)
+    printf '%s\n' "$FRESHNESS_OUTPUT"
     ;;
   *)
     if [ "$FRESHNESS_EXIT" -ne 0 ]; then

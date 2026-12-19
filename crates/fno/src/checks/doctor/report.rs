@@ -615,7 +615,7 @@ pub(crate) fn plugin_file_report(active_raw: &str) -> Value {
             map.insert(
                 "detail".into(),
                 Value::String(format!(
-                    "active Claude plugin bytes are stale; run `claude plugin update {plugin_id}`, then restart the session; `fno doctor update` does NOT refresh this artifact"
+                    "active Claude plugin bytes are stale; review can continue; run `claude plugin update {plugin_id}`, then restart the session; `fno doctor update` does NOT refresh this artifact"
                 )),
             );
         }
