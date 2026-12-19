@@ -510,6 +510,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             }
         }
         if controls.is_empty() {
+            let _ = std::fs::remove_file(flag_path(bus_dir, form));
             continue;
         }
         for m in &controls {

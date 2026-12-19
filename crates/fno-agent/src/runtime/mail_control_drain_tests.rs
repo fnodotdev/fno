@@ -98,11 +98,9 @@ fn control_lands_contract() {
     assert!(out.contains("CONTROL delivery (tool boundary)"));
     assert!(out.contains("control: freeze holds merges"));
     assert!(!out.contains("ordinary status"));
-    assert!(!flag_path(&bus, "ffffabcd1234").exists());
-    assert_eq!(
-        read_cursor(&bus, "ffffabcd1234").as_deref(),
-        Some(id.as_str())
-    );
+    assert!(flag_path(&bus, "ffffabcd1234").exists());
+    assert_eq!(read_cursor(&bus, "ffffabcd1234"), None);
+    assert_eq!(drain(&bus, "ffffabcd1234").unwrap().ids, vec![id]);
 }
 
 fn cursor_position_contract() {
@@ -185,7 +183,6 @@ fn ordinary_lane_contract() {
 
         // Key on, with a control row landing in the same pass: one payload,
         // each body once, one person-facing line, cursor on the last row.
-        let ctl = msg_id("lead", session, "control: freeze");
         append(&bus, "lead", session, "control: freeze");
         flag(&bus, session);
         let v: Value = serde_json::from_str(run(&bus, true).trim()).unwrap();
@@ -196,7 +193,7 @@ fn ordinary_lane_contract() {
         assert!(ctx.contains(&format!("id:{id}")) && ctx.contains("status please"));
         assert_eq!(ctx.matches("control: freeze").count(), 1);
         assert_eq!(v["systemMessage"], "mail: 1 message(s) from lead");
-        assert!(cursor(&bus).contains(&ctl));
+        assert_eq!(cursor(&bus), "");
         assert_eq!(
             mtime(stamp_path(&bus, session)),
             mtime(bus.join("messages.jsonl"))
