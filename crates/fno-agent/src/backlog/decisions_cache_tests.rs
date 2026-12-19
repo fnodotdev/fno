@@ -100,7 +100,12 @@ fn exact_hold_subject_keeps_node_expiry_reads_without_unrelated_reads() {
     ));
     assert!(super::super::decisions_cli::any_row_reads_graph(
         &rows,
-        Some("pr-hold:o/r#8"),
+        Some("  PR-HOLD:O/R#8  "),
+        None
+    ));
+    assert!(super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("node-alias"),
         None
     ));
 }

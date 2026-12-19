@@ -705,12 +705,15 @@ pub(crate) fn any_row_reads_graph(
     subject: Option<&str>,
     lane: Option<&str>,
 ) -> bool {
+    let subject = subject.filter(|subject| subject.contains(':'));
     rows.iter().filter(|r| is_decision_row(r)).any(|r| {
         let lane_ok = lane.map_or(true, |l| l == decision_lane(r));
         let stated = r.get("expiry_ref").filter(|e| e.is_object());
         let timed = stated.is_some_and(|e| matches!(rows_str(e, "kind"), "date" | "never"));
         lane_ok
-            && subject.map_or(true, |s| s == rows_str(r, "subject"))
+            && subject.map_or(true, |s| {
+                s.trim().to_lowercase() == rows_str(r, "subject").trim().to_lowercase()
+            })
             && !timed
             && (stated.is_some() || crate::decision_index::expiry_defaults_to_subject(r))
     })

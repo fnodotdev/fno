@@ -2657,6 +2657,26 @@ fn the_merge_path_keeps_its_total_deadline() {
         assert!(decide(&stored, &request(Effect::Merge)).is_ok());
         assert_eq!(stored.checks_reads.get(), 1);
         assert!(!stored.architect_finished.get());
+        let unavailable = Fake {
+            architect: Some(Blocker::unknown(
+                "architect_unavailable",
+                "stored reader timeout",
+            )),
+            ..clean()
+        };
+        let result = decide_with_warnings(
+            &unavailable,
+            &request(Effect::Merge),
+            &mut None,
+            &mut Vec::new(),
+            JudgmentPolicy::Defer,
+        )
+        .unwrap();
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "architect_unavailable"));
+        assert!(!unavailable.architect_finished.get());
         for late in ["red", "pending"] {
             let waiting = Fake {
                 architect_missing: true,

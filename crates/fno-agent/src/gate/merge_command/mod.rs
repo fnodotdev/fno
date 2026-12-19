@@ -1142,7 +1142,7 @@ fn flow_decision(
     let result = command_call(
         "authorized-merge",
         &judgment,
-        crate::merge_architect::operation_budget(repo, 0),
+        crate::merge_architect::operation_budget(repo, 60),
     );
     let elapsed = started.elapsed();
     ceiling.record("judgment", elapsed);

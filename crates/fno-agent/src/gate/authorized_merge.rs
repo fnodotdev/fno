@@ -4017,6 +4017,7 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
         let receipt = match result {
             Ok(authorized) => json!({
                 "outcome": if authorized.warnings.iter().any(|w| w.code == "architect_not_run") { "judgment_needed" } else { "authorized" },
+                "detail": "no stored judgment at this head; run the merge again if the head changed",
                 "facts": authorized.facts,
                 "warnings": authorized.warnings,
                 "observed_head": authorized.head,
