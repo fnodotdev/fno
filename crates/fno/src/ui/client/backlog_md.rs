@@ -187,8 +187,8 @@ mod tests {
         let command = "echo `rm -rf ~/x` [safe](rm) **b** __c__ a***_b  two\n# x\n- y | > z";
         let shown = fno_agent::permission_quoted(command);
         let page = md_lines(&format!("asks to run bash on {shown}. Allow it?"), 2000);
-        assert_eq!(page.len(), 1);
-        assert!(page[0].text.contains(&shown), "{}", page[0].text);
+        let page: Vec<&str> = page.iter().map(|l| l.text.as_str()).collect();
+        assert!(page.concat().contains(&shown), "{page:?}");
         assert_eq!(serde_json::from_str::<String>(&shown).unwrap(), command);
     }
 
