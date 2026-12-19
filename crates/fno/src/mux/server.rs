@@ -7954,7 +7954,7 @@ impl Core {
         hold_pass: bool,
     ) -> ServerMsg {
         let Some(entry) = self.panes.get(&pane) else {
-            return dead_pane(pane);
+            return dead_panes::error(pane);
         };
         if let Some(refusal) = self.pane_send_identity_gate(
             pane,
@@ -10426,7 +10426,7 @@ impl Core {
                             }
                         }
                     }
-                    None => dead_pane(pane),
+                    None => dead_panes::error(pane),
                 };
                 let _ = reply.send(msg);
                 Flow::Continue
@@ -10491,7 +10491,7 @@ impl Core {
                 reply,
             } => {
                 let Some(entry) = self.panes.get(&pane) else {
-                    let _ = reply.send(dead_pane(pane));
+                    let _ = reply.send(dead_panes::error(pane));
                     return Flow::Continue;
                 };
                 // Seed `initial` from the pane's REAL current grid, not the
@@ -10541,7 +10541,7 @@ impl Core {
                 reply,
             } => {
                 let msg = if !self.panes.contains_key(&pane) {
-                    dead_pane(pane)
+                    dead_panes::error(pane)
                 } else if !self.claim_eligible.contains(&pane) {
                     // AC3-EDGE: general panes never consult a claim; refusing
                     // the acquire keeps the opt-in boundary visible.
@@ -10942,14 +10942,6 @@ fn cwd_basename(cwd: &str) -> Option<String> {
             .unwrap_or(cwd)
             .to_string(),
     )
-}
-
-/// The canonical `Err` for a pane id no live pane owns (read/send/wait/kill).
-fn dead_pane(pane: u64) -> ServerMsg {
-    ServerMsg::Err {
-        code: err_code::DEAD_PANE,
-        msg: dead_panes::describe(pane).unwrap_or_else(|| format!("no such pane: {pane}")),
-    }
 }
 
 /// The prefix+y copy source precedence (epic Locked 6 / cv-4ac072b6): the active

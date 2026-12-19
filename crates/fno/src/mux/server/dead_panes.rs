@@ -53,6 +53,13 @@ pub(super) fn describe(id: u64) -> Option<String> {
     })
 }
 
+pub(super) fn error(id: u64) -> crate::proto::ServerMsg {
+    crate::proto::ServerMsg::Err {
+        code: crate::proto::err_code::DEAD_PANE,
+        msg: describe(id).unwrap_or_else(|| format!("no such pane: {id}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{describe, remember};
