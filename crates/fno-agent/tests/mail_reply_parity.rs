@@ -682,17 +682,21 @@ fn reply_to_help_router_reaches_asker() {
     assert_eq!(to, Some(asker));
     let _ = std::fs::remove_dir_all(&root);
     let root = temp_root("help-no-asker");
-    seed_bus(
-        &root,
-        &[bus_row(
-            "msg-help",
-            "fno/help-router",
-            "claude-capture1",
-            "send",
-            Some("name"),
-            None,
-        )],
+    let mut row = bus_row(
+        "msg-help",
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
     );
+    row.as_object_mut().expect("bus row").insert(
+        "body".into(),
+        serde_json::json!(format!(
+            "evidence: text\nasker: {asker}\nasker: none\nread-proof: marker"
+        )),
+    );
+    seed_bus(&root, &[row]);
     let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
     let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
     let replies: Vec<serde_json::Value> = log

@@ -475,10 +475,12 @@ fn directed_lane_reply(
         // discovery can only mis-match it. The durable floor keeps the reply.
         let asker = if target == crate::help_router::SENDER {
             str_field("body").and_then(|body| {
-                body.lines()
-                    .rev()
-                    .filter_map(|line| line.strip_prefix("asker: "))
-                    .find(|id| is_full_session_id(id))
+                let mut lines = body.lines().rev();
+                lines.find(|line| line.starts_with("read-proof: "))?;
+                lines
+                    .next()?
+                    .strip_prefix("asker: ")
+                    .filter(|id| is_full_session_id(id))
                     .map(str::to_string)
             })
         } else {

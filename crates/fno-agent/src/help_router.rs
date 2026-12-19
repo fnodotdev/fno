@@ -434,9 +434,10 @@ fn route_body(
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
         body.push_str(&format!("\nevidence: {ev}"));
     }
-    if let Some(session) = harness_session.filter(|s| !s.trim().is_empty()) {
-        body.push_str(&format!("\nasker: {session}"));
-    }
+    let session = harness_session
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("none");
+    body.push_str(&format!("\nasker: {session}"));
     body.push_str(&format!(
         "\nread-proof: {}",
         read_proof(run, class, turn_key)
