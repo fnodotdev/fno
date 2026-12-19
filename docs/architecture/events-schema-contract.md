@@ -119,7 +119,7 @@ tolerated.
 | `target` | the target skill / pre-promise sequence |
 | `megawalk` | the megawalk stop hook + roadmap loop |
 | `megatron` | mission lifecycle events |
-| `fno-loop` | HISTORICAL: the pre-wedge headless `fno loop` driver (command removed in step-5 group 3); the source value survives in old journals |
+| `fno-loop` | HISTORICAL: the pre-wedge headless `fno loop` driver (command removed in step-5 group 3); the source value survives in old journals | <!-- docs-drift-ok -->
 | `hook` | every other in-tree hook (PostToolUse, PreToolUse, etc.) |
 | `subagent` | reserved for direct subagent emissions |
 | `migration` | HISTORICAL: the retired one-shot legacy rewriter; the source value survives in old journals |
