@@ -96,9 +96,10 @@ fn setup(session_id: &str) -> Env {
          if args[:3] == ['inbox', 'outstanding', 'ask']:\n\
          \x20   question = args[3] if len(args) > 3 else ''\n\
          \x20   node = args[args.index('--node') + 1] if '--node' in args else None\n\
+         \x20   subject = args[args.index('--subject') + 1] if '--subject' in args else None\n\
          \x20   session_id = os.environ.get('FNO_STUB_SESSION_ID', '')\n\
          \x20   data = {'carveouts': {'total': 0, 'by_kind': {}, 'oldest_ts': None}, 'questions': [\n\
-         \x20       {'id': 'q-test', 'ts': '2026-01-01T00:00:00Z', 'question': question, 'session_id': session_id, 'cwd': None, 'node': node}\n\
+         \x20       {'id': 'q-test', 'ts': '2026-01-01T00:00:00Z', 'question': question, 'session_id': session_id, 'cwd': None, 'node': node, 'subject': subject}\n\
          \x20   ]}\n\
          \x20   if store:\n\
          \x20       open(store, 'w').write(json.dumps(data))\n\

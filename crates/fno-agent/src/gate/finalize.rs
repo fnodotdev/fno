@@ -2685,7 +2685,9 @@ fn extract_operator_question(text: &str) -> Option<String> {
 
 /// Has this session already filed an open question? Read via the same `fno
 /// inbox outstanding --json` an operator would run, so dedup can never drift
-/// from what is actually on record (never re-derived state).
+/// from what is actually on record (never re-derived state). A `blocker:` row
+/// is the machine's own raise about this session and carries none of its words,
+/// so it never stands in for the session's question.
 fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
     let out = match Command::new(crate::scrape::fno_bin())
         .current_dir(cwd)
@@ -2701,8 +2703,11 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
     v.get("questions")
         .and_then(|q| q.as_array())
         .is_some_and(|qs| {
-            qs.iter()
-                .any(|q| q.get("session_id").and_then(|s| s.as_str()) == Some(session_id))
+            qs.iter().any(|q| {
+                let text = |path: &str| q.pointer(path).and_then(Value::as_str);
+                text("/session_id") == Some(session_id)
+                    && !text("/subject").is_some_and(|s| s.starts_with("blocker:"))
+            })
         })
 }
 
