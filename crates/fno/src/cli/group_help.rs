@@ -113,6 +113,20 @@ fn render(head: &str, rows: &[(&str, &str)], foot: &str) -> String {
     out
 }
 
+pub fn mux_leaf_help_header(args: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    let ["mux", path @ .., "--help" | "-h"] = words.as_slice() else {
+        return None;
+    };
+    if classify(args).is_some() {
+        return None;
+    }
+    let mut full = vec!["mux"];
+    full.extend_from_slice(path);
+    (!crate::cli_args::render_path_help(&full).is_empty())
+        .then(|| format!("Usage: fno {} [args]\n\n", full.join(" ")))
+}
+
 /// `fno --help`: the live roots with their notes. `all` adds the retired
 /// names and where each one went.
 pub fn root(all: bool) -> String {
@@ -221,15 +235,17 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 crate::mux_cli::PANE_RUN_WORKER_HELP
             ));
         }
-        ["mux", "pane", command, "--help" | "-h"]
-            if crate::cli_args::PANE_COMMANDS_LIST
-                .split('|')
-                .any(|name| name == *command) =>
-        {
-            return Some(format!(
-                "Usage: fno mux pane {command} [args]\n\n{}",
-                crate::cli_args::render_path_help(&["mux", "pane", command])
-            ));
+        ["mux", path @ .., "--help" | "-h"] => {
+            let mut full = vec!["mux"];
+            full.extend_from_slice(path);
+            let mut command = crate::cli_args::front_command();
+            for word in &full {
+                command = command.find_subcommand(*word)?.clone();
+            }
+            if path.first() == Some(&"pane") || command.get_subcommands().next().is_some() {
+                let body = crate::cli_args::render_path_help(&full);
+                return Some(format!("Usage: fno {} [args]\n\n{body}", full.join(" ")));
+            }
         }
         _ => {}
     }

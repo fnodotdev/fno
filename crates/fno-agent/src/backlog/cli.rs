@@ -95,6 +95,7 @@ fn help_text() -> String {
     let mut out = String::from("fno backlog <group> <action> [args...]\n");
     out.push_str("       fno backlog <legacy-command> [args...]  (compatibility spelling)\n");
     out.push_str("       --tracker-backend <graph|github|linear>  select the tracker backend for this invocation\n\n");
+    out.push_str("Commands:\n");
     for g in GROUPS {
         out.push_str(&format!(
             "  {:<8} {:<32} {}\n",
@@ -150,6 +151,40 @@ pub fn run(args: &[String]) -> i32 {
     if head.is_none() || head == Some("-h") || head == Some("--help") {
         println!("{}", help_text());
         return 0;
+    }
+    if let [name, flag] = args.as_slice() {
+        if matches!(flag.as_str(), "--help" | "-h") {
+            if let Some(group) = GROUPS.iter().find(|group| group.name == name.as_str()) {
+                println!(
+                    "Usage: fno backlog {} <command> [args]\n\n{}\n\nCommands:",
+                    group.name, group.purpose
+                );
+                for (action, _) in group.actions {
+                    println!("  {action}  fno backlog {} {action}", group.name);
+                }
+                if commands::from_legacy(group.name).is_none() {
+                    return 0;
+                }
+            }
+        }
+    }
+    if args.len() >= 3
+        && matches!(args.last().map(String::as_str), Some("--help" | "-h"))
+        && args[..args.len() - 1]
+            .iter()
+            .all(|word| !word.starts_with('-'))
+        && GROUPS.iter().any(|group| {
+            group.name == args[0].as_str()
+                && group
+                    .actions
+                    .iter()
+                    .any(|(word, _)| *word == args[1].as_str())
+        })
+    {
+        println!(
+            "Usage: fno backlog {} [args]\n",
+            args[..args.len() - 1].join(" ")
+        );
     }
     // A leading option is the backlog app's own flag (`fno backlog --json
     // decompose ...`): the one app flag rides to the command's own tail.

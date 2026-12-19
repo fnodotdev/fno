@@ -2158,7 +2158,9 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         print!("{text}");
         fno::cli_usage::exit(0);
     }
-    if let Some(header) = fno::agents_menu::leaf_help_header(&args) {
+    if let Some(header) = fno::agents_menu::leaf_help_header(&args)
+        .or_else(|| fno::group_help::mux_leaf_help_header(&args))
+    {
         print!("{header}");
         std::io::Write::flush(&mut std::io::stdout()).expect("flush help header");
     }

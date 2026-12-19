@@ -1,55 +1,33 @@
-use std::io::Read;
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-/// Drain both pipes while bounding a help request that might execute a command.
+/// Bound help requests that might accidentally execute the command.
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
+    let state = tempfile::tempdir().expect("temporary help state");
     let mut command = Command::new(bin);
     command
         .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("FNO_HOME", state.path())
+        .env("FNO_AGENT_HOME", state.path().join("agents"))
+        .env("GH_CONFIG_DIR", state.path().join("gh"))
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("OPENROUTER_API_KEY");
     #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command.spawn().expect("spawn the binary");
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let out = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).expect("read stdout");
-        bytes
-    });
-    let err = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).expect("read stderr");
-        bytes
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("poll the binary") {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            #[cfg(unix)]
-            // SAFETY: process_group(0) made this child the leader of its own group.
-            unsafe {
-                if libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) != 0 {
-                    let _ = child.kill();
-                }
-            }
-            #[cfg(not(unix))]
-            child.kill().expect("kill timed-out help request");
-            break child.wait().expect("reap timed-out help request");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    std::process::Output {
-        status,
-        stdout: out.join().expect("stdout reader"),
-        stderr: err.join().expect("stderr reader"),
+    {
+        fno::process_admission::output_with_timeout(&mut command, 10)
+            .expect("run the binary")
+            .output
+    }
+    #[cfg(not(unix))]
+    {
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the binary")
+            .wait_with_output()
+            .expect("wait for the binary")
     }
 }
 
@@ -146,9 +124,6 @@ fn fno_agents_table_leaves_answer_help() {
     let nested = run(bin, &["config", "accounts", "show", "--help"]);
     assert_eq!(nested.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
-    let add = run(bin, &["config", "accounts", "add", "--help"]);
-    assert_eq!(add.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&add.stdout).contains("fno config accounts add"));
     let plugins = run(bin, &["config", "plugins", "-h"]);
     assert_eq!(plugins.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
@@ -183,25 +158,27 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    let groups: &[&[&str]] = &[
-        &["config"],
-        &["config", "plugin"],
-        &["config", "plugins"],
+    let seeds: &[&[&str]] = &[
+        &[],
         &["config", "accounts", "combos"],
         &["config", "accounts", "benchmarks"],
-        &["doctor"],
-        &["doctor", "event"],
-        &["inbox"],
-        &["inbox", "user"],
-        &["inbox", "approvals"],
-        &["do"],
-        &["do", "target"],
         &["mux", "pane"],
     ];
+    let mut groups: Vec<Vec<String>> = seeds
+        .iter()
+        .map(|group| group.iter().map(|word| (*word).to_string()).collect())
+        .collect();
     let mut failures = Vec::new();
     let mut walked = 0;
-    for group in groups {
-        let mut args = group.to_vec();
+    let mut index = 0;
+    let mut visited = std::collections::HashSet::new();
+    while index < groups.len() {
+        let group = groups[index].clone();
+        index += 1;
+        if !visited.insert(group.clone()) {
+            continue;
+        }
+        let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
         args.push("--help");
         let out = run(bin, &args);
         assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
@@ -217,11 +194,19 @@ fn fno_tsv_rows_answer_help() {
             let Some((name, _)) = row.split_once("  ") else {
                 continue;
             };
-            if name.is_empty() || name == "help" {
+            if name.is_empty() {
                 continue;
             }
-            let expected = format!("fno {} {name}", group.join(" "));
-            let mut args = group.to_vec();
+            let expected = format!(
+                "fno {}",
+                group
+                    .iter()
+                    .map(String::as_str)
+                    .chain([name])
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -232,6 +217,19 @@ fn fno_tsv_rows_answer_help() {
                     stdout,
                     String::from_utf8_lossy(&out.stderr)
                 ));
+            }
+            if name != "help"
+                && out.status.code() == Some(0)
+                && stdout.contains(&expected)
+                && stdout.contains("\nCommands:\n")
+            {
+                let mut child = group.clone();
+                child.push(name.into());
+                if child.len() > 8 {
+                    failures.push(format!("group nesting exceeded eight levels: {expected}"));
+                } else {
+                    groups.push(child);
+                }
             }
             walked += 1;
         }
