@@ -518,7 +518,9 @@ fn a_red_spares_the_run_hosting_the_bell_shots_job() {
 fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let take = |session: &str, pr: u64, until: &str| {
-        single_wait_guard(Some(dir.path()), Some(session), "o/r", pr, until)
+        single_wait_guard(Some(dir.path()), Some(session), "o/r", pr, until, &|_| {
+            false
+        })
     };
     let first = take("sess-a", 9, "settled").unwrap();
     assert!(first.is_some(), "the first wait takes the lock");
@@ -547,8 +549,101 @@ fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
         "the lock frees on drop"
     );
     assert!(
-        single_wait_guard(Some(dir.path()), None, "o/r", 9, "settled")
+        single_wait_guard(Some(dir.path()), None, "o/r", 9, "settled", &|_| false)
             .unwrap()
             .is_none()
+    );
+}
+
+/// Pid 40517: `--timeout 10m`, alive at 38 minutes behind one read that never
+/// came back.
+#[test]
+fn replay_a_read_that_never_returns_ends_at_the_bound() {
+    let step = Step::new("the PR lookup");
+    let inner = step.clone();
+    // Held open so the hung read stays hung, and dropped at the test's end so
+    // its thread leaves.
+    let (_hold, hung) = std::sync::mpsc::channel::<()>();
+    let (reached, at_read) = std::sync::mpsc::channel::<()>();
+    let (code, stdout, stderr) = bounded_wait(2.0, Duration::from_millis(300), &step, move || {
+        inner.set("the live status read");
+        reached.send(()).ok();
+        hung.recv().ok();
+        (0, String::new(), "late".into())
+    });
+    at_read.recv().expect("the read started");
+    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    assert!(
+        stderr.contains("the live status read never came back"),
+        "{stderr}"
+    );
+    let answer = bounded_wait(60.0, WAIT_GRACE, &step, || (1, "out".into(), "err".into()));
+    assert_eq!(answer, (1, "out".into(), "err".into()), "a live answer");
+}
+
+/// The refused re-arm of 04:39:17Z: the host restarted, the old wait was
+/// reparented to launchd, and the guard still said "it wakes this session".
+#[test]
+fn replay_an_orphan_of_the_last_host_does_not_block_a_new_wait() {
+    const SPARE: &str = "claude bg-spare --bg-spare /tmp/cc-daemon-501/a/spare/b.claim.sock";
+    let table: BTreeMap<u32, ProcRow> = [
+        (10, 1, SPARE),
+        (11, 10, "/bin/zsh -c fno do pr wait 1428"),
+        (12, 11, "fno do pr wait 1428"),
+        (13, 10, "fno do pr wait 1428"),
+        (20, 1, "/bin/zsh -c fno do pr wait 1428"),
+        (21, 20, "fno do pr wait 1428"),
+        (30, 1, SPARE),
+        (31, 30, "fno do pr wait 1428"),
+        (41, 40, "fno do pr wait 1428"),
+    ]
+    .into_iter()
+    .map(|(pid, ppid, command)| {
+        let row = ProcRow {
+            pid,
+            ppid,
+            state: 'S',
+            elapsed_s: 0,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: command.to_string(),
+        };
+        (pid, row)
+    })
+    .collect();
+    // The table cannot read launchd; the short read answers for it.
+    let hidden = |pid: u32| (pid == 1).then(|| (0, "launchd".to_string()));
+    for (me, holder, orphan, why) in [
+        (12, 21, true, "the holder lost its host"),
+        (12, 31, true, "the holder answers to another host"),
+        (12, 13, false, "one host runs both"),
+        (12, 41, false, "a broken chain proves nothing"),
+        (12, 99, false, "an unread holder proves nothing"),
+        (21, 13, false, "no host of my own to compare"),
+    ] {
+        assert_eq!(
+            holder_is_orphan(&table, &hidden, me, holder),
+            orphan,
+            "{why}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let take = |orphan: bool| {
+        single_wait_guard(
+            Some(dir.path()),
+            Some("sess-a"),
+            "o/r",
+            1428,
+            "settled",
+            &move |_| orphan,
+        )
+    };
+    let old = take(false).unwrap();
+    let new = take(true).unwrap();
+    assert!(old.is_some() && new.is_some(), "the new wait runs");
+    assert!(
+        take(false).is_err(),
+        "the new wait holds the shape for this host"
     );
 }
