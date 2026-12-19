@@ -2159,6 +2159,10 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         print!("{text}");
         fno::cli_usage::exit(0);
     }
+    if let Some(header) = fno::agents_menu::leaf_help_header(&args) {
+        print!("{header}");
+        std::io::Write::flush(&mut std::io::stdout()).expect("flush help header");
+    }
     // The worktree family's door claims before any forwarding: the Python
     // mounts die with the family port, so these argv shapes must answer
     // natively or not at all.

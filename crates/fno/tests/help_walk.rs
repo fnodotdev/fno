@@ -120,11 +120,17 @@ fn fno_agents_table_leaves_answer_help() {
             .collect();
         args.push("--help");
         let out = run(bin, &args);
-        if out.status.code() != Some(0) {
+        let expected = format!("fno agent {}", path.join(" "));
+        if out.status.code() != Some(0) || !String::from_utf8_lossy(&out.stdout).contains(&expected)
+        {
             failures.push(format!(
-                "fno agent {} --help exited {:?}; stderr: {}",
+                "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
                 path.join(" "),
                 out.status.code(),
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
                     .lines()
                     .next()
@@ -134,7 +140,7 @@ fn fno_agents_table_leaves_answer_help() {
     }
     assert!(
         failures.is_empty(),
-        "every listed leaf must answer --help with exit 0:\n{}",
+        "every listed command must answer with its own help and exit 0:\n{}",
         failures.join("\n")
     );
     let nested = run(bin, &["config", "accounts", "show", "--help"]);

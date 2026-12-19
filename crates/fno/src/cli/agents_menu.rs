@@ -630,6 +630,22 @@ pub fn walk(node: &'static Node) -> Vec<(Vec<&'static str>, &'static Node)> {
     out
 }
 
+/// Keep the advertised spelling visible when a leaf forwards to another binary.
+pub fn leaf_help_header(args: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    let ["agents", path @ .., "--help" | "-h"] = words.as_slice() else {
+        return None;
+    };
+    let (_, node) = walk(&ROOT)
+        .into_iter()
+        .find(|(p, node)| p == path && node.children.is_empty() && !node.retired)?;
+    Some(format!(
+        "Usage: fno agent {} [args]\n\n{}\n",
+        path.join(" "),
+        node.about
+    ))
+}
+
 /// Leaves whose door prints no usage of its own, outside the hidden `internal`
 /// family: a `--help` there is answered from the table's note.
 const NOTE_ONLY_HELP: &[&str] = &[
