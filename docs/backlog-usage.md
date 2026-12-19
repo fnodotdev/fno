@@ -187,7 +187,10 @@ Pass `--quiet` to note without mailing. Delivery is the default on purpose. A fo
 
 ### Blocking findings hold the gate
 
-`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero. The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
+`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero.
+
+<!-- docs-drift-ok -->
+The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
 
 ## Moving cards
 
@@ -509,7 +512,7 @@ fno config set backlog.render_targets '[{"path": "~/notes/fno/backlog.html", "sc
 
 `fno config set` writes the global config by default. Keep these rows there. The renderer reads the global config only and warns about a project-local list.
 
-Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno setup` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
+Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno config setup run` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
 
 ```bash
 fno config set backlog.render_path '~/.fno/render/{project}/backlog.html'
