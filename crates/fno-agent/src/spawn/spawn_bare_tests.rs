@@ -54,6 +54,20 @@ fn a_bare_footnote_spawn_takes_the_thread_default_and_refuses_with_the_headless_
 }
 
 #[test]
+fn muse_thread_requires_explicit_selection() {
+    let mut explicit = params(&[
+        ("provider", json!("muse")),
+        ("substrate", json!("thread")),
+        ("message", json!("Find")),
+    ]);
+    settle_substrate(&mut explicit);
+    assert!(admit(&mut explicit).is_ok());
+    let mut implicit = params(&[("provider", json!("muse")), ("message", json!("Find"))]);
+    settle_substrate(&mut implicit);
+    assert!(admit(&mut implicit).is_err());
+}
+
+#[test]
 fn flags_parse_and_the_substrate_settles() {
     let contract = HarnessContract::packaged().unwrap();
     let chips: Vec<String> = [
