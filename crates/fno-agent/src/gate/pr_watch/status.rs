@@ -13,7 +13,7 @@
 //! local, exactly as they were in the Python leg.
 
 use crate::bounded_cmd::OutputBounded;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -102,17 +102,42 @@ pub(crate) struct EndRec {
     pub duration_s: Option<f64>,
     pub sweep_failures: Option<i64>,
     pub saturated: Option<Vec<String>>,
+    /// The phases the tick's deadline cut.
+    pub cut: Vec<String>,
+    /// The phases whose body ran, with the seconds each took.
+    pub ran: BTreeMap<String, f64>,
+}
+
+/// The end record's fields. Each reads as loosely as the fold always read
+/// it: a field of the wrong shape reads absent and never fails its neighbours.
+#[derive(serde::Deserialize, Default)]
+struct EndFields {
+    #[serde(default)]
+    outcome: Value,
+    #[serde(default)]
+    phase: Value,
+    #[serde(default)]
+    duration_s: Value,
+    #[serde(default)]
+    sweep_failures: Value,
+    #[serde(default)]
+    saturated: Value,
+    #[serde(default)]
+    cut: Value,
+    #[serde(default)]
+    phase_s: Value,
 }
 
 impl EndRec {
     fn from_value(ts: Option<&str>, data: &Value) -> EndRec {
+        let fields: EndFields = serde_json::from_value(data.clone()).unwrap_or_default();
         EndRec {
             ts: ts.map(str::to_string),
-            outcome: str_field(data, "outcome"),
-            phase: str_field(data, "phase"),
-            duration_s: data.get("duration_s").and_then(Value::as_f64),
-            sweep_failures: data.get("sweep_failures").and_then(Value::as_i64),
-            saturated: data.get("saturated").and_then(Value::as_array).map(|a| {
+            outcome: fields.outcome.as_str().map(str::to_string),
+            phase: fields.phase.as_str().map(str::to_string),
+            duration_s: fields.duration_s.as_f64(),
+            sweep_failures: fields.sweep_failures.as_i64(),
+            saturated: fields.saturated.as_array().map(|a| {
                 a.iter()
                     .map(|v| match v {
                         Value::String(s) => s.clone(),
@@ -120,6 +145,22 @@ impl EndRec {
                     })
                     .collect()
             }),
+            cut: string_list(&fields.cut),
+            ran: fields
+                .phase_s
+                .as_object()
+                .map(|phases| {
+                    phases
+                        .iter()
+                        .filter_map(|(name, seconds)| {
+                            seconds
+                                .as_f64()
+                                .filter(|seconds| *seconds > 0.0)
+                                .map(|seconds| (name.clone(), seconds))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -132,6 +173,20 @@ impl EndRec {
 
 fn str_field(data: &Value, key: &str) -> Option<String> {
     data.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// A JSON array of strings, empty for any other shape.
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The merge scan receipt the newest tick carried, if any.
@@ -399,6 +454,21 @@ pub(crate) fn broken_streak(ends: &[EndRec]) -> usize {
     ends.iter().rev().take_while(|end| end.broken()).count()
 }
 
+/// This many cut runs of one fleet-tail arm in a row read unhealthy, so a
+/// broken tail arm still surfaces under a verdict that forgives one cut.
+const FLEET_TAIL_CUT_STREAK: usize = 3;
+
+/// Consecutive runs of one arm that ended cut, read off the tick ends. A
+/// run is a tick whose end shows the arm's body ran or was cut, and a run
+/// that ended clean resets the count.
+fn cut_streak(ends: &[EndRec], arm: &str) -> usize {
+    ends.iter()
+        .rev()
+        .filter(|end| end.cut.iter().any(|cut| cut == arm) || end.ran.contains_key(arm))
+        .take_while(|end| end.cut.iter().any(|cut| cut == arm))
+        .count()
+}
+
 /// `fno do pr watch status` (and later the other five commands) dispatches here
 /// from `bin/client.rs` beside `pr-park`.
 pub fn run(args: &[String]) -> i32 {
@@ -540,7 +610,10 @@ pub(crate) fn leg_facts(inp: &Inputs) -> LegFacts {
 
 /// The verdict the JSON reports, one of `disabled | dead | healthy |
 /// healthy-pending | wedged | unhealthy`. The rule tree is the Python leg's,
-/// byte for byte; the tick facts ride the arms fold. A freshly installed
+/// byte for byte, except for the fleet-tail rule the Python leg never had:
+/// a cut on a fleet-tail arm (`stranded`, `recovery`, `watchdog`) touches no
+/// PR, so one reads as a detail line and only a streak reads `unhealthy`.
+/// The tick facts ride the arms fold. A freshly installed
 /// agent with no tick yet reads `healthy-pending`, not `dead`; a bounce over
 /// a broken streak reads `wedged` - a bounce is not evidence of a cure.
 pub(crate) struct Verdict {
@@ -549,6 +622,10 @@ pub(crate) struct Verdict {
     pub detail: String,
     pub fix: Option<String>,
     pub bounce_pending: bool,
+    /// The cut behind an `unhealthy` word belongs to a PR-lane arm.
+    pub pr_lane_cut: bool,
+    /// The fleet-tail cuts under a `healthy` word, as one line.
+    pub fleet_tail: Option<String>,
 }
 
 pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
@@ -560,6 +637,8 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
         detail: String::new(),
         fix: None,
         bounce_pending: false,
+        pr_lane_cut: false,
+        fleet_tail: None,
     };
     if !inp.cfg.enabled {
         return Verdict {
@@ -703,44 +782,69 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
     }
 
     // An arm row the tick carried that cut (timeout or starved) inside twice
-    // the interval makes the watcher read unhealthy: up is not delivering.
+    // the interval. A PR-lane arm makes the watcher read unhealthy at once:
+    // up is not delivering. A fleet-tail arm touches no PR, so its cut is a
+    // detail line under a healthy word until it repeats.
     let window = threshold as f64;
-    let cut_names: Vec<String> = marks
-        .arm_rows
-        .iter()
-        .filter(|(_, row)| {
-            matches!(
-                row.skip_reason.as_deref(),
-                Some("timeout") | Some("starved")
-            )
-        })
-        .filter(|(_, row)| {
-            parse_ts(row.ts.as_deref())
-                .map(|ts| inp.now - ts)
-                .map(|cut_age| (0.0..=window).contains(&cut_age))
-                .unwrap_or(false)
-        })
-        .map(|(arm, row)| {
-            let detail = if row.detail.is_empty() {
-                "none"
-            } else {
-                row.detail.as_str()
+    let cut_row = |row: &ArmRow| {
+        matches!(
+            row.skip_reason.as_deref(),
+            Some("timeout") | Some("starved")
+        ) && parse_ts(row.ts.as_deref())
+            .map(|ts| inp.now - ts)
+            .is_some_and(|cut_age| (0.0..=window).contains(&cut_age))
+    };
+    let named = |arm: &str, row: &ArmRow| {
+        let detail = if row.detail.is_empty() {
+            "none"
+        } else {
+            row.detail.as_str()
+        };
+        format!("{arm} cut: {detail}")
+    };
+    let mut lane = Vec::new();
+    let mut tail = Vec::new();
+    for (arm, row) in marks.arm_rows.iter().filter(|(_, row)| cut_row(row)) {
+        if crate::tick_ledger::is_fleet_tail(arm) {
+            tail.push((arm, row));
+        } else {
+            lane.push(named(arm, row));
+        }
+    }
+    for (arm, row) in &tail {
+        if cut_streak(&marks.recent_ends, arm) >= FLEET_TAIL_CUT_STREAK {
+            return Verdict {
+                word: "unhealthy".into(),
+                detail: format!(
+                    "{} ({} runs in a row)",
+                    named(arm, row),
+                    FLEET_TAIL_CUT_STREAK
+                ),
+                fix: Some("fno agent status".into()),
+                ..base
             };
-            format!("{arm} cut: {detail}")
-        })
-        .collect();
-    if !cut_names.is_empty() {
-        let named: String = cut_names.join("; ").chars().take(400).collect();
+        }
+    }
+    let tail_named: Vec<String> = tail.iter().map(|(arm, row)| named(arm, row)).collect();
+    if !lane.is_empty() {
+        let all: Vec<String> = lane.into_iter().chain(tail_named).collect();
         return Verdict {
             word: "unhealthy".into(),
-            detail: named,
+            detail: all.join("; ").chars().take(400).collect(),
             fix: Some("fno agent status".into()),
+            pr_lane_cut: true,
             ..base
         };
     }
     Verdict {
         word: "healthy".into(),
         detail: format!("last tick {}s ago", age as i64),
+        fleet_tail: (!tail_named.is_empty())
+            .then(|| tail_named.join("; ").chars().take(400).collect()),
         ..base
     }
 }
+
+#[cfg(test)]
+#[path = "status_tests.rs"]
+mod tests;

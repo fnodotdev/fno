@@ -163,3 +163,12 @@ fn flat_frontmatter_normalizes_to_the_skills_shape_once() {
     assert_eq!(std::fs::read_to_string(&laid).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_refusal_names_the_flag_the_door_parses() {
+    let err = parse_audience_flag(None, "fno", "--audience")
+        .unwrap_err()
+        .0;
+    assert!(err.contains("--audience is required"), "{err}");
+    assert!(!err.contains("--scope"), "{err}");
+}

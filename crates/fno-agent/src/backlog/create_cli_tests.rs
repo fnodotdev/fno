@@ -374,3 +374,21 @@ fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
     assert_eq!(why_text_refusal("--why", "the goal"), None);
     assert_eq!(why_text_refusal("--why", "  fix the CI  "), None);
 }
+
+#[test]
+fn a_plan_claims_its_id_by_frontmatter_and_by_file_name() {
+    let dir = std::env::temp_dir().join(format!("plan-ids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("20260720-merged-wording-x-ccfa.md"),
+        "no frontmatter\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("plain.md"), "---\nclaims: x-beef\n---\n").unwrap();
+    let ids = plan_frontmatter_ids_in(&dir);
+    assert!(ids.contains("x-ccfa"), "{ids:?}");
+    assert!(ids.contains("x-beef"), "{ids:?}");
+    assert_eq!(id_from_plan_file_name(Path::new("notes.md")), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

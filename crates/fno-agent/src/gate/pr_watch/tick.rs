@@ -1326,10 +1326,10 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         if wake { "wake" } else { "report" }
     );
     if changed {
-        // The cache moves no store version, so the keeper's render pass would
-        // never see the change.
-        let argv = ["backlog", "render-views"].map(String::from).to_vec();
-        clock::door_raw(&argv, 600.0)?;
+        // The cache moves no store version, so neither render owner would
+        // see it. Owe the pass and leave it to them: run here, it was the
+        // door that cut the slice.
+        state::owe_render();
     }
     Ok(())
 }
