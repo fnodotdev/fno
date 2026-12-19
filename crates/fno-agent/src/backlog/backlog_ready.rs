@@ -35,8 +35,6 @@ const VALID_STATUSES: &[&str] = &[
     "ready",
 ];
 const EPIC_TERMINAL_EXCEPT_DONE: &[&str] = &["superseded", "deferred"];
-const ROLLUP_TYPES: &[&str] = &["feature", "task"];
-const CLOSED_STATUSES: &[&str] = &["done", "superseded", "deferred"];
 /// The rungs the autonomous drain must NOT pick up (ladder.UNSELECTABLE_RUNGS).
 const UNSELECTABLE_RUNGS: &[&str] = &["idea", "design"];
 /// Default staleness window when config is missing or unparseable
@@ -1563,50 +1561,17 @@ fn find_node<'a>(entries: &'a [Value], node_id: &str) -> Option<&'a Value> {
 // Rollup orphans (rollup.orphan_ids)
 // ---------------------------------------------------------------------------
 
-fn has_epic_ancestor(entry: &Value, by_id: &BTreeMap<String, Value>) -> bool {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut current = get_str(entry, "parent").map(str::to_string);
-    while let Some(id) = current {
-        if seen.contains(&id) {
-            break;
-        }
-        seen.insert(id.clone());
-        let Some(parent) = by_id.get(&id) else {
-            return false;
-        };
-        if get_str(parent, "type") == Some("epic") {
-            return true;
-        }
-        current = get_str(parent, "parent").map(str::to_string);
-    }
-    false
-}
-
-fn is_orphan(entry: &Value, by_id: &BTreeMap<String, Value>) -> bool {
-    if !get_str(entry, "type")
-        .map(|t| ROLLUP_TYPES.contains(&t))
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    if truthy(entry.get("orphan_ok")) {
-        return false;
-    }
-    if get_str(entry, "status")
-        .map(|s| CLOSED_STATUSES.contains(&s))
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    !has_epic_ancestor(entry, by_id)
-}
-
 pub(crate) fn orphan_ids(entries: &[Value], by_id: &BTreeMap<String, Value>) -> BTreeSet<String> {
     entries
         .iter()
         .filter(|e| is_dict(e))
         .filter_map(|e| entry_id(e))
-        .filter(|id| by_id.get(*id).map(|e| is_orphan(e, by_id)).unwrap_or(false))
+        .filter(|id| {
+            by_id
+                .get(*id)
+                .map(|e| super::autolink::is_orphan(e, by_id))
+                .unwrap_or(false)
+        })
         .map(str::to_string)
         .collect()
 }

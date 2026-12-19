@@ -37,6 +37,7 @@ pub struct AddArgs {
     pub difficulty: Option<String>,
     pub blocked_by: Option<String>,
     pub parent: Option<String>,
+    pub no_epic: Option<String>,
     pub type_: String,
     pub project: Option<String>,
     pub cwd: Option<String>,
@@ -97,6 +98,7 @@ fn flag_name(arg: &str) -> Option<&str> {
         "--difficulty",
         "--blocked-by",
         "--parent",
+        "--no-epic",
         "--type",
         "--project",
         "--cwd",
@@ -198,6 +200,7 @@ pub fn parse(tail: &[String]) -> ParsedAdd {
                     "--difficulty" => args.difficulty = Some(value),
                     "--blocked-by" => args.blocked_by = Some(value),
                     "--parent" => args.parent = Some(value),
+                    "--no-epic" => args.no_epic = Some(value.trim().to_string()),
                     "--type" => args.type_ = value,
                     "--project" => args.project = Some(value),
                     "--cwd" => args.cwd = Some(value),
@@ -1385,6 +1388,15 @@ fn prompt_value(label: &str, hint: &str) -> Option<String> {
 /// when the node is scoped, so an interactive filer is never prompted into
 /// guessing an acceptance.
 fn prompt_missing_record_fields(args: &mut AddArgs) {
+    if args.parent.is_none()
+        && args.no_epic.is_none()
+        && matches!(args.type_.as_str(), "feature" | "bug")
+        && super::rank_cli::agent_harness_writing_rank().is_none()
+    {
+        if let Some(answer) = prompt_value("epic", "epic id, or leave empty to file without one") {
+            args.parent = Some(answer);
+        }
+    }
     if args.why.as_deref().map(str::trim).unwrap_or("").is_empty() {
         if let Some(w) = prompt_value(
             "why",
@@ -1716,6 +1728,35 @@ pub(crate) fn create_node(
             None => None,
         };
 
+        if let Some(reason) = &args.no_epic {
+            if let Some(message) = why_text_refusal("--no-epic", reason) {
+                return Err(refused(message, 2));
+            }
+            if args.parent.is_some() {
+                return Err(refused(
+                    "Error: --no-epic cannot be combined with --parent".into(),
+                    2,
+                ));
+            }
+        }
+        if args.no_epic.is_none()
+            && args.parent.is_none()
+            && super::rank_cli::agent_harness_writing_rank().is_some()
+        {
+            let provisional = serde_json::json!({"id": "", "title": args.title,
+                "type": args.type_, "project": project_id, "domain": args.domain});
+            let resolution = autolink::resolve(&provisional, rows, None);
+            if matches!(resolution.kind, "suggest" | "orphan") {
+                let candidates = resolution
+                    .candidates
+                    .iter()
+                    .map(|(id, score, title)| format!("  {id} {score:.2} {title}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(refused(format!("Error: name an epic or explain why this stands alone. No id was minted.\n{candidates}\nUse --parent <id>, file a new small epic with fno backlog idea <title> --type epic --audience internal --why <goal>, or --no-epic \"<why it stands alone>\"."), 2));
+            }
+        }
+
         let minted = match &args.prefix {
             Some(word) => mint_node_id_prefixed(&known_ids, word).map_err(|e| refused(e, 1))?,
             None => mint_node_id(&known_ids).map_err(|e| refused(e, 1))?,
@@ -1766,6 +1807,7 @@ pub(crate) fn create_node(
         let mut node = json!({
             "id": minted,
             "parent": args.parent,
+            "orphan_ok": args.no_epic,
             "tags": dedup_tags,
             "title": args.title,
             "type": args.type_,
@@ -1844,31 +1886,9 @@ pub(crate) fn create_node(
             }
         }
 
-        // Rollup resolution reads the same snapshot the node was born into and
-        // its parent edge lands in the SAME write, so no window exists where the
-        // node is linked without a receipt. Strictly non-fatal: any failure
-        // degrades to the orphan line.
+        let rollup_lines = autolink::apply(&mut node, rows);
         let mut working = rows.to_vec();
-        let rollup_lines: Vec<String>;
-        {
-            let mut entries = working.clone();
-            entries.push(node.clone());
-            let resolution = autolink::resolve(&node, &entries, None);
-            rollup_lines = autolink::receipt_lines(&resolution, &minted, &entries);
-            if matches!(resolution.kind, "linked" | "team") {
-                if let Some(epic_id) = &resolution.epic_id {
-                    // The edge lands on the row INSIDE the write, so the node
-                    // never exists linked-without-receipt (or vice versa).
-                    if let Some(obj) = entries.last_mut().and_then(Value::as_object_mut) {
-                        obj.insert("parent".into(), Value::String(epic_id.clone()));
-                    }
-                    if let Some(obj) = node.as_object_mut() {
-                        obj.insert("parent".into(), Value::String(epic_id.clone()));
-                    }
-                }
-            }
-            working = entries;
-        }
+        working.push(node.clone());
 
         // The symmetric related edges, resolved against the mint's own snapshot
         // (self-references refuse with the flag's name).
@@ -3269,6 +3289,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         };
         push_flag(add.blocked_by.is_some(), "--blocked-by");
         push_flag(add.parent.is_some(), "--parent");
+        push_flag(add.no_epic.is_some(), "--no-epic");
         push_flag(add.roadmap_id.is_some(), "--roadmap-id");
         push_flag(add.vision_path.is_some(), "--vision-path");
         push_flag(add.project.is_some(), "--project");
@@ -3411,4 +3432,14 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         super::render::py_json_pretty(&json!({"id": born.id, "title": mint.title}))
     );
     Ok(())
+}
+
+pub(crate) fn machine_filing_args(why: &str) -> Vec<String> {
+    vec![
+        "--audience".into(),
+        "internal".into(),
+        "--why".into(),
+        why.into(),
+        "--separate".into(),
+    ]
 }

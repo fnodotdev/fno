@@ -46,7 +46,10 @@ fn is_retired(epic: &Value) -> bool {
 /// True iff walking `entry`'s parent chain reaches an epic. The full chain,
 /// not the nest cap: a node that does reach a mission must never be reported
 /// as an orphan. The seen set bounds a malformed parent cycle.
-pub fn has_epic_ancestor(entry: &Value, id_to_entry: &BTreeMap<String, Value>) -> bool {
+pub fn has_epic_ancestor(
+    entry: &Value,
+    id_to_entry: &BTreeMap<String, impl std::borrow::Borrow<Value>>,
+) -> bool {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut current = entry
         .get("parent")
@@ -59,6 +62,7 @@ pub fn has_epic_ancestor(entry: &Value, id_to_entry: &BTreeMap<String, Value>) -
         let Some(parent) = id_to_entry.get(&c) else {
             return false;
         };
+        let parent: &Value = parent.borrow();
         if parent.get("type").and_then(Value::as_str) == Some("epic") {
             return true;
         }
@@ -73,7 +77,10 @@ pub fn has_epic_ancestor(entry: &Value, id_to_entry: &BTreeMap<String, Value>) -
 /// True iff this is OPEN feature/task work with no mission edge and no
 /// opt-out. Exempt nodes (wrong type, a deliberate orphan_ok, or closed
 /// work) are false, so every surface answers identically.
-pub fn is_orphan(entry: &Value, id_to_entry: &BTreeMap<String, Value>) -> bool {
+pub fn is_orphan(
+    entry: &Value,
+    id_to_entry: &BTreeMap<String, impl std::borrow::Borrow<Value>>,
+) -> bool {
     if !ROLLUP_TYPES.contains(
         &entry
             .get("type")
@@ -82,11 +89,9 @@ pub fn is_orphan(entry: &Value, id_to_entry: &BTreeMap<String, Value>) -> bool {
     ) {
         return false;
     }
-    if entry
-        .get("orphan_ok")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if entry.get("orphan_ok").is_some_and(|v| {
+        v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.trim().is_empty())
+    }) {
         return false;
     }
     if CLOSED_STATUSES.contains(
@@ -178,11 +183,10 @@ fn current_team_scope() -> Option<String> {
 /// ambient registry read when the caller already holds one; None resolves
 /// the caller's own team lazily on the suggest/orphan tail only.
 pub fn resolve(node: &Value, entries: &[Value], role_scope: Option<String>) -> Resolution {
-    if !ROLLUP_TYPES.contains(&node.get("type").and_then(Value::as_str).unwrap_or_default())
-        || node
-            .get("orphan_ok")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+    if !["feature", "bug"].contains(&node.get("type").and_then(Value::as_str).unwrap_or_default())
+        || node.get("orphan_ok").is_some_and(|v| {
+            v.as_bool() == Some(true) || v.as_str().is_some_and(|s| !s.trim().is_empty())
+        })
     {
         return Resolution {
             kind: "exempt",
@@ -338,3 +342,15 @@ pub fn receipt_lines(resolution: &Resolution, node_id: &str, entries: &[Value]) 
 #[cfg(test)]
 #[path = "autolink_tests.rs"]
 mod tests;
+
+/// Apply the filing resolution against the caller's write snapshot.
+pub fn apply(node: &mut Value, entries: &[Value]) -> Vec<String> {
+    let resolution = resolve(node, entries, None);
+    let lines = receipt_lines(&resolution, id(node), entries);
+    if matches!(resolution.kind, "linked" | "team") {
+        if let (Some(object), Some(epic)) = (node.as_object_mut(), resolution.epic_id) {
+            object.insert("parent".into(), Value::String(epic));
+        }
+    }
+    lines
+}
