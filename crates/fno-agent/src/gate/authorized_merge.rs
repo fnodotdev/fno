@@ -3406,7 +3406,9 @@ fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts)
     let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let entry_refs: Vec<&Value> = entries.iter().collect();
     let project = detect_project(&entry_refs, &root.to_string_lossy()).or_else(|| {
-        bound.iter().find_map(|e| e.get("project").and_then(Value::as_str).map(str::to_string))
+        bound
+            .iter()
+            .find_map(|e| e.get("project").and_then(Value::as_str).map(str::to_string))
     });
     let lanes: Vec<&str> = entries
         .iter()
@@ -3418,10 +3420,12 @@ fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts)
         // A done node cannot be the repair lane: its repair landed, so a
         // pointer that still names one is stale; the sentence names a live
         // node or none.
-        .filter(|e| !matches!(
-            e.get("status").and_then(Value::as_str),
-            Some("done" | "superseded" | "deferred")
-        ))
+        .filter(|e| {
+            !matches!(
+                e.get("status").and_then(Value::as_str),
+                Some("done" | "superseded" | "deferred")
+            )
+        })
         .filter_map(|e| RowFacts::id_of(e))
         .collect();
     Some(if lanes.is_empty() {

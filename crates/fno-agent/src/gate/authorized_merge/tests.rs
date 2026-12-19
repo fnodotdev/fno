@@ -2689,6 +2689,7 @@ fn unbound_pr_names_only_live_repairs_in_its_repository() {
     ];
     let hold = main_repair_hold_from_entries(Path::new("/repo"), &rows, &open_facts()).unwrap();
     assert_eq!(hold, "the declared repair lane is repair-own");
-    let unknown = main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
+    let unknown =
+        main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
     assert!(unknown.starts_with("no node is declared"));
 }
