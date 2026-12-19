@@ -54,10 +54,6 @@ pub fn run_launch_workdir(args: &[String]) -> i32 {
 /// an ensure refusal or empty answer holds rather than launching on
 /// canonical main.
 fn decide(payload: &Value) -> (Value, Option<String>) {
-    decide_with_timeout(payload, ENSURE_TIMEOUT)
-}
-
-fn decide_with_timeout(payload: &Value, ensure_timeout: Duration) -> (Value, Option<String>) {
     let recorded = payload
         .get("recorded_cwd")
         .and_then(Value::as_str)
@@ -116,13 +112,13 @@ fn decide_with_timeout(payload: &Value, ensure_timeout: Duration) -> (Value, Opt
         cmd.extend(["--branch".to_string(), branch.to_string()]);
     }
     let mut result =
-        crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ensure_timeout);
+        crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ENSURE_TIMEOUT);
     if matches!(
         &result,
         Err(crate::org_board::budget::RunFailure::KilledAtSlice(_))
     ) {
         result =
-            crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ensure_timeout);
+            crate::org_board::budget::run_with_timeout_full(&cmd, Path::new("."), ENSURE_TIMEOUT);
     }
     match result {
         Err(e) => (json!({ "hold": e.message() }), None),
