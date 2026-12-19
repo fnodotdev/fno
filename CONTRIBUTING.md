@@ -37,13 +37,19 @@ cargo build --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent
 
 CI builds and tests each pull request. Run the tests for the files you changed, and leave the full suite to CI.
 
+Before you run tests, send their state to a temporary folder, as CI does:
+
+```bash
+export FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)"
+```
+
 Each crate under `crates/` has its own Rust tests. To run one test module:
 
 ```bash
 cargo test --manifest-path crates/fno-agent/Cargo.toml --lib claude_ask::tests
 ```
 
-The integration tests of `fno-agent` start processes and share sockets. Run them one at a time, as CI does:
+The integration tests of `fno-agent` start processes and share sockets. Run them one at a time, as CI does. To run one file, replace `'*'` with its name, for example `spawn_routing`:
 
 ```bash
 cargo test --manifest-path crates/fno-agent/Cargo.toml --test '*' -- --test-threads=1

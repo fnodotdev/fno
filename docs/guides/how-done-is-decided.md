@@ -11,14 +11,14 @@ Four questions are separate. A yes to one is not a yes to the next.
 | Did CI pass? | The checks on the current commit of the PR. |
 | Is the review complete? | Your review settings, and the verdicts recorded for the PR. |
 | Is the run done? | The first two answers, plus the checks below. |
-| Can the PR merge? | The merge gate. The merge is yours unless you turn on auto-merge. |
+| Can the PR merge? | `ready_blockers` in `fno do pr status <number>`. Each entry names one condition that prevents the merge. The merge is yours unless you turn on auto-merge. |
 
 A run ends as `DonePRGreen` only after all of these are true:
 
 1. A PR exists, and it contains your latest local commit.
 2. Each required check on that PR passed.
 3. Each bot in `config.review.required_bots` reviewed the PR, or the PR used all its review rounds.
-4. No blocking finding from a review bot is unanswered.
+4. No blocking finding is open. [The review limit](#the-review-limit) has one exception.
 5. If a person must approve, that person approved the current commit.
 6. If the plan has `done_probes`, each of those commands passed.
 
@@ -42,7 +42,7 @@ Read the PR's CI from outside the session:
 fno do pr status <PR_NUMBER>
 ```
 
-Read `verdict` for the CI result: green, red, pending, or unknown. Exit code 0 is green, 1 is red, 2 is pending. Read `ready_blockers` for the conditions that still prevent a merge. A green CI result with a pending review still reads green.
+Read `verdict` for the CI result: green, red, pending, or unknown. Exit code 0 is green, 1 is red, 2 is pending. Exit code 3 means the result is unknown, so run it again. Read `ready_blockers` for the conditions that still prevent a merge. Some of them hold the merge only, and not the run. A green CI result with a pending review still reads green.
 
 `checks.total` counts the whole rollup, which holds two different kinds of row. GitHub check-runs carry a `name` and come from Actions or a Checks-API app. Commit statuses carry a `context` and are posted to the statuses endpoint. `checks.check_runs` and `checks.statuses` split the total, so a total that disagrees with `gh api repos/OWNER/REPO/commits/SHA/check-runs` is legible rather than alarming: that endpoint returns only the first kind. On PR 994 the tally said 15, the endpoint named 13, and the two extra rows were fno's own `stacked-base-guard` and `fno/review-coverage` statuses.
 
@@ -82,7 +82,9 @@ The agent's own text is not evidence. "Almost done" in the transcript does not m
 
 ## Stop it yourself
 
-A run refuses to stop until it is done. In the session, type `/fno:target cancel`. From another terminal, go to the worktree of the run and write the cancel file:
+A run continues until it is done, until it reaches its budget or try limit, or until you cancel it. In the session, type `/fno:target cancel`.
+
+From another terminal, run `fno agent workspace worktree status` to find the worktree of the run. Go to that folder and write the cancel file:
 
 ```bash
 printf 'author: operator\nreason: stopping the run\n' > .fno/.target-cancelled

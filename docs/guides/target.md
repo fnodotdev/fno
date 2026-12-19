@@ -69,7 +69,7 @@ To change one step, add its word or flag:
 
 ## How a run ends
 
-The agent cannot end a run by saying that it is done. Each time the session tries to stop, a stop hook reads the PR, its CI and its review. If something is missing, the hook names it and the session continues. [How done is decided](how-done-is-decided.md) lists each check.
+The agent cannot end a run by saying that it is done. Each time the session tries to stop, a stop hook reads the PR, its CI and its review. If something is missing, the hook names it and the session continues. At the budget or the try limit, the run ends and says so, and the work is not done. [How done is decided](how-done-is-decided.md) lists each check.
 
 Target opens the PR and leaves the merge to you. If `config.auto_merge.enabled` is `true`, target can also merge the PR after the review and CI pass.
 

@@ -27,13 +27,18 @@ To give an option to the harness itself, see [harness args](agents-spawn-flags.m
 
 ## See the worker
 
-A **portal** is a window onto a thread. Closing the portal does not stop the worker. Run this inside an `fno mux` pane:
+A **portal** is a window onto a thread. Closing the portal does not stop the worker.
+
+1. Run `fno` in a terminal to open the mux, the fno screen that holds panes and portals.
+2. In a pane, run `fno mux thread helper --portal new`.
+
+To start a worker and see it at once, add a placement to the spawn. Each worker needs its own name:
 
 ```bash
-fno agent spawn --name helper -H codex --split right "find why tests/test_login.py is flaky"
+fno agent spawn --name helper-2 -H codex --split right "find why tests/test_login.py is flaky"
 ```
 
-For a worker that already runs, use `fno mux thread helper --portal new`. The [spawn flag reference](agents-spawn-flags.md#placement-flags) lists every placement.
+The [spawn flag reference](agents-spawn-flags.md#placement-flags) lists every placement.
 
 ## Message a peer that exists
 
