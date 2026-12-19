@@ -315,9 +315,8 @@ pub(crate) fn proposal_text(
     let title = view
         .title
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| s.lines().map(str::trim).find(|line| !line.is_empty()))
         .unwrap_or("Untitled view");
-    let title = title.lines().next().unwrap_or("Untitled view");
     Ok(format!("Share the view: {title}\n\n## View JSON\n```json\n{view_json}\n```\n\n## RECIPE.md\n\nReads used by this view:\n{recipe}"))
 }
 
@@ -527,6 +526,21 @@ mod tests {
                 .0,
             409
         );
+        std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
+
+        for (input, expected) in [
+            ("\n  Delivery overview\n", "Delivery overview"),
+            ("\n  ", "Untitled view"),
+        ] {
+            let mut changed = doc.clone();
+            changed["views"][0]["title"] = json!(input);
+            std::fs::write(dir.join("fno.json"), changed.to_string()).unwrap();
+            let changed_id =
+                view_fingerprint(&serde_json::from_value(changed["views"][0].clone()).unwrap());
+            let draft =
+                proposal_text(&root, "a@example.com", "fno", &changed_id, &changed_id).unwrap();
+            assert!(draft.starts_with(&format!("Share the view: {expected}\n")));
+        }
         std::fs::write(dir.join("fno.json"), doc.to_string()).unwrap();
 
         let a = mine_json(&root, &rows, Some(&inv), "a@example.com");
