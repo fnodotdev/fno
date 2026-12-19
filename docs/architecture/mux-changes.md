@@ -35,3 +35,4 @@ A refused commit keeps your message and your marks and shows git's words. It als
 - Marking is by file, not by hunk. A marked file that was partly staged is committed whole.
 - The message is one line.
 - A write between the second read and git's own read still gets in.
+- In a shell pane where you started an agent by hand, the view reads the shell's directory. An agent that then moves itself to a worktree is not followed. The title names the folder and the branch, so check it before you commit.
