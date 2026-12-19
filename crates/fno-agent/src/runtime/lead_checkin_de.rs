@@ -620,10 +620,18 @@ pub(crate) struct BeatData {
     pub(crate) blueprint_running: Option<u64>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) blueprint_target_ready: Option<u64>,
-    #[serde(default)]
-    pub(crate) blueprint_starts: Option<Value>,
-    #[serde(default)]
-    pub(crate) blueprint_plan_ready: Option<Value>,
+}
+
+/// The id lists a beat stamps for dispatchable nodes. The numeric mirror above
+/// cannot read them, so the wake arm reads them here.
+#[derive(Deserialize, Default)]
+pub(crate) struct DispatchableTail {
+    #[serde(default, rename = "blueprint_starts")]
+    pub(crate) starts: Option<Value>,
+    #[serde(default, rename = "blueprint_target_ready")]
+    pub(crate) target_ready: Option<Value>,
+    #[serde(default, rename = "blueprint_plan_ready")]
+    pub(crate) plan_ready: Option<Value>,
 }
 
 /// The held reading's tail, as the park stamp reads it.

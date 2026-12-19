@@ -703,10 +703,7 @@ pub(crate) fn build_seams(
             .filter(|m| crate::chats::required_fields_present(&m.row))
             .map(|m| m.row.clone())
             .collect();
-        // A routine row waits for the next prompt's drain and never wakes.
-        crate::mail_control_drain::unread_messages(&bus_dir, &msgs, address)
-            .iter()
-            .any(|m| m.pointer("/routine").and_then(Value::as_bool) != Some(true))
+        has_wake_mail(&bus_dir, &msgs, address)
     });
     let answered: Arc<dyn Fn() -> Vec<Value> + Send + Sync> = {
         let questions_path = questions_path.clone();
@@ -1430,6 +1427,40 @@ fn now_epoch() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Whether `address` holds unread mail that should wake it. A routine row
+/// waits for the next prompt's drain and never wakes.
+fn has_wake_mail(bus_dir: &Path, msgs: &[Value], address: &str) -> bool {
+    crate::mail_control_drain::unread_messages(bus_dir, msgs, address)
+        .iter()
+        .any(|m| m.pointer("/routine").and_then(Value::as_bool) != Some(true))
+}
+
+#[cfg(test)]
+mod wake_mail_tests {
+    use super::*;
+
+    fn row(id: &str, routine: bool) -> Value {
+        let mut row = json!({"id": id, "to": "sess-lead", "from": "w", "body": "x"});
+        if routine {
+            row.as_object_mut()
+                .unwrap()
+                .insert("routine".into(), json!(true));
+        }
+        row
+    }
+
+    #[test]
+    fn a_routine_row_alone_wakes_nothing_and_a_plain_row_beside_it_does() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert!(!has_wake_mail(dir.path(), &[row("m1", true)], "sess-lead"));
+        assert!(has_wake_mail(
+            dir.path(),
+            &[row("m1", true), row("m2", false)],
+            "sess-lead"
+        ));
+    }
 }
 
 fn iso_stamp(epoch: i64) -> String {

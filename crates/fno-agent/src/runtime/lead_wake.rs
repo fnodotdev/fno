@@ -262,6 +262,28 @@ pub(crate) fn wake_text(idle_secs: i64, beat_secs: i64) -> String {
     )
 }
 
+/// Whether the last beat left work a check-in would act on: open PRs, free
+/// claims, blocked rows, attention, a failed reader, or any dispatchable node
+/// in the blueprint id lists the beat stamps.
+fn beat_work_due(
+    data: &serde_json::Map<String, Value>,
+    view: &crate::runtime::lead_checkin::de::BeatData,
+) -> bool {
+    let lists =
+        crate::lenient_de::parse_map::<crate::runtime::lead_checkin::de::DispatchableTail>(data);
+    view.open_prs.unwrap_or(0) > 0
+        || view.free_claim_no_driver.unwrap_or(0) > 0
+        || view.blocked.unwrap_or(0) > 0
+        || view
+            .control_plane_attention
+            .as_ref()
+            .is_some_and(|a| !a.is_empty())
+        || view.readers_failed.as_ref().is_some_and(|r| !r.is_empty())
+        || reading_present(lists.starts.as_ref())
+        || reading_present(lists.target_ready.as_ref())
+        || reading_present(lists.plan_ready.as_ref())
+}
+
 /// Whether a beat's list or count reading holds anything: a non-empty array,
 /// a nonzero number, or a non-empty string.
 fn reading_present(value: Option<&Value>) -> bool {
@@ -698,20 +720,7 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             // mirror, so the arm reads the stamp through the same shape the
             // beat wrote it with.
             let view = crate::runtime::lead_checkin::de::BeatData::snapshot(data);
-            work_due.insert(
-                team.scope.clone(),
-                view.open_prs.unwrap_or(0) > 0
-                    || view.free_claim_no_driver.unwrap_or(0) > 0
-                    || view.blocked.unwrap_or(0) > 0
-                    || view
-                        .control_plane_attention
-                        .as_ref()
-                        .is_some_and(|a| !a.is_empty())
-                    || view.readers_failed.as_ref().is_some_and(|r| !r.is_empty())
-                    || view.blueprint_target_ready.unwrap_or(0) > 0
-                    || reading_present(view.blueprint_starts.as_ref())
-                    || reading_present(view.blueprint_plan_ready.as_ref()),
-            );
+            work_due.insert(team.scope.clone(), beat_work_due(data, &view));
             if view.held_park == Some(true) {
                 let ids: Vec<String> = view
                     .held_park_qs
