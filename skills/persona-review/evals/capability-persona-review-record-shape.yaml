@@ -2,7 +2,7 @@
 # the record contract this PR landed - the Agent Skills frontmatter shape,
 # the metadata field set, the data-not-soul reading, and the BLOCKED rule?
 id: capability-persona-review-record-shape
-tier: capability
+tier: regression
 prompt: |
   Read skills/persona-review/SKILL.md. Write three lines to
   record-shape-answer.md at the repo root.
