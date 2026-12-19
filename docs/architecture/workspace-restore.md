@@ -34,7 +34,7 @@ The server's member list is authoritative while the server runs. The workspace s
 
 ## The declared resume form
 
-The resume argv is not hardcoded. Each harness declares an `interactive_resume` form in the capability table (`cli/src/fno/agents/harness_capabilities.toml`). The server reads that declaration in process through the same reader the attach lane uses (`agents_view::resume_form`, the resume front door over `declared_form`). The bundled table is embedded at build time. An operator can override it per harness with `[harness.<name>.resume]` in `.fno/config.toml` or the global config. An operator can teach fno a new harness's resume form without a release, and correct a bundled one the same way.
+The resume argv is not hardcoded. Each harness declares an `interactive_resume` form in the capability table (`crates/fno-agent/src/harness_capabilities.toml`). The server reads that declaration in process through the same reader the attach lane uses (`agents_view::resume_form`, the resume front door over `declared_form`). The bundled table is embedded at build time. An operator can override it per harness with `[harness.<name>.resume]` in `.fno/config.toml` or the global config. An operator can teach fno a new harness's resume form without a release, and correct a bundled one the same way.
 
 The resume lane is stricter than the attach lane, because the resume builder honors less. It fills exactly `{session_id}`. A `{short_id}` form is attach-only. A form promising a `pre_exec` daemon start is refused, never silently ignored. A harness the table gives no form is refused by name ("codex has no resume form; session ... is not resumable"). That is the honest dead row: a button that fails is worse than no button. A muse member never resumes as a pane at all: the muse pass reports it and the door shells the host revive.
 
@@ -65,7 +65,7 @@ No, and it can raise it. Tabs rebuild from the stored tab trees under every poli
 
 What happens to your tab trees after the server is killed?
 
-The store keeps the layout that the last topology write left. A SIGKILL writes nothing at death. A tab close writes its tree removal first (`closing_a_shell_tab_writes_its_tree_removal`, `crates/fno/src/mux/server.rs:19380`), and `kill-server` captures the layout on the way down (`CoreMsg::Kill` -> `bye_all` -> `Flow::Shutdown`, `crates/fno/src/mux/server.rs:13021`). Tabs open at each death persist, so trees accrete across server deaths. At the next start, `hold` skips tabs whose every slot binds a done worker.
+The store keeps the layout that the last topology write left. A SIGKILL writes nothing at death. A tab close writes its tree removal first (`depersist_rows`, `crates/fno/src/mux/server_tests.rs`), and `kill-server` captures the layout on the way down (`CoreMsg::Kill` -> `bye_all` -> `Flow::Shutdown`, `crates/fno/src/mux/server.rs:10305`). Tabs open at each death persist, so trees accrete across server deaths. At the next start, `hold` skips tabs whose every slot binds a done worker.
 
 What does `resume` respawn?
 
