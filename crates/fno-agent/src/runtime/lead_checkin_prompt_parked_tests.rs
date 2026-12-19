@@ -112,6 +112,7 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
             "worker": "thread", "thread_id": sid, "pending": [{
                 "request_id": 4, "kind": "command", "thread_id": sid, "turn_id": "u",
                 "item_id": "i", "command": "touch /tmp/x", "since_ms": 1,
+                "scope": "\"touch /tmp/x\"", "token": "ab12",
                 "available_decisions": ["accept", "cancel"]
             }]
         }))
@@ -121,14 +122,15 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
     add_codex_rows(
         &mut value,
         &reg,
+        &crate::paths::AgentsHome::at("/h/agents"),
         vec![record("sid-thread"), record("sid-gone")],
     );
     let rows = value.pointer("/rows").and_then(|r| r.as_array()).unwrap();
     assert_eq!(rows.len(), 1, "a record with no live row is left out");
     assert_eq!(
         value.pointer("/rows/0/line").unwrap(),
-        "WAITING ON APPROVAL: thread (codex thread sid-thread) asks touch /tmp/x in turn u item i, \
-         offers accept, cancel - a person answers: fno agent ask thread --answer allow_once|deny"
+        "WAITING ON APPROVAL: thread (codex thread sid-thread) asks \"touch /tmp/x\" in turn u item i, \
+         offers accept, cancel - a person answers: fno agent ask thread --answer allow_once|deny --approval ab12"
     );
     assert_eq!(
         value.pointer("/rows/0/approval/available_decisions"),

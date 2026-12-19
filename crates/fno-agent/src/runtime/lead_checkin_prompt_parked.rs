@@ -145,7 +145,12 @@ pub(crate) fn reading() -> Result<Value, String> {
         Ok(waiting) => add_thread_rows(&mut value, &waiting, now),
         Err(e) => eprintln!("prompt_parked: thread prompt read failed: {e}"),
     }
-    add_codex_rows(&mut value, &reg, crate::codex_approval::pending(&home));
+    add_codex_rows(
+        &mut value,
+        &reg,
+        &home,
+        crate::codex_approval::pending(&home),
+    );
     Ok(value)
 }
 
@@ -179,6 +184,7 @@ fn add_thread_rows(value: &mut Value, waiting: &[crate::prompt_wait::Waiting], n
 fn add_codex_rows(
     value: &mut Value,
     reg: &crate::state::Registry,
+    home: &crate::paths::AgentsHome,
     records: Vec<crate::codex_approval::Record>,
 ) {
     let Some(rows) = value.pointer_mut("/rows").and_then(Value::as_array_mut) else {
@@ -194,15 +200,14 @@ fn add_codex_rows(
         };
         for approval in record.pending {
             let line = format!(
-                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - a person answers: fno agent ask {} --answer {}",
+                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - a person answers: {}",
                 entry.name,
                 approval.thread_id,
-                approval.summary(),
+                approval.headline(home),
                 approval.turn_id,
                 approval.item_id,
                 approval.offered(),
-                entry.name,
-                approval.answers()
+                approval.answer_command(&entry.name)
             );
             rows.push(json!({
                 "holder": entry.name,

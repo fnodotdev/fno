@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::opencode_serve::http_json;
-use crate::thread_permission::{Answer, ThreadAsk};
+use crate::thread_permission::{answer_command, clipped, quoted, visible, Answer, ThreadAsk};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -66,6 +66,15 @@ pub(crate) enum LaneError {
     /// No ask is pending for the session.
     #[error("no permission ask is pending for session {0}")]
     NothingPending(String),
+    /// A grant named no ask, so it could land on one the user never read.
+    #[error("a grant names the ask it is for: add --approval <token> from its question. Pending now: {0}")]
+    TokenMissing(String),
+    /// The named ask was answered, lapsed, or belongs to another session.
+    #[error("ask {token} is not pending, so nothing was sent. Pending now: {pending}")]
+    TokenNotPending { token: String, pending: String },
+    /// The ask names nothing it touches, so nobody can read what a grant allows.
+    #[error("ask {0} names nothing it touches, so a grant is refused; deny it")]
+    ScopeHidden(String),
     /// The turn driver binary is not installed.
     #[error(
         "the worker lane is unavailable: no fno image found (set FNO_AGENT_WORKER, or install fno)"
@@ -119,6 +128,14 @@ pub(crate) struct Pending {
     pub session_id: String,
     pub action: String,
     pub resources: Vec<String>,
+}
+
+impl Pending {
+    /// Everything the ask names, escaped and on one line.
+    pub(crate) fn scope(&self) -> String {
+        let resources: Vec<String> = self.resources.iter().map(|r| quoted(r)).collect();
+        format!("{} {}", visible(&self.action), resources.join(", "))
+    }
 }
 
 #[derive(Deserialize)]
@@ -407,6 +424,7 @@ pub(crate) fn thread_ask(
     worker: Option<&str>,
     user_rule: bool,
 ) -> ThreadAsk {
+    let shown: Vec<String> = p.resources.iter().map(|r| quoted(r)).collect();
     ThreadAsk {
         harness: "opencode".to_string(),
         session_id: p.session_id.clone(),
@@ -416,7 +434,18 @@ pub(crate) fn thread_ask(
         cwd: cwd.to_path_buf(),
         worker: worker.map(str::to_string),
         user_rule,
-        evidence: None,
+        shown: clipped(&shown.join(", "), "the Evidence section has all of it"),
+        evidence: format!(
+            "opencode session {}, ask {}; the whole request: {}; a person answers it with: {}",
+            p.session_id,
+            p.request_id,
+            p.scope(),
+            answer_command(
+                worker.unwrap_or(&p.session_id),
+                "allow_once|deny",
+                &p.request_id
+            )
+        ),
         listed: false,
     }
 }

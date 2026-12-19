@@ -25,7 +25,7 @@
 //! parent, and no `fno` process may sit between a viewer terminal and `codex`.
 
 use crate::codex_approval::{
-    self, AnswerReceipt, Approval, ApprovalError, ApprovalLane, Choice, Desk,
+    self, AnswerReceipt, Approval, ApprovalError, ApprovalLane, Choice, Desk, PersonAnswer,
 };
 use crate::codex_inject::{
     connect_app_server, is_response_to, is_server_message, loaded_list_request_json,
@@ -1991,9 +1991,9 @@ pub enum ThreadCommand {
         delivery: ReviewDelivery,
         reply: oneshot::Sender<Result<ReviewResult, String>>,
     },
-    /// A person's answer to the approval waiting longest on this thread.
+    /// A person's answer to one approval this thread waits on.
     Answer {
-        choice: Choice,
+        answer: PersonAnswer,
         reply: oneshot::Sender<Result<AnswerReceipt, ApprovalError>>,
     },
     /// End the actor task and close this driver's connection to the shared
@@ -2094,12 +2094,17 @@ impl CodexThreadActor {
             .and_then(|inner| inner)
     }
 
-    /// Answer the approval waiting longest on this thread.
-    pub async fn answer(&self, choice: Choice) -> Result<AnswerReceipt, ApprovalError> {
+    /// The actor ended, so its connection is closed and no command reaches it.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// Answer the approval `answer` names.
+    pub async fn answer(&self, answer: PersonAnswer) -> Result<AnswerReceipt, ApprovalError> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ThreadCommand::Answer {
-                choice,
+                answer,
                 reply: reply_tx,
             })
             .await
@@ -2262,7 +2267,8 @@ async fn actor_task(
                         // The connection closed: the SHARED daemon is gone.
                         // The thread itself is still on disk and resumable.
                         ctx.fail_waiters("codex app-server daemon closed the connection");
-                        ctx.desk.close();
+                        // The approval record stays, as above: the server may
+                        // still hold the request for whoever reattaches.
                         return;
                     }
                     Some(frame) => ctx.route_frame(frame),
@@ -2305,6 +2311,7 @@ impl ActorCtx {
             self.desk.resolved(&id);
             return;
         }
+        self.desk.note_started(&frame);
         if let Some(result) = parse_turn_completed_value(&frame) {
             self.complete_turn(result);
         }
@@ -2508,8 +2515,8 @@ impl ActorCtx {
                 };
                 let _ = reply.send(result);
             }
-            ThreadCommand::Answer { choice, reply } => {
-                let outcome = self.answer_for_user(choice, frames).await;
+            ThreadCommand::Answer { answer, reply } => {
+                let outcome = self.answer_for_user(answer, frames).await;
                 // The caller hung up; the answer already landed or was refused.
                 drop(reply.send(outcome));
             }
@@ -2519,13 +2526,14 @@ impl ActorCtx {
 
     async fn answer_for_user(
         &mut self,
-        choice: Choice,
+        answer: PersonAnswer,
         frames: &mut mpsc::Receiver<Value>,
     ) -> Result<AnswerReceipt, ApprovalError> {
-        let approval = self.desk.oldest().ok_or(ApprovalError::NothingPending)?;
-        let approval = approval.clone();
-        let note = (choice == Choice::Deny).then(|| codex_approval::denied_note(&approval));
-        self.reply_approval(&approval, choice, note, frames).await
+        let approval = self.desk.pick(&answer)?.clone();
+        let note = (answer.choice == Choice::Deny)
+            .then(|| codex_approval::denied_note(&approval, &answer.caller));
+        self.reply_approval(&approval, answer.choice, note, frames)
+            .await
     }
 
     async fn apply_verdict(
@@ -2610,6 +2618,8 @@ impl ActorCtx {
             request_id: id.clone(),
             turn_id: approval.turn_id.clone(),
             item_id: approval.item_id.clone(),
+            approval: approval.token.clone(),
+            scope: approval.scope.clone().unwrap_or_default(),
             answer: choice.as_str(),
             resolved: self.desk.awaiting.take().is_none(),
         })

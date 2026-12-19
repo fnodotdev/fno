@@ -3456,6 +3456,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--from-name",
     "--to-project",
     "--answer",
+    "--approval",
     "--timeout",
     "--model",
     "--mode",
@@ -3964,6 +3965,10 @@ fn parse_harness_arg_flag(
         // A footnote thread's pending permission ask: allow_once | deny.
         "--answer" => {
             params.insert("answer".into(), str_arg(it, "--answer")?);
+        }
+        // Which pending ask `--answer` is for: the token its command printed.
+        "--approval" if command == "ask" => {
+            params.insert("approval".into(), str_arg(it, "--approval")?);
         }
         // The one dangling retired short: -p is tombstoned above and -P
         // rides the vendor tombstone, so -r would otherwise fall to the

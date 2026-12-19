@@ -76,6 +76,7 @@ pub(crate) async fn end_codex_thread(ctx: &Ctx, name: &str) -> Result<String, St
         return Err(interrupt_report);
     }
     ctx.codex_threads.lock().await.remove(name);
+    crate::codex_approval::abandon(&ctx.home, name);
     Ok(interrupt_report)
 }
 

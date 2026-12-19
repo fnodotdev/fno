@@ -2,7 +2,7 @@
 //! and `--answer` settles the approval it is waiting on.
 
 use super::*;
-use crate::codex_approval::{ApprovalError, Choice};
+use crate::codex_approval::{ApprovalError, Choice, PersonAnswer};
 
 pub(super) async fn ask_codex_thread(
     ctx: &Ctx,
@@ -64,7 +64,7 @@ pub(super) async fn ask_codex_thread(
     )
 }
 
-/// Send a person's answer to the approval the thread has waited on longest.
+/// Send a person's answer to the approval its `--approval` token names.
 /// The client proves the caller and stamps the request; a grant that arrives
 /// with any other stamp, or none, is refused.
 async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &str) -> Response {
@@ -94,7 +94,16 @@ async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &
         Ok(handle) => handle,
         Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
     };
-    let receipt = match handle.answer(choice).await {
+    let answer = PersonAnswer {
+        choice,
+        approval: req
+            .params
+            .pointer("/approval")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        caller: caller.to_string(),
+    };
+    let receipt = match handle.answer(answer).await {
         Ok(receipt) => receipt,
         Err(error) => return refuse(error),
     };
@@ -105,6 +114,7 @@ async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &
             ("name", json!(entry.name)),
             ("answer", json!(choice.as_str())),
             ("short_id", json!(entry.short_id)),
+            ("approval", json!(receipt.approval)),
             ("caller", json!(caller)),
             ("via", json!("codex-app-server")),
         ],
@@ -118,8 +128,8 @@ async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &
         req.id,
         json!({
             "reply": format!(
-                "answered: {} for item {} of turn {}; {outcome}",
-                receipt.answer, receipt.item_id, receipt.turn_id
+                "answered: {} for approval {} (item {} of turn {}): {}; {outcome}",
+                receipt.answer, receipt.approval, receipt.item_id, receipt.turn_id, receipt.scope
             ),
             "backend": "codex-thread",
             "receipt": receipt,

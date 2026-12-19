@@ -54,11 +54,20 @@ fn union_roots(granted: &[String], recorded: &[String]) -> Vec<String> {
     roots
 }
 
+/// The handle that still reaches its actor. One whose connection dropped is
+/// replaced by the next resume.
+fn live_handle(
+    threads: &std::collections::HashMap<String, CodexThreadHandle>,
+    name: &str,
+) -> Option<CodexThreadHandle> {
+    threads.get(name).filter(|h| !h.is_gone()).cloned()
+}
+
 pub(super) async fn ensure_codex_thread_handle(
     ctx: &Ctx,
     entry: &RegistryEntry,
 ) -> Result<CodexThreadHandle, String> {
-    if let Some(handle) = ctx.codex_threads.lock().await.get(&entry.name).cloned() {
+    if let Some(handle) = live_handle(&ctx.codex_threads.lock().await, &entry.name) {
         return Ok(handle);
     }
     let Some((session_id, cwd)) = codex_thread_resume_identity(entry)? else {
@@ -163,7 +172,7 @@ pub(super) async fn ensure_codex_thread_handle(
     // A concurrent caller may have won the race while we were connecting.
     // Theirs is already published, so keep it and drop ours: dropping a
     // driver closes one connection to the shared daemon and ends no thread.
-    if let Some(handle) = threads.get(&entry.name).cloned() {
+    if let Some(handle) = live_handle(&threads, &entry.name) {
         return Ok(handle);
     }
     // The resumed actor's report seq starts ABOVE the row's current
@@ -196,11 +205,64 @@ pub(super) async fn ensure_codex_thread_handle(
 /// Reconnect to Codex threads after daemon startup. Recovery first selects
 /// rows by durable identity; this asynchronous pass reopens the shared-daemon
 /// connections without delaying the supervisor's accept loop. The threads
-/// themselves never stopped: the shared app-server daemon kept them.
+/// themselves never stopped: the shared app-server daemon kept them. The same
+/// task then watches for a connection that drops while an approval waits on it.
 pub(super) fn schedule_codex_thread_recovery(ctx: Arc<Ctx>) {
     tokio::spawn(async move {
         recover_codex_threads(&ctx).await;
+        let ctx = {
+            let weak = Arc::downgrade(&ctx);
+            drop(ctx);
+            weak
+        };
+        loop {
+            tokio::time::sleep(REATTACH_EVERY).await;
+            let Some(ctx) = ctx.upgrade() else {
+                return;
+            };
+            reattach_waiting_threads(&ctx).await;
+        }
     });
+}
+
+const REATTACH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Reattach each thread whose connection dropped with an approval pending. The
+/// server still holds the request, and only a live actor can answer it or let
+/// it lapse. A failed reattach keeps the dead handle, so the next pass retries.
+pub(super) async fn reattach_waiting_threads(ctx: &Ctx) {
+    let dropped: Vec<String> = ctx
+        .codex_threads
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, handle)| handle.is_gone())
+        .map(|(name, _)| name.clone())
+        .collect();
+    if dropped.is_empty() {
+        return;
+    }
+    let mut waiting = crate::codex_approval::pending(&ctx.home);
+    waiting.retain(|record| dropped.contains(&record.worker));
+    if waiting.is_empty() {
+        return;
+    }
+    let Ok(registry) = load_registry_offloaded(ctx.home.registry_json()).await else {
+        return;
+    };
+    for entry in registry.entries.iter().filter(|entry| {
+        crate::state::is_non_terminal(entry.status)
+            && waiting.iter().any(|record| record.worker == entry.name)
+    }) {
+        if let Err(error) = ensure_codex_thread_handle(ctx, entry).await {
+            ctx.emitter
+                .emit(
+                    "daemon_recovery_error",
+                    &json!({"op": "reattach_codex_thread", "name": entry.name, "error": error}),
+                )
+                .ok();
+        }
+    }
 }
 
 /// The recovery pass body, split from the scheduler so a test can await it

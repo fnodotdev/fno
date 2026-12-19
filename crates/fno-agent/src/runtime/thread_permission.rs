@@ -31,17 +31,100 @@ pub(crate) struct ThreadAsk {
     pub request_id: String,
     /// The permission the call needs: `bash`, `edit`, `external_directory`.
     pub action: String,
-    /// What the call touches: a command, a path pattern.
+    /// What the call touches, verbatim: a command, a path pattern.
     pub resources: Vec<String>,
+    /// The same for a person: one line from [`quoted`] or [`visible`] text,
+    /// and marked by [`clipped`] when it is cut.
+    pub shown: String,
     pub cwd: PathBuf,
     pub worker: Option<String>,
     /// The user's own rules evaluate this call to `ask`: they asked to be asked.
     pub user_rule: bool,
-    /// What the transport knows about the ask, for the person who answers.
-    pub evidence: Option<String>,
+    /// What the transport knows about the ask and the command that answers
+    /// it, on one line, for the person who answers.
+    pub evidence: String,
     /// The transport lists its pending asks in the lead check-in, so a person
     /// finds a held one even when no question could be filed.
     pub listed: bool,
+}
+
+const SHOWN_CHARS: usize = 200;
+
+/// True for a character a reader cannot see, or that reorders or breaks the
+/// line it stands on.
+fn hides(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `text` on one line, with every hidden character spelled as its JSON escape.
+pub(crate) fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if hides(c) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `text` as a JSON string a person can read: a newline shows as `\n`, so a
+/// second line never looks like the tail of the first.
+pub(crate) fn quoted(text: &str) -> String {
+    visible(&Value::from(text).to_string())
+}
+
+/// The head of `shown`. A cut says so, and `rest` says where the rest is.
+pub(crate) fn clipped(shown: &str, rest: &str) -> String {
+    let total = shown.chars().count();
+    if total <= SHOWN_CHARS {
+        return shown.to_string();
+    }
+    let head: String = shown.chars().take(SHOWN_CHARS).collect();
+    format!("{head} [CUT: {SHOWN_CHARS} of {total} characters shown; {rest}]")
+}
+
+/// The command a person runs to answer one ask. `token` names that ask, so a
+/// grant cannot land on another one. It stands last: pasted whole, the `|`
+/// between the words leaves a grant with no token, which is refused.
+pub(crate) fn answer_command(worker: &str, words: &str, token: &str) -> String {
+    format!("fno agent ask {worker} --answer {words} --approval {token}")
+}
+
+/// Who an `--answer` caller stamp names, for the worker that reads the denial.
+pub(crate) fn denier(caller: &str) -> String {
+    match caller {
+        "user" => "The user".to_string(),
+        "unknown" => "A caller fno could not identify, not the user,".to_string(),
+        agent => format!("The agent {}, not the user,", visible(agent)),
+    }
+}
+
+/// Close the outstanding question of an ask that is no longer pending.
+pub(crate) fn close_question(
+    home: &crate::paths::AgentsHome,
+    question_id: &str,
+    reason: &str,
+    closed_by: &str,
+) {
+    let (_, errors) = crate::backlog::question_sweep::close_questions(
+        &crate::provider_cap::questions_path(home),
+        &[(question_id.to_string(), reason.to_string())],
+        crate::claims::now_ms() / 1000,
+        closed_by,
+    );
+    for error in errors {
+        eprintln!("thread-permission: {error}");
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,8 +251,11 @@ fn model_reason(d: &Decision) -> String {
 fn note(ask: &ThreadAsk, why: &str) -> String {
     format!(
         "fno held this {} call ({}): {why}. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
-        ask.action,
-        ask.resources.join(", ")
+        visible(&ask.action),
+        clipped(
+            &visible(&ask.resources.join(", ")),
+            "the rest is in your own call"
+        )
     )
 }
 
@@ -224,13 +310,12 @@ fn worker_node(ask: &ThreadAsk) -> Option<String> {
 /// File the hold as an outstanding ask from the worker's cwd.
 fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
     let who = ask.worker.as_deref().unwrap_or(&ask.session_id);
+    let action = visible(&ask.action);
     let text = format!(
-        "Thread worker {who} ({}) asks to run {} on {}. Allow it once or deny it?",
-        ask.harness,
-        ask.action,
-        ask.resources.join(", ")
+        "Thread worker {who} ({}) asks to run {action} on {}. Allow it once or deny it?",
+        ask.harness, ask.shown
     );
-    let allow_next = format!("the worker runs {} once and reports back", ask.action);
+    let allow_next = format!("the worker runs {action} once and reports back");
     let file = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
         question: &text,
         options: &[
@@ -244,10 +329,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         recommend_why: "allow_once, the narrowest grant that lets the session keep working",
         not_thought_through: "whether a longer-lived grant is wanted; nothing auto-renews",
         tried: "the worker cannot self-approve its own permission ask",
-        evidence: ask
-            .evidence
-            .as_deref()
-            .unwrap_or("the thread-permission door filed this hold as a question"),
+        evidence: &ask.evidence,
         reversible: "no",
         meanwhile: "the worker holds and the session can keep other work moving",
     });
@@ -264,8 +346,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         // A machine permission ask serves this project's own operation.
         audience: Some("internal".to_string()),
         why: Some(format!(
-            "{who} asks to run {} so the session can keep working",
-            ask.action
+            "{who} asks to run {action} so the session can keep working"
         )),
         job: Vec::new(),
         images: Vec::new(),

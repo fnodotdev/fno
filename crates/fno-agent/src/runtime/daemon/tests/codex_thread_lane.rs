@@ -6,7 +6,7 @@
 //! dispatch family. Shared helpers (`tmp_home`, `rentry`, `test_ctx`, ...)
 //! stay in the parent tests module and resolve through the glob.
 use super::*;
-use crate::daemon::codex_thread_resume::recover_codex_threads;
+use crate::daemon::codex_thread_resume::{reattach_waiting_threads, recover_codex_threads};
 
 // `thread_entry` stays in the parent tests module (used by the plan_reconcile
 // liveness family too, not only this one) and reaches here through the glob.
@@ -155,6 +155,27 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
             .collect();
         assert_eq!(resumes.len(), 1, "the existing-cwd row resumed once");
         assert_eq!(resumes[0]["params"]["threadId"], live_id);
+
+        // A connection that dropped reattaches only when an approval waits.
+        ctx.codex_threads.lock().await.insert(
+            "t-here".into(),
+            std::sync::Arc::new(crate::codex_thread::CodexThreadActor::with_dead_actor()),
+        );
+        let gone = || async {
+            let threads = ctx.codex_threads.lock().await;
+            threads.get("t-here").is_none_or(|handle| handle.is_gone())
+        };
+        reattach_waiting_threads(&ctx).await;
+        assert!(gone().await, "nothing waits on it, so it stays down");
+        let records = home.root().join("codex-approvals");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join(format!("{live_id}.json")),
+            json!({"worker": "t-here", "thread_id": live_id, "pending": []}).to_string(),
+        )
+        .unwrap();
+        reattach_waiting_threads(&ctx).await;
+        assert!(!gone().await, "the waiting thread has a live actor again");
         ctx.codex_threads.lock().await.remove("t-here");
         std::fs::remove_dir_all(home.root()).ok();
     })

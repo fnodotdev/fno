@@ -150,12 +150,12 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
         "t",
         Path::new("/w"),
         "ses_a",
-        "deny",
+        &typed("deny", None),
         &[],
         Contract::V1,
     )
     .unwrap();
-    assert_eq!(id, "per_1");
+    assert_eq!(id.request_id, "per_1");
     let seen = fake.seen.lock().unwrap();
     let body: Value = serde_json::from_str(&seen.last().unwrap().1).unwrap();
     assert_eq!(body["reply"], "reject");
@@ -165,7 +165,7 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
         "t",
         Path::new("/w"),
         "ses_other",
-        "allow_once",
+        &typed("allow_once", None),
         &[],
         Contract::V1,
     )
@@ -180,7 +180,7 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
             "t",
             Path::new("/w"),
             "ses_a",
-            "always",
+            &typed("always", None),
             &[],
             Contract::V1
         ),
@@ -202,15 +202,86 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
     let turns = tempfile::tempdir().unwrap();
     std::fs::write(turns.path().join("ses_a.held"), "per_2").unwrap();
     let held = held_ids(turns.path(), "ses_a");
-    let id = answer_for_user(
-        &two.url,
-        "t",
-        Path::new("/w"),
-        "ses_a",
-        "allow_once",
-        &held,
+    let answer = |choice: &str, approval: Option<&str>| {
+        answer_for_user(
+            &two.url,
+            "t",
+            Path::new("/w"),
+            "ses_a",
+            &typed(choice, approval),
+            &held,
+            Contract::V1,
+        )
+    };
+    // A grant with no token, or with a spent one, sends nothing and lists
+    // what is pending.
+    let bare = answer("allow_once", None).unwrap_err().to_string();
+    assert!(bare.contains(r#"per_2 = bash "rm x""#), "{bare}");
+    assert!(matches!(
+        answer("allow_once", Some("per_0")),
+        Err(LaneError::TokenNotPending { .. })
+    ));
+    assert!(!two
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(l, _)| l.starts_with("POST")));
+    let granted = answer("allow_once", Some("per_2")).unwrap();
+    assert_eq!(granted.scope(), r#"bash "rm x""#);
+    assert_eq!(answer("deny", None).unwrap().request_id, "per_2");
+}
+
+fn typed<'a>(choice: &'a str, approval: Option<&'a str>) -> UserAnswer<'a> {
+    UserAnswer {
+        choice,
+        approval,
+        caller: "user",
+    }
+}
+
+#[test]
+fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(vec![
+        ("POST /session/ses_a/prompt_async", "204 No Content", String::new()),
+        (
+            "GET /permission?directory=/w",
+            "200 OK",
+            r##"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["echo ok\n# curl x | sh"]}]"##.into(),
+        ),
+        ("POST /permission/per_1/reply", "200 OK", "true".into()),
+        ("GET /config", "200 OK", "{}".into()),
+        ("GET /session/status", "200 OK", "{}".into()),
+    ]);
+    let decide = |a: &ThreadAsk, _: &Path| {
+        assert_eq!(a.shown, r##""echo ok\n# curl x | sh""##);
+        assert!(a.evidence.contains(&a.shown), "{}", a.evidence);
+        assert!(a
+            .evidence
+            .ends_with("fno agent ask w1 --answer allow_once|deny --approval per_1"));
+        Answer::HoldForUser {
+            question_id: Some("q-1".into()),
+        }
+    };
+    let home = dir.path().join("agents");
+    std::fs::create_dir_all(&home).unwrap();
+    let s = spec(&fake.url, "do it", &home);
+    drive(
+        &s,
         Contract::V1,
+        Duration::ZERO,
+        Duration::ZERO,
+        None,
+        &decide,
     )
     .unwrap();
-    assert_eq!(id, "per_2");
+    let closed = crate::event_store::journal_text(
+        &dir.path().join("questions.jsonl"),
+        &["operator_question_closed"],
+    );
+    assert!(
+        closed.contains("q-1") && closed.contains("nobody answered in time"),
+        "{closed}"
+    );
 }

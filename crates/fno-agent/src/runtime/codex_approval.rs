@@ -18,20 +18,32 @@
 //!
 //! fno never answers with an exec-policy amendment: that writes a rule, and
 //! the user owns the rules.
+//!
+//! A grant is bound to what the person read. [`Approval::token`] is a digest of
+//! the request and of its whole shown scope, every printed command carries it,
+//! and a grant whose token is not pending is refused. A request whose scope
+//! cannot be shown takes no grant.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::paths::AgentsHome;
-use crate::thread_permission::{Answer, ThreadAsk};
+use crate::thread_permission::{
+    answer_command, clipped, denier, quoted, visible, Answer, ThreadAsk,
+};
 
-const SUMMARY_CHARS: usize = 200;
+const TOKEN_CHARS: usize = 16;
+/// A whole scope longer than this stays in the record: a file change carries
+/// its diffs, and a question is not the place for a megabyte of them.
+const EVIDENCE_CHARS: usize = 8000;
 /// The server replays a pending request right after the resume answer, so a
 /// recorded approval that has not come back by now was settled meanwhile.
 const REPLAY_GRACE: Duration = Duration::from_secs(30);
@@ -108,6 +120,16 @@ pub enum ApprovalError {
     },
     #[error("no approval is pending on this codex thread")]
     NothingPending,
+    #[error(
+        "a grant names the approval it is for: add --approval <token>. Pending now: {pending}"
+    )]
+    TokenMissing { pending: String },
+    #[error("approval {token} is not pending: it was answered, it lapsed or it changed. Nothing was sent. Pending now: {pending}")]
+    TokenNotPending { token: String, pending: String },
+    #[error("fno is reattaching to this thread and codex has not repeated the request yet; run the same command again in a moment")]
+    Reattaching,
+    #[error("codex sent no scope fno can show for this request, so a grant is refused; deny it, or answer it in the codex viewer")]
+    ScopeHidden,
     #[error("the approval was answered by another client first")]
     AnsweredElsewhere,
     #[error("the approval response was not written: {0}")]
@@ -122,9 +144,23 @@ pub struct AnswerReceipt {
     pub request_id: Value,
     pub turn_id: String,
     pub item_id: String,
+    /// The approval this answered, and everything it covered.
+    pub approval: String,
+    pub scope: String,
     pub answer: &'static str,
     /// The server emitted `serverRequest/resolved` for this id.
     pub resolved: bool,
+}
+
+/// A person's answer, with the approval they read and who they proved to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonAnswer {
+    pub choice: Choice,
+    /// The token the printed command carried. A grant needs it. A denial
+    /// without one goes to the approval waiting longest.
+    pub approval: Option<String>,
+    /// The client's caller stamp: `user`, an agent's name, or `unknown`.
+    pub caller: String,
 }
 
 /// One approval request, as the server sent it and as the record keeps it.
@@ -138,7 +174,11 @@ pub struct Approval {
     /// Distinguishes several callbacks under one item.
     pub approval_id: Option<String>,
     pub command: Option<String>,
-    pub reason: Option<String>,
+    /// Everything the request covers, escaped and whole. None when the server
+    /// sent nothing that says what a grant would allow.
+    pub scope: Option<String>,
+    /// Names this request and this scope; see [`Approval::sign`].
+    pub token: String,
     /// The server's list verbatim: a word, or an object keyed by one.
     pub available_decisions: Vec<Value>,
     pub permissions: Option<Value>,
@@ -165,6 +205,140 @@ struct Params {
     reason: Option<String>,
     available_decisions: Option<Vec<Value>>,
     permissions: Option<Value>,
+    kind: Option<String>,
+    cwd: Option<String>,
+    grant_root: Option<String>,
+    network_approval_context: Option<Value>,
+    /// What this build does not know. It is shown, so a field a later server
+    /// adds cannot widen a grant in silence.
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+/// Request fields that widen nothing: a parse of the command for display, the
+/// amendments fno never sends, and a clock.
+const NO_SCOPE: [&str; 4] = [
+    "commandActions",
+    "proposedExecpolicyAmendment",
+    "proposedNetworkPolicyAmendments",
+    "startedAtMs",
+];
+
+/// One file of a `fileChange` item.
+#[derive(Debug, Clone, Deserialize)]
+struct FileChange {
+    path: String,
+    kind: Value,
+    diff: String,
+}
+
+/// The file changes the running turns announced, by item id. A file-change
+/// request names only its item; `item/started` is what says which files.
+type Changes = HashMap<String, (String, Vec<FileChange>)>;
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum StartedItem {
+    #[serde(rename = "fileChange")]
+    FileChange {
+        id: String,
+        changes: Vec<FileChange>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartedParams {
+    turn_id: String,
+    item: StartedItem,
+}
+
+#[derive(Deserialize)]
+struct StartedFrame {
+    params: StartedParams,
+}
+
+impl Params {
+    /// The non-null permission profiles: what a grant hands back.
+    fn asked_permissions(&self) -> Map<String, Value> {
+        match &self.permissions {
+            Some(Value::Object(asked)) => granted(asked),
+            _ => Map::new(),
+        }
+    }
+
+    /// Everything a grant would allow, escaped, the act first. None when
+    /// nothing in the request says what the act is.
+    fn scope(&self, kind: ApprovalKind, changes: Option<&Vec<FileChange>>) -> Option<String> {
+        let mut parts = Vec::new();
+        match kind {
+            ApprovalKind::Command => {
+                // `writeStdin` sends text to a running terminal, and the
+                // request does not say which text.
+                if !matches!(self.kind.as_deref(), None | Some("command")) {
+                    return None;
+                }
+                if let Some(command) = self.command.as_deref().filter(|c| !c.trim().is_empty()) {
+                    parts.push(quoted(command));
+                }
+            }
+            ApprovalKind::FileChange => {
+                let changes = changes.filter(|c| !c.is_empty())?;
+                let files: Vec<String> = changes
+                    .iter()
+                    .map(|c| format!("{} {}", quoted(&c.path), visible(&c.kind.to_string())))
+                    .collect();
+                parts.push(format!("files {}", files.join(", ")));
+                parts.extend(
+                    changes
+                        .iter()
+                        .map(|c| format!("diff of {} {}", quoted(&c.path), quoted(&c.diff))),
+                );
+            }
+            ApprovalKind::Permissions => {}
+        }
+        let asked = self.asked_permissions();
+        if !asked.is_empty() {
+            let asked = Value::Object(asked).to_string();
+            parts.push(format!("permissions {}", visible(&asked)));
+        }
+        if let Some(network) = &self.network_approval_context {
+            parts.push(format!("network access {}", visible(&network.to_string())));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        // Ahead of the diffs, so a long one cannot push it out of the headline.
+        if let Some(root) = &self.grant_root {
+            parts.insert(
+                0,
+                format!("writes under {} for the rest of the session", quoted(root)),
+            );
+        }
+        if let Some(cwd) = &self.cwd {
+            parts.push(format!("in {}", quoted(cwd)));
+        }
+        for (key, value) in &self.rest {
+            if !value.is_null() && !NO_SCOPE.contains(&key.as_str()) {
+                parts.push(format!("{} {}", visible(key), visible(&value.to_string())));
+            }
+        }
+        if let Some(reason) = &self.reason {
+            parts.push(format!("the agent's reason: {}", quoted(reason)));
+        }
+        Some(parts.join("; "))
+    }
+}
+
+/// The response type has no null members, the request type does.
+fn granted(asked: &Map<String, Value>) -> Map<String, Value> {
+    asked
+        .iter()
+        .filter(|(_, profile)| !profile.is_null())
+        .map(|(key, profile)| (key.clone(), profile.clone()))
+        .collect()
 }
 
 /// A server request this lane does not answer; it stays pending on the server.
@@ -177,7 +351,7 @@ pub(crate) enum FrameError {
 }
 
 impl Approval {
-    pub(crate) fn from_frame(frame: Value) -> Result<Self, FrameError> {
+    fn from_frame(frame: Value, changes: &Changes) -> Result<Self, FrameError> {
         let frame: Frame = serde_json::from_value(frame)?;
         let Some(kind) = ApprovalKind::from_method(&frame.method) else {
             return Err(FrameError::NotAnApproval {
@@ -186,6 +360,7 @@ impl Approval {
             });
         };
         let params: Params = serde_json::from_value(frame.params)?;
+        let scope = params.scope(kind, changes.get(&params.item_id).map(|(_, files)| files));
         Ok(Self {
             request_id: frame.id,
             kind,
@@ -194,7 +369,8 @@ impl Approval {
             item_id: params.item_id,
             approval_id: params.approval_id,
             command: params.command,
-            reason: params.reason,
+            scope,
+            token: String::new(),
             // File-change and permission requests carry no list. One answer
             // and one refusal are what every request admits.
             available_decisions: params
@@ -203,7 +379,24 @@ impl Approval {
             permissions: params.permissions,
             since_ms: crate::claims::now_ms(),
             question_id: None,
-        })
+        }
+        .sign())
+    }
+
+    /// Stamp the token: a digest of which request this is and of every
+    /// character of its scope. The server's request id is left out, because a
+    /// replay may renumber it.
+    fn sign(mut self) -> Self {
+        let named = json!([
+            self.thread_id,
+            self.turn_id,
+            self.item_id,
+            self.approval_id,
+            self.scope
+        ]);
+        let digest = format!("{:x}", Sha256::digest(named.to_string().as_bytes()));
+        self.token = digest.chars().take(TOKEN_CHARS).collect();
+        self
     }
 
     /// The same ask, whatever id this connection gave it.
@@ -229,7 +422,9 @@ impl Approval {
 
     /// The `--answer` words this request takes.
     pub(crate) fn answers(&self) -> &'static str {
-        if self.offers("acceptForSession") {
+        if self.scope.is_none() {
+            "deny"
+        } else if self.offers("acceptForSession") {
             "allow_once|allow_always|deny"
         } else {
             "allow_once|deny"
@@ -240,20 +435,26 @@ impl Approval {
         self.available_decisions.iter().any(|d| d == decision)
     }
 
-    /// What the call touches, on one line: the text lands in a question file
-    /// whose sections are lines, and the model wrote the command.
-    pub(crate) fn summary(&self) -> String {
-        let text = self
-            .command
-            .as_deref()
-            .or(self.reason.as_deref())
-            .unwrap_or(&self.item_id);
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if line.chars().count() <= SUMMARY_CHARS {
-            return line;
-        }
-        let head: String = line.chars().take(SUMMARY_CHARS).collect();
-        format!("{head}...")
+    /// What a grant would allow, on one line. A cut names the command that
+    /// prints all of it from the record under `home`.
+    pub(crate) fn headline(&self, home: &AgentsHome) -> String {
+        let Some(scope) = &self.scope else {
+            return format!(
+                "item {} with no scope fno can show, so it takes no grant",
+                visible(&self.item_id)
+            );
+        };
+        let rest = format!(
+            "read all of it: jq -r '.pending[] | select(.token == \"{}\") | .scope' '{}'",
+            self.token,
+            record_path(home, &self.thread_id).display()
+        );
+        clipped(scope, &rest)
+    }
+
+    /// The command that answers this approval and no other.
+    pub(crate) fn answer_command(&self, worker: &str) -> String {
+        answer_command(worker, self.answers(), &self.token)
     }
 
     /// The JSON-RPC `result` for `choice`, or the refusal.
@@ -263,6 +464,9 @@ impl Approval {
             Choice::AllowAlways => "acceptForSession",
             Choice::Deny => "decline",
         };
+        if choice.grants() && self.scope.is_none() {
+            return Err(ApprovalError::ScopeHidden);
+        }
         if choice.grants() && !self.offers(wanted) {
             return Err(ApprovalError::NotOffered {
                 choice: choice.as_str(),
@@ -272,14 +476,9 @@ impl Approval {
         }
         Ok(match self.kind {
             ApprovalKind::Permissions => {
-                // The response type has no null members, the request type does.
-                let granted: serde_json::Map<String, Value> = match &self.permissions {
-                    Some(Value::Object(asked)) if choice.grants() => asked
-                        .iter()
-                        .filter(|(_, profile)| !profile.is_null())
-                        .map(|(key, profile)| (key.clone(), profile.clone()))
-                        .collect(),
-                    _ => serde_json::Map::new(),
+                let granted = match &self.permissions {
+                    Some(Value::Object(asked)) if choice.grants() => granted(asked),
+                    _ => Map::new(),
                 };
                 json!({"permissions": granted, "scope": "turn"})
             }
@@ -302,25 +501,33 @@ pub(crate) struct ApprovalLane {
 
 impl ApprovalLane {
     fn ask(&self, approval: &Approval) -> ThreadAsk {
+        let whole = match &approval.scope {
+            Some(scope) if scope.chars().count() <= EVIDENCE_CHARS => scope.clone(),
+            _ => approval.headline(&self.home),
+        };
         ThreadAsk {
             harness: "codex".to_string(),
             session_id: approval.thread_id.clone(),
             request_id: approval.request_id.to_string(),
             action: approval.kind.word().to_string(),
-            resources: vec![approval.summary()],
+            resources: vec![approval
+                .command
+                .clone()
+                .or_else(|| approval.scope.clone())
+                .unwrap_or_else(|| approval.item_id.clone())],
+            shown: approval.headline(&self.home),
             cwd: self.cwd.clone(),
             worker: Some(self.worker.clone()),
             user_rule: self.user_rule,
-            evidence: Some(format!(
-                "codex thread {}, turn {}, item {}; command {}; available decisions {}; a person answers it with: fno agent ask {} --answer {}",
+            evidence: format!(
+                "codex thread {}, turn {}, item {}; the whole request: {}; available decisions {}; a person answers it with: {}",
                 approval.thread_id,
                 approval.turn_id,
                 approval.item_id,
-                json!(approval.command),
-                json!(approval.available_decisions),
-                self.worker,
-                approval.answers()
-            )),
+                whole,
+                visible(&json!(approval.available_decisions).to_string()),
+                approval.answer_command(&self.worker)
+            ),
             listed: true,
         }
     }
@@ -337,6 +544,28 @@ pub(crate) struct Record {
 
 fn record_dir(home: &AgentsHome) -> PathBuf {
     home.root().join("codex-approvals")
+}
+
+fn record_path(home: &AgentsHome, thread_id: &str) -> PathBuf {
+    record_dir(home).join(format!("{thread_id}.json"))
+}
+
+/// Drop what `worker`'s thread still waits on: the thread is being ended, and
+/// no actor is left to settle it.
+pub(crate) fn abandon(home: &AgentsHome, worker: &str) {
+    for record in pending(home).into_iter().filter(|r| r.worker == worker) {
+        let path = record_path(home, &record.thread_id);
+        if let Err(error) = std::fs::remove_file(&path) {
+            eprintln!("codex-approval: record {}: {error}", path.display());
+        }
+        for question in record.pending.iter().filter_map(|p| p.question_id.as_ref()) {
+            close_question(home, question, "the thread was ended");
+        }
+    }
+}
+
+fn close_question(home: &AgentsHome, question_id: &str, reason: &str) {
+    crate::thread_permission::close_question(home, question_id, reason, "fno/codex-thread");
 }
 
 fn read_record(path: &Path) -> Option<Record> {
@@ -370,6 +599,7 @@ pub(crate) struct Desk {
     lane: Option<ApprovalLane>,
     thread_id: String,
     held: Vec<Held>,
+    changes: Changes,
     /// What the previous actor of this thread had already asked about.
     prior: Vec<Approval>,
     prior_until: Option<Instant>,
@@ -386,6 +616,7 @@ impl Desk {
             lane,
             thread_id: thread_id.to_string(),
             held: Vec::new(),
+            changes: Changes::new(),
             prior: Vec::new(),
             prior_until: None,
             verdict_tx,
@@ -401,12 +632,28 @@ impl Desk {
 
     fn record_path(&self) -> Option<PathBuf> {
         let lane = self.lane.as_ref()?;
-        Some(record_dir(&lane.home).join(format!("{}.json", self.thread_id)))
+        Some(record_path(&lane.home, &self.thread_id))
+    }
+
+    /// Keep the files an `item/started` frame announces, for the request that
+    /// asks to write them.
+    pub(crate) fn note_started(&mut self, frame: &Value) {
+        if frame.pointer("/method").and_then(Value::as_str) != Some("item/started") {
+            return;
+        }
+        // Any other item shape is not a file change, and a file change that
+        // does not parse leaves its request with no scope, which takes no grant.
+        let Ok(StartedFrame { params }) = StartedFrame::deserialize(frame) else {
+            return;
+        };
+        if let StartedItem::FileChange { id, changes } = params.item {
+            self.changes.insert(id, (params.turn_id, changes));
+        }
     }
 
     /// Take one server request frame off the wire and start deciding it.
     pub(crate) fn receive(&mut self, frame: Value) {
-        let mut approval = match Approval::from_frame(frame) {
+        let mut approval = match Approval::from_frame(frame, &self.changes) {
             Ok(approval) => approval,
             Err(error) => {
                 let id = match &error {
@@ -423,7 +670,17 @@ impl Desk {
         if let Some(at) = self.prior.iter().position(|p| p.same_ask(&approval)) {
             let asked = self.prior.swap_remove(at);
             approval.since_ms = asked.since_ms;
-            approval.question_id = asked.question_id;
+            if approval.kind == ApprovalKind::FileChange && approval.scope.is_none() {
+                // A replay repeats the request and not the item it names.
+                approval.scope = asked.scope;
+                approval = approval.sign();
+            }
+            if approval.token == asked.token {
+                approval.question_id = asked.question_id;
+            } else if let Some(question) = &asked.question_id {
+                // It shows a scope that is no longer the one asked for.
+                self.close_question(question, "codex repeated the request with another scope");
+            }
         }
         let deadline = self.lane.as_ref().map(|lane| {
             let waited = crate::claims::now_ms().saturating_sub(approval.since_ms);
@@ -477,9 +734,47 @@ impl Desk {
             .find(|approval| approval.request_id == *id)
     }
 
-    /// The approval a person's `--answer` goes to: the one waiting longest.
-    pub(crate) fn oldest(&self) -> Option<&Approval> {
-        self.held.first().map(|h| &h.approval)
+    /// The approval a person's answer goes to. A grant goes only to the one its
+    /// token names. A denial with no token goes to the one waiting longest.
+    pub(crate) fn pick(&self, answer: &PersonAnswer) -> Result<&Approval, ApprovalError> {
+        let held = || self.held.iter().map(|h| &h.approval);
+        let replaying = |token: &String| self.prior.iter().any(|p| p.token == *token);
+        match &answer.approval {
+            Some(token) => held().find(|a| a.token == *token).ok_or_else(|| {
+                if replaying(token) {
+                    ApprovalError::Reattaching
+                } else {
+                    ApprovalError::TokenNotPending {
+                        token: visible(token),
+                        pending: self.listing(),
+                    }
+                }
+            }),
+            None if self.held.is_empty() && !self.prior.is_empty() => {
+                Err(ApprovalError::Reattaching)
+            }
+            None if answer.choice.grants() && !self.held.is_empty() => {
+                Err(ApprovalError::TokenMissing {
+                    pending: self.listing(),
+                })
+            }
+            None => held().next().ok_or(ApprovalError::NothingPending),
+        }
+    }
+
+    /// What is pending, for a refusal: each scope with its own token.
+    fn listing(&self) -> String {
+        if self.held.is_empty() {
+            return "nothing".to_string();
+        }
+        self.held
+            .iter()
+            .map(|h| match &self.lane {
+                Some(lane) => format!("{} = {}", h.approval.token, h.approval.headline(&lane.home)),
+                None => h.approval.token.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     pub(crate) fn response(&self, id: &Value, choice: Choice) -> Result<String, ApprovalError> {
@@ -557,10 +852,13 @@ impl Desk {
     }
 
     pub(crate) fn turn_ended(&mut self, turn_id: &str) {
+        self.changes.retain(|_, (turn, _)| turn != turn_id);
         self.settle("the turn ended", |approval| approval.turn_id == turn_id);
     }
 
-    /// The connection is closing: no answer can leave through it any more.
+    /// The thread is being ended: nobody will answer through it any more. A
+    /// lost connection is not this case. The server keeps the request, so the
+    /// record stays for the actor that reattaches.
     pub(crate) fn close(&mut self) {
         self.forget_prior("the thread connection closed");
         self.settle("the thread connection closed", |_| true);
@@ -590,17 +888,8 @@ impl Desk {
     }
 
     fn close_question(&self, question_id: &str, reason: &str) {
-        let Some(lane) = &self.lane else {
-            return;
-        };
-        let (_, errors) = crate::backlog::question_sweep::close_questions(
-            &crate::provider_cap::questions_path(&lane.home),
-            &[(question_id.to_string(), reason.to_string())],
-            crate::claims::now_ms() / 1000,
-            "fno/codex-thread",
-        );
-        for error in errors {
-            eprintln!("codex-approval: {error}");
+        if let Some(lane) = &self.lane {
+            close_question(&lane.home, question_id, reason);
         }
     }
 
@@ -635,12 +924,14 @@ pub(crate) fn lapsed_note(approval: &Approval) -> String {
     )
 }
 
-/// The reason a person's own denial carries.
-pub(crate) fn denied_note(approval: &Approval) -> String {
+/// The reason an `--answer deny` carries, naming who denied it.
+pub(crate) fn denied_note(approval: &Approval, caller: &str) -> String {
+    let scope = approval.scope.as_deref().unwrap_or(&approval.item_id);
     format!(
-        "The user denied this {} ({}). Do not retry it.",
+        "{} denied this {} ({}). Do not retry it.",
+        denier(caller),
         approval.kind.word(),
-        approval.summary()
+        clipped(scope, "the rest is in your own call")
     )
 }
 

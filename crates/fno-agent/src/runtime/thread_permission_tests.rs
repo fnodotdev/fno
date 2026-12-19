@@ -18,7 +18,8 @@ fn ask(user_rule: bool) -> ThreadAsk {
         cwd: PathBuf::from("/w"),
         worker: Some("w1".into()),
         user_rule,
-        evidence: None,
+        shown: "\"touch /tmp/x\"".into(),
+        evidence: "ask per_a".into(),
         listed: false,
     }
 }

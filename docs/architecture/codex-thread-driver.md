@@ -216,15 +216,22 @@ Measured again on codex-cli 0.177.4 on 2026-12-18, with the same client shape:
 
 A thread started under an approval policy that asks (`--permission-mode read-only:on-request`) holds every request for a person, because that policy is the user's own rule. A thread on the default `never` policy does not ask. If a request still arrives there, because a viewer changed the policy, the ladder decides it.
 
-A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, command and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
+A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, whole request and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
 
-`fno agent ask <name> --answer <word>` answers the request that has waited longest:
+Each of those lines prints the command that answers that one request: `fno agent ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
+
+The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
+
+fno refuses a grant when the request does not say what it allows. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text.
+
+When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it.
+
 
 | Word | Response | Refused when |
 |---|---|---|
 | `allow_once` | `accept` | the server did not offer it |
 | `allow_always` | `acceptForSession` | the server did not offer it. It never becomes an exec-policy amendment, which writes a rule. |
-| `deny` | a steer with the reason, then `decline` | never. The response type always admits `decline`, offered or not. |
+| `deny` | a steer with the reason and who denied it, then `decline` | never. The response type always admits `decline`, offered or not. |
 
 Only the user at their terminal grants. An agent can deny. After `agents.thread_permission.hold_minutes` (default 30) fno denies the request with a note. A permissions request takes `allow_once` (the asked profile, for this turn) and `deny` (an empty profile). Those two response shapes come from the vendor types and were not measured live.
 

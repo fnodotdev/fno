@@ -1452,12 +1452,17 @@ pub fn steer_registered_session(
     )
 }
 
-/// `fno agent ask <name> --answer allow_once|deny` on a serve row: reply to
-/// the oldest pending permission ask of the row's session. Exit 2 when no
-/// ask is pending, so the user learns nothing was sent.
-pub fn answer_registered_session(home: &AgentsHome, name: &str, choice: &str) -> AskOutcome {
+/// `fno agent ask <name> --answer allow_once|deny --approval <token>` on a
+/// serve row: reply to the permission ask the token names. Exit 2 when that
+/// ask is not pending, so the user learns nothing was sent.
+pub fn answer_registered_session(
+    home: &AgentsHome,
+    name: &str,
+    choice: &str,
+    approval: Option<&str>,
+) -> AskOutcome {
     let caller = crate::spawn_gate_admission::AnswerCaller::from_env();
-    answer_registered_session_with_caller(home, name, choice, &caller)
+    answer_registered_session_with_caller(home, name, choice, approval, &caller)
 }
 
 /// The crate-private injection seam: tests build the caller directly.
@@ -1465,6 +1470,7 @@ pub(crate) fn answer_registered_session_with_caller(
     home: &AgentsHome,
     name: &str,
     choice: &str,
+    approval: Option<&str>,
     caller: &crate::spawn_gate_admission::AnswerCaller,
 ) -> AskOutcome {
     // The same gate the claude door carries: an agent session never presses
@@ -1495,27 +1501,37 @@ pub(crate) fn answer_registered_session_with_caller(
         &serve.token,
         Path::new(&entry.cwd),
         session_id,
-        choice,
+        &crate::opencode_turn::UserAnswer {
+            choice,
+            approval,
+            caller: &caller.stamp(),
+        },
         &crate::opencode_turn::held_ids(&home.root().join("agents").join("turns"), session_id),
         match serve.contract {
             OpencodeContract::V1 => crate::opencode_permission::Contract::V1,
             OpencodeContract::V2 => crate::opencode_permission::Contract::V2,
         },
     ) {
-        Ok(request_id) => {
+        Ok(answered) => {
             emit_event(
                 &home.events_jsonl(),
                 "agent_prompt_answered",
                 &[
                     ("name", name.into()),
                     ("answer", choice.into()),
+                    ("approval", answered.request_id.clone().into()),
                     ("short_id", entry.short_id.clone().into()),
                     ("caller", caller.stamp().into()),
                 ],
             );
             AskOutcome::ok_reply(
-                serde_json::json!({"ok": true, "answered": request_id, "answer": choice})
-                    .to_string(),
+                serde_json::json!({
+                    "ok": true,
+                    "answered": answered.request_id,
+                    "answer": choice,
+                    "scope": answered.scope(),
+                })
+                .to_string(),
             )
         }
         Err(error) => AskOutcome::err(format!("fno-agent: {name}: {error}"), 2),

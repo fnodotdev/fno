@@ -226,7 +226,13 @@ pub(crate) fn drive(
     let mut seen_busy = false;
     let mut last_reach = Instant::now();
     let mut answered: HashSet<String> = HashSet::new();
-    let mut held: HashMap<String, (Instant, String)> = HashMap::new();
+    let mut held: HashMap<String, (Instant, Option<String>)> = HashMap::new();
+    let close = |question: &Option<String>, reason: &str| {
+        if let (Some(question), Some(root)) = (question, spec.events.parent()) {
+            let home = crate::paths::AgentsHome::at(root);
+            thread_permission::close_question(&home, question, reason, "fno/opencode-turn");
+        }
+    };
     // A decided answer whose reply did not land: sent again on the next
     // poll, the same answer, so one failed POST cannot hang the turn. A
     // reply that keeps failing stops after MAX_REPLY_TRIES.
@@ -239,7 +245,13 @@ pub(crate) fn drive(
             Ok(pending) => {
                 last_reach = Instant::now();
                 let live: HashSet<&str> = pending.iter().map(|p| p.request_id.as_str()).collect();
-                held.retain(|id, _| live.contains(id.as_str()));
+                held.retain(|id, (_, question)| {
+                    let waits = live.contains(id.as_str());
+                    if !waits {
+                        close(question, "the ask is no longer pending on opencode");
+                    }
+                    waits
+                });
                 unsent.retain(|id, _| live.contains(id.as_str()));
                 for p in &pending {
                     let (answer, tries) = if let Some(retry) = unsent.remove(&p.request_id) {
@@ -249,9 +261,11 @@ pub(crate) fn drive(
                             continue;
                         }
                         let note = format!(
-                            "fno held this {} call for the user (question {qid}) and nobody answered in time. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
-                            p.action
+                            "fno held this {} call for the user (question {}) and nobody answered in time. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
+                            p.action,
+                            qid.as_deref().unwrap_or("not filed")
                         );
+                        close(qid, "nobody answered in time");
                         held.remove(&p.request_id);
                         (Answer::ModelNote(note), 0)
                     } else if answered.insert(p.request_id.clone()) {
@@ -259,10 +273,7 @@ pub(crate) fn drive(
                         if let Answer::HoldForUser { question_id } = &a {
                             held.insert(
                                 p.request_id.clone(),
-                                (
-                                    Instant::now(),
-                                    question_id.clone().unwrap_or_else(|| "not filed".into()),
-                                ),
+                                (Instant::now(), question_id.clone()),
                             );
                         }
                         (a, 0)
@@ -424,20 +435,33 @@ pub(crate) fn held_ids(turns: &Path, session_id: &str) -> Vec<String> {
         .collect()
 }
 
-/// Answer a held ask of `session_id` for the user, else the oldest pending:
-/// `allow_once` or `deny`. Errors name why nothing was sent.
+/// What a person typed: `allow_once` or `deny`, the ask they read, and the
+/// stamp of who they proved to be.
+pub(crate) struct UserAnswer<'a> {
+    pub choice: &'a str,
+    pub approval: Option<&'a str>,
+    pub caller: &'a str,
+}
+
+/// Answer one pending ask of `session_id`. A grant goes only to the ask its
+/// token names. A denial with no token goes to a held ask, else the oldest.
+/// Errors name why nothing was sent.
 pub(crate) fn answer_for_user(
     base_url: &str,
     token: &str,
     cwd: &Path,
     session_id: &str,
-    choice: &str,
+    answer: &UserAnswer,
     held: &[String],
     contract: Contract,
-) -> Result<String, LaneError> {
-    let reply = match choice {
+) -> Result<Pending, LaneError> {
+    let denied = format!(
+        "{} denied this call. Do not retry it.",
+        thread_permission::denier(answer.caller)
+    );
+    let reply = match answer.choice {
         "allow_once" => Reply::Once,
-        "deny" => Reply::Reject("The user denied this call. Do not retry it."),
+        "deny" => Reply::Reject(&denied),
         other => return Err(LaneError::BadChoice(other.to_string())),
     };
     let serve = Serve {
@@ -446,15 +470,37 @@ pub(crate) fn answer_for_user(
         contract,
     };
     let pending = perm::list_pending(&serve, cwd, session_id)?;
-    let target = pending
-        .iter()
-        .find(|p| held.contains(&p.request_id))
-        .or(pending.first());
-    let Some(first) = target else {
+    let Some(oldest) = pending.first() else {
         return Err(LaneError::NothingPending(session_id.to_string()));
     };
-    perm::reply(&serve, cwd, first, reply)?;
-    Ok(first.request_id.clone())
+    let listing = || {
+        let rows: Vec<String> = pending
+            .iter()
+            .map(|p| format!("{} = {}", p.request_id, p.scope()))
+            .collect();
+        rows.join(" | ")
+    };
+    let target = match answer.approval {
+        Some(token) => pending
+            .iter()
+            .find(|p| p.request_id == token)
+            .ok_or_else(|| LaneError::TokenNotPending {
+                token: thread_permission::visible(token),
+                pending: listing(),
+            })?,
+        None if matches!(reply, Reply::Once) => {
+            return Err(LaneError::TokenMissing(listing()));
+        }
+        None => pending
+            .iter()
+            .find(|p| held.contains(&p.request_id))
+            .unwrap_or(oldest),
+    };
+    if matches!(reply, Reply::Once) && target.resources.iter().all(|r| r.trim().is_empty()) {
+        return Err(LaneError::ScopeHidden(target.request_id.clone()));
+    }
+    perm::reply(&serve, cwd, target, reply)?;
+    Ok(target.clone())
 }
 
 #[cfg(test)]
