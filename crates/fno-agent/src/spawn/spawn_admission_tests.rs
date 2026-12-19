@@ -183,8 +183,7 @@ fn a_planless_low_node_passes_a_target_payload() {
 
 /// The filing's second shape: an intake node of high difficulty derives
 /// /blueprint. A /fno:blueprint payload admits. A /fno:target payload is
-/// refused with the architect step, never with the lifecycle note
-/// ("command=lifecycle(...)") standing where a command goes.
+/// refused with the architect step and the table's reason.
 #[test]
 fn a_high_intake_node_admits_blueprint_and_refuses_a_build_worker() {
     let _lock = crate::claims::test_env_lock()
@@ -223,7 +222,7 @@ fn a_high_intake_node_admits_blueprint_and_refuses_a_build_worker() {
     let (_, outcome) = outcomes.next().unwrap();
     let text = outcome.expect_err("a build worker on a node that owes a plan is refused");
     assert!(text.contains("/fno:blueprint subagent x-dddd"), "{text}");
-    assert!(!text.contains("lifecycle("), "{text}");
+    assert!(text.contains("difficulty=high"), "{text}");
 }
 
 /// A prompt that is one resolvable node id reads as the target command
