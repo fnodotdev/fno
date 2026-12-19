@@ -115,7 +115,7 @@ fn dead_flow_holder_is_taken_over() {
         &key,
         "dead-flow",
         crate::claims::AcquireOpts {
-            pid: Some(u32::MAX),
+            pid: Some(99_999_999),
             root: configured_claim_root(),
             ..Default::default()
         },
