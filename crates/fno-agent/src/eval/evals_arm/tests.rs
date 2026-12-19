@@ -293,7 +293,7 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
 fn flatline_fixture(tmp: &TempDir, history: &Path, notify_log: &Path, tail: &str) {
     let stamped = stamped_row("flatline-task");
     let script = format!(
-        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    echo \"{}\" >> '{}'\n    sleep {}\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    printf '%s\\n' \"$@\" > '{}.args'\n    ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    echo \"{}\" >> '{}'\n    sleep {}\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    ;;\nesac\n",
         stamped,
         history.to_string_lossy(),
         tail,
@@ -307,7 +307,7 @@ fn flatline_fixture(tmp: &TempDir, history: &Path, notify_log: &Path, tail: &str
 fn moving_fixture(tmp: &TempDir, history: &Path, notify_log: &Path) {
     let stamped = stamped_row("moving-task");
     let script = format!(
-        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    i=0\n    while [ $i -lt 6 ]; do\n      echo \"{}\" >> '{}'\n      sleep 1\n      i=$((i+1))\n    done\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    printf '%s\\n' \"$@\" > '{}.args'\n    ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1/$2\" in\n  doctor/evals)\n    sleep 1\n    i=0\n    while [ $i -lt 6 ]; do\n      echo \"{}\" >> '{}'\n      sleep 1\n      i=$((i+1))\n    done\n    ;;\n  inbox/notify)\n    echo \"$*\" >> '{}'\n    ;;\nesac\n",
         stamped,
         history.to_string_lossy(),
         notify_log.to_string_lossy(),
