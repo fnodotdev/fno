@@ -1617,7 +1617,11 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     // Under the ladder the row sits with the asker's lead first; no lead with
     // a session to wake is the user rung, today's behavior.
     let rung = (!template && crate::question_ladder::ladder_on(&cwd))
-        .then(|| crate::question_ladder::place(&cwd, node.as_deref(), ident.session_id.as_deref()))
+        .then(|| {
+            let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+            let session = ident.session_id.as_deref();
+            crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
+        })
         .flatten();
     let wake_node = node.clone();
     let wake_question = text.clone();
@@ -1747,7 +1751,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // A user-rung ask sits invisible until the user next looks at the
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
-        // off the user's board until the lease lapses.
+        // off the user's board unless the climb brings it there.
         if crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {

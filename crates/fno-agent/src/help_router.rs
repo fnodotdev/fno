@@ -17,12 +17,12 @@
 //! Route vocabulary: in-session classes block at the stop hook (wave 3);
 //! off-session classes mail through burn_watch::wake_with_text (wrapped
 //! mail, never --raw); timer classes fire from the daemon arm; the
-//! question ladder climbs the owner ladder with a 10 minute
-//! lease from READ (Q10).
+//! question ladder climbs the owner ladder when the holder's next beat
+//! passes without a read, on the one climb rule in `owner_ladder`.
 
 use crate::burn_watch;
 use crate::distress::HelpClass;
-use crate::owner_ladder::{resolve, Ask, Rung, World};
+use crate::owner_ladder::{resolve, unanswered, Ask, Climb, Held, Rung, World};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 pub(crate) const SENDER: &str = "fno/help-router";
@@ -56,7 +56,7 @@ pub(crate) fn route(class: HelpClass, rung: u64) -> Route {
         HelpClass::Wait => Route::Timer { backoff_secs: match rung { 0 => 300, 1 => 600, _ => 900 } },
         HelpClass::EnvDenied | HelpClass::GateUnsatisfiable => Route::OffSession { to: Recipient::Lead, text: format!("The run hit an environment or gate refusal it cannot clear (help {rung}). Evidence carries the receipt. A lead decides.") },
         HelpClass::GateDeadlock => Route::OffSession { to: Recipient::EvidenceHolder, text: format!("Two gates wait on each other (help {rung}). The evidence names the holder to break the deadlock. The stop allows as Interrupted.") },
-        HelpClass::Question => Route::OffSession { to: Recipient::Ladder, text: format!("A session asks a question (help {rung}). Answer by mail or record a ruling with fno inbox decide. 10 minutes without a read climbs the ladder.") },
+        HelpClass::Question => Route::OffSession { to: Recipient::Ladder, text: format!("A session asks a question (help {rung}). Answer by mail or record a ruling with fno inbox decide. A holder that has not read it by its next beat passes it one lead up.") },
         HelpClass::Budget => match rung {
             0 => Route::Timer { backoff_secs: 300 },
             _ => Route::OffSession { to: Recipient::Lead, text: format!("Budget hit twice (help {rung}). The evidence names the cap axis and value. A lead re-scopes or raises it.") },
@@ -195,7 +195,7 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
 
 /// A live decision row names this node: the lead already ruled on the
 /// escalation, so the route sends nothing and records `ruled` instead. A
-/// re-emitted help and a lease climb both fire without a read proof the
+/// re-emitted help and a climb both fire without a read proof the
 /// transcript never carried, and the store, not the transcript, is the
 /// ruling's address. No node, or a store the read cannot open, rules
 /// nothing out: the route still sends.
@@ -312,7 +312,7 @@ fn deliver_off_session(
                 let (delivered, leg) = wake(&sid, &body);
                 // A durable receipt is the bus: queued, not failed. The
                 // DND the recipient armed only delays a bus poll, so the
-                // lease runs from READ at the sweep, never from send.
+                // sweep reads the transcript, never the send.
                 let (kind, leg_s) = (delivery_kind(delivered, leg), leg);
                 emit_help_route(
                     cwd,
@@ -577,7 +577,9 @@ fn wake(sid: &str, text: &str) -> (bool, &'static str) {
     (delivered, leg)
 }
 
-/// The user-page filing: the operator question queue, via the inbox verb.
+/// The end of the help ladder: one question row on the node. The question
+/// ladder holds it from there, and only a class the user alone rules ends on
+/// the user's board.
 #[allow(clippy::too_many_arguments)]
 fn file_user_question(
     cwd: &Path,
@@ -590,23 +592,30 @@ fn file_user_question(
     ladder_pos: u64,
     turn_key: &str,
 ) {
-    let mut q = format!("help-router [{}]: {reason}", class.as_str());
+    let mut because = format!("The help ({}) says: {reason}.", class.as_str());
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
-        q.push_str(&format!(" | evidence: {ev}"));
+        because.push_str(&format!(" Evidence: {ev}"));
     }
-    if let Some(n) = node {
-        q.push_str(&format!(" | node: {n}"));
-    }
-    q.push_str(&format!(" | from run {run} at ladder rung {ladder_pos}"));
-    let args = vec![
-        "inbox".to_string(),
-        "outstanding".to_string(),
-        "ask".to_string(),
-        q,
-    ];
-    let (code, _, _) = run_fno(&args, &cwd.to_string_lossy());
-    if code != 0 {
-        eprintln!("help-router: user-page filing failed (non-fatal) for run {run}");
+    let what = format!("A {} help has no answer: {reason}", class.as_str());
+    let why = format!("a help from run {run} at ladder rung {ladder_pos} needs an owner");
+    match node {
+        Some(node) => {
+            let key = format!("help:{run}:{}", class.as_str());
+            let blocker = crate::question_ladder::Blocker {
+                node,
+                key: &key,
+                what: &what,
+                because: &because,
+                unblock: "Rule the help, or clear what it names",
+                tried: "The route went to every rung the records name, and nobody read it.",
+                why: &why,
+            };
+            let runner: burn_watch::Runner = &mut run_fno;
+            if let Err(e) = crate::question_ladder::raise_blocker(cwd, &blocker, runner) {
+                eprintln!("help-router: {why}, but the question was not filed: {e}");
+            }
+        }
+        None => eprintln!("help-router: {why}, but it names no node, so no question holds it"),
     }
     emit_help_route(
         cwd,
@@ -631,8 +640,9 @@ fn parse_ts(raw: &str) -> Option<i64> {
 }
 
 /// One newest route row: fire a past-due timer, record a proven read, or
-/// climb a lease that passed without one. Rows already fired, read, ruled
-/// or climbed are skipped by their route kind.
+/// climb one its holder's beat passed without a read. Rows already fired,
+/// read or ruled are skipped by their route kind; a climbed row with a
+/// delivery sits with its new holder, on a clock of its own.
 fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, now: i64) {
     let kind = row
         .pointer("/data/route")
@@ -653,7 +663,7 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
                 fire_timer(home, row, run);
             }
         }
-        "off-session" => {
+        "off-session" | "climbed" => {
             let delivery = row
                 .pointer("/data/delivery")
                 .and_then(Value::as_str)
@@ -672,14 +682,22 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
                 follow_up(home, row, "read", row_ladder(row), None);
                 return;
             }
-            if now >= row_ts(row) + LEASE_SECS {
+            // An unreadable registry says nothing about the holder, so
+            // nothing climbs on it.
+            let Ok(teams) = crate::territory::live_teams(&home.registry_json()) else {
+                return;
+            };
+            let journals = crate::tick_ledger::journals(home);
+            let beat = crate::question_ladder::holder_beat(&teams, to, &journals);
+            let interval = crate::lead_verdict_inputs::checkin_interval_secs(config_cwd);
+            if unanswered(row_ts(row), beat, interval, now) {
                 // The ruling check runs at climb time: a ruling recorded
-                // mid-lease still holds the climb the moment it fires.
+                // while the row waited still holds the climb.
                 if node_ruled(row.pointer("/node").and_then(Value::as_str)) {
                     follow_up(home, row, "ruled", row_ladder(row), None);
                     return;
                 }
-                climb(home, config_cwd, row, run);
+                climb(home, config_cwd, row, run, !teams.is_empty());
             }
         }
         _ => {}
@@ -688,7 +706,7 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
 
 /// The read proof (Q10): the recipient transcript grew around the mail.
 /// Bounded tail search for the route's proof; a transcript the reader cannot
-/// resolve simply never proves a read, and the lease decides.
+/// resolve simply never proves a read, and the beat clock decides.
 fn recipient_has_read(to: &str, key: &RouteKey<'_>) -> bool {
     let Some(path) = recipient_transcript(to) else {
         return false;
@@ -700,9 +718,9 @@ fn recipient_has_read(to: &str, key: &RouteKey<'_>) -> bool {
 /// The recipient's transcript: the Claude projects store under every
 /// account root, else the codex rollout. An id outside the uuid shape names
 /// neither, and a harness that keeps no per-session file proves no read.
-/// An opencode or agy recipient is that case: it never holds the lease, so
-/// its delivered route climbs once the lease passes. Silence is not a read,
-/// and holding the lease would leave the question without an owner.
+/// An opencode or agy recipient is that case: it never proves a read, so
+/// its delivered route climbs once the clock passes. Silence is not a read,
+/// and holding the route would leave the question without an owner.
 fn recipient_transcript(to: &str) -> Option<PathBuf> {
     if !fno_mail::session::is_uuid_shape(to) {
         return None;
@@ -732,11 +750,17 @@ fn tail_contains(path: &std::path::PathBuf, marker: &str, cap: u64) -> bool {
     String::from_utf8_lossy(&buf).contains(marker)
 }
 
-/// The lease fired: climb one rung from the row's stored ladder position
-/// and mail the next owner. The climbed row lands first and on the row's
-/// own key, so one lease climbs once. A failed write leaves the row
-/// eligible, and the next tick tries again.
-fn climb(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, run: &str) {
+/// The holder's beat passed: move the route to the next owner and mail them.
+/// The climbed row lands first and on the row's own key, so one clock climbs
+/// once. A failed write leaves the row eligible, and the next tick tries
+/// again. Past the top lead the route becomes a question row.
+fn climb(
+    home: &crate::paths::AgentsHome,
+    config_cwd: &Path,
+    row: &Value,
+    run: &str,
+    leads_live: bool,
+) {
     let key = route_key(row);
     let to_sid = row
         .pointer("/data/to")
@@ -744,35 +768,66 @@ fn climb(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, run: &
         .unwrap_or("");
     // A holder the route addressed directly sits before the ladder, so its
     // climb starts at the ladder's first rung. A ladder rung climbs one step.
-    let next = if holder_session(key.node).as_deref() == Some(to_sid) {
-        0
+    let (next, target) = if holder_session(key.node).as_deref() == Some(to_sid) {
+        (0, ladder_at(key.node, to_sid, 0, config_cwd))
     } else {
-        row_ladder(row) + 1
+        let Some(target) = rung_above(home, config_cwd, &key, to_sid, leads_live) else {
+            return;
+        };
+        (row_ladder(row) + 1, target)
     };
-    let body = format!(
-        "help-router: a question climbed the ladder (run {run}, class {}). The holder never read the delivery; a ruling is owed.",
-        key.class.as_str()
-    );
-    if !follow_up(home, row, "climbed", next, None) {
-        return; // no durable climb row: a double climb beats a silent one
-    }
-    match ladder_at(key.node, to_sid, next, config_cwd) {
+    match target {
         Target::Session(sid) => {
+            let delivery = Some(("queued", "climb"));
+            if !follow_up_to(home, row, "climbed", &sid, next, delivery) {
+                return; // no durable climb row: a double climb beats a silent one
+            }
+            let text = "a help climbed the ladder. Its last holder never read it by its next beat; a ruling is owed.";
+            let body = route_body(run, key.class, key.turn, text, key.node, "", None);
             let _ = wake(&sid, &body);
         }
         _ => {
+            if !follow_up(home, row, "climbed", next, None) {
+                return;
+            }
             file_user_question(
                 config_cwd,
                 run,
                 key.node,
                 key.class,
-                "question lease expired on every rung",
+                "nobody on the ladder read it",
                 None,
                 0,
                 next,
                 key.turn,
             );
         }
+    }
+}
+
+/// The owner above `to_sid` on the shared climb rule. `None` is a world no
+/// read answers, which climbs nothing; with no live lead at all the route
+/// needs no world to end on the question page.
+fn rung_above(
+    home: &crate::paths::AgentsHome,
+    config_cwd: &Path,
+    key: &RouteKey<'_>,
+    to_sid: &str,
+    leads_live: bool,
+) -> Option<Target> {
+    if !leads_live {
+        return Some(Target::UserPage);
+    }
+    let w = crate::owner_ladder::world(home, config_cwd).ok()?;
+    let held = Held {
+        node: key.node,
+        holder: to_sid,
+        scope: None,
+        skip: &[key.run],
+    };
+    match crate::owner_ladder::climb(&held, &w) {
+        Climb::Successor(owner) | Climb::Up(owner) => owner.session.map(Target::Session),
+        Climb::Stay | Climb::User => Some(Target::UserPage),
     }
 }
 
@@ -851,7 +906,8 @@ fn follow_up_row(
 
 /// Write the row that follows `row` in the journal the sweep reads, so it
 /// supersedes `row` there: `read`, `ruled`, `climbed` or `fired`. Everything
-/// but `route`, `ladder` and `delivery` copies from `row`. False when
+/// but `route`, `ladder` and `delivery` copies from `row`, and a climb to a
+/// new holder names it through [`follow_up_to`]. False when
 /// nothing landed: the row it failed to retire stays eligible, and the next
 /// tick tries again.
 fn follow_up(
@@ -861,14 +917,24 @@ fn follow_up(
     ladder: u64,
     delivery: Option<(&str, &str)>,
 ) -> bool {
-    let key = route_key(row);
     let to_sid = row
         .pointer("/data/to")
         .and_then(Value::as_str)
         .unwrap_or("");
+    follow_up_to(home, row, route, to_sid, ladder, delivery)
+}
+
+fn follow_up_to(
+    home: &crate::paths::AgentsHome,
+    row: &Value,
+    route: &str,
+    to_sid: &str,
+    ladder: u64,
+    delivery: Option<(&str, &str)>,
+) -> bool {
     match crate::claims::append_event_line(
         &home.events_jsonl(),
-        &follow_up_row(&key, route, to_sid, ladder, delivery),
+        &follow_up_row(&route_key(row), route, to_sid, ladder, delivery),
         std::time::Duration::from_secs(2),
     ) {
         Ok(()) => true,
@@ -968,11 +1034,8 @@ fn emit_help_route(
     }
 }
 
-/// The sweep period: the daemon arm re-checks leases and timers each tick.
+/// The sweep period: the daemon arm re-checks clocks and timers each tick.
 const SWEEP_INTERVAL_SECS: u64 = 60;
-
-/// The lease window (Q10): 10 minutes from HAND without a READ proof.
-const LEASE_SECS: i64 = 600;
 
 /// The daemon arm state for the help-router sweep.
 pub struct Arm {
@@ -992,7 +1055,8 @@ impl Arm {
 }
 
 /// The cadence-gated sweep: fires timer routes past their backoff and
-/// climbs question leases past 10 minutes without a read proof.
+/// climbs every row, help or question, its holder's next beat left
+/// unanswered.
 pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let due = {
         let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
@@ -1017,6 +1081,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     tokio::task::spawn_blocking(move || {
         let _gate = SweepGate(flag);
         sweep(&home, &config_cwd);
+        crate::question_ladder::climb_unanswered(&home, &config_cwd, now_epoch());
     });
 }
 
@@ -1029,7 +1094,7 @@ impl Drop for SweepGate {
 }
 
 /// One sweep pass over the global log: timers past due fire their wake;
-/// off-session deliveries past the lease without a read proof climb.
+/// off-session deliveries past the holder's beat without a read proof climb.
 fn sweep(home: &crate::paths::AgentsHome, config_cwd: &Path) {
     let global = home.events_jsonl();
     let now = now_epoch();
@@ -1112,7 +1177,7 @@ pub fn render_routing_page() -> String {
             route_cell(&next, next_kind),
         ));
     }
-    out.push_str("\n## Flow\n\n```mermaid\nflowchart TD\n    help[\"<help class=...>\"] --> scan[\"stop-hook scan writes the blocked row\"]\n    scan --> route{\"route(class, rung)\"}\n    route -->|in-session| block[\"stop hook blocks with the route text (2-cap)\"]\n    route -->|off-session| mail[\"fno/help-router mail to the owner rung\"]\n    route -->|timer| wait[\"daemon arm fires the wake after the backoff\"]\n    mail -->|unread 10 min| climb[\"climb the owner ladder one rung\"]\n    climb --> page[\"fno inbox outstanding ask files on the user page\"]\n```\n\n## Emission rule\n\nEmit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder on a 10 minute lease from READ.\n\n## Delivery legs and the lease\n\nOff-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed, failed). The lease runs from READ, proven in the recipient transcript at the sweep. A delivery that hands and is never read climbs one rung after 10 minutes, ending on the user page (`fno inbox outstanding ask`).\n\nA live decision on the escalation's node records `ruled` instead and sends nothing, so a lead's ruling cannot be re-asked.
+    out.push_str("\n## Flow\n\n```mermaid\nflowchart TD\n    help[\"<help class=...>\"] --> scan[\"stop-hook scan writes the blocked row\"]\n    scan --> route{\"route(class, rung)\"}\n    route -->|in-session| block[\"stop hook blocks with the route text (2-cap)\"]\n    route -->|off-session| mail[\"fno/help-router mail to the owner rung\"]\n    route -->|timer| wait[\"daemon arm fires the wake after the backoff\"]\n    mail -->|unread at the next beat| climb[\"climb the owner ladder one rung\"]\n    climb --> page[\"past the top lead it becomes a question row\"]\n```\n\n## Emission rule\n\nEmit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder one lead at a time, on the holder's beat.\n\n## Delivery legs and the beat clock\n\nOff-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed, failed). A read is proven in the recipient transcript at the sweep. A delivery the holder has not read by its next beat climbs to the nearest live lead above it. The clock is the first check-in after the delivery plus 10 minutes, and one check-in interval plus 10 minutes when no check-in lands. A holder that is no live lead has 10 minutes. Past the top lead the route becomes a question row on the node, and the question ladder holds it ([attention items](attention-items.md)).\n\nA live decision on the escalation's node records `ruled` instead and sends nothing, so a lead's ruling cannot be re-asked.
 ");
     out
 }

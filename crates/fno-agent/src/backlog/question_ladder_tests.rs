@@ -1,4 +1,125 @@
 use super::*;
+use crate::territory::Team;
+
+/// A world of live teams, each `(scope, level, session)`, over one epic node.
+fn three_levels(teams: &[(&str, u8, &str)]) -> World {
+    World {
+        teams: teams
+            .iter()
+            .map(|(scope, level, sid)| Team {
+                scope: scope.to_string(),
+                level: *level,
+                holder: format!("lead-{sid}"),
+                holder_session: Some(sid.to_string()),
+            })
+            .collect(),
+        entries: vec![
+            json!({"id": "x-epic", "type": "epic", "project": "proj-a"}),
+            json!({"id": "n-1", "parent": "x-epic", "project": "proj-a"}),
+            json!({"id": "n-2", "project": "proj-b"}),
+        ],
+        projects: Ok([
+            ("proj-a".to_string(), "/a".to_string()),
+            ("proj-b".to_string(), "/b".to_string()),
+        ]
+        .into()),
+        beats: Default::default(),
+        load: Default::default(),
+        now: 0,
+    }
+}
+
+fn held_by(session: &str, scope: &str, class: &str) -> Value {
+    json!({"question_id": "q-1", "node": "n-1", "session_id": "s-w", "class": class,
+        "rung": {"level": "lead", "holder_session": session, "scope": scope, "beat_secs": 3300}})
+}
+
+fn moved_to(step: Step) -> Option<String> {
+    match step {
+        Step::Move(Some(rung)) => rung["holder_session"].as_str().map(str::to_string),
+        other => panic!("the row did not move to a lead: {other:?}"),
+    }
+}
+
+/// The clock is the holder's beat: nothing moves while the beat that
+/// follows arrival still runs, then one level at a time to the top lead.
+/// There a class the user alone rules reaches the board, and any other row
+/// stays and wakes the top lead again.
+#[test]
+fn an_unanswered_row_climbs_a_level_per_beat_and_only_the_users_class_reaches_the_board() {
+    let w = three_levels(&[
+        ("x-epic", 2, "s-2"),
+        ("proj-a", 1, "s-1"),
+        ("proj-a,proj-b", 0, "s-0"),
+    ]);
+    let row = held_by("s-2", "x-epic", "gate-override");
+    let at = |beat, now| step(&row, 1_000, HolderBeat::Live(beat), &w, false, now);
+    assert_eq!(
+        at(Some(900), 1_700),
+        Step::Wait,
+        "the beat was before the row"
+    );
+    assert_eq!(at(Some(1_500), 1_700), Step::Wait, "the beat still runs");
+    assert_eq!(moved_to(at(Some(1_500), 2_100)).as_deref(), Some("s-1"));
+    assert_eq!(at(None, 4_899), Step::Wait);
+    assert_eq!(moved_to(at(None, 4_900)).as_deref(), Some("s-1"));
+
+    let top = held_by("s-0", "proj-a,proj-b", "gate-override");
+    let rules = Rules::default();
+    let late = |row: &Value, user_only| {
+        step(
+            row,
+            1_000,
+            HolderBeat::Live(Some(1_500)),
+            &w,
+            user_only,
+            9_000,
+        )
+    };
+    assert_eq!(late(&top, false), Step::Again);
+    let taste = held_by("s-0", "proj-a,proj-b", "taste");
+    assert!(needs_user(&taste, &rules));
+    assert_eq!(late(&taste, true), Step::Move(None));
+}
+
+/// A holder that is gone misses its beat at once: its scope's successor
+/// takes the row, then the next live lead, over a gap in the levels. With no
+/// live lead the user hears it, but only after the whole clock.
+#[test]
+fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
+    let row = held_by("s-gone", "x-epic", "gate-override");
+    let late = |w: &World, now| step(&row, 1_000, HolderBeat::Gone, w, false, now);
+    let succeeded = three_levels(&[("x-epic", 2, "s-new"), ("proj-a,proj-b", 0, "s-0")]);
+    assert_eq!(moved_to(late(&succeeded, 1_600)).as_deref(), Some("s-new"));
+    let gap = three_levels(&[("proj-a,proj-b", 0, "s-0")]);
+    assert_eq!(moved_to(late(&gap, 1_600)).as_deref(), Some("s-0"));
+    let nobody = three_levels(&[]);
+    assert_eq!(late(&nobody, 1_600), Step::Wait);
+    assert_eq!(late(&nobody, 4_900), Step::Move(None));
+}
+
+/// A lead's own ask: a class only the user rules skips every lead, and a
+/// class a lead rules goes to the lead above.
+#[test]
+fn a_leads_own_ask_goes_to_the_user_only_for_the_users_class() {
+    let w = three_levels(&[("x-epic", 2, "s-2"), ("proj-a,proj-b", 0, "s-0")]);
+    let rules = Rules::default();
+    let ask = |class| place_leads_ask(Some("n-1"), "s-2", class, &rules, &w, 3_300);
+    assert_eq!(ask(Some("taste")), None);
+    assert_eq!(ask(None), None);
+    let up = ask(Some("gate-override")).expect("a lead above takes it");
+    assert_eq!(up["holder_session"], json!("s-0"));
+}
+
+/// A lead's row is off the board, and shows once the daemon that climbs it
+/// has missed two intervals.
+#[test]
+fn a_row_no_sweep_moved_for_two_intervals_shows_on_the_board() {
+    let data = held_by("s-2", "x-epic", "gate-override");
+    let asked = "1970-01-01T00:00:00Z";
+    assert!(!on_board(&data, asked, 3_300 + BEAT_GRACE_SECS));
+    assert!(on_board(&data, asked, 2 * 3_300 + BEAT_GRACE_SECS));
+}
 
 #[test]
 fn a_climb_adds_one_via_hop_and_lands_on_the_next_rung_or_the_board() {
