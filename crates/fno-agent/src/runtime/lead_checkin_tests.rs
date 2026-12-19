@@ -8,6 +8,30 @@ include!("lead_checkin_readings_tests.rs");
 
 include!("lead_checkin_attention_ledger_tests.rs");
 
+#[test]
+fn many_blueprint_skips_still_journal_a_checkin() {
+    let skips: Vec<Value> = (0..500)
+        .map(|i| json!({"id": format!("x-{i:04}"), "reason": format!("x-{i:04} is not scoped: --done-means is required; --audience is required {}", "x".repeat(150))}))
+        .collect();
+    let blueprint = json!({"skips": skips});
+    let readings = vec![Reading::took("blueprint", blueprint.clone())];
+    let data = build_data(&readings, "x-bbbb");
+    let summary = &data["blueprint_skips"];
+    assert_eq!(summary["total"], 500);
+    assert_eq!(summary["missing_fields"]["done_means"], 500);
+    assert_eq!(summary["missing_fields"]["audience"], 500);
+    assert_eq!(summary["samples"].as_array().unwrap().len(), 10);
+    assert!(crate::lead_checkin_blueprint::render_lines(&blueprint)
+        .iter()
+        .any(|line| line.contains("500 skips")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    assert!(emit_row(&path, "loop", &data));
+    assert!(std::fs::read_to_string(path)
+        .unwrap()
+        .contains("lead_checkin"));
+}
+
 /// A repo fixture whose escalations dir resolves deterministically through
 /// the vault branch: `[project] id` names the project, `[obsidian]`
 /// enabled+vault names the vault root under `home`.

@@ -1669,7 +1669,34 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
                 .plan_ready
                 .unwrap_or(Value::Null),
         );
-        data.insert("blueprint_skips".into(), bp.value["skips"].clone());
+        let skips = bp.value["skips"].as_array();
+        let mut missing = Map::new();
+        let mut samples = Vec::new();
+        for skip in skips.into_iter().flatten() {
+            let reason = skip["reason"].as_str().unwrap_or("");
+            let mut codes = Vec::new();
+            for (needle, field) in [
+                ("--done-means is required", "done_means"),
+                ("--audience is required", "audience"),
+                ("--audience customers needs its persona", "persona"),
+            ] {
+                if reason.contains(needle) {
+                    let count = missing.entry(field.to_string()).or_insert(json!(0));
+                    *count = json!(count.as_u64().unwrap_or(0) + 1);
+                    codes.push(field);
+                }
+            }
+            if samples.len() < 10 {
+                let id = skip["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                samples.push(json!({"id": id, "reason": if codes.is_empty() { "other".to_string() } else { codes.join(",") }}));
+            }
+        }
+        data.insert("blueprint_skips".into(), json!({"total": skips.map_or(0, Vec::len), "missing_fields": missing, "samples": samples}));
         // The idle-scope attention reads these; deliberately NOT diff keys
         // (NUMERIC_DIFF_KEYS), so every historical baseline stays measurable.
         data.insert(
