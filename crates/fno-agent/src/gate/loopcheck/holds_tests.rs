@@ -39,7 +39,7 @@ fn journal(dir: &std::path::Path, rows: &[Value]) -> PathBuf {
 
 #[test]
 fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
-    use super::super::person_park::{hold_for, park, questions, Fire, Hold, Records};
+    use super::super::person_park::{hold_for, park, questions, Fire, Hold, LeadUnread, Records};
     // The measured session: its lead asked D3990 on the worker's node with
     // an empty `blocks`, so the older hold never saw it and 13 watchers ran.
     let dir = tempfile::tempdir().unwrap();
@@ -64,7 +64,7 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     );
     let asked = questions(&[path]);
     let frozen = || Some("a merge freeze holds".to_string());
-    type LeadRead = Result<Option<(String, Option<String>)>, String>;
+    type LeadRead = Result<Option<(String, Option<String>)>, LeadUnread>;
     let lead = || -> LeadRead { Ok(Some(("ada".to_string(), Some("s-lead".to_string())))) };
     let no_lead = || -> LeadRead { Ok(None) };
     let records = |freeze: bool, has_lead: bool, red: bool| Records {
@@ -103,7 +103,7 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         (None, &plain, "x-empty", "Name what"),
         (Some("D3990"), &red, "x-f24c", "red check"),
     ] {
-        let why = hold_for(on, node, world).unwrap_err();
+        let why = hold_for(on, node, world).unwrap_err().to_string();
         assert!(why.contains(names), "{on:?}: {why}");
     }
 

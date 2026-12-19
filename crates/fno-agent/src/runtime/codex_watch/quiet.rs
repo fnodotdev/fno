@@ -1029,7 +1029,8 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
     let settle_watches = super::settle_watches(&watches);
     // A wait on a person has no age limit, so the park sweep owns its wake.
     let person_parks: std::collections::HashSet<String> =
-        crate::park_sweep::current_parks(home, now * 1000)?
+        crate::park_sweep::current_parks(home, now * 1000)
+            .map_err(|e| e.to_string())?
             .into_iter()
             .map(|park| park.session_id)
             .collect();

@@ -15,6 +15,7 @@ use std::sync::{LazyLock, Mutex};
 use crate::event_store::EventQuery;
 use crate::owner_ladder::{unanswered, HolderBeat, BEAT_GRACE_SECS};
 use crate::paths::AgentsHome;
+use crate::question_ladder::RaiseError;
 use crate::watch_expiry::{host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, WAKE_EVENT};
 
 const GATE_EVENT: &str = "loop_check_question_gate";
@@ -26,6 +27,19 @@ const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// long to start the turn that mail bought.
 const ASKER_MAIL_MS: i64 = 2 * 60 * 1000;
 const RENEW_BELOW_MS: i64 = 60 * 60 * 1000;
+
+/// Why a pass over the parks did not finish.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SweepError {
+    #[error("the park records could not be read: {0}")]
+    Read(String),
+    #[error("wake delivery failed for {session} via {via}")]
+    Wake { session: String, via: &'static str },
+    #[error(transparent)]
+    Raise(#[from] RaiseError),
+    #[error("wake receipt not stored: {0}")]
+    Receipt(String),
+}
 
 /// One session's newest park, with nothing after it that ended it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,8 +86,9 @@ struct RowData {
     watch_event_id: Option<String>,
 }
 
-fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, String> {
-    Ok(crate::watch_expiry::journal_rows(journal, query)?
+fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
+    Ok(crate::watch_expiry::journal_rows(journal, query)
+        .map_err(SweepError::Read)?
         .into_iter()
         .filter_map(|(line, stored)| {
             let row: Row = serde_json::from_str(&line).ok()?;
@@ -95,7 +110,7 @@ fn since(types: &[&str], since_ms: i64) -> EventQuery {
 static ENDED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// Every session parked on a person right now.
-pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, String> {
+pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
     let journal = crate::daemon::global_events_path(home);
     let mut latest: BTreeMap<String, Park> = BTreeMap::new();
     let query = since(&[GATE_EVENT], now_ms.saturating_sub(WINDOW_MS));
@@ -149,7 +164,7 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
 
 /// A later stop of the same run ends a park. A repeated ruling wait does
 /// not: the session still waits.
-fn has_ended(journal: &Path, park: &Park) -> Result<bool, String> {
+fn has_ended(journal: &Path, park: &Park) -> Result<bool, SweepError> {
     let query = EventQuery {
         session_id: Some(park.run_id.clone()),
         ..since(
@@ -257,11 +272,11 @@ struct Records {
     wakes: HashMap<String, Vec<i64>>,
     raises: HashMap<String, String>,
     hosts: BTreeMap<String, HostFacts>,
-    teams: Result<Vec<crate::territory::Team>, String>,
+    teams: Result<Vec<crate::territory::Team>, crate::territory::TerritoryUnknown>,
 }
 
 impl Records {
-    fn read(home: &AgentsHome, parks: &[Park], now_ms: i64) -> Result<Self, String> {
+    fn read(home: &AgentsHome, parks: &[Park], now_ms: i64) -> Result<Self, SweepError> {
         let oldest = parks.iter().map(|park| park.ts_ms).min().unwrap_or(now_ms);
         let global = crate::daemon::global_events_path(home);
         let mut records = Records {
@@ -270,8 +285,8 @@ impl Records {
             pushes: Vec::new(),
             wakes: HashMap::new(),
             raises: HashMap::new(),
-            hosts: host_facts(home, now_ms)?,
-            teams: crate::territory::live_teams(&home.registry_json()).map_err(|e| e.0),
+            hosts: host_facts(home, now_ms).map_err(|e| SweepError::Read(e.to_string()))?,
+            teams: crate::territory::live_teams(&home.registry_json()),
         };
         let index = crate::provider_cap::questions_path(home);
         let questions = rows(
@@ -435,7 +450,7 @@ fn still_seated(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> 
     true
 }
 
-pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
+pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), SweepError> {
     run_pass_with(
         home,
         crate::watch_expiry::millis_now(),
@@ -448,13 +463,13 @@ fn run_pass_with(
     home: &AgentsHome,
     now_ms: i64,
     runner: crate::burn_watch::Runner<'_>,
-) -> Result<(), String> {
+) -> Result<(), SweepError> {
     let parks = current_parks(home, now_ms)?;
     if parks.is_empty() {
         return Ok(());
     }
     let registry = crate::state::load_registry(&home.registry_json())
-        .map_err(|error| format!("registry read failed: {error}"))?;
+        .map_err(|error| SweepError::Read(format!("registry: {error}")))?;
     let records = Records::read(home, &parks, now_ms)?;
     let emitter =
         crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
@@ -474,12 +489,13 @@ fn run_pass_with(
                 Path::new(&park.cwd),
                 &mut *runner,
             )
-            .map(Receipt::Raised),
+            .map(Receipt::Raised)
+            .map_err(SweepError::from),
         };
         match sent {
             Ok(receipt) => {
                 if let Err(error) = emitter.emit(WAKE_EVENT, &receipt.row(park)) {
-                    first_error.get_or_insert(format!("park receipt not stored: {error}"));
+                    first_error.get_or_insert(SweepError::Receipt(error.to_string()));
                 }
             }
             Err(error) => {
@@ -521,7 +537,11 @@ impl Receipt {
     }
 }
 
-fn wake(park: &Park, text: &str, runner: crate::burn_watch::Runner<'_>) -> Result<Receipt, String> {
+fn wake(
+    park: &Park,
+    text: &str,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<Receipt, SweepError> {
     let (delivered, via) =
         crate::burn_watch::wake_with_text(&park.session_id, false, text, "burn-watch", runner);
     if crate::burn_watch::wake_reached(delivered, via) {
@@ -537,7 +557,7 @@ fn wake(park: &Park, text: &str, runner: crate::burn_watch::Runner<'_>) -> Resul
 fn raise_missed_beats(
     park: &Park,
     runner: crate::burn_watch::Runner<'_>,
-) -> Result<Receipt, String> {
+) -> Result<Receipt, SweepError> {
     let on = match park.on.as_str() {
         "freeze" => "a merge freeze",
         _ => "an order from its lead",
@@ -562,7 +582,7 @@ fn raise_missed_beats(
         runner,
     )
     .map(Receipt::Raised)
-    .map_err(|error| error.to_string())
+    .map_err(SweepError::from)
 }
 
 /// Raise a session that got every wake and started no turn. The question id
@@ -572,7 +592,7 @@ pub(crate) fn raise_no_turn(
     session_id: &str,
     cwd: &Path,
     runner: crate::burn_watch::Runner<'_>,
-) -> Result<String, String> {
+) -> Result<String, RaiseError> {
     crate::question_ladder::raise_blocker(
         cwd,
         &crate::question_ladder::Blocker {
@@ -586,7 +606,6 @@ pub(crate) fn raise_no_turn(
         },
         runner,
     )
-    .map_err(|error| error.to_string())
 }
 
 fn short(id: &str) -> String {

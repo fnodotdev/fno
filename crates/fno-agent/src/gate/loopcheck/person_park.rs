@@ -130,12 +130,43 @@ pub(super) struct Records<'a> {
     /// The question id a typed `Q12`, `D34` or hash names.
     pub resolve: &'a dyn Fn(&str) -> Option<String>,
     /// The live lead that holds this node's scope: name and session.
-    pub lead: &'a dyn Fn() -> Result<Option<Lead>, String>,
+    pub lead: &'a dyn Fn() -> Result<Option<Lead>, LeadUnread>,
     /// The live merge freeze over this session's PR.
     pub freeze: &'a dyn Fn() -> Option<String>,
     /// Whether this session's PR has a real red.
     pub red: &'a dyn Fn() -> bool,
 }
+
+/// Why a session cannot park on what it named.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum NoPark {
+    #[error("no live merge freeze covers this PR, so nothing would end this wait")]
+    NoFreeze,
+    #[error(
+        "no live lead holds this node, so nobody would end this wait. Ask with \
+         `fno inbox outstanding ask` and park on that question"
+    )]
+    NoLead,
+    #[error(transparent)]
+    LeadUnread(#[from] LeadUnread),
+    #[error(
+        "no live merge freeze and no open question on this node holds it. Name what you wait \
+         on: `on=\"<question id>\"`, `on=\"lead\"` or `on=\"freeze\"`"
+    )]
+    NamesNothing,
+    #[error("{0} names no question on this machine, so no answer could wake you")]
+    UnknownQuestion(String),
+    #[error("{0} was withdrawn with no answer. Continue, or ask again")]
+    Withdrawn(String),
+    #[error("{question} is answered: {answer}. Act on it")]
+    Answered { question: String, answer: String },
+    #[error("this PR has a red check. A fix is work you can do now")]
+    RedCheck,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the lead could not be read ({0})")]
+pub(super) struct LeadUnread(pub String);
 
 /// The hold `on` names, or why this session cannot park on it. With no `on`
 /// the node's own freeze or open question answers, which is how the older
@@ -144,56 +175,40 @@ pub(super) fn hold_for(
     on: Option<&str>,
     node_id: &str,
     records: &Records<'_>,
-) -> Result<Hold, String> {
+) -> Result<Hold, NoPark> {
+    let freeze = || (records.freeze)().map(|line| Hold::Freeze { line });
     let hold = match on.map(str::trim).filter(|on| !on.is_empty()) {
-        Some("freeze") => (records.freeze)()
-            .map(|line| Hold::Freeze { line })
-            .ok_or("no live merge freeze covers this PR, so nothing would end this wait")?,
-        Some("lead") => match (records.lead)() {
-            Ok(Some((name, session))) => Hold::Lead { name, session },
-            Ok(None) => {
-                return Err(
-                    "no live lead holds this node, so nobody would end this wait. Ask with \
-                     `fno inbox outstanding ask` and park on that question"
-                        .into(),
-                )
-            }
-            Err(error) => return Err(format!("the lead could not be read ({error})")),
-        },
+        Some("freeze") => freeze().ok_or(NoPark::NoFreeze)?,
+        Some("lead") => {
+            let (name, session) = (records.lead)()?.ok_or(NoPark::NoLead)?;
+            Hold::Lead { name, session }
+        }
         Some(typed) => question_hold(typed, records)?,
-        None => match (records.freeze)() {
-            Some(line) => Hold::Freeze { line },
-            None => node_question(node_id, records).ok_or(
-                "no live merge freeze and no open question on this node holds it. Name what \
-                 you wait on: `on=\"<question id>\"`, `on=\"lead\"` or `on=\"freeze\"`",
-            )?,
-        },
+        None => freeze()
+            .or_else(|| node_question(node_id, records))
+            .ok_or(NoPark::NamesNothing)?,
     };
     if (records.red)() {
-        return Err("this PR has a red check. A fix is work you can do now".into());
+        return Err(NoPark::RedCheck);
     }
     Ok(hold)
 }
 
-fn question_hold(typed: &str, records: &Records<'_>) -> Result<Hold, String> {
+fn question_hold(typed: &str, records: &Records<'_>) -> Result<Hold, NoPark> {
     let id = (records.resolve)(typed).unwrap_or_else(|| typed.to_string());
-    match records.questions.get(&id) {
-        None => Err(format!(
-            "{typed} names no question on this machine, so no answer could wake you"
-        )),
-        Some(AskedQuestion {
-            closed: Some(answer),
-            ..
-        }) if answer.trim().is_empty() => Err(format!(
-            "{typed} was withdrawn with no answer. Continue, or ask again"
-        )),
-        Some(AskedQuestion {
-            closed: Some(answer),
-            ..
-        }) => Err(format!("{typed} is answered: {answer}. Act on it")),
-        Some(open) => Ok(Hold::Question {
+    let question = typed.to_string();
+    let Some(asked) = records.questions.get(&id) else {
+        return Err(NoPark::UnknownQuestion(question));
+    };
+    match asked.closed.as_deref() {
+        None => Ok(Hold::Question {
             id,
-            text: open.text.clone(),
+            text: asked.text.clone(),
+        }),
+        Some(answer) if answer.trim().is_empty() => Err(NoPark::Withdrawn(question)),
+        Some(answer) => Err(NoPark::Answered {
+            question,
+            answer: answer.to_string(),
         }),
     }
 }
@@ -345,7 +360,7 @@ fn node_pr(cwd: &Path, node_id: &str) -> Option<u64> {
 }
 
 /// The live lead that answers for the node, never the asking session itself.
-fn node_lead(cwd: &Path, node_id: &str, session_id: &str) -> Result<Option<Lead>, String> {
+fn node_lead(cwd: &Path, node_id: &str, session_id: &str) -> Result<Option<Lead>, LeadUnread> {
     use crate::owner_ladder::{resolve, world, Ask, Rung};
     let home = crate::paths::AgentsHome::from_env();
     let owner = resolve(
@@ -354,7 +369,7 @@ fn node_lead(cwd: &Path, node_id: &str, session_id: &str) -> Result<Option<Lead>
             from_session: Some(session_id),
             start: Rung::NodeLead,
         },
-        &world(&home, cwd)?,
+        &world(&home, cwd).map_err(LeadUnread)?,
     );
     Ok(owner
         .holder

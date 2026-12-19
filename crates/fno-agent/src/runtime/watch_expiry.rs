@@ -208,7 +208,7 @@ pub(crate) fn due(
 pub(crate) fn host_facts(
     home: &AgentsHome,
     now_ms: i64,
-) -> Result<BTreeMap<String, HostFacts>, String> {
+) -> Result<BTreeMap<String, HostFacts>, crate::event_store::EventStoreError> {
     let query = crate::event_store::EventQuery {
         since_ms: Some(now_ms.saturating_sub(WINDOW_MS)),
         ..crate::event_store::EventQuery::of_types(HOST_REPORTS)
@@ -799,7 +799,7 @@ pub(crate) fn run_pass_with(
             Ok(sent) => sent,
             Err(error) => {
                 failures.delivery += 1;
-                failures.first.get_or_insert(error);
+                failures.first.get_or_insert_with(|| error.to_string());
                 continue;
             }
         };
@@ -830,7 +830,7 @@ pub(crate) fn run_pass_with(
             });
         }
     }
-    failures.into_result()
+    failures.summary().map_or(Ok(()), Err)
 }
 
 /// Send one due watch's wake, or raise it once its wakes went unanswered.
@@ -838,7 +838,7 @@ fn act(
     watch: &Watch,
     why: Due,
     runner: crate::burn_watch::Runner<'_>,
-) -> Result<(bool, &'static str), String> {
+) -> Result<(bool, &'static str), crate::park_sweep::SweepError> {
     if why == Due::Unanswered {
         crate::park_sweep::raise_no_turn(
             &watch.node,
@@ -854,10 +854,10 @@ fn act(
     if crate::burn_watch::wake_reached(delivered, via) {
         Ok((delivered, via))
     } else {
-        Err(format!(
-            "wake delivery failed for watch {} via {via}",
-            watch.event_id
-        ))
+        Err(crate::park_sweep::SweepError::Wake {
+            session: watch.session_id.clone(),
+            via,
+        })
     }
 }
 
@@ -870,11 +870,11 @@ struct PassFailures {
 }
 
 impl PassFailures {
-    fn into_result(self) -> Result<(), String> {
+    fn summary(self) -> Option<String> {
         if self.eligibility + self.delivery + self.receipt == 0 {
-            return Ok(());
+            return None;
         }
-        Err(format!(
+        Some(format!(
             "eligibility failures={}, delivery failures={}, receipt failures={}; accepted wakes with missing receipts retry at least once and may redeliver; first error: {}",
             self.eligibility,
             self.delivery,
