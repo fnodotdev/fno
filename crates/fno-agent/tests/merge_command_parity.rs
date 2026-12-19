@@ -419,9 +419,16 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
             masked_out.contains("merge serialized: held by peer-merge"),
             "{masked_out}"
         );
-        assert!(masked_out.contains("merge flow ceiling"), "{masked_out}");
-        assert!(masked_out.contains("worktree resolve:"), "{masked_out}");
-        assert!(masked_out.contains("merge lock wait:"), "{masked_out}");
+        assert!(!masked_out.contains("merge flow ceiling"), "{masked_out}");
+        let receipt: Value = serde_json::from_str(receipt_text).expect("held receipt");
+        assert!(receipt
+            .pointer("/stage_seconds/worktree resolve")
+            .and_then(Value::as_f64)
+            .is_some());
+        assert!(receipt
+            .pointer("/stage_seconds/merge lock wait")
+            .and_then(Value::as_f64)
+            .is_some_and(|seconds| seconds >= 120.0));
         compare_calls(label, case_dir);
         return;
     }
