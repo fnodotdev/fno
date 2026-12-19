@@ -869,8 +869,8 @@ fn do_merge(
     };
 
     // Server-visible receipt of the verdict the gate acted on, posted to the
-    // head GitHub names for the PR. The head resolution answers in process
-    // through the head_probe read; the POST rides the same in-process path.
+    // head GitHub names for the PR. The publisher resolves the head once
+    // and posts the status through the same in-process path.
     // Best-effort: the durable verdict is the event row, and a failed POST
     // leaves the status absent, which the ruleset reads as not-passing.
     let stage_start = Instant::now();
