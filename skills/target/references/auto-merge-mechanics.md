@@ -1,27 +1,12 @@
 # Auto-Merge Mechanics
 
-**Load when:** `auto_merge_approved: true` in target-state.md. Covers Phase 6a (pre-ship rebase), Phase 8a (post-review merge), and the resolution chain.
+**Load when:** `auto_merge_approved: true` in target-state.md. Covers conflict resolution, Phase 8a (post-review merge), and the resolution chain.
 
 See also [auto-merge.md](auto-merge.md) for the cross-skill auto-merge protocol.
 
-## Phase 6a: Pre-ship rebase (auto_merge_approved only)
+## Before merge
 
-If `auto_merge_approved: true` in target-state.md, run rebase before `/pr create`:
-
-```bash
-fno do pr rebase --base=origin/main
-```
-
-See [ship-phase.md](ship-phase.md) for the full exit-42 dispatch loop. State update rules per exit:
-
-| Exit / status | Action |
-|--------------|--------|
-| 0 / `clean` | Proceed to Phase 6 (/pr create) |
-| 0 / `resolved` | Append entry to `conflicts_resolved`; proceed to Phase 6 |
-| 1 / `failed` | Abort — do NOT create PR. Touch `.fno/.target-cancelled` with the failure reason logged; the stop hook will write `status: BLOCKED` on next spawn. |
-| 1 / `refused` | Abort — report refused files to user. Touch `.fno/.target-cancelled` so the hook hands off cleanly. |
-| 2 / `dirty` | Internal bug (uncommitted changes). Abort loudly. |
-| 42 / `needs_resolver` | Dispatch `conflict-resolver` agent via Task tool; call `--continue`; loop |
+Leave a mergeable PR at its reviewed head, even when it is behind main. If GitHub reports a conflict, follow the merge and conflict-resolution procedure in [ship-phase.md](ship-phase.md).
 
 ## Phase 8a: Post-review auto-merge
 

@@ -175,4 +175,4 @@ When a plan task touches a secondary repo (e.g., a frontend plan with a backend 
 
 #### Auto-Merge Mechanics
 
-If `auto_merge_approved: true` in target-state.md, Phase 6a runs `rebase-resolve.sh` before `/fno:ship pr create`, and Phase 8a runs `pr-merge.sh` after `external_review_passed` succeeds. See [references/auto-merge-mechanics.md](auto-merge-mechanics.md) and the cross-skill protocol in [references/auto-merge.md](auto-merge.md).
+If `auto_merge_approved: true` in target-state.md, resolve a reported conflict as described in the ship phase, then run the post-review merge after review succeeds. See [references/auto-merge-mechanics.md](auto-merge-mechanics.md) and the cross-skill protocol in [references/auto-merge.md](auto-merge.md).

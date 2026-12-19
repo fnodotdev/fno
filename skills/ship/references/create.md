@@ -215,11 +215,10 @@ Proceed to push.
 ### 5. Push Branch
 
 ```bash
-# Fetch, bring in origin/main (rebase, or merge when the branch holds merges), push once
-fno do pr push
+git push -u origin HEAD
 ```
 
-Handle the command's refusals like any other refusal here. **Every push refusal keeps the draft.** Report it instead of stopping empty. Exit 3 names the fix: a protected branch, a dirty tree, or a conflict. A conflict leaves the rebase in progress: resolve it, run `fno do pr rebase --continue`, then re-run the push. A branch that already merges origin/main uses merge, not rebase. If that merge conflicts, abort it. Merge origin/main by hand, commit, then re-run the push. Exit 2 means a CI run is in flight: wait with `fno do pr wait <n> --until settled`, then re-run. Exit 1 means preflight is red. A failed fetch (exit 4) names the missing remote. The reply then names `git remote add origin <url>` and ends `RESULT: BLOCKED step=push reason=<command refusal> draft=.fno/pr-body.md`. Do not open the PR yet.
+If the push fails, keep the draft and report the refusal. Do not rewrite the branch. If remote commits need integration, report the divergence to the lead. If GitHub reports a conflict with the base after the PR opens, follow the target ship-phase conflict procedure.
 
 If `git rev-parse --abbrev-ref HEAD` printed `HEAD` (detached), the draft already exists. Name one `git switch -c <name>` from the first commit subject and end `RESULT: BLOCKED step=branch reason=detached HEAD draft=.fno/pr-body.md`. Never create the branch yourself.
 

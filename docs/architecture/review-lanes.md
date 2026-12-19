@@ -330,7 +330,7 @@ The other 20 are genuine code change, measured against each PR's true base.
 An earlier pass measured 63% and was wrong. Merged PRs' three-dot diff against the current `origin/main` is empty, and the hash of the empty string equals itself. Twelve transitions were matching an absence against an absence. So a carry requires a positive match between two SUCCESSFULLY COMPUTED identities. An empty three-dot diff yields no identity at all. `freshness_two_absent_identities_never_match` is the standing guard.
 
 What the rule does deliver is rebase-invariance.
-It fires at the mandatory pre-merge rebase, where losing an attestation costs most.
+It can preserve an attestation when a branch is rebased.
 That is what makes the `github_app` tightening survivable.
 It is not "five re-reviews become one".
 
