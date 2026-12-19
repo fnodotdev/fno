@@ -242,7 +242,10 @@ Where `AC<N>` = acceptance criterion number, `HP` = happy path (or `EP` for erro
 
 ## Completion (external truth)
 
-The target pipeline has no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. A session is done when external reality agrees, decided by the read-only `fno agent loop check` command:
+<!-- docs-drift-ok -->
+The target pipeline has no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse.
+
+A session is done when external reality agrees, decided by the read-only `fno agent loop check` command:
 
 | Read | What it checks |
 |------|----------------|
@@ -393,7 +396,9 @@ The target pipeline runs as a persistent loop until the feature is complete.
 
 **Cross-session loop:**
 
-- One Rust runtime drives the loop: `fno agent loop run --driver target`. The megawalk and megatron arms are removed. The old `fno loop` command is gone too
+- One Rust runtime drives the loop: `fno agent loop run --driver target`. The megawalk and megatron arms are removed.
+<!-- docs-drift-ok -->
+- The old `fno loop` command is gone too.
 - The walk stops on a `TerminationReason` event (DonePRGreen, DoneAdvisory, DoneDelivery, NoWork, Budget, NoProgress, Interrupted, Aborted) or the iteration ceiling
 
 **External review polling:**
