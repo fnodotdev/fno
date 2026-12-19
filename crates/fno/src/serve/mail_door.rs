@@ -28,11 +28,18 @@ fn fno_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("fno"))
 }
 
-/// The child argv, factored out so the unit test reads the exact door shape
+/// The child argv for one porcelain call: the binary, then `parts`. Every
+/// door builds its argv here, so the binary is named in one place.
+fn porcelain_argv<'a>(parts: impl IntoIterator<Item = &'a str>) -> Vec<OsString> {
+    let mut out = vec![fno_bin().into_os_string()];
+    out.extend(parts.into_iter().map(OsString::from));
+    out
+}
+
+/// The send argv, factored out so the unit test reads the exact door shape
 /// without spawning anything.
 fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
-    let mut out = vec![fno_bin().into_os_string()];
-    for part in [
+    porcelain_argv([
         "agents",
         "mail",
         "send",
@@ -41,10 +48,7 @@ fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
         "--",
         target,
         text,
-    ] {
-        out.push(OsString::from(part));
-    }
-    out
+    ])
 }
 
 /// The door's outcome: the receipt the porcelain printed, or the reason it
@@ -104,11 +108,7 @@ fn verdict(ok: bool, stdout: &str, stderr: &str, target: &str) -> MailVerdict {
 /// The reply argv: `fno agents mail reply --to <id> -- <body>`. The reply
 /// routes by the answered message's lane, so the id is the only address.
 fn reply_argv(id: &str, body: &str) -> Vec<OsString> {
-    let mut out = vec![fno_bin().into_os_string()];
-    for part in ["agents", "mail", "reply", "--to", id, "--", body] {
-        out.push(OsString::from(part));
-    }
-    out
+    porcelain_argv(["agents", "mail", "reply", "--to", id, "--", body])
 }
 
 /// Run one reply through the porcelain, bounded: the same sanitize and
@@ -154,16 +154,12 @@ pub struct UnreadRow {
 
 /// The unread argv: `fno agents mail unread [-n name] --json`.
 fn unread_argv(name: Option<&str>) -> Vec<OsString> {
-    let mut out = vec![fno_bin().into_os_string()];
-    out.push("agents".into());
-    out.push("mail".into());
-    out.push("unread".into());
+    let mut parts = vec!["agents", "mail", "unread"];
     if let Some(name) = name {
-        out.push("-n".into());
-        out.push(name.into());
+        parts.extend(["-n", name]);
     }
-    out.push("--json".into());
-    out
+    parts.push("--json");
+    porcelain_argv(parts)
 }
 
 /// Read one name's unread rows through the porcelain, bounded. A timeout, a
