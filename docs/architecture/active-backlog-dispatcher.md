@@ -61,7 +61,7 @@ config.active_backlog (master switch) + epics with mission_active=true
 
 ## Components
 
-- **Config schema** (`cli/src/fno/config/__init__.py`, `ActiveBacklogConfig`). `config.active_backlog`: `enabled` (bool or per-project map), `interval` (duration string, default `5m`), `failure_limit` (default 3), `max_concurrent` (default 1). v1 asserts one concurrent dispatch. The field is defined now so v2 needs no migration. `mission` is IGNORED: missions are per-epic graph state (`mission_active`), never a config value. The key stays parseable for one release. When it is set, `fno config doctor` warns. The fail-safe posture mirrors `config.auto_continue` / `config.target.blast`. A malformed block degrades to disabled. A bad scalar drops to its default. An invalid `interval` fails *closed*: the feature disables, rather than spinning a 0-sleep hot loop. Accessors `is_enabled_for`, `any_enabled`, `enabled_projects`, and `interval_seconds` centralize the fail-closed rule.
+- **Configuration.** `config.active_backlog.enabled` enables the daemon drain. The daemon reads it through `active_backlog_enabled` in `crates/fno-agent/src/spawn/agents_config.rs`. Configuration validation and defaults for `interval`, `failure_limit`, and `max_concurrent` live in `crates/fno/src/config/config_cli/model/validators_blocks.rs`. The `mission` key is ignored: mission state belongs to the epic. When the key is set, `fno config doctor` warns.
 
 - **Target resolver** (native: `crates/fno-agent/src/runtime/status_sinks.rs`, surfaced as
   `fno config active-backlog --json`). The daemon is a per-user global process
@@ -157,11 +157,10 @@ All transitions are emitted through the loop `Journal` (project journal fatal, g
 
 | File | Role |
 |------|------|
-| `cli/src/fno/config/__init__.py` | `ActiveBacklogConfig` schema + fail-safe coercion |
+| `crates/fno/src/config/config_cli/model/validators_blocks.rs` | active-backlog configuration validation |
 | `crates/fno-agent/src/runtime/status_sinks.rs` | the fanout-target resolver (the Python leg died with the fleet-family port) |
 | `crates/fno/src/config/config_cli/leaves.rs` | `fno config active-backlog --json` |
-| `cli/src/fno/backlog/advance.py` | `advance_epic` converge core (incl. `--continuation` daemon mode); nudge touch on dispatch |
-| `cli/src/fno/graph/store.py` | nudge touch after `locked_mutate_graph` render |
+| `crates/fno-agent/src/backlog/advance.rs` | merge-triggered advance, dependent dispatch, and nudge touch |
 | `crates/fno-agent/src/backlog/active_backlog.rs` | mission drain tick + loop, circuit breaker, reconcile, supervisor, wake scheduler |
 | `crates/fno-agent/src/runtime/daemon.rs` | spawn / supervise / tear down the drain supervisor; idle-exit interaction |
 | `crates/fno-agent/tests/active_backlog_drain.rs` | mission-drain-tick integration tests |

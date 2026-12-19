@@ -1,12 +1,12 @@
 <!-- style-exception: mechanical command rename preserves pre-existing prose -->
-# footnote Plugin - API Reference
+# fno Plugin - API Reference
 
-The **footnote** plugin runs coding agents as one team: one backlog they all work from, and a chat where they message each other and you. It works across harnesses and machines. It provides 24 skills, 17 agents, and a hook system that work together as a pipeline: think, plan, execute, review, ship.
+The **fno** plugin runs coding agents as one team: one backlog they all work from, and a chat where they message each other and you. It works across harnesses and machines. It provides 24 skills, 17 agents, and a hook system that work together as a pipeline: think, plan, execute, review, ship.
 
 - **Repository**: `footnote/`
 - **Plugin manifest**: `.claude-plugin/plugin.json`
 - **Author**: Jason Noah Choi
-- **Version**: 0.3.2
+- **Manifest**: [plugin.json](../.claude-plugin/plugin.json)
 
 ---
 
@@ -451,18 +451,7 @@ Read or write any key with `fno config get|set|unset <key>` (atomic, schema-chec
 
 ### Plugin Manifest
 
-**File**: `.claude-plugin/plugin.json`
-
-```json
-{
-  "name": "footnote",
-  "version": "0.3.2",
-  "description": "Development workflow that integrates brainstorming, planning, and E2E testing.",
-  "author": { "name": "Jason Noah Choi" },
-  "keywords": ["testing", "e2e", "playwright", "bdd", "acceptance-criteria",
-               "workflow", "planning", "debugging", "code-review"]
-}
-```
+The [plugin manifest](../.claude-plugin/plugin.json) defines the `fno` identifier, Footnote display name, and current version.
 
 ## Wave CLI
 
