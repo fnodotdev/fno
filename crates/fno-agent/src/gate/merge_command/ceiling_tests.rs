@@ -60,7 +60,7 @@ fn a_spent_ceiling_trips_and_its_lines_stream_live_to_the_sink() {
         Some("held"),
         "the trip receipt reads held: {receipt}"
     );
-    assert_eq!(receipt["stage_seconds"], json!({}));
+    assert_eq!(receipt.pointer("/stage_seconds"), Some(&json!({})));
     let reason = receipt.get("reason").and_then(Value::as_str).unwrap_or("");
     assert!(
         reason.contains("ceiling"),
@@ -97,8 +97,14 @@ fn ceiling_message_names_finished_stage_times() {
     record_stage_times(&mut flow, &ceiling);
     assert_eq!(emit_ceiling_trip(&mut flow, 7, &reason), 2);
     let receipt = flow.receipt.unwrap();
-    assert_eq!(receipt["stage_seconds"]["worktree resolve"], json!(0.25));
-    assert_eq!(receipt["stage_seconds"]["merge lock wait"], json!(0.5));
+    assert_eq!(
+        receipt.pointer("/stage_seconds/worktree resolve"),
+        Some(&json!(0.25))
+    );
+    assert_eq!(
+        receipt.pointer("/stage_seconds/merge lock wait"),
+        Some(&json!(0.5))
+    );
     {
         let mut ceiling = FlowCeiling::start(120);
         ceiling.record("decide", Duration::from_millis(2500));
@@ -108,8 +114,11 @@ fn ceiling_message_names_finished_stage_times() {
             json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
         emit_authorized_outcome(&mut flow, 7, &decision, "squash");
         let receipt = flow.receipt.unwrap();
-        assert_eq!(receipt["stage_seconds"]["decide"], json!(2.5));
-        assert_eq!(receipt["step_seconds"][0]["seconds"], json!(1.5));
+        assert_eq!(receipt.pointer("/stage_seconds/decide"), Some(&json!(2.5)));
+        assert_eq!(
+            receipt.pointer("/step_seconds/0/seconds"),
+            Some(&json!(1.5))
+        );
         let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
         assert_eq!(printed, receipt);
     }
@@ -130,7 +139,10 @@ fn ceiling_message_names_finished_stage_times() {
         let mut flow = FlowResult::new();
         record_stage_times(&mut flow, &ceiling);
         emit(&mut flow, 7, "held", "fixture", "none", false, None);
-        assert_eq!(flow.receipt.unwrap()["stage_seconds"]["decide"], json!(8.0));
+        assert_eq!(
+            flow.receipt.unwrap().pointer("/stage_seconds/decide"),
+            Some(&json!(8.0))
+        );
     }
 }
 

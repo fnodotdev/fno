@@ -178,7 +178,7 @@ else:
             accept_flake: false,
         };
         let result = flow_decision(7, dir.path(), &ask, 30, &mut ceiling, &mut lock);
-        assert_eq!(result["outcome"], "refused");
+        assert_eq!(result.pointer("/outcome"), Some(&json!("refused")));
         assert_eq!(
             std::fs::read_to_string(marker).unwrap(),
             "merge-preflight\nmerge-judgment\nmerge-preflight\n"
@@ -204,8 +204,11 @@ else:
             accept_flake: false,
         };
         let payload = authorized_merge(7, dir.path(), &ask, "authorized-head", 10);
-        assert_eq!(payload["covered_head"], "authorized-head");
-        assert_eq!(payload["decide_only"], false);
-        assert_eq!(payload["effect"], "merge");
+        assert_eq!(
+            payload.pointer("/covered_head"),
+            Some(&json!("authorized-head"))
+        );
+        assert_eq!(payload.pointer("/decide_only"), Some(&json!(false)));
+        assert_eq!(payload.pointer("/effect"), Some(&json!("merge")));
     }
 }

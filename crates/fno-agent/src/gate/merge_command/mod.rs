@@ -1136,8 +1136,10 @@ fn flow_decision(
     if let Some(object) = judgment.as_object_mut() {
         object.extend(merge_payload(pr, repo, ask, true));
     }
-    judgment["op"] = json!("merge-judgment");
-    judgment["cwd"] = json!(repo.to_string_lossy());
+    if let Some(object) = judgment.as_object_mut() {
+        object.insert("op".into(), json!("merge-judgment"));
+        object.insert("cwd".into(), json!(repo.to_string_lossy()));
+    }
     let started = Instant::now();
     let result = command_call(
         "authorized-merge",
@@ -1454,6 +1456,23 @@ fn resolve_agents_bin() -> Option<PathBuf> {
 /// One command hop into the fno-agent binary: `[bin, command]` with the JSON
 /// payload on stdin. Stdout must be one JSON value; a non-zero exit or an
 /// unreadable answer is a `CommandErr` naming the binary, never a panic.
+fn parse_command_output(command: &str, stdout: &str, trace: &str) -> Result<Value, CommandErr> {
+    serde_json::from_str::<Value>(stdout.trim())
+        .map(|mut row| {
+            if let Some(object) = row.as_object_mut() {
+                object.insert(
+                    "step_seconds".into(),
+                    json!(crate::authorized_merge::step_timer::finished(trace)),
+                );
+            }
+            row
+        })
+        .map_err(|e| CommandErr {
+            message: format!("fno-agent {command} bad output: {e}"),
+            returncode: None,
+        })
+}
+
 fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Value, CommandErr> {
     let bin = resolve_agents_bin().ok_or_else(|| CommandErr {
         message: BIN_MISSING.to_string(),
@@ -1525,20 +1544,7 @@ fn command_call(command: &str, payload: &Value, timeout: Duration) -> Result<Val
                         returncode: Some(rc),
                     });
                 }
-                return serde_json::from_str::<Value>(stdout.trim())
-                    .map(|mut row| {
-                        if let Some(object) = row.as_object_mut() {
-                            object.insert(
-                                "step_seconds".into(),
-                                json!(crate::authorized_merge::step_timer::finished(&trace)),
-                            );
-                        }
-                        row
-                    })
-                    .map_err(|e| CommandErr {
-                        message: format!("fno-agent {command} bad output: {e}"),
-                        returncode: None,
-                    });
+                return parse_command_output(command, &stdout, &trace);
             }
             Ok(None) => {
                 if start.elapsed() >= timeout {

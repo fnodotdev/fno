@@ -14,8 +14,11 @@ fn unfinished_names_the_innermost_open_step() {
         let trace = "authorized-merge: step coverage took 2.5s\nauthorized-merge: step coverage: law took 1.0s\nauthorized-merge: step invalid took NaNs\n";
         let steps = finished(trace);
         assert_eq!(steps.len(), 2);
-        assert_eq!(steps[0].name, "coverage");
-        assert_eq!(steps[0].seconds, 2.5);
-        assert_eq!(steps[1].seconds, 1.0);
+        let [coverage, law] = steps.as_slice() else {
+            panic!("expected two completed steps")
+        };
+        assert_eq!(coverage.name, "coverage");
+        assert_eq!(coverage.seconds, 2.5);
+        assert_eq!(law.seconds, 1.0);
     }
 }
