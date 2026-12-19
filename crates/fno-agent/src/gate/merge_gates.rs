@@ -740,14 +740,16 @@ pub(crate) fn pr_cli_surface_files<P: GateReads>(probes: &P, cwd: &Path, pr: u64
     let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
         return Vec::new();
     };
+    #[derive(serde::Deserialize)]
+    struct FilePatch {
+        filename: String,
+        patch: String,
+    }
     serde_json::Deserializer::from_str(&stdout)
-        .into_iter::<serde_json::Value>()
-        .filter_map(Result::ok)
-        .filter_map(|v| {
-            let path = v.get("filename")?.as_str()?.to_string();
-            let patch = v.get("patch")?.as_str()?;
-            crate::docs_gate::patch_declares_cli_surface(&path, patch).then_some(path)
-        })
+        .into_iter::<FilePatch>()
+        .map_while(Result::ok)
+        .filter(|f| crate::docs_gate::patch_declares_cli_surface(&f.filename, &f.patch))
+        .map(|f| f.filename)
         .collect()
 }
 
