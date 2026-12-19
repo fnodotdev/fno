@@ -32,6 +32,12 @@ pub enum Reply {
     /// The composer's send verdict: the porcelain's own line, or why the
     /// send never left.
     Mailed { ok: bool, text: String },
+    /// The reply door's verdict. The reply comes back with it, so a refusal
+    /// can hand the text to the composer again.
+    MailReplied {
+        reply: MailReply,
+        verdict: fno::app_api::mail_door::MailVerdict,
+    },
     /// The user's unread rows, `None` when the read broke: the badge hides
     /// on a broken read rather than showing a lying zero.
     MailUnread(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
@@ -48,7 +54,15 @@ enum Ask {
     Refresh,
     Answer { id: String, pick: AnswerPick },
     Mail { text: String },
-    MailReply { id: String, text: String },
+    MailReply(MailReply),
+}
+
+/// One reply to a mail card: who wrote the mail, its id, and the answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MailReply {
+    pub sender: String,
+    pub id: String,
+    pub text: String,
 }
 
 /// Read the fleet and the questions, and the backlog unless `backlog` is
@@ -168,10 +182,10 @@ impl Poller {
                                 }
                                 true
                             }
-                            Ok(Some(Ask::MailReply { id, text })) => {
-                                let reply =
-                                    mailed(fno::app_api::mail_door::reply(&id, &text).await);
-                                if out.send(reply).is_err() {
+                            Ok(Some(Ask::MailReply(reply))) => {
+                                let verdict =
+                                    fno::app_api::mail_door::reply(&reply.id, &reply.text).await;
+                                if out.send(Reply::MailReplied { reply, verdict }).is_err() {
                                     return;
                                 }
                                 true
@@ -223,14 +237,10 @@ impl Poller {
         self.asks.send(Ask::Mail { text }).is_ok()
     }
 
-    /// Route one card reply through the reply door, off the UI thread. Same
-    /// refusal posture as [`Poller::mail`].
-    pub fn mail_reply(&self, id: &str, text: String) -> bool {
-        self.asks
-            .send(Ask::MailReply {
-                id: id.to_string(),
-                text,
-            })
-            .is_ok()
+    /// Route one card reply through the reply door, off the UI thread. The
+    /// verdict comes back as [`Reply::MailReplied`]. Same refusal posture as
+    /// [`Poller::mail`].
+    pub fn mail_reply(&self, reply: MailReply) -> bool {
+        self.asks.send(Ask::MailReply(reply)).is_ok()
     }
 }

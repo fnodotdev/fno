@@ -181,6 +181,10 @@ pub struct Chat {
     /// The row picked in the open question's strip.
     pub pick: usize,
     pub draft: composer::Draft,
+    /// The mail the composer answers, as (sender, message id), until it is
+    /// sent or cancelled. A session switch drops it, so a draft typed for
+    /// the new session never goes out as mail.
+    pub reply: Option<(String, String)>,
     /// The composer's last layout, scroll and drag state.
     pub field: Rc<field::FieldState>,
     /// Sent turns the transcript has not recorded yet.
@@ -207,6 +211,7 @@ impl Default for Chat {
             sheet: None,
             pick: 0,
             draft: composer::Draft::default(),
+            reply: None,
             field: Rc::new(field::FieldState::default()),
             pending: Vec::new(),
             next_request: 1,
@@ -237,6 +242,7 @@ impl Chat {
         self.closed = None;
         self.sheet = None;
         self.pick = 0;
+        self.reply = None;
         self.pending.clear();
         self.opened_at = Instant::now();
         self.list.reset(self.conv.items.len());

@@ -1208,7 +1208,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
                 .child(format!("[img {} KB]", att.bytes.len() / 1024)),
         );
     }
-    if let Some((sender, id)) = root.mail_reply.as_ref() {
+    if let Some((sender, id)) = root.chat.reply.as_ref() {
         bar = bar.child(reply_banner(sender, id, p, cx));
     }
     if let Some(pop) = root.chat.skill_view().and_then(|v| {

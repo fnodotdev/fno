@@ -344,9 +344,6 @@ pub struct Root {
     /// The composer's draft and its send state.
     pub(super) board_draft: Draft,
     pub(super) mail: Option<MailState>,
-    /// The mail card's reply target: the composer answers this message
-    /// until cancelled or sent.
-    pub(super) mail_reply: Option<(String, String)>,
     /// The user's unread mail rows from the poller; `None` when the read
     /// broke and the badge hides.
     pub(super) mail_unread: Option<Vec<fno::app_api::mail_door::UnreadRow>>,
@@ -618,7 +615,6 @@ impl Root {
             answers: HashMap::new(),
             board_draft: Default::default(),
             mail: None,
-            mail_reply: None,
             mail_unread: None,
             folds,
             group_by,
@@ -1781,7 +1777,7 @@ impl Root {
         if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
             return;
         }
-        if self.send_mail_reply() {
+        if self.send_mail_reply(cx) {
             return;
         }
         let Some(key) = self.chat.key.clone() else {
@@ -2033,6 +2029,7 @@ impl Root {
                 });
                 self.say(text, cx);
             }
+            Reply::MailReplied { reply, verdict } => self.mail_replied(reply, verdict, cx),
             Reply::MailUnread(rows) => {
                 self.mail_unread = rows;
             }
