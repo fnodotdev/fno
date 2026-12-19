@@ -257,14 +257,16 @@ fn split_raw(out: &str) -> (Vec<Raw>, &str) {
 /// The patch, one piece per `diff --git` header. Every line inside a hunk
 /// carries a marker, so a header is the only line that starts this way.
 fn patch_pieces(patch: &str) -> Vec<&str> {
-    const HEAD: &str = "diff --git ";
-    let mut starts: Vec<usize> = patch
-        .match_indices(HEAD)
-        .map(|(at, _)| at)
-        .filter(|at| *at == 0 || patch.as_bytes()[at - 1] == b'\n')
-        .collect();
-    starts.push(patch.len());
-    starts.windows(2).map(|w| &patch[w[0]..w[1]]).collect()
+    let mut pieces = Vec::new();
+    let mut rest = patch;
+    while !rest.is_empty() {
+        let next = rest.find("\ndiff --git ").map_or(rest.len(), |at| at + 1);
+        let (piece, tail) = rest.split_at(next);
+        pieces.push(piece);
+        rest = tail;
+    }
+    pieces.retain(|piece| piece.starts_with("diff --git "));
+    pieces
 }
 
 fn tracked(top: &Path, base: &str) -> Result<Vec<ChangedFile>, ChangesError> {
@@ -469,7 +471,7 @@ fn run_commit(top: &Path, paths: &[String], message: &str) -> std::io::Result<Ou
     let mut child = std_spawn(&mut command)?;
     if let Some(mut stdin) = child.stdin.take() {
         // A git that refuses early closes the pipe; its own words say why.
-        let _ = stdin.write_all(message.as_bytes());
+        stdin.write_all(message.as_bytes()).ok();
     }
     child.wait_with_output()
 }
@@ -499,9 +501,14 @@ pub fn commit(dir: &Path, message: &str, shown: &[ChangedFile]) -> Result<Commit
         let args = call.iter().copied().chain(fresh.iter().map(String::as_str));
         read_bytes(&now.top, &args.collect::<Vec<_>>())
     };
-    let unstage = || {
-        if !fresh.is_empty() {
-            let _ = on_fresh(&["reset", "-q", "--"]);
+    // Take the new files back out of the index, and say so when that fails.
+    let refused = |said: String| {
+        if fresh.is_empty() {
+            return ChangesError::Git(said);
+        }
+        match on_fresh(&["reset", "-q", "--"]) {
+            Ok(_) => ChangesError::Git(said),
+            Err(e) => ChangesError::Git(format!("{said}\nthe new files are still staged: {e}")),
         }
     };
     if !fresh.is_empty() {
@@ -512,14 +519,10 @@ pub fn commit(dir: &Path, message: &str, shown: &[ChangedFile]) -> Result<Commit
     let paths: Vec<String> = paths.map(literal).collect();
     let out = match run_commit(&now.top, &paths, message) {
         Ok(out) => out,
-        Err(e) => {
-            unstage();
-            return Err(ChangesError::Git(format!("git did not run: {e}")));
-        }
+        Err(e) => return Err(refused(format!("git did not run: {e}"))),
     };
     if !out.status.success() {
-        unstage();
-        return Err(ChangesError::Git(words(&out)));
+        return Err(refused(words(&out)));
     }
     let said = line(&now.top, &["log", "-1", "--format=%h %s"]).unwrap_or_default();
     let (sha, subject) = said.split_once(' ').unwrap_or((said.as_str(), ""));
@@ -660,7 +663,8 @@ mod tests {
             "the link, its old text, the new file"
         );
         let moved = marked(&changes, &["moved.txt"]);
-        assert_eq!(moved[0].paths(), ["moved.txt", "sp ace.txt"]);
+        let sides: Vec<_> = moved.iter().flat_map(ChangedFile::paths).collect();
+        assert_eq!(sides, ["moved.txt", "sp ace.txt"]);
         commit(at, "move", &moved).unwrap();
         let landed = run(at, &["show", "--name-status", "-M", "--format=", "HEAD"]);
         assert_eq!(landed, "R100\tsp ace.txt\tmoved.txt\n");

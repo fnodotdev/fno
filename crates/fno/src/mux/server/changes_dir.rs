@@ -131,12 +131,15 @@ impl Core {
                 Ok(dir) => (Some(dir), String::new()),
                 Err(why) => (None, why.to_string()),
             };
-            let _ = tx.try_send(ServerMsg::ChangesDir {
+            let reply = ServerMsg::ChangesDir {
                 seq,
                 agent,
                 dir,
                 why,
-            });
+            };
+            if tx.try_send(reply).is_err() {
+                crate::mux_log!(error; "fno mux: client {client_id} missed its changes answer");
+            }
             notify.notify_one();
         };
         match source {

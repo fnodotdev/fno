@@ -36,6 +36,16 @@ enum Tab {
 
 const TABS: [Tab; 3] = [Tab::Uncommitted, Tab::Branch, Tab::Files];
 
+impl Tab {
+    fn next(self) -> Tab {
+        match self {
+            Tab::Uncommitted => Tab::Branch,
+            Tab::Branch => Tab::Files,
+            Tab::Files => Tab::Uncommitted,
+        }
+    }
+}
+
 /// One read of the worktree: every tab comes from the same pass.
 #[derive(Debug)]
 pub(crate) struct Snapshot {
@@ -80,6 +90,7 @@ pub(crate) struct ChangesView {
     want: bool,
     reading: bool,
     tab: Tab,
+    /// The cursor's row on each tab, in `TABS` order.
     cursor: [usize; 3],
     in_preview: bool,
     scroll: usize,
@@ -212,7 +223,21 @@ impl ChangesView {
     }
 
     fn at(&self) -> usize {
-        self.cursor[self.tab as usize]
+        let [uncommitted, branch, files] = self.cursor;
+        match self.tab {
+            Tab::Uncommitted => uncommitted,
+            Tab::Branch => branch,
+            Tab::Files => files,
+        }
+    }
+
+    fn set_at(&mut self, to: usize) {
+        let [uncommitted, branch, files] = &mut self.cursor;
+        *match self.tab {
+            Tab::Uncommitted => uncommitted,
+            Tab::Branch => branch,
+            Tab::Files => files,
+        } = to;
     }
 
     fn file(&self) -> Option<&ChangedFile> {
@@ -240,7 +265,7 @@ impl ChangesView {
             _ => self.listed().iter().position(|f| f.path() == path),
         });
         let last = self.rows().saturating_sub(1);
-        self.cursor[self.tab as usize] = found.unwrap_or(self.at()).min(last);
+        self.set_at(found.unwrap_or(self.at()).min(last));
     }
 
     fn rebuild_tree(&mut self) {
@@ -283,8 +308,8 @@ impl ChangesView {
         }
     }
 
-    fn show_tab(&mut self, by: usize) {
-        self.tab = TABS[(self.tab as usize + by) % TABS.len()];
+    fn show_tab(&mut self, tab: Tab) {
+        self.tab = tab;
         self.in_preview = false;
         self.scroll = 0;
         self.failed = None;
@@ -308,7 +333,7 @@ impl ChangesView {
         }
         let to = moved(self.at(), self.rows());
         if to != self.at() {
-            self.cursor[self.tab as usize] = to;
+            self.set_at(to);
             self.scroll = 0;
             self.failed = None;
         }
@@ -432,7 +457,8 @@ pub(crate) fn kick(view: &mut View, tx: &BoardTx) {
     };
     let id = changes.id;
     let send = |tx: &BoardTx, landed| {
-        let _ = tx.send((0, BoardMsg::Changes(landed)));
+        // A closed channel means the client is gone, and the view with it.
+        tx.send((0, BoardMsg::Changes(landed))).ok();
     };
     // The commit goes first: it reads the worktree itself, and the read that
     // follows it is the one worth showing.
@@ -586,8 +612,9 @@ pub(super) fn keys(view: &mut View, bytes: &[u8]) -> Option<PathBuf> {
             ModalKey::Down | ModalKey::Byte(b'j') => changes.step(1),
             ModalKey::PageUp => changes.step(-page),
             ModalKey::PageDown => changes.step(page),
-            ModalKey::Byte(b'\t') => changes.show_tab(1),
-            ModalKey::BackTab => changes.show_tab(TABS.len() - 1),
+            ModalKey::Byte(b'\t') => changes.show_tab(changes.tab.next()),
+            // Two steps on is one step back.
+            ModalKey::BackTab => changes.show_tab(changes.tab.next().next()),
             ModalKey::Byte(b'r') => {
                 changes.failed = None;
                 changes.want = true;
@@ -807,7 +834,7 @@ fn input_tail(field: &InputField, w: usize) -> String {
     let shown: Vec<char> = field.display().chars().collect();
     let at = shown.iter().position(|c| *c == '\u{258f}').unwrap_or(0);
     let from = (at + 1).saturating_sub(w);
-    shown[from..].iter().collect()
+    shown.iter().skip(from).collect()
 }
 
 fn foot(changes: &ChangesView, w: usize) -> [TLine; FOOT_ROWS] {
@@ -906,13 +933,13 @@ pub(super) fn paint(
         .saturating_sub(list.2)
         .min(count.saturating_sub(list.2));
     let lines: Vec<TLine> = (first..count.min(first + list.2))
-        .map(|i| {
+        .filter_map(|i| {
             let mut line = match changes.tab {
-                Tab::Files => tree_line(&changes.tree[i]),
-                _ => file_line(changes, &changes.listed()[i], list.3),
+                Tab::Files => tree_line(changes.tree.get(i)?),
+                _ => file_line(changes, changes.listed().get(i)?, list.3),
             };
             line.band = i == at;
-            line.trunc(list.3)
+            Some(line.trunc(list.3))
         })
         .collect();
     panel(list, &lines, None);
@@ -977,8 +1004,8 @@ pub(super) fn fixture(shot: Shot) -> Option<ChangesView> {
             changes.message = "Keep a link for a week".into();
             changes.open_line();
         }
-        Shot::Branch => changes.show_tab(1),
-        Shot::Files => changes.show_tab(2),
+        Shot::Branch => changes.show_tab(Tab::Branch),
+        Shot::Files => changes.show_tab(Tab::Files),
     }
     if shot == Shot::Failed {
         changes.failed = Some(
