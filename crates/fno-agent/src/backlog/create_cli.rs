@@ -134,6 +134,7 @@ fn flag_name(arg: &str) -> Option<&str> {
         "-c" => Some("--cwd"),
         "-d" => Some("--details"),
         "-e" => Some("--evidence"),
+        "--scope" => Some("--audience"),
         _ => None,
     }
 }
@@ -1739,7 +1740,13 @@ pub(crate) fn create_node(
                 } else {
                     ""
                 };
-                return Err(refused(format!("Error: {}{hint}", e.0), 1));
+                return Err(refused(
+                    format!(
+                        "Error: {}{hint} --scope is an accepted alias of --audience.",
+                        e.0
+                    ),
+                    1,
+                ));
             }
         }
     };
