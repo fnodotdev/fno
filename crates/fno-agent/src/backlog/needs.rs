@@ -1224,7 +1224,14 @@ static QUESTION_CACHE: std::sync::LazyLock<std::sync::Mutex<QuestionCaches>> =
 
 fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     use std::os::unix::fs::MetadataExt;
-    let mut caches = QUESTION_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut local = QuestionCaches::default();
+    let mut shared = match QUESTION_CACHE.try_lock() {
+        Ok(cache) => Some(cache),
+        Err(std::sync::TryLockError::Poisoned(poison)) => Some(poison.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    };
+    // A background rebuild never makes a foreground reader wait for it.
+    let caches = shared.as_deref_mut().unwrap_or(&mut local);
     // A daemon visits many checkout paths over its lifetime.
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
