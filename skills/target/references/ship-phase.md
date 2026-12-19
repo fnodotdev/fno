@@ -177,7 +177,7 @@ git fetch origin main
 git merge origin/main
 ```
 
-If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit and pushes once with a plain `git push`. Review and CI must cover the resulting head before merge. A sandboxed worker unable to write `.codex` or `.agents` reports the refusal to its lead.
+If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit. After the merge succeeds, push once with a plain `git push`, including when Git resolves the merge without conflicts. Review and CI must cover the resulting head before merge. A sandboxed worker unable to write `.codex` or `.agents` reports the refusal to its lead.
 
 Do not delegate automatic resolution of these paths. Report them to the lead.
 
