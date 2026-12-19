@@ -685,3 +685,49 @@ fn the_archive_door_withdraws_open_items_and_refuses_the_rest() {
         2
     );
 }
+
+#[test]
+fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
+    let _root = crate::paths::DeclaredRoot::declare("shared_questions_match_cold");
+    let tmp = tempfile::tempdir().unwrap();
+    let journals = vec![tmp.path().join("one.jsonl"), tmp.path().join("two.jsonl")];
+    let ask = |qid: &str, node: &str| {
+        json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":[node],"question":"choose","subject":node}}).to_string()
+    };
+    let close = json!({"type":"operator_question_closed","source":"test","ts":"2026-07-03T03:00:00Z","data":{"question_id":"q-one"}}).to_string();
+    let check = || {
+        let mut cold = HeldFold::default();
+        let mut raw = String::new();
+        for journal in &journals {
+            let text = crate::event_store::journal_text(journal, QUESTION_TYPES);
+            cold.absorb(&text);
+            raw.push_str(&text);
+            raw.push('\n');
+        }
+        let snapshot = question_snapshot(&journals);
+        assert_eq!(
+            serde_json::to_value(&snapshot.held).unwrap(),
+            serde_json::to_value(cold.finish()).unwrap()
+        );
+        let expected = open_question_rows(&crate::event_store::activity_text(&raw));
+        assert_eq!(open_question_rows(&snapshot.raw), expected);
+        assert!(
+            std::sync::Arc::ptr_eq(&snapshot, &question_snapshot(&journals)),
+            "unchanged journals reuse the answer"
+        );
+    };
+    crate::event_store::append_envelope(&journals[0], &ask("q-one", "node-one"), None).unwrap();
+    check();
+    crate::event_store::append_envelope(&journals[1], &ask("q-two", "node-two"), None).unwrap();
+    check();
+    crate::event_store::append_envelope(&journals[0], &close, None).unwrap();
+    check();
+    // Journal order wins over commit order for a repeated question id.
+    crate::event_store::append_envelope(&journals[0], &ask("q-two", "earlier-journal"), None)
+        .unwrap();
+    check();
+    let store = crate::event_store::store_path(&journals[1]);
+    std::fs::rename(&store, store.with_extension("old")).unwrap();
+    crate::event_store::append_envelope(&journals[1], &ask("q-three", "node-three"), None).unwrap();
+    check();
+}

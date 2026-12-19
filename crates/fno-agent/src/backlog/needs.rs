@@ -1192,16 +1192,151 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
     std::panic::catch_unwind(|| held_nodes(&question_journals(fno_dir, cwd))).unwrap_or_default()
 }
 
-/// The held rows: one per blocked node, oldest question first. Journals fold
-/// in order without concatenation: a space journal plus the global pair
-/// reaches 53MB here, and the raw carrier was the whole cost.
-fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
-    let mut rows = HeldFold::default();
-    for path in journals {
-        let content = crate::event_store::journal_text(path, crate::needs::QUESTION_TYPES);
-        rows.absorb(&content);
+/// One shared answer for the held-node read and the question sweep.
+struct QuestionSnapshot {
+    raw: String,
+    held: Vec<HeldRow>,
+}
+
+#[derive(Default)]
+struct QuestionJournal {
+    revision: u64,
+    identity: Option<(u64, u64, i64)>,
+    cursor: i64,
+    raw: String,
+    fold: HeldFold,
+}
+
+#[derive(Default)]
+struct QuestionCache {
+    revisions: Vec<u64>,
+    answer: Option<std::sync::Arc<QuestionSnapshot>>,
+}
+
+#[derive(Default)]
+struct QuestionCaches {
+    journals: std::collections::BTreeMap<PathBuf, QuestionJournal>,
+    answers: std::collections::BTreeMap<Vec<PathBuf>, QuestionCache>,
+}
+
+static QUESTION_CACHE: std::sync::LazyLock<std::sync::Mutex<QuestionCaches>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(QuestionCaches::default()));
+
+fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
+    use std::os::unix::fs::MetadataExt;
+    let mut caches = QUESTION_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    // A daemon visits many checkout paths over its lifetime.
+    if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
+        *caches = QuestionCaches::default();
     }
-    rows.finish()
+    let mut changed = false;
+    let mut readable = true;
+    for path in journals {
+        let held = caches.journals.entry(path.clone()).or_default();
+        let previous_revision = held.revision;
+        let store = crate::event_store::store_path(path);
+        let identity = std::fs::metadata(&store).ok().map(|m| {
+            (
+                m.dev(),
+                m.ino(),
+                crate::event_store::store_telemetry_prune_mark(&store),
+            )
+        });
+        let boundary = crate::event_store::max_seq(path);
+        // Legacy families include un-ingested rotated bytes. Keep their cold
+        // reader until those files have moved into the store.
+        let legacy = path.exists() || path.with_extension("jsonl.1").exists();
+        let incremental = identity.is_some()
+            && identity == held.identity
+            && boundary.as_ref().is_ok_and(|seq| *seq >= held.cursor)
+            && !legacy;
+        let mut query = crate::event_store::EventQuery::of_types(QUESTION_TYPES);
+        if incremental {
+            query.after_seq = Some(held.cursor);
+            query.until_seq = boundary.as_ref().ok().copied();
+        }
+        let mut journal_changed = false;
+        match crate::event_store::journal_text_checked(path, &query) {
+            Ok(text) => {
+                if incremental {
+                    if !text.is_empty() {
+                        held.fold.absorb(&text);
+                        held.raw.push_str(&text);
+                        journal_changed = true;
+                    }
+                } else if held.raw != text {
+                    held.fold = HeldFold::default();
+                    held.fold.absorb(&text);
+                    held.raw = text;
+                    journal_changed = true;
+                }
+                held.identity = identity;
+                held.cursor = boundary.unwrap_or(0);
+            }
+            Err(_) => {
+                // Never retain yesterday's hold after an unreadable source.
+                *held = QuestionJournal::default();
+                journal_changed = true;
+                readable = false;
+            }
+        }
+        if journal_changed {
+            held.revision = previous_revision.wrapping_add(1);
+        }
+    }
+    let revisions: Vec<_> = journals
+        .iter()
+        .map(|p| caches.journals[p].revision)
+        .collect();
+    let cache = caches.answers.entry(journals.to_vec()).or_default();
+    changed |= cache.answer.is_none() || cache.revisions != revisions;
+    if changed {
+        let mut fold = HeldFold::default();
+        let mut recovery_raw = String::new();
+        let recovery = journals
+            .iter()
+            .any(|p| caches.journals[p].raw.contains("\"_history_only\":true"));
+        for path in journals {
+            let journal = &caches.journals[path];
+            fold.asked.extend(journal.fold.asked.clone());
+            fold.closed.extend(journal.fold.closed.iter().cloned());
+            if recovery {
+                recovery_raw.push_str(&journal.raw);
+                recovery_raw.push('\n');
+            }
+        }
+        let raw = if recovery {
+            let mut active = HeldFold::default();
+            active.absorb(&crate::event_store::activity_text(&recovery_raw));
+            active.question_text()
+        } else {
+            fold.question_text()
+        };
+        let answer = std::sync::Arc::new(QuestionSnapshot {
+            raw,
+            held: fold.finish(),
+        });
+        if !readable {
+            caches.answers.entry(journals.to_vec()).or_default().answer = None;
+            return answer;
+        }
+        let cache = caches.answers.entry(journals.to_vec()).or_default();
+        cache.revisions = revisions;
+        cache.answer = Some(answer);
+    }
+    caches.answers[journals]
+        .answer
+        .as_ref()
+        .expect("a changed question read installs an answer")
+        .clone()
+}
+
+pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
+    question_snapshot(journals).raw.clone()
+}
+
+fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
+    question_snapshot(journals).held.clone()
 }
 
 /// The asked/closed fold over question journals, in journal order. Latest
@@ -1214,6 +1349,28 @@ struct HeldFold {
 }
 
 impl HeldFold {
+    fn question_text(&self) -> String {
+        let mut text = String::new();
+        let mut asked: Vec<_> = self.asked.iter().collect();
+        asked.sort_by_key(|(id, _)| *id);
+        for (_, (_, ts, data)) in asked {
+            text.push_str(
+                &json!({"type": "operator_question", "ts": ts, "data": data}).to_string(),
+            );
+            text.push('\n');
+        }
+        let mut closed: Vec<_> = self.closed.iter().collect();
+        closed.sort();
+        for id in closed {
+            text.push_str(
+                &json!({"type": "operator_question_closed", "data": {"question_id": id}})
+                    .to_string(),
+            );
+            text.push('\n');
+        }
+        text
+    }
+
     fn absorb(&mut self, raw: &str) {
         for line in raw.lines() {
             if line.trim().is_empty() || !line.contains("operator_question") {
