@@ -478,7 +478,7 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
             let open = conv.band_open.contains(&ix);
             let mut d = div().flex().flex_col().gap_1();
             // A run of one renders as the card alone; a longer run shows the
-            // x-82f1 count line first, expandable.
+            // The count line first, expandable.
             if turns.len() > 1 {
                 let marker = if open { "▾" } else { "▸" };
                 d = d.child(

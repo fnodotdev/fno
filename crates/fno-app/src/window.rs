@@ -1374,30 +1374,11 @@ impl Root {
                 }
                 self.chat.list.splice(i..i + 1, 1);
             }
-            Action::ToggleMailBand(i) => {
-                let open = &mut self.chat.conv.band_open;
-                if !open.remove(&i) {
-                    open.insert(i);
-                }
-                self.chat.list.splice(i..i + 1, 1);
-            }
-            Action::ToggleMailBody(b, m) => {
-                let open = &mut self.chat.conv.mail_open;
-                if !open.remove(&(b, m)) {
-                    open.insert((b, m));
-                }
-                self.chat.list.splice(b..b + 1, 1);
-            }
-            Action::ReplyMail { sender, id } => {
-                self.mail_reply = Some((sender, id));
-            }
-            Action::MailReplyCancel => {
-                self.mail_reply = None;
-            }
-            Action::OpenMail => {
-                self.right.mode = right_pane::Mode::Mail;
-                self.right.saved.open = true;
-            }
+            a @ (Action::ToggleMailBand(_)
+            | Action::ToggleMailBody(..)
+            | Action::ReplyMail { .. }
+            | Action::MailReplyCancel
+            | Action::OpenMail) => self.mail_act(a),
             Action::OpenSheet(i) => self.chat.sheet = Some(i),
             Action::CloseSheet => self.chat.sheet = None,
             Action::Copy(text) => {
@@ -1800,19 +1781,7 @@ impl Root {
         if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
             return;
         }
-        // A reply banner routes the draft through the mail reply door: the
-        // message id is the address, the pane path never runs.
-        if let Some((_sender, reply_id)) = self.mail_reply.take() {
-            let text = self.chat.draft.take();
-            let sent = match &self.poller {
-                Some(poller) => poller.mail_reply(&reply_id, text),
-                None => false,
-            };
-            self.mail = Some(if sent {
-                MailState::Sending
-            } else {
-                MailState::Refused("no board poll: cannot reply".into())
-            });
+        if self.send_mail_reply() {
             return;
         }
         let Some(key) = self.chat.key.clone() else {

@@ -216,7 +216,7 @@ pub(crate) fn first_words(text: &str) -> String {
     cut.trim_end().to_string()
 }
 
-/// The band's closed line, the x-82f1 wording: "12 messages from workers:
+/// The band's closed line, the mux You thread wording: "12 messages from workers:
 /// atticus 5, t-board 4, +2 more". Two senders named, the rest counted.
 pub fn band_line(turns: &[MailTurn]) -> String {
     let mut senders: Vec<(String, usize)> = Vec::new();

@@ -123,13 +123,7 @@ impl Poller {
                             // The user's unread mail rides the same beat; a
                             // broken read sends None and the badge hides.
                             let unread = fno::app_api::mail_door::unread(None).await;
-                            if out
-                                .send(Reply::MailUnread(match unread {
-                                    Ok(rows) => Some(rows),
-                                    Err(_) => None,
-                                }))
-                                .is_err()
-                            {
+                            if out.send(Reply::MailUnread(unread)).is_err() {
                                 return;
                             }
                         }

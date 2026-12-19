@@ -22,6 +22,7 @@ pub(crate) mod launch;
 mod left_footer;
 mod left_pane;
 pub mod link;
+mod mail_act;
 mod mods;
 mod mouse;
 mod mux_modes;

@@ -349,7 +349,7 @@ fn push_band(
     if open {
         for g in &item.gap {
             let line = match g {
-                // The x-79a5 card form: one flat row, no box, the mail
+                // The flat card form: one flat row, no box, the mail
                 // label in the fg slot so it reads as a solid label square.
                 GapView::Mail {
                     sender, summary, ..
