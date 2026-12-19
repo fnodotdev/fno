@@ -11,9 +11,8 @@
 //! Ports the Python body (`mail.hold.cmd_notify_self`, nag included): a
 //! live hold means the turn is busy, so neither render nor ack; otherwise
 //! unread mail and the sent-unclaimed nag line render as one
-//! UserPromptSubmit payload, then acknowledge. The envelope flushes to
-//! stdout BEFORE the cursor
-//! moves, so a crash in between re-renders (at-least-once), never drops.
+//! UserPromptSubmit payload. Only transcript-confirmed rows advance the cursor;
+//! a host that loses the output leaves the mail available for retry.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -128,6 +127,7 @@ pub(crate) struct Pending<'a> {
     /// so it matches exactly one kept form. The cursor and the drain marker
     /// are per form.
     form_by_id: HashMap<String, String>,
+    confirmed: std::collections::HashSet<String>,
     pub(crate) lines: Vec<String>,
 }
 
@@ -215,17 +215,19 @@ pub(crate) fn pending<'a>(
         handle,
         rows,
         form_by_id,
+        confirmed: present.unwrap_or_default(),
         lines,
     }
 }
 
-/// Move each read form's cursor to that form's last unread id and write one
-/// receipt per id. Callers run it only after the render is flushed, or when
-/// nothing renders.
+/// Advance only through the contiguous prefix confirmed by the transcript.
 pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
     let mut last_by_form: Vec<(String, String)> = Vec::new();
     for (m, _) in &pending.rows {
         let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+        if !pending.confirmed.contains(id) {
+            break;
+        }
         let form = pending
             .form_by_id
             .get(id)
@@ -241,6 +243,12 @@ pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
         advance_main_cursor(bus_dir, msgs, form, last_id);
     }
     for (m, render) in &pending.rows {
+        if !pending
+            .confirmed
+            .contains(m.get("id").and_then(Value::as_str).unwrap_or(""))
+        {
+            break;
+        }
         let reason = if *render {
             "printed"
         } else {
@@ -487,6 +495,11 @@ mod tests {
                 "stranded row not drained: {out}"
             );
             assert!(out.contains("from the live log"), "live row missing: {out}");
+            let mut retry = Vec::new();
+            assert_eq!(notify_to(&bus, session, &mut retry), 0);
+            let retry = String::from_utf8(retry).unwrap();
+            assert!(retry.contains("from the rotated segment"));
+            assert!(retry.contains("from the live log"));
             assert!(
                 !out.contains("predates the cursor"),
                 "judged row relitigated: {out}"
@@ -495,8 +508,8 @@ mod tests {
                 crate::bus_read::read_cursor_file(&cursors.join(format!("{form}.json")));
             assert_eq!(
                 cursor.as_deref(),
-                Some("msg-fresh"),
-                "cursor did not advance"
+                Some("msg-cursor"),
+                "unconfirmed output advanced the cursor"
             );
         });
     }

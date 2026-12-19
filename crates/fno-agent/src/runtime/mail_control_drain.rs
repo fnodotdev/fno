@@ -101,17 +101,8 @@ pub(crate) fn unread_messages_excluding<'a>(
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    // Hosted-send parity with `bus.cursor.scan_unread`: a hosted receipt
-    // supersedes the staged twin sharing its id (the receipt proves the
-    // inject confirmed, so the transcript already carries the body), and
-    // rows dedupe one per id, first in log order wins, before the cursor
-    // walk. A typed receipt never supersedes: pane bytes are not proven
-    // consumed, so the staged row stays the recovery path.
-    let superseded: std::collections::HashSet<&str> = msgs
-        .iter()
-        .filter(|m| m.get("delivery").and_then(Value::as_str) == Some("hosted"))
-        .filter_map(|m| m.get("id").and_then(Value::as_str))
-        .collect();
+    // Keep the staged row until the transcript confirms it. A hosted receipt
+    // proves acceptance, not that the text survived a host restart.
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let deduped: Vec<&Value> = msgs
         .iter()
@@ -133,9 +124,9 @@ pub(crate) fn unread_messages_excluding<'a>(
             after.is_none_or(|pos| *i > pos)
                 && m.get("to").and_then(Value::as_str) == Some(name)
                 && deliverable(m)
-                && m.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    !id.is_empty() && !withdrawn.contains(id) && !superseded.contains(id)
-                })
+                && m.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && !withdrawn.contains(id))
                 && !excluded_sender(m, exclude_from)
         })
         .map(|(_, m)| *m)
@@ -187,7 +178,8 @@ pub(crate) fn present_mail_ids(
     projects_base: &Path,
     session: &str,
 ) -> Option<std::collections::HashSet<String>> {
-    let transcript = crate::claude_drive::find_transcript_in(projects_base, session)?;
+    let transcript = crate::claude_drive::find_transcript_in(projects_base, session)
+        .or_else(|| crate::codex_store::codex_rollout_path(None, session))?;
     let file = std::fs::File::open(transcript).ok()?;
     let mut out = std::collections::HashSet::new();
     // One JSONL record per physical line; the reader streams line by line so
@@ -536,6 +528,12 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             ids.push(id.to_string());
         }
         let last_id = controls
+            .iter()
+            .take_while(|m| {
+                present
+                    .as_ref()
+                    .is_some_and(|p| p.contains(m.get("id").and_then(Value::as_str).unwrap_or("")))
+            })
             .last()
             .and_then(|m| m.get("id"))
             .and_then(Value::as_str)
@@ -544,9 +542,13 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
         if !last_id.is_empty() {
             write_cursor(bus_dir, form, &last_id);
         }
-    }
-    for form in &forms {
-        let _ = std::fs::remove_file(flag_path(bus_dir, form));
+        if controls.iter().all(|m| {
+            present
+                .as_ref()
+                .is_some_and(|p| p.contains(m.get("id").and_then(Value::as_str).unwrap_or("")))
+        }) {
+            let _ = std::fs::remove_file(flag_path(bus_dir, form));
+        }
     }
     if ids.is_empty() {
         return None;

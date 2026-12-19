@@ -423,14 +423,18 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             stage_before_live(
                 &msg_id,
                 &sender,
-                &recipient,
+                recipient_session.as_deref().unwrap_or(&recipient),
                 &wrapped,
                 sender_harness.as_deref(),
                 None,
                 args.reply_to,
                 sender_session.as_deref(),
                 Some(&sender_model),
-                Some("name"),
+                Some(if recipient_session.is_some() {
+                    "session"
+                } else {
+                    "name"
+                }),
                 Some(authored_words as i64),
                 args.subject,
             )

@@ -345,6 +345,12 @@ where
                 .and_then(Value::as_str)
                 .unwrap_or("");
             if answered == sid {
+                if message.is_some_and(|text| !text.is_empty()) {
+                    eprintln!(
+                        "fno agent resume: {row_name}: host is live; message remains undelivered"
+                    );
+                    return 1;
+                }
                 println!(
                     "fno agent resume: {row_name} is already live on its host at {}; \
                      nothing was launched",
@@ -471,7 +477,17 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
                 Err((_code, why)) => return Err(why),
             };
             if let Some(text) = message.filter(|m| !m.is_empty()) {
-                let _ = host_call(&socket, &json!({"op": "prompt", "text": text}));
+                let envelope = crate::mail_header::delivered_msg_id(text);
+                let reply = host_call(
+                    &socket,
+                    &json!({"op": "prompt", "text": text, "envelope_id": envelope}),
+                )
+                .map_err(|error| format!("host started but message delivery failed: {error}"))?;
+                if reply["delivered"] != true {
+                    return Err(format!(
+                        "host started but message was not confirmed: {reply}"
+                    ));
+                }
             }
             Ok(pid)
         },

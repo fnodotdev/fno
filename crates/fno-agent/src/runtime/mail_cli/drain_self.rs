@@ -65,9 +65,6 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     let mut all: Vec<Value> = Vec::new();
     for form in &forms {
         let got = unread_messages(&bus, &msgs, form);
-        if !got.is_empty() {
-            last_by_form.push((form.clone(), str_field(got.last().unwrap(), "id", "?")));
-        }
         for m in &got {
             form_by_id
                 .entry(str_field(m, "id", "?"))
@@ -100,6 +97,16 @@ pub fn run_drain_self(args: &[String]) -> i32 {
         Some(ids) => ids.contains(&str_field(m, "id", "")),
         None => false,
     };
+    for form in &forms {
+        if let Some(last) = drained
+            .iter()
+            .filter(|m| form_of(&form_by_id, m, &handle) == form.as_str())
+            .take_while(|m| landed(m))
+            .last()
+        {
+            last_by_form.push((form.clone(), str_field(last, "id", "?")));
+        }
+    }
     // The filter closure sees `&&Value`; `landed` takes `&Value`, and closure
     // calls do not deref-coerce, so every hand-off goes through `*m`.
     let to_print: Vec<&Value> = drained.iter().filter(|m| !landed(*m)).collect();
@@ -180,7 +187,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
             for m in to_print
                 .iter()
                 .chain(skipped.iter())
-                .filter(|m| form_of(&form_by_id, m, &handle) == form.as_str())
+                .filter(|m| form_of(&form_by_id, m, &handle) == form.as_str() && landed(m))
             {
                 let reason = if landed(*m) {
                     "skipped-duplicate"
@@ -196,15 +203,16 @@ pub fn run_drain_self(args: &[String]) -> i32 {
                 );
             }
         }
-        if let (Some(job), true) = (&job_addr, !job_msgs.is_empty()) {
-            advance_main_cursor(
-                &bus,
-                &msgs,
-                job,
-                &str_field(job_msgs.last().unwrap(), "id", "?"),
-            );
+        if let (Some(job), Some(last)) =
+            (&job_addr, job_msgs.iter().take_while(|m| landed(m)).last())
+        {
+            advance_main_cursor(&bus, &msgs, job, &str_field(last, "id", "?"));
             let recipient = job_addr.as_deref().unwrap_or(&handle);
-            for m in job_to_print.iter().chain(job_skipped.iter()) {
+            for m in job_to_print
+                .iter()
+                .chain(job_skipped.iter())
+                .filter(|m| landed(m))
+            {
                 let reason = if landed(*m) {
                     "skipped-duplicate"
                 } else {
