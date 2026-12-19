@@ -6,12 +6,15 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
     let mut command = Command::new(bin);
     command
         .args(args)
+        .current_dir(state.path())
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
         .env("GH_CONFIG_DIR", state.path().join("gh"))
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
+        .env_remove("FNO_AGENT_SELF")
+        .env_remove("FNO_SESSION")
         .env_remove("OPENROUTER_API_KEY");
     #[cfg(unix)]
     {

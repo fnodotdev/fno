@@ -237,7 +237,7 @@ pub fn classify(args: &[OsString]) -> Option<String> {
         }
         ["mux", "pane", "run", "--help" | "-h"] => {
             return Some(format!(
-                "Usage: fno mux pane run [options] [--] <command> [args...]\n\n{}\n",
+                "Usage: fno mux pane run [options] [--] <command> [args...]\n       fno mux pane run [options] --shot <file>\n\nOptions: --cwd <dir>, --worker <name>, --fno-id <id>, --session <name>, --json, --claim, --fit, --workspace <name>, --split <direction>, --tab <name>, --at <pane>, --from <anchor>, --max-panes <n>, --size <cols>x<rows>, --width <n>, --height <n>, --rect <x,y,w,h>, --window-id <n>, --timeout <seconds>.\n\n{}\n",
                 crate::mux_cli::PANE_RUN_WORKER_HELP
             ));
         }
