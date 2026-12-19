@@ -448,8 +448,8 @@ impl View {
         self.viewer.open.is_some() || self.viewer.split_on_top()
     }
 
-    /// The rect of the review or the Changes view (top, left, h, w) and whether it sits beside
-    /// the panes. A terminal too narrow for a split gets the whole content.
+    /// The rect of the review or the Changes view (top, left, h, w), and
+    /// whether it sits beside the panes. A terminal too narrow for a split gets the whole content.
     fn review_rect(&self) -> (usize, usize, usize, usize, bool) {
         let panel = self.viewer_panel_w() as usize;
         let rows = self.content_dims().0 as usize;

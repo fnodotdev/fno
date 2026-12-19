@@ -267,12 +267,13 @@ impl ChangesView {
     }
 
     /// The files a commit would take.
-    fn marked(&self) -> Vec<ChangedFile> {
-        let Some(Ok(changes)) = self.shown.as_ref().map(|s| &s.uncommitted) else {
-            return Vec::new();
-        };
-        let kept = |f: &&ChangedFile| !self.left_out.contains(f.path());
-        changes.files.iter().filter(kept).cloned().collect()
+    fn marked(&self) -> impl Iterator<Item = &ChangedFile> {
+        let changes = self
+            .shown
+            .as_ref()
+            .and_then(|s| s.uncommitted.as_ref().ok());
+        let files = changes.into_iter().flat_map(|c| &c.files);
+        files.filter(move |f| !self.left_out.contains(f.path()))
     }
 
     fn branch(&self) -> &str {
@@ -324,7 +325,7 @@ impl ChangesView {
         if self.want || self.reading {
             return Some("the worktree is read again: press enter once it shows");
         }
-        let files = self.marked();
+        let files: Vec<ChangedFile> = self.marked().cloned().collect();
         if files.is_empty() {
             return Some("no file is marked: space marks one");
         }
@@ -495,8 +496,8 @@ pub(crate) fn land(view: &mut View, landed: Landed) {
                     Ok(_) => changes.message.clear(),
                     Err(e) => {
                         changes.open_line();
+                        changes.tab = Tab::Uncommitted;
                         if let ChangesError::ChangedSince(paths) = &e {
-                            changes.tab = Tab::Uncommitted;
                             changes.seek(paths.first().map(String::as_str));
                         } else {
                             changes.failed = Some(e.to_string());
@@ -810,7 +811,7 @@ fn input_tail(field: &InputField, w: usize) -> String {
 }
 
 fn foot(changes: &ChangesView, w: usize) -> [TLine; FOOT_ROWS] {
-    let count = changes.marked().len();
+    let count = changes.marked().count();
     if let Some(since) = changes.committing {
         let secs = since.elapsed().as_secs();
         let words = format!("committing {} \u{b7} {secs}s", files_word(count));

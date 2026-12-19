@@ -81,7 +81,7 @@ impl ChangedFile {
         &self.diff.new_path
     }
 
-    /// Every path a commit of this file names: a rename needs both sides.
+    /// Every path this file has: a rename has both sides.
     fn paths(&self) -> Vec<&str> {
         let mut out = vec![self.path()];
         if self.diff.old_path != self.diff.new_path {
@@ -115,15 +115,13 @@ pub struct Committed {
 }
 
 /// A git command in `dir`. It sheds the repository overrides a hook exports,
-/// so the directory alone names the repository, and it never takes a lock an
-/// agent's own git is waiting for.
+/// so the directory alone names the repository.
 fn git(dir: &Path, args: &[&str]) -> Command {
     let mut command = std_command("git");
     command
-        .args(["--no-optional-locks", "--literal-pathspecs", "-C"])
+        .arg("-C")
         .arg(dir)
         .args(args)
-        .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -143,8 +141,13 @@ fn words(out: &Output) -> String {
     }
 }
 
+/// A bounded git run. It takes no lock an agent's own git is waiting for, and
+/// its words come in one language. A commit sets neither: both would reach the
+/// repository's hooks.
 fn read_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ChangesError> {
-    let out = output_bounded(&mut git(dir, args), READ_SECS)
+    let mut command = git(dir, args);
+    command.env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
+    let out = output_bounded(&mut command, READ_SECS)
         .map_err(|e| ChangesError::Git(format!("git did not run: {e}")))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -197,7 +200,7 @@ fn base(dir: &Path, scope: Scope) -> String {
 pub fn diff_text(dir: &Path, scope: Scope, format: &[&str]) -> Result<String, ChangesError> {
     top(dir)?;
     let base = base(dir, scope);
-    let mut args = vec!["diff"];
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
     args.extend(format);
     args.push(&base);
     read_bytes(dir, &args).map(|out| String::from_utf8_lossy(&out).into_owned())
@@ -440,9 +443,15 @@ pub fn files(dir: &Path) -> Result<Vec<String>, ChangesError> {
     paths(&top, &["ls-files", "-z", "-co", "--exclude-standard"])
 }
 
+/// A path git may not read as a pattern. The global switch for this is an
+/// environment variable, and it would reach the repository's hooks.
+fn literal(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
 /// git with no terminal and the message on stdin. `setsid` takes the terminal
 /// away, so a hook or a signing prompt cannot read the mux's keys.
-fn run_commit(top: &Path, paths: &[&str], message: &str) -> std::io::Result<Output> {
+fn run_commit(top: &Path, paths: &[String], message: &str) -> std::io::Result<Output> {
     use std::os::unix::process::CommandExt;
     let mut command = git(top, &["commit", "--only", "-F", "-", "--"]);
     command
@@ -481,21 +490,26 @@ pub fn commit(dir: &Path, message: &str, shown: &[ChangedFile]) -> Result<Commit
     if !moved.is_empty() {
         return Err(ChangesError::ChangedSince(moved));
     }
-    let fresh: Vec<&str> = shown
+    let fresh: Vec<String> = shown
         .iter()
         .filter(|f| f.untracked)
-        .map(ChangedFile::path)
+        .map(|f| literal(f.path()))
         .collect();
+    let on_fresh = |verb: &[&str]| {
+        let args = verb.iter().copied().chain(fresh.iter().map(String::as_str));
+        read_bytes(&now.top, &args.collect::<Vec<_>>())
+    };
     let unstage = || {
         if !fresh.is_empty() {
-            let _ = read_bytes(&now.top, &[&["reset", "-q", "--"][..], &fresh].concat());
+            let _ = on_fresh(&["reset", "-q", "--"]);
         }
     };
     if !fresh.is_empty() {
         // Intent only, so a refused commit leaves no content staged.
-        read_bytes(&now.top, &[&["add", "-N", "--"][..], &fresh].concat())?;
+        on_fresh(&["add", "-N", "--"])?;
     }
-    let paths: Vec<&str> = shown.iter().flat_map(ChangedFile::paths).collect();
+    let paths = shown.iter().flat_map(ChangedFile::paths);
+    let paths: Vec<String> = paths.map(literal).collect();
     let out = match run_commit(&now.top, &paths, message) {
         Ok(out) => out,
         Err(e) => {
@@ -559,6 +573,7 @@ mod tests {
         write(at, "a.txt", "one\ntwo\n");
         write(at, "b.txt", "other\n");
         write(at, "new file.txt", "fresh\n");
+        write(at, "*.txt", "named like a pattern\n");
         write(at, "staged.txt", "theirs\n");
         run(at, &["add", "staged.txt"]);
         dir
@@ -569,14 +584,14 @@ mod tests {
         let dir = dirty();
         let at = dir.path();
         let seen = read(at, Scope::Uncommitted).unwrap();
-        assert_eq!(seen.files.len(), 4);
-        let shown = marked(&seen, &["a.txt", "new file.txt"]);
+        assert_eq!(seen.files.len(), 5);
+        let shown = marked(&seen, &["a.txt", "*.txt"]);
         let done = commit(at, "two of them\n", &shown).unwrap();
         assert_eq!((done.files, done.subject.as_str()), (2, "two of them"));
         let landed = run(at, &["show", "--name-only", "--format=", "HEAD"]);
-        assert_eq!(landed, "a.txt\nnew file.txt\n");
+        assert_eq!(landed, "*.txt\na.txt\n");
         let left = run(at, &["status", "--porcelain"]);
-        assert_eq!(left, " M b.txt\nA  staged.txt\n");
+        assert_eq!(left, " M b.txt\nA  staged.txt\n?? \"new file.txt\"\n");
     }
 
     #[test]

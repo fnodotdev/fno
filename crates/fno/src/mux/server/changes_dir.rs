@@ -187,6 +187,11 @@ impl Core {
                 None => row_source(row),
             };
         }
+        // A viewer whose session has no row: the directory is not the agent's.
+        let seat = self.portals.values().any(|portal| portal.seat == pane);
+        if seat || argv.is_some_and(|argv| argv.iter().any(|arg| arg == "attach")) {
+            return Err(Refused::Unknown("this pane's agent".into()));
+        }
         Ok(Source::At(crate::pane_cwd::live_or_spawn(
             entry.pty.child_pid(),
             &entry.cwd,

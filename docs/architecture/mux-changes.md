@@ -14,7 +14,7 @@ The registry row is not enough for Claude. A worker that moves into a worktree k
 
 ## What it reads
 
-`crates/fno/src/backlog/worktree_changes.rs` runs git at the top of the repository. The file list and the diffs come from one `git diff --patch-with-raw -z` run, so a write by an agent cannot put one file's lines under another file's name. Untracked files are listed with their content. Every read passes `--no-optional-locks`, so it never takes `index.lock` from an agent.
+`crates/fno/src/backlog/worktree_changes.rs` runs git at the top of the repository. The file list and the diffs come from one `git diff --patch-with-raw -z` run, so a write by an agent cannot put one file's lines under another file's name. Untracked files are listed with their content. Every read sets `GIT_OPTIONAL_LOCKS=0`, so it never takes `index.lock` from an agent.
 
 - **Uncommitted** compares the working tree with `HEAD`, or with the empty tree before the first commit.
 - **Branch** compares it with the merge base of `HEAD` and the remote's default branch. Agents commit as they work, so this is the tab to read for a finished worker.
