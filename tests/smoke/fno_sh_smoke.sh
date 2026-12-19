@@ -11,7 +11,9 @@
 #   3. `fno --version`, `fno mux ls` and `fno-agent --version` answer,
 #   4. no uv and no Python CLI is involved,
 #   5. a tampered .sha256 refuses, names both digests, and installs nothing,
-#   6. a second run is a clean no-op,
+#   6. a second run at the latest version is a clean no-op naming both versions,
+#   9. an older install against a newer latest chooses to upgrade,
+#  10. uninstall removes the binaries, links and marker, and a reinstall is fresh,
 #   7. the PATH hint names the link dir,
 #   8. a headless run without FNO_NO_WIRE keeps the non-interactive setup:
 #      no wizard opens where no controlling terminal exists (agents, CI).
@@ -103,13 +105,43 @@ else
   miss "path-hint" "no line names $LINKS"
 fi
 
-# --- check 6: re-run is a clean no-op ---
-run_capture sh "$INSTALLER"
+# --- check 6: re-run at the latest version is a clean no-op that names both versions ---
+HAVE="$("$LINKS/fno" version --json 2>/dev/null | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+run_capture env FNO_LATEST_VERSION="$HAVE" sh "$INSTALLER"
 if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qi 'already installed' \
+   && printf '%s' "$OUT" | grep -qF "fno $HAVE is already installed" \
+   && printf '%s' "$OUT" | grep -qF "latest is $HAVE" \
    && ! printf '%s' "$OUT" | grep -qi 'fetching the release'; then
-  pass "idempotent" "second run detected the install and fetched nothing (rc=0)"
+  pass "idempotent" "second run named installed and latest $HAVE and fetched nothing (rc=0)"
 else
   miss "idempotent" "rc=$RC out: $(printf '%s' "$OUT" | tail -2)"
+fi
+
+# --- check 9: a newer latest makes the installer upgrade, not no-op ---
+# The tarball is local, so the upgrade fetch fails offline; the proof is the
+# decision line and the attempt to fetch, never "already installed".
+run_capture env FNO_LATEST_VERSION=999.0.0 FNO_RELEASE_REPO=invalid/none sh "$INSTALLER"
+if printf '%s' "$OUT" | grep -qF "fno $HAVE is installed; the latest is 999.0.0. Upgrading." \
+   && ! printf '%s' "$OUT" | grep -qi 'already installed'; then
+  pass "upgrade-decision" "an older install against latest 999.0.0 chose to upgrade"
+else
+  miss "upgrade-decision" "rc=$RC out: $(printf '%s' "$OUT" | tail -2)"
+fi
+
+# --- check 10: uninstall removes the binaries, links and marker, then install is fresh ---
+run_capture "$LINKS/fno" uninstall --yes
+if [ -z "$(ls -A "$BIN" 2>/dev/null)" ] && [ ! -e "$LINKS/fno" ] && [ ! -L "$LINKS/fno" ] \
+   && [ -z "$(find "$LINKS" -type l 2>/dev/null)" ] && [ ! -e "$HOME/.fno/install/channel" ]; then
+  pass "uninstall-binaries" "uninstall removed the binaries, the PATH links and the channel marker"
+else
+  miss "uninstall-binaries" "rc=$RC left: $(ls "$BIN" "$LINKS" 2>&1 | tr '\n' ' ')"
+fi
+run_capture env FNO_INSTALL_TARBALL="$TARBALL" sh "$INSTALLER"
+if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qF "installed fno $HAVE into" \
+   && ! printf '%s' "$OUT" | grep -qi 'already installed'; then
+  pass "reinstall" "install after uninstall installed fresh instead of reporting already installed"
+else
+  miss "reinstall" "rc=$RC out: $(printf '%s' "$OUT" | tail -2)"
 fi
 
 # --- check 8: a headless run without FNO_NO_WIRE keeps the silent setup ---

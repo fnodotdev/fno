@@ -251,6 +251,37 @@ place_binaries() {
 	printf 'binary\n' >"$FNO_STATE/install/channel"
 }
 
+# latest_version: the newest stable release's version, or nothing when it
+# cannot be read. FNO_LATEST_VERSION overrides the lookup (offline machines,
+# the smoke test). The release redirect costs no API quota.
+latest_version() {
+	if [ -n "${FNO_LATEST_VERSION:-}" ]; then
+		printf '%s\n' "$FNO_LATEST_VERSION"
+		return 0
+	fi
+	if have curl; then
+		_final=$(curl -fsSL --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$FNO_RELEASE_REPO/releases/latest" 2>/dev/null) || return 0
+		case "$_final" in
+			*/releases/tag/*) _t=${_final##*/} ;;
+			*) return 0 ;;
+		esac
+		_t=${_t#v}
+		case "$_t" in
+			[0-9]*) printf '%s\n' "$_t" ;;
+		esac
+	fi
+}
+
+# installed_version: the version the installed front door reports.
+installed_version() {
+	"$FNO_BIN/fno" version --json 2>/dev/null | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1
+}
+
+# version_older <a> <b>: true when a is strictly older than b.
+version_older() {
+	[ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
+}
+
 # Prove the installed binaries answer before declaring success.
 verify_install() {
 	_out=$("$FNO_BIN/fno" version --json 2>&1) || die "INCOMPLETE install: '$FNO_BIN/fno version --json' failed: $(printf '%s' "$_out" | head -n 1)"
@@ -337,7 +368,11 @@ shell_profile() {
 # --- success report --------------------------------------------------------
 report_success() {
 	[ -n "${FNO_VERIFIED_VERSION:-}" ] || FNO_VERIFIED_VERSION="(version unreadable)"
-	say "installed fno $FNO_VERIFIED_VERSION into $FNO_BIN."
+	if [ -n "${FNO_KEPT_INSTALL:-}" ]; then
+		say "kept fno $FNO_VERIFIED_VERSION in $FNO_BIN; nothing was installed."
+	else
+		say "installed fno $FNO_VERIFIED_VERSION into $FNO_BIN."
+	fi
 	shim_sweep || :
 	case ":${PATH:-}:" in
 		*":$FNO_LINK_DIR:"*)
@@ -400,16 +435,34 @@ main() {
 
 	detect_channel
 
-	# Idempotency: a working binary install and no explicit pin is a no-op
-	# success, never a redundant download. `fno update` updates it.
+	# Idempotency: a working binary install at the latest stable release, and
+	# no explicit pin, is a no-op success with no download. An older stable
+	# install falls through and upgrades. An unreadable latest keeps the
+	# install and says so. Nightly and rc channels never compare to stable.
 	if [ -z "${FNO_INSTALL_TARBALL:-}" ] && [ "${FNO_VERSION+x}" != x ] \
 		&& [ "$(cat "$FNO_STATE/install/channel" 2>/dev/null)" = binary ] \
 		&& [ -x "$FNO_BIN/fno" ] && "$FNO_BIN/fno" version --json >/dev/null 2>&1; then
-		say "fno is already installed at $FNO_BIN - nothing to do (fno update updates it)."
-		verify_install
-		report_success
-		run_setup_once
-		return 0
+		_have=$(installed_version)
+		_have=${_have:-unknown}
+		_latest=""
+		case "$FNO_CHANNEL" in
+			nightly | rc) ;;
+			*) _latest=$(latest_version) ;;
+		esac
+		if [ -n "$_latest" ] && [ "$_have" != unknown ] && version_older "$_have" "$_latest"; then
+			say "fno $_have is installed; the latest is $_latest. Upgrading."
+		else
+			if [ -n "$_latest" ]; then
+				say "fno $_have is already installed at $FNO_BIN; the latest is $_latest. Nothing to do (fno update updates it)."
+			else
+				say "fno $_have is already installed at $FNO_BIN; the latest release could not be read. Nothing to do (fno update updates it)."
+			fi
+			FNO_KEPT_INSTALL=1
+			verify_install
+			report_success
+			run_setup_once
+			return 0
+		fi
 	fi
 
 	if [ -n "${FNO_INSTALL_TARBALL:-}" ]; then
