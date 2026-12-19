@@ -171,12 +171,12 @@ check("schedule" in release_events,
 check((release_dispatch.get("dry_run") or {}).get("type") == "boolean",
       "release.yml carries the dry_run rehearsal input")
 publish_job = release_jobs.get("publish") or {}
-check(publish_job.get("environment") == "release",
-      "release.yml's publish job sits behind the release approval environment")
+check(publish_job.get("environment") == "${{ needs.resolve.outputs.channel == 'stable' && 'release' || 'release-rc' }}",
+      "release.yml's publish job puts stable behind the release approval environment and an rc in release-rc")
 check((publish_job.get("needs") or []) == ["resolve", "binaries"],
       "release.yml's publish job runs after resolve and the binaries build workflow")
 # Channel routing resolved through the resolve job's outputs; the group is
-# per channel and the nightly-dispatched rc cancels the parked candidate.
+# per channel and the nightly-dispatched rc cancels a still-running candidate.
 publish_if = str(publish_job.get("if", ""))
 check("needs.resolve.outputs.channel != 'nightly'" in publish_if,
       "release.yml's publish job runs only for rc or stable")
@@ -188,7 +188,7 @@ check(str((release.get("concurrency") or {}).get("group", "")) == "release-${{ i
       "release.yml serializes per channel; the dispatched rc cancels in progress")
 
 # Build workflows are callable and build-only: release.yml calls them and owns
-# every publish leg behind the release-environment approval.
+# every publish leg; stable's legs sit behind the release-environment approval.
 for wf_name in ("release-binaries.yml",):
     wf = load(f".github/workflows/{wf_name}")
     wf_events = event_map(wf)

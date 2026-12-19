@@ -89,6 +89,10 @@ Before you forward visual work, set the worker's shot beside the user's referenc
 
 A report of a fix names the process that must restart before the user sees it. Name the holder (the daemon, the installed plugin, the shell, a pane) and the step that restarts it. Without that line, a merged fix reads as still happening, and the user re-reports it.
 
+Before you post to the board, the visual log, or the user, run the claim checklist. Check each claim against its source in this turn. A column cell against the code or docs it describes. A worker done claim against the PR diff or the board state. A count or price against the page it names. One verified line does not carry the rest of the post. A claim you did not read this turn does not post.
+
+To post a PR for a look, add a visual log entry first. The entry shape, the publish steps, and the required judge and unchecked lists: [add an entry](references/visual-log-taps.md#add-an-entry).
+
 The `skill_use:` line counts the target sessions this window that loaded `fno:verify-footnotes` and `fno:review`. When verify-footnotes trails the target count, name the workers whose plan has no `## Premises` section in the beat report and mail each one. Every spawn prompt you write for a target worker names the skill: "load /fno:verify-footnotes before the first edit and write its verdicts under ## Premises".
 
 Then run `fno agent hq checkin` (bare from the titled session, or `--scope <scope>` elsewhere). The `held:` line lists this role's due questions. A node-named question carries its `fno backlog decide <node> "<ruling>" --question-id <id>` closer. A question this role asked clears with `fno inbox outstanding clear <qid> --answer "<answer>" --authority role`.
@@ -105,7 +109,7 @@ Apply the first matching lever to each row, in this order:
 4. If the row is the problem, run `fno backlog undefer` or `supersede`.
 5. Keep a worker on the top unplanned node. Run the `seat-lead`, `start`, `target-ready` or `plan-ready` command, without `--name`.
 
-Your job between beats is to start work. Run the `pick:` line and every startable line, in check-in order, and nothing the check-in omits. Fold a `batch:` group with `fno backlog contain` first. Decide reversible in-scope questions yourself. Detail: [between beats](references/check-in.md#between-beats).
+Your job between beats is to start work. Run the `pick:` line and every startable line, in check-in order, and nothing the check-in omits. When your scope has nothing left to start, the first `offer:` line is your pick: start it, or answer with `--pick "<reason>"`. Fold a `batch:` group with `fno backlog contain` first. Decide reversible in-scope questions yourself. Detail: [between beats](references/check-in.md#between-beats).
 
 A node you file from a user request (source kind `operator_request`) leaves the turn dispatched or parked, never a bare idea. Spawn its worker with `fno agent spawn "/fno:target <id>"`. Or park it with a named reason: `fno backlog defer <id> -K later -R "<why it waits>"`, or a blocker with `fno backlog update <id> blocked_by+=<id>`. The Stop hook blocks a turn that leaves it undispatched. A node that waits on a user credential or secret files with the `user-only` tag. Only the user can act on it, so no beat offers the work to a worker.
 
@@ -117,7 +121,9 @@ A titled lead answers the open questions in its scope, and escalates only what t
 
 - **Rule the question that sits with you.** Give the why: `fno inbox outstanding clear <qid> --answer "<ruling>" --authority role`. If only the user can rule it, climb it: `fno inbox outstanding climb <qid> --evidence "<what you checked>"`. A confident guess is a defect.
 - **File your own user-only decision** with `fno inbox outstanding ask`, carrying `## Tried` and `## Evidence`. Only a lead files to the user's board. One push per question. Workers never push.
-- **Withdraw a moot question** with the same clear.
+- **Answer the blockers on your rung each beat.** A row you leave past your next beat moves one lead up.
+- **Withdraw a moot question** with the same clear. A copy closes with `--duplicate-of <id>`. A dead one closes with `--expired --evidence "<what you checked>"`. Neither writes an answer, so you can close a question that only the user can answer.
+- **The user's word in chat closes any question**, one from another machine too: `--authority chat_attested --quote "<their words>"`.
 - **Escalate the deny classes only:** `irreversible`, `money-security`, `outside-reach`, `taste` and `law-change`. Decide and log everything else.
 - **Silence has a default.** Past the deadline, take the recommended option and record it. When the call is irreversible, wait.
 - **A held question is not news.** Report only a new, overdue, or asked-about one.

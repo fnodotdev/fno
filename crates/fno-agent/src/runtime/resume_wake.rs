@@ -638,6 +638,7 @@ where
         "claude",
         Some(&plan.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(node) = plan.node.as_deref().filter(|n| !n.is_empty()) {
         command.env("FNO_NODE", node);
     }
@@ -690,17 +691,22 @@ where
                 .as_deref()
                 .filter(|s| *s != plan.short_id.as_str())
             {
-                let mut stop = std::process::Command::new("claude");
-                stop.args(["stop", short]).current_dir(&plan.cwd);
-                for (key, value) in &plan.env {
-                    stop.env(key, value);
+                // A stopped copy is still a saved job and lists as a Stopped
+                // row forever, so the refusal removes it too; a caller that
+                // retries the resume would otherwise leave one per attempt.
+                for action in ["stop", "rm"] {
+                    let mut clear = std::process::Command::new("claude");
+                    clear.args([action, short]).current_dir(&plan.cwd);
+                    for (key, value) in &plan.env {
+                        clear.env(key, value);
+                    }
+                    clear.status().ok();
                 }
-                let _ = stop.status();
             }
             eprintln!(
                 "fno agent {command_name}: refused: session {} is already running, so the \
                  relaunch started a COPY instead of continuing it and the copy was \
-                 stopped. Reach the live original with `fno agent attach {name}`.",
+                 stopped and removed. Reach the live original with `fno agent attach {name}`.",
                 plan.session_id
             );
             return crate::reentry::REENTRY_REFUSED_EXIT;
@@ -886,6 +892,7 @@ fn relaunch_command(plan: &crate::reentry::ReentryPlan) -> std::process::Command
         "claude",
         Some(&plan.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(node) = plan.node.as_deref().filter(|n| !n.is_empty()) {
         command.env("FNO_NODE", node);
     }
@@ -1664,6 +1671,7 @@ pub(crate) fn relaunch_exited_claude_with(
         command.current_dir(cwd);
     }
     crate::claims::stamp_command_env(&mut command, Some(&spawn_name), "claude", Some(&uuid));
+    crate::spawn::git_identity::stamp(&mut command);
     if let Some(message) = message {
         command.arg(message);
     }

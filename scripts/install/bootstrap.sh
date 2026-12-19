@@ -149,7 +149,7 @@ check_frontdoor() {
 
 check_agents() {
   local bin missing="" found_first="" p
-  for bin in fno-agent fno-agent-daemon fno-agent-worker; do
+  for bin in fno-agent; do
     p="$(first_executable "$bin" || true)"
     if [[ -z "$p" ]]; then
       missing="${missing:+$missing, }$bin"
@@ -158,7 +158,7 @@ check_agents() {
     fi
   done
   if [[ -z "$missing" ]]; then
-    emit_check "fno-agent" "ok" 1 "${found_first%/*}" "all three agent binaries resolve." ""
+    emit_check "fno-agent" "ok" 1 "${found_first%/*}" "the client resolves; the daemon and worker lanes ride the fno image." ""
   else
     emit_check "fno-agent" "missing" 1 "" "missing: $missing. The release tarball carries them." \
       "run this script with --repair"

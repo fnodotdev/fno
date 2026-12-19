@@ -377,7 +377,7 @@ enum Role {
     DoctorHome(Vec<OsString>),
     /// `fno doctor -h|--help`: the family usage, answered here so help never
     /// forwards to the Python signpost and back.
-    DoctorHelp,
+    DoctorHelp(&'static str),
     DoctorAgentsExec(&'static str, Vec<OsString>),
     /// `fno agent mail show ...`: the native one-message reader, lexically
     /// classified beside agents_history. The Python CLI keeps the rest of
@@ -1579,7 +1579,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     match fno::doctor::classify(args) {
         Some(fno::doctor::Claim::Home(rest)) => return Role::DoctorHome(rest),
-        Some(fno::doctor::Claim::Help) => return Role::DoctorHelp,
+        Some(fno::doctor::Claim::Help(text)) => return Role::DoctorHelp(text),
         Some(fno::doctor::Claim::AgentsExec(label, argv)) => {
             return Role::DoctorAgentsExec(label, argv)
         }
@@ -2011,9 +2011,8 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
-    fno::legacy_env::adopt();
     fno::chokepoint_events::install();
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let args = apply_isolation_flags(env::args_os().skip(1).collect());
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.
@@ -2029,6 +2028,10 @@ fn main() {
         let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
         fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
     }
+    // The runtime lanes answer before any door: a matched spelling runs the
+    // fno-agent entry in process and exits from inside it, never falling
+    // through to the pipeline wearing the lane's argv.
+    run_runtime_lane(&args);
     // Under the sandbox pin no store exists to open: the loop's commands
     // forward as typed ops and the rest refuse, before any door runs.
     if let Some(code) = fno::sandbox_door::run(&args) {
@@ -2045,6 +2048,79 @@ fn main() {
     }
     run_role(role, &args, env_session.as_deref());
     fno::cli_usage::exit(0)
+}
+
+/// The flag twins of the isolation env vars: a leading `--mux-dir <dir>` or
+/// `--agent-home <dir>` (or `=` form) is stripped and exported as
+/// `FNO_MUX_DIR` / `FNO_AGENT_HOME`, so the flag wins over a shell value and
+/// reaches every child. Leading only: later argv belongs to the subcommand.
+fn apply_isolation_flags(args: Vec<OsString>) -> Vec<OsString> {
+    let (pins, rest) = split_isolation_flags(args);
+    for (var, dir) in pins {
+        std::env::set_var(var, dir);
+    }
+    rest
+}
+
+fn split_isolation_flags(args: Vec<OsString>) -> (Vec<(&'static str, OsString)>, Vec<OsString>) {
+    let mut pins = Vec::new();
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.peek().and_then(|a| a.to_str()).map(str::to_owned) {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_owned(), Some(OsString::from(v))),
+            None => (arg, None),
+        };
+        let var = match flag.as_str() {
+            "--mux-dir" => "FNO_MUX_DIR",
+            "--agent-home" => "FNO_AGENT_HOME",
+            _ => break,
+        };
+        it.next();
+        match inline.or_else(|| it.next()) {
+            Some(dir) if !dir.is_empty() => pins.push((var, dir)),
+            _ => {
+                eprintln!("fno: {flag} needs a directory");
+                std::process::exit(2);
+            }
+        }
+    }
+    (pins, it.collect())
+}
+
+/// Runs the fno-agent daemon or worker entry in process when this argv names
+/// one, and never returns in that case: the entry owns the process, and a
+/// normal return means the lane finished, so the exit is 0. The nested
+/// `agent internal runtime daemon|worker` menu path is the one spelling:
+/// wave 4 of the one-binary fold deleted the standalone bins, and the
+/// one-release argv[0] aliases died with them.
+fn run_runtime_lane(args: &[OsString]) {
+    let nested = match (
+        args.first().and_then(|a| a.to_str()),
+        args.get(1).and_then(|a| a.to_str()),
+        args.get(2).and_then(|a| a.to_str()),
+        args.get(3).and_then(|a| a.to_str()),
+    ) {
+        (Some("agent"), Some("internal"), Some("runtime"), Some("daemon")) => {
+            Some(("daemon", args.get(4..).unwrap_or_default()))
+        }
+        (Some("agent"), Some("internal"), Some("runtime"), Some("worker")) => {
+            Some(("worker", args.get(4..).unwrap_or_default()))
+        }
+        _ => None,
+    };
+    let Some((lane, rest)) = nested else {
+        return;
+    };
+    let rest: Vec<String> = rest
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if lane == "daemon" {
+        fno_agent::entry::daemon_main(rest);
+    } else {
+        fno_agent::entry::worker_main(rest);
+    }
+    fno::cli_usage::exit(0);
 }
 
 /// The gates and argv rewrites every command passes before its role is
@@ -2323,8 +2399,8 @@ fn run_doctor_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::DoctorHome(rest) => fno::cli_usage::exit(fno::doctor::run(&rest)),
-        Role::DoctorHelp => {
-            print!("{}", fno::doctor::HELP_TEXT);
+        Role::DoctorHelp(text) => {
+            print!("{text}");
             fno::cli_usage::exit(0);
         }
         Role::DoctorAgentsExec(label, argv) => {
@@ -2980,6 +3056,27 @@ mod tests {
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn isolation_flags_strip_from_the_front_only() {
+        let (pins, rest) = split_isolation_flags(os(&[
+            "--mux-dir",
+            "/m",
+            "--agent-home=/h",
+            "mux",
+            "ls",
+            "--mux-dir",
+            "x",
+        ]));
+        assert_eq!(
+            pins,
+            vec![
+                ("FNO_MUX_DIR", OsString::from("/m")),
+                ("FNO_AGENT_HOME", OsString::from("/h"))
+            ]
+        );
+        assert_eq!(rest, os(&["mux", "ls", "--mux-dir", "x"]));
     }
 
     #[test]

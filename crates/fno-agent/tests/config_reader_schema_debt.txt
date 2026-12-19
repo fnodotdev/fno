@@ -1,0 +1,3 @@
+# Reader key paths missing from crates/fno/config_schema.json when the gate
+# landed. Shrink-only: delete a line when its key joins the schema. `*` is a
+# path segment the reader builds at run time.

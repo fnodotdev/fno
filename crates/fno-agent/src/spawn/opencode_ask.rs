@@ -35,6 +35,7 @@ const ASK_REFUSAL: &str = "fno-agent: opencode has no stateful 'ask' resume \
 struct AskParams {
     provider: Option<String>,
     answer: Option<String>,
+    approval: Option<String>,
     message: Option<String>,
     from_name: Option<String>,
     model: Option<String>,
@@ -78,7 +79,12 @@ pub fn maybe_run_opencode_ask(
         entry.harness_kind() == Harness::Opencode && entry.substrate.as_deref() == Some("thread")
     }) {
         if let Some(choice) = params.answer.as_deref() {
-            let outcome = crate::opencode_serve::answer_registered_session(home, name, choice);
+            let outcome = crate::opencode_serve::answer_registered_session(
+                home,
+                name,
+                choice,
+                params.approval.as_deref(),
+            );
             if !outcome.stderr.is_empty() {
                 eprintln!("{}", outcome.stderr.trim_end());
             }
@@ -361,6 +367,7 @@ pub(crate) fn run_one_shot(
     }
     cmd.envs(extra_env.iter().map(|(k, v)| (k, v)));
     crate::claims::stamp_command_env(&mut cmd, Some(agent_self), harness, None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.

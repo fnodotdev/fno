@@ -406,7 +406,11 @@ fn run_stdin_check_only(payload: &str) -> i32 {
         }
         blocker_gate(body);
     }
-    let touched = crate::docs_gate::surface_files(&my_files, &cwd);
+    let touched = crate::docs_gate::surface_files_with_diff(
+        &my_files,
+        &[format!("{}...HEAD", crate::pr_body_check::base_ref(base))],
+        &cwd,
+    );
     if refusal.is_empty() && !touched.is_empty() && !crate::docs_gate::body_names_doc(body) {
         eprintln!(
             "pr-create: notice: {}",
@@ -496,10 +500,6 @@ fn open_unknowns(plan: &str) -> Vec<String> {
     open
 }
 
-/// The unknowns gate: target settles every unknown the blueprint listed
-/// before the PR opens. Returns `Some(6)` naming each open line. No manifest,
-/// no bound plan, or an unreadable plan file passes: the gate refuses on
-/// evidence only.
 /// The Serves gate: a node that names its goal owes the PR body an answer.
 /// The body carries a `Serves:` section with one met-or-not-met line per
 /// part of the node's why; a line marked not met names the follow-up node
@@ -514,20 +514,12 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
         .filter(|w| !w.is_empty())?;
     let scope = crate::backlog::question_intake::str_field(&row, "audience").unwrap_or("");
     let body = std::fs::read_to_string(&a.body_file).ok()?;
-    if !body.contains("Serves:") {
+    let Some(serves) = serves_section(&body) else {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a literal `Serves:` line (a `## Serves` heading does not match); a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
-    }
-    let serves = body
-        .split("Serves:")
-        .nth(1)
-        .unwrap_or_default()
-        .lines()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("\n");
+    };
     if serves.contains("not met") && !serves_has_follow_up(&serves) {
         eprintln!(
             "pr-create: REFUSED: a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add"
@@ -541,6 +533,22 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     }
     let _ = why;
     None
+}
+
+/// The text a body gives its Serves answer: up to six lines after a `Serves:`
+/// marker, or after a markdown heading whose text is `Serves`.
+fn serves_section(body: &str) -> Option<String> {
+    if let Some(rest) = body.split("Serves:").nth(1) {
+        return Some(rest.lines().take(6).collect::<Vec<_>>().join("\n"));
+    }
+    let mut lines = body.lines();
+    lines.find(|l| {
+        l.starts_with('#')
+            && l.trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("Serves")
+    })?;
+    Some(lines.take(6).collect::<Vec<_>>().join("\n"))
 }
 
 /// A not-met line counts only when it names a filed follow-up: a node id,
@@ -589,7 +597,7 @@ pub(crate) fn premises_missing(plan: &str) -> bool {
 fn unknowns_gate_refusal(a: &Args) -> Option<i32> {
     crate::target_orient::read_manifest(&a.cwd)?;
     let Some(plan_path) = crate::target_orient::manifest_plan_path(&a.cwd) else {
-        eprintln!("pr-create: warning: this run has no bound plan, so nothing recorded its premises; /fno:blueprint writes one");
+        eprintln!("pr-create: warning: this run has no bound plan, so nothing recorded its premises; /fno:blueprint writes one on opus, fable, gpt-5.6-sol or gpt-6-astra");
         return None;
     };
     let cwd = a.cwd.to_string_lossy();
@@ -1297,7 +1305,11 @@ fn run(a: &Args, gh: Gh) -> i32 {
             related_gate(&a.title, &my_files, &body, &branch);
             contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
             if !a.body_file.is_empty() {
-                let touched = crate::docs_gate::surface_files(&my_files, &a.cwd);
+                let touched = crate::docs_gate::surface_files_with_diff(
+                    &my_files,
+                    &[format!("{base}...{}", a.head)],
+                    &a.cwd,
+                );
                 if !touched.is_empty() && !crate::docs_gate::body_names_doc(&body) {
                     eprintln!(
                         "pr-create: notice: {}",

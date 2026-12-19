@@ -237,11 +237,14 @@ fn execution_row(records: &[Value], spec: &LaunchSpec, reported: Option<&str>) -
         .node
         .clone()
         .or_else(|| header["node"].as_str().map(str::to_string));
-    // The merge backstop stamps a PR only onto a row outside NON_DELIVERY.
+    // The merge backstop stamps a PR only onto a delivered row: the Done*
+    // reasons of TerminationReason::is_delivered. Interrupted never reads
+    // as delivered.
     let reason = match end.state.as_str() {
         "done" => "Done",
         "budget" => "Budget",
         "interrupted" => "Interrupted",
+        "stopped" => "Interrupted",
         _ => "Aborted",
     };
     Some(serde_json::json!({
@@ -371,6 +374,19 @@ pub fn fenced_permission_mode(params: &Value) -> Option<String> {
     })
 }
 
+/// The permission mode a spawn asks for: the `permission_mode` param when set
+/// and non-empty, else the fenced spelling. Both doors (headless and thread)
+/// read it here so neither drops a mode the other honors. No flag anywhere
+/// keeps the harness default.
+pub fn requested_permission_mode(params: &Value) -> Option<String> {
+    params
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .or_else(|| fenced_permission_mode(params))
+}
+
 /// The model a footnote spawn names after the `--` fence (`-m X`,
 /// `--model X`, `--model=X`). The spawn door retired `--model`, so the
 /// fenced harness argv is the one place a caller still names it.
@@ -427,12 +443,8 @@ pub fn dispatch_once(
     // The CLI folds a `--permission-mode` typed before the fence into
     // harness_args, so the fenced spelling is the one a spawn still carries.
     // No flag anywhere keeps the harness default.
-    let fenced_mode = fenced_permission_mode(params);
-    let mode = params
-        .get("permission_mode")
-        .and_then(Value::as_str)
-        .filter(|m| !m.is_empty())
-        .or(fenced_mode.as_deref());
+    let requested_mode = requested_permission_mode(params);
+    let mode = requested_mode.as_deref();
     let spec = match launch_spec(
         "create",
         &sid,

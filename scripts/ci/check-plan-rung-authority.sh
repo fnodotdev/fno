@@ -388,6 +388,7 @@ crates/fno-agent/src/eval/blueprint_judge.rs
 crates/fno-agent/src/eval/delivery_eval.rs
 crates/fno-agent/src/eval/evals_candidates.rs
 crates/fno-agent/src/eval/scoreboard/plan_join.rs
+crates/fno-agent/src/eval/scoreboard/plan_report.rs
 crates/fno-agent/src/gate/delivery_completion.rs
 crates/fno-agent/src/gate/kill_criteria.rs
 crates/fno-agent/src/gate/loopcheck/plan_fidelity.rs
@@ -415,6 +416,9 @@ crates/fno-agent/src/runtime/observer/mod.rs"
 # scoreboard/plan_join.rs reads plan frontmatter (ACs, probes, ownership) to
 # score plan fidelity for the scoreboard and the plan-fidelity gate; it never
 # extracts a plan status, so the shelling rule does not apply to it.
+# scoreboard/plan_report.rs reads the plan document only through plan_join's
+# reader (the body text, hashed at close) to score one node's blueprint row;
+# it never extracts a plan status, so the shelling rule does not apply to it.
 # create_cli.rs reads only the plan frontmatter `status` scalar and hands it
 # to the shared rung table (graph_store::supplied_plan_rung) for the wave
 # append's plan-rung map; it classifies nothing itself, so the shelling rule

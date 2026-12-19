@@ -416,6 +416,68 @@ pub fn caller_failures(root: &Path, top: &BTreeSet<String>) -> Vec<String> {
     }
 }
 
+/// The two bin names wave 4 of the one-binary fold retired. Outside crates/
+/// every mention fails: the bins no longer ship, so a mention reads as a
+/// spawn of a binary that cannot exist. crates/ carries the tombstone and
+/// legacy-link code that still names them on purpose, and CHANGELOG.md is
+/// history, so the scan skips both.
+const RETIRED_NAMES: [&str; 2] = ["fno-agent-daemon", "fno-agent-worker"];
+
+/// Each tracked file outside crates/ that names a retired bin, with the
+/// 1-based line of every mention.
+fn outside_retired(root: &Path) -> std::io::Result<BTreeMap<String, Vec<usize>>> {
+    let listed = super::git_capture(root, &["ls-files", "-z"])
+        .ok_or_else(|| std::io::Error::other("git ls-files exited non-zero"))?;
+    let mut found = BTreeMap::new();
+    for rel in listed.split('\0') {
+        if rel.is_empty() || rel.starts_with("crates/") || rel == "CHANGELOG.md" {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(rel)) else {
+            continue;
+        };
+        let lines: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| RETIRED_NAMES.iter().any(|name| line.contains(name)))
+            .map(|(n, _)| n + 1)
+            .collect();
+        if !lines.is_empty() {
+            found.insert(rel.to_string(), lines);
+        }
+    }
+    Ok(found)
+}
+
+/// The retired-name ratchet: seeded at 0 with no committed rows, so every
+/// count must stay zero and any mention refuses by file and line.
+pub fn retired_drift(found: &BTreeMap<String, Vec<usize>>) -> Vec<String> {
+    found
+        .iter()
+        .map(|(path, lines)| {
+            let at: Vec<String> = lines.iter().map(|n| format!("{path}:{n}")).collect();
+            format!(
+                "agents-surface: {path} names a retired bin {} time(s), above its 0 ceiling. \
+                 The daemon and worker bins folded into the fno image; spell the lane \
+                 (`fno agent internal runtime daemon|worker`): {}",
+                lines.len(),
+                at.join(", ")
+            )
+        })
+        .collect()
+}
+
+/// The retired-name gate against the live tree.
+pub fn retired_name_failures(root: &Path) -> Vec<String> {
+    match outside_retired(root) {
+        Ok(found) => retired_drift(&found),
+        Err(e) => vec![format!(
+            "agents-surface: git ls-files failed under {}: {e}",
+            root.display()
+        )],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,6 +549,16 @@ mod tests {
             &BTreeMap::from([("skills/x/SKILL.md".to_string(), 1)])
         )
         .is_empty());
+
+        // The retired-name ratchet: a new `fno-agent-worker --keeper` line
+        // in a skill refuses by file and line, seeded at 0 with no rows.
+        let retired = BTreeMap::from([("skills/x/SKILL.md".to_string(), vec![9])]);
+        let hits = retired_drift(&retired);
+        assert!(
+            matches!(hits.as_slice(), [only] if only.contains("skills/x/SKILL.md:9")),
+            "{hits:?}"
+        );
+        assert!(retired_drift(&BTreeMap::new()).is_empty());
     }
     #[test]
     fn agents_surface_holds_on_the_committed_tree() {
@@ -506,6 +578,8 @@ mod tests {
         }
         let callers = caller_failures(&root, &surface.top);
         assert!(callers.is_empty(), "{}", callers.join("\n"));
+        let retired = retired_name_failures(&root);
+        assert!(retired.is_empty(), "{}", retired.join("\n"));
         let hidden_text = std::fs::read_to_string(root.join(HIDDEN_REL))
             .unwrap_or_else(|e| panic!("agents-surface: cannot read {HIDDEN_REL}: {e}"));
         let rows = hidden_rows(&hidden_text).unwrap();

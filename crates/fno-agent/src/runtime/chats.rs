@@ -656,6 +656,15 @@ pub(crate) fn message_sender(id: &str) -> Option<String> {
     message_sender_at(&chats_dir(), &index_path(), id)
 }
 
+/// The sender session the store row for `id` carries. `None` when no row
+/// holds the id or the row names no session.
+pub(crate) fn message_from_session(id: &str) -> Option<String> {
+    let v = message_row(id)?;
+    parse::<de::BusLineTail>(&v)
+        .from_session
+        .filter(|s| !s.is_empty())
+}
+
 /// The answered message's raw `from` address, with no registry
 /// substitution: the value the cross-host reply parses for
 /// `<user>:<host>/<name>`. `None` when no row holds the id or the row
@@ -964,12 +973,17 @@ pub(crate) struct Resolved {
 }
 
 /// Message rows from the index for a unique prefix (AC5-ERR): one match
-/// resolves, zero is an error, several name the candidates.
+/// resolves, zero is an error, several name the candidates. `hash` is the
+/// number-to-hash reader: a typed `fmail-<N>` names its hash before the
+/// prefix match, so a short number is never read as a hex prefix.
 pub(crate) fn resolve_prefix_at(
     db: &Path,
     chats_dir: &Path,
     prefix: &str,
+    hash: &dyn Fn(&str) -> String,
 ) -> Result<Resolved, String> {
+    let prefix = hash(prefix);
+    let prefix = prefix.as_str();
     let conn = open_index(db)?;
     ensure_index(&conn, chats_dir)?;
     let escaped = prefix
@@ -1501,7 +1515,7 @@ pub(crate) fn show_at(
     id: &str,
     q: &ShowQuery,
 ) -> Result<String, String> {
-    let hit = resolve_prefix_at(db, chats_dir, id)?;
+    let hit = resolve_prefix_at(db, chats_dir, id, &crate::numbers::mail_hash)?;
     let (messages, deliveries) =
         read_chat_lines(&chats_dir.join(&hit.chat_id).join("messages.jsonl"));
     let Some(msg) = messages
@@ -2455,7 +2469,12 @@ pub(crate) fn rebuild_index(chats_dir: &Path) -> Result<String, String> {
 
 /// The full id behind a prefix, at the env paths (the doors use this).
 pub(crate) fn resolve_prefix(prefix: &str) -> Result<Resolved, String> {
-    resolve_prefix_at(&index_path(), &chats_dir(), prefix)
+    resolve_prefix_at(
+        &index_path(),
+        &chats_dir(),
+        prefix,
+        &crate::numbers::mail_hash,
+    )
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 //! The pi hook payload: the claude-shaped JSON the extension
 //! (`cli/src/fno/setup/assets/pi/footnote.ts`) builds from pi's extension
-//! events. pi exposes no permission-prompt event, so no Notification arrives.
+//! events. pi exposes no permission-prompt event; omp's tool_approval_requested
+//! arrives as a Notification carrying the tool name and reason.
 
 use super::HookEvent;
 use serde_json::Value;

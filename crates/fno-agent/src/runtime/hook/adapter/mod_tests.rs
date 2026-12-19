@@ -85,3 +85,16 @@ fn cursor_agent_reads_conversation_id_then_session_id() {
     assert_eq!(start.session_id, "c-1");
     assert_eq!(start.harness, "cursor-agent");
 }
+
+/// The payload muse 1.4.28 piped to a Stop hook, captured from a live echo
+/// turn: the session id sits under `session_id`, beside a `turn_id`.
+#[test]
+fn muse_reads_session_id_from_the_measured_stop_payload() {
+    let stop = normalize(
+        "muse",
+        "stop",
+        &json!({"hook_event_name": "Stop", "session_id": "m-1", "turn_id": "t-1"}),
+    );
+    assert_eq!(stop.session_id, "m-1");
+    assert_eq!(stop.harness, "muse");
+}

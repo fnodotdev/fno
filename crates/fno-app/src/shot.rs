@@ -23,6 +23,11 @@ const SHOT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// budget sits above it: a frame is never captured while a section still
 /// reads "reading…".
 const SETTLE_BUDGET: Duration = Duration::from_secs(45);
+/// The demo repo's branch name. Long on purpose: the session panel's
+/// environment card reads the pane repo's real branch, so an overlong name
+/// is what makes the baseline shot show a card line clipped without an
+/// ellipsis. demo_seat pins the same name into the header.
+pub(super) const DEMO_BRANCH: &str = "feat/session-panel-overlong-branch-name-clip-demo";
 
 /// The poll cadence while the feeds settle.
 const SETTLE_POLL: Duration = Duration::from_millis(150);
@@ -31,8 +36,22 @@ const SETTLE_POLL: Duration = Duration::from_millis(150);
 /// it gives up.
 const PREWARM: Duration = Duration::from_secs(5);
 
+/// How long the capture phase waits for the window server to list the
+/// shot window at full alpha.
+const RAISE_BUDGET: Duration = Duration::from_millis(400);
+
+/// The poll cadence while the raise lands.
+const RAISE_POLL: Duration = Duration::from_millis(16);
+
+/// How long frames present at full alpha before the capture. The tile's
+/// color precision re-arms on a present.
+const RAISE_SETTLE: Duration = Duration::from_millis(50);
+
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
+    // The PR-row demo stamp: the shot frames paint one agent row's PR
+    // tokens and can open its sheet without a world that has PR rows.
+    crate::pr_sheet::enable_demo();
     // The pin resolves before the theme pin chdirs: the newest lookup
     // reads the cwd's project slug, and the pin dir would slug one dir
     // off the world's seed.
@@ -54,6 +73,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
+    let diff = opts.diff;
     // Pre-warm before gpui starts: connect and drain to the world's
     // first layout on plain sockets, so the one frame the window paints
     // synchronously at open carries the world's data. gpui draws once at
@@ -93,6 +113,7 @@ pub fn run(opts: ShotOptions) -> i32 {
                 font_size,
                 find,
                 opts.settings,
+                opts.hosts,
                 opts.update,
                 empty_chat,
                 cmd,
@@ -100,6 +121,7 @@ pub fn run(opts: ShotOptions) -> i32 {
                 draft,
                 harness,
                 first_run,
+                diff,
                 window,
                 cx,
             )
@@ -173,26 +195,9 @@ pub fn run(opts: ShotOptions) -> i32 {
                 std::thread::sleep(std::time::Duration::from_secs(8));
                 0
             } else {
-                // The capture phase: the run's one full-alpha present.
-                // The server's composited tile re-composites only when a
-                // frame presents, and its color precision keys to the
-                // alpha at composite time (measured: 40-43 distinct
-                // colors captured at one-percent alpha, 244k at full
-                // alpha), so raise alpha, present one fresh frame,
-                // capture, restore. No PRESENT wait: the capture tool's
-                // own spawn latency covers the composite (measured: full
-                // precision with the capture fired right after the
-                // refresh). This instant is the shot's only visible
-                // window, about the capture tool's runtime; the recorded
-                // worker decision for this node keeps it, with the
-                // refusal branch as the recorded reversal.
-                // SAFETY: setter on the window this process owns.
-                let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
-                handle.update(cx, |_, window, _| window.refresh()).ok();
-                let code = capture_to_png(&out);
-                // SAFETY: symmetric restore of the raise above.
-                let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
-                code
+                // This instant is the shot's only visible window, a few
+                // frames longer than the capture tool's runtime.
+                capture_raised(cx, &handle, w, &out).await
             };
             if code != 0 {
                 eprintln!("fno-app --shot: the capture failed");
@@ -265,7 +270,60 @@ fn write_pin(dir: &std::path::Path, theme: &str) -> std::io::Result<()> {
         THEME_DARK
     };
     let pin = format!("[mux]\ntheme = \"{name}\"\n");
-    std::fs::write(dir.join(".fno/config.toml"), pin)
+    std::fs::write(dir.join(".fno/config.toml"), pin)?;
+    seed_repo(dir);
+    Ok(())
+}
+
+/// The demo pane runs in the pin dir, and the session panel's header names
+/// the demo branch, so the dir is a repo on that branch with uncommitted
+/// edits for the Changes card to count. The host's git config and hooks
+/// stay out, so every shot paints the same counts. A failure leaves the
+/// card reading "not a git repository" and the shot goes on.
+fn seed_repo(dir: &std::path::Path) {
+    let git = |args: &[&str]| {
+        fno::process_admission::std_output(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "commit.gpgsign=false", "-c", "user.name=demo"])
+                .args(["-c", "user.email=demo@example.invalid"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        )
+        .is_ok_and(|o| o.status.success())
+    };
+    let write = |name: &str, body: &str| std::fs::write(dir.join(name), body).is_ok();
+    let seeded = git(&["init", "-q", "-b", DEMO_BRANCH])
+        && write("panel.rs", "fn panel() {}\n")
+        && write("README.md", "# demo\n")
+        && write(
+            // Long on purpose, like DEMO_BRANCH: the Changes card renders
+            // real numstat paths, so the overlong name exercises the path
+            // line's clamp.
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {}\n",
+        )
+        && git(&[
+            "add",
+            "panel.rs",
+            "README.md",
+            "session-panel-environment-card-overlong-filename-demo.rs",
+        ])
+        && git(&["commit", "-q", "-m", "demo"])
+        && write(
+            "panel.rs",
+            "fn panel() {\n    cards();\n}\n\nfn cards() {}\n",
+        )
+        && write("README.md", "# demo\n\nThe session panel.\n")
+        && write(
+            "session-panel-environment-card-overlong-filename-demo.rs",
+            "fn demo() {\n    cards();\n}\n",
+        );
+    if !seeded {
+        eprintln!("fno-app --shot: the demo repo seed failed; Changes reads no repo");
+    }
 }
 
 /// Write the pin in a temp dir the process then chdirs into. A pin beats
@@ -616,6 +674,83 @@ fn log_window_live(window_id: u32, when: &str) -> bool {
     found
 }
 
+/// The alpha the window server lists for `window_id`. `None` when the
+/// list is unreadable or the window is absent.
+fn server_alpha(window_id: u32) -> Option<f64> {
+    // SAFETY: the list is a Copy-rule result released below; the value
+    // read out of it is consumed before the release.
+    let list = unsafe { CGWindowListCopyWindowInfo(0, 0) };
+    if list.is_null() {
+        return None;
+    }
+    // SAFETY: indices stay inside 0..count of the live list, and the
+    // value read out of it is consumed before the release below.
+    let alpha = unsafe {
+        let mut alpha = None;
+        for i in 0..CFArrayGetCount(list) {
+            let dict = CFArrayGetValueAtIndex(list, i);
+            if cf_i64(dict, kCGWindowNumber) == Some(window_id as i64) {
+                alpha = cf_f64(dict, kCGWindowAlpha);
+                break;
+            }
+        }
+        alpha
+    };
+    // SAFETY: releases the Copy-rule list read above; nothing borrows it.
+    unsafe { CFRelease(list) };
+    alpha
+}
+
+/// The capture phase: the run's one full-alpha present. Raise, wait for
+/// the window server to list the raise, present one fresh frame, capture,
+/// restore. The code is the capture's, or 1 when the raise never reaches
+/// the server: that capture reads one-percent precision, which crushes
+/// color, so the shot refuses instead of handing the frame off as a look.
+async fn capture_raised(
+    cx: &mut gpui::AsyncApp,
+    handle: &gpui::WindowHandle<crate::window::Root>,
+    w: *mut AnyObject,
+    out: &std::path::Path,
+) -> i32 {
+    // SAFETY: setter on the window this process owns.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 1.0f64] };
+    handle.update(cx, |_, window, _| window.refresh()).ok();
+    // The server's composited tile re-composites only when a frame
+    // presents, and its color precision keys to the alpha at composite
+    // time. The raise reaches the server when the run loop turns, and the
+    // capture blocks this thread from its first read to its last. So the
+    // turn comes first: with no yield the server read alpha 0.01 before
+    // and after 4 of 4 captures, and each frame held 10 distinct colors.
+    // SAFETY: plain read of the window's own number.
+    let window_id: i64 = unsafe { msg_send![w, windowNumber] };
+    let deadline = std::time::Instant::now() + RAISE_BUDGET;
+    while server_alpha(window_id as u32).is_some_and(|a| a < 0.999) {
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: plain read of the window's own alpha claim.
+            let claimed: f64 = unsafe { msg_send![w, alphaValue] };
+            eprintln!(
+                "fno-app --shot: the window server still lists the shot window below full alpha after {RAISE_BUDGET:?}, while the window claims {claimed}; that capture crushes color, so the shot refuses"
+            );
+            // SAFETY: symmetric restore of the raise above.
+            let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
+            return 1;
+        }
+        cx.background_executor().timer(RAISE_POLL).await;
+    }
+    handle.update(cx, |_, window, _| window.refresh()).ok();
+    cx.background_executor().timer(RAISE_SETTLE).await;
+    let code = capture_to_png(out);
+    if code != 0 {
+        // A failed capture leaves no artifact at `out`: the caller reads
+        // the path only on success, and a partial or unreadable png on
+        // disk would stand in for the shot.
+        remove_artifact(out);
+    }
+    // SAFETY: symmetric restore of the raise above.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
+    code
+}
+
 /// Capture the app's window buffer at one-percent alpha. The window
 /// server composites the ordered window at the normal level, so the
 /// buffer holds the painted frame and gpui's display link keeps
@@ -686,6 +821,19 @@ fn capture_to_png(out: &std::path::Path) -> i32 {
     0
 }
 
+/// The artifact contract's removal arm: a failed capture leaves no png
+/// at `out`, and a removal that fails is named on stderr, since a
+/// surviving artifact would stand in for the shot. A refusal that
+/// fired before the capture tool ran leaves no file, so a missing
+/// file removes quietly.
+fn remove_artifact(out: &std::path::Path) {
+    match std::fs::remove_file(out) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("fno-app --shot: could not remove {}: {err}", out.display()),
+    }
+}
+
 /// Why a flatten fails: the file layer, the png codec, or a capture
 /// shape the flattener does not parse. Typed, per R6.
 #[derive(Debug)]
@@ -710,7 +858,8 @@ impl std::error::Error for FrameError {}
 /// Composite the captured frame onto the theme fill. The window server
 /// bakes the window's one-percent alpha into the capture's own alpha
 /// channel, so a viewer composites the frame on white and reads it
-/// nearly blank. Every pixel blends over `bg` and lands fully opaque.
+/// nearly blank. Every pixel's alpha lands fully opaque and the RGB
+/// keeps the pixels as painted.
 fn flatten_png(path: &std::path::Path) -> Result<(), FrameError> {
     let file = std::fs::File::open(path).map_err(FrameError::Io)?;
     let decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -840,6 +989,76 @@ unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
     let occl: usize = msg_send![w, occlusionState];
     let scale: f64 = msg_send![w, backingScaleFactor];
     Some((num as u32, scale, occl, w))
+}
+
+/// The `--shot-ui` and `--shot-keys` drivers: each opens or types what a
+/// real click or key would, so the capture paints the live code path.
+impl crate::window::Root {
+    /// `--shot-ui`: open one overlay the way its click opens it.
+    pub(super) fn shot_ui(
+        &mut self,
+        ui: crate::UiShot,
+        window: &gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        match ui {
+            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
+                // The row with a session id offers the full menu.
+                let name = self
+                    .layout
+                    .agents
+                    .iter()
+                    .find(|a| a.harness_session_id.is_some())
+                    .or_else(|| self.layout.agents.first())
+                    .map(|a| a.name.clone());
+                if let Some(name) = name {
+                    // The node variant binds one first, so the menu shows the
+                    // row a worker with a node gets.
+                    if ui == crate::UiShot::RowMenuNode {
+                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
+                            a.node = Some("node-demo".into());
+                        }
+                    }
+                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
+                    self.agent_menu_open(&name, at, window, cx);
+                }
+            }
+            crate::UiShot::TabRename => {
+                let tab = self
+                    .layout
+                    .squads
+                    .iter()
+                    .find(|s| s.id == self.layout.active_squad)
+                    .and_then(|s| s.tabs.first())
+                    .map(|t| t.id);
+                if let Some(tab) = tab {
+                    self.rename_tab(tab, cx);
+                    // A named tab mid-edit: the field holds the name being typed.
+                    if let Some(r) = self.rename.as_mut() {
+                        r.field =
+                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
+                    }
+                }
+            }
+            // The shell prints enough lines to fill its history; the second
+            // phase scrolls the pane back through a real frame.
+            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
+            crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+        }
+    }
+
+    /// `--shot-keys`: the script lands in the focused pane as typed.
+    pub(super) fn shot_keys(&mut self, script: &str, cx: &mut gpui::Context<Self>) {
+        self.pane_input(key_bytes(script), cx);
+    }
+
+    /// `--shot-ui`, after the first phase had time to land.
+    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
+        if ui == crate::UiShot::Scrolled {
+            let pane = self.layout.focus;
+            self.send(fno::proto::ClientMsg::PaneScroll { pane, delta: 30 });
+        }
+    }
 }
 
 #[cfg(test)]

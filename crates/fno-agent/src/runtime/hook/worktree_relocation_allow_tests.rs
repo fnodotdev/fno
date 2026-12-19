@@ -280,6 +280,18 @@ fn the_session_manifest_claims_its_worktree_through_the_records() {
     assert_eq!(manifest_claim_in("s-a", &spaces, &all, &repo), None);
 }
 
+/// Claude's job record for `session`: the `--name` the session was launched
+/// under, in the shape `target start` reads.
+fn job_record(claude: &crate::claude_ask::ClaudeHome, session: &str, name: &str) {
+    let dir = claude.jobs_dir_for(session);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("state.json"),
+        format!(r#"{{"respawnFlags":["--name","{name}"]}}"#),
+    )
+    .unwrap();
+}
+
 /// One claim in a private claims root, held by `holder`. With
 /// `unavailable`, the row carries no pid, so its verdict reads from the
 /// TTL alone and the clock arm can expire it cleanly. Claims live in
@@ -342,11 +354,20 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
     // candidate walk would scan the machine's real bases and miss the
     // tmp tree.
     let _state = StateDirGuard::set(&state);
+    let claude = crate::claude_ask::ClaudeHome::at(tmp.path().join("claude-home"));
 
     // Admit arm: the holder's own live claim admits the recorded tree.
     seed_claim(&root, "x-claim", "target-session:s-claim", false);
     assert_eq!(
-        claims_leg_in("s-claim", &repo, &wt.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-claim",
+            None,
+            0,
+            &repo,
+            &wt.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         Some((real, "own_claim"))
     );
 
@@ -356,7 +377,15 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
     std::fs::create_dir_all(&half).unwrap();
     seed_claim(&root, "x-half", "target-session:s-claim", false);
     assert_eq!(
-        claims_leg_in("s-claim", &repo, &half.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-claim",
+            None,
+            0,
+            &repo,
+            &half.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         Some((half.canonicalize().unwrap(), "own_claim"))
     );
 
@@ -366,7 +395,15 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
     let other = checkout(&base, &repo, "renamed", "x-other", true);
     seed_claim(&root, "x-other", "target-session:s-other", false);
     assert_eq!(
-        claims_leg_in("s-claim", &repo, &other.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-claim",
+            None,
+            0,
+            &repo,
+            &other.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         None
     );
 
@@ -385,29 +422,163 @@ fn the_live_claim_admits_the_entered_tree_for_its_holder() {
         .unwrap();
     }
     assert_eq!(
-        claims_leg_in("s-claim", &repo, &expired.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-claim",
+            None,
+            0,
+            &repo,
+            &expired.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         None
     );
 
     // Withhold arm, no claim at all.
     assert_eq!(
-        claims_leg_in("s-unclaimed", &repo, &wt.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-unclaimed",
+            None,
+            0,
+            &repo,
+            &wt.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         None
     );
 
     // Withhold arms, empty session or empty path: never admit.
     assert_eq!(
-        claims_leg_in("", &repo, &wt.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "",
+            None,
+            0,
+            &repo,
+            &wt.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         None
     );
-    assert_eq!(claims_leg_in("s-claim", &repo, "", Some(&root)), None);
+    assert_eq!(
+        claims_leg_in("s-claim", None, 0, &repo, "", Some(&root), &claude),
+        None
+    );
 
     // Withhold arm, a path outside any base: no candidate, no claim ask.
     let outside = tmp.path().join("elsewhere");
     std::fs::create_dir_all(&outside).unwrap();
     seed_claim(&root, "x-claim", "target-session:s-claim", false);
     assert_eq!(
-        claims_leg_in("s-claim", &repo, &outside.to_string_lossy(), Some(&root)),
+        claims_leg_in(
+            "s-claim",
+            None,
+            0,
+            &repo,
+            &outside.to_string_lossy(),
+            Some(&root),
+            &claude
+        ),
         None
     );
+
+    // Handover arms: start outran its bound, so the node still reads the
+    // dispatch's TTL-expired `spawn-handover:<worker>` claim and no session
+    // claim. The worker the spawn named admits; another name, or a handover
+    // older than the admit window, keeps the ask.
+    let handed = checkout(&base, &repo, "renamed", "x-handed", true);
+    seed_claim(&root, "x-handed", "spawn-handover:t-worker", true);
+    {
+        let dir = crate::claims_root::claims_dir("node:x-handed", Some(&root)).unwrap();
+        let conn = crate::claim_store::open_directory(&dir).unwrap();
+        conn.execute(
+            "UPDATE claims SET expires_at = acquired_at - 1000 WHERE key = 'node:x-handed'",
+            [],
+        )
+        .unwrap();
+    }
+    let path = handed.to_string_lossy();
+    let now = chrono::Utc::now().timestamp_millis();
+    assert_eq!(
+        claims_leg_in(
+            "s-new",
+            Some("t-worker"),
+            now,
+            &repo,
+            &path,
+            Some(&root),
+            &claude
+        ),
+        Some((handed.canonicalize().unwrap(), "own_handover"))
+    );
+    assert_eq!(
+        claims_leg_in(
+            "s-new",
+            Some("t-other"),
+            now,
+            &repo,
+            &path,
+            Some(&root),
+            &claude
+        ),
+        None
+    );
+    assert_eq!(
+        claims_leg_in("s-new", None, now, &repo, &path, Some(&root), &claude),
+        None
+    );
+    // Second rung: a thread spawn sets `--name`, not the env var, so
+    // claude's job record for the session names the worker instead.
+    job_record(&claude, "s-job", "t-worker");
+    job_record(&claude, "s-rival", "t-rival");
+    assert_eq!(
+        claims_leg_in("s-job", None, now, &repo, &path, Some(&root), &claude),
+        Some((handed.canonicalize().unwrap(), "own_handover"))
+    );
+    assert_eq!(
+        claims_leg_in("s-rival", None, now, &repo, &path, Some(&root), &claude),
+        None
+    );
+    let later = now + super::HANDOVER_ADMIT_MS;
+    assert_eq!(
+        claims_leg_in("s-job", None, later, &repo, &path, Some(&root), &claude),
+        None
+    );
+    assert_eq!(
+        claims_leg_in(
+            "s-new",
+            Some("t-worker"),
+            later,
+            &repo,
+            &path,
+            Some(&root),
+            &claude
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_stale_registry_claim_falls_through_to_the_claims_leg() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("worktrees/repo/x-first");
+    let second = tmp.path().join("worktrees/repo/x-second");
+    for dir in [&first, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let enter = call(tmp.path(), &second.to_string_lossy());
+    // The row still names the first node, whose tree exists: the claims
+    // leg answers for the entered tree.
+    let stale = Some((first.clone(), "own_worktree"));
+    let own = resolve_own(&enter, stale.clone(), || {
+        Some((second.clone(), "own_claim"))
+    });
+    assert_eq!(own, Some((second.clone(), "own_claim")));
+    // No claim names the entered tree: the stale claim stays for the deny.
+    assert_eq!(resolve_own(&enter, stale.clone(), || None), stale);
+    // A claim that allows never consults the claims store.
+    let back = call(tmp.path(), &first.to_string_lossy());
+    let kept = resolve_own(&back, stale.clone(), || panic!("claims leg ran"));
+    assert_eq!(kept, stale);
 }

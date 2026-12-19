@@ -55,3 +55,46 @@ fn a_refusing_host_is_a_row_with_the_start_command_and_exit_zero() {
     assert_eq!(report(&config(), true, &down, &mut json_out), 0);
     assert!(json_out.contains(r#""reachable":false"#), "{json_out}");
 }
+
+fn twin_config() -> Value {
+    json!({"model_routing": {"providers": {
+        "studio64": {"protocol": "anthropic", "base_url": "http://192.168.50.234:6464", "api_key_env": "SPLASH_KEY"},
+        "studio64-openai": {"protocol": "openai", "base_url": "http://192.168.50.234:6464/v1", "api_key_env": "SPLASH_KEY"},
+        "hosted": {"protocol": "anthropic", "base_url": "https://api.hosted.example"},
+        "hosted-openai": {"protocol": "openai", "base_url": "https://api.hosted.example/v1"}
+    }}})
+}
+
+#[test]
+fn two_records_on_one_host_with_different_protocols_print_the_fold() {
+    let twins = legacy_twins(&twin_config());
+    assert_eq!(twins.len(), 1, "a hosted pair is not a local twin");
+    let fold = twins.first().expect("one fold");
+    assert_eq!(
+        (fold.keep.as_str(), fold.twin.as_str()),
+        ("studio64", "studio64-openai")
+    );
+    assert_eq!(
+        fold.set,
+        ["fno config set model_routing.providers.studio64.openai.base_url=http://192.168.50.234:6464/v1"]
+    );
+    assert!(fold
+        .folded_toml
+        .contains("[model_routing.providers.studio64.openai]"));
+    assert_eq!(
+        fold.unset,
+        "fno config unset model_routing.providers.studio64-openai"
+    );
+    let down = |_: &Request| answer(0, "");
+    let mut out = String::new();
+    assert_eq!(report(&twin_config(), false, &down, &mut out), 0);
+    assert!(
+        out.contains("studio64-openai: legacy twin of studio64"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_record_with_endpoint_tables_has_no_twin() {
+    assert!(legacy_twins(&config()).is_empty());
+}

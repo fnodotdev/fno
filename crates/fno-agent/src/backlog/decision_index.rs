@@ -573,12 +573,24 @@ pub fn default_store_live() -> Result<Index, String> {
 /// nodes instead of every node a decision names. A per-tick caller (the PR
 /// wait's cache key) would otherwise hold a few hundred MB per read.
 pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
+    live_where(|s| s == subject)
+}
+
+/// `default_store_live_for_subject` matching the subject case-insensitively,
+/// the comparison the merge-freeze lift reads with.
+pub fn default_store_live_for_subject_ci(subject: &str) -> Option<Index> {
+    live_where(|s| s.eq_ignore_ascii_case(subject))
+}
+
+fn live_where(keep: impl Fn(&str) -> bool) -> Option<Index> {
     let graph = crate::graph_get::default_graph_path();
     let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl")).ok()?;
     let mut index = derive_rows(rows, damaged);
-    index
-        .rows
-        .retain(|row| row.get("subject").and_then(Value::as_str) == Some(subject));
+    index.rows.retain(|row| {
+        row.get("subject")
+            .and_then(Value::as_str)
+            .is_some_and(&keep)
+    });
     drop_expired(&mut index, &graph);
     Some(index)
 }
@@ -793,6 +805,11 @@ const STANDING_ANSWERS: &[&str] = &[
     "D2809",
 ];
 
+/// Whether the id names one of the pinned general-rule board answers.
+pub fn is_pinned_standing(id: &str) -> bool {
+    STANDING_ANSWERS.contains(&id)
+}
+
 /// Whether a row with no stated expiry ends with its subject: a
 /// coordination row, or any answer to a question. A standing decision
 /// carries neither and stays live until it is retracted or superseded.
@@ -952,11 +969,18 @@ pub fn drop_expired(index: &mut Index, graph: &Path) {
         }
         let mut closed = std::collections::HashSet::new();
         for batch in ids.chunks(400) {
+            // Only the fields node_closure reads: a full row read loads every
+            // side table and each node's children, the cost every hook paid.
             let query = crate::backlog::RowQuery {
                 filter: crate::backlog::api::NodeFilter {
                     id_in: Some(batch.to_vec()),
                     ..Default::default()
                 },
+                fields: Some(
+                    ["id", "completed_at", "superseded_by", "supersession"]
+                        .map(str::to_string)
+                        .to_vec(),
+                ),
                 ..Default::default()
             };
             let rows = crate::graph_store::read_rows_where(graph, &query).ok()?;

@@ -553,9 +553,27 @@ pub fn providers(cwd: &Path) -> BTreeMap<String, ProviderRecord> {
         .collect()
 }
 
+/// A hosted vendor the reach table names, as opposed to a server the operator
+/// declares.
+pub(crate) fn is_vendor_preset(name: &str) -> bool {
+    reach_presets().contains_key(name)
+}
+
 /// The one named record, merged the same way [`providers`] merges.
 pub fn provider_record(cwd: &Path, name: &str) -> Option<ProviderRecord> {
     providers(cwd).remove(name)
+}
+
+/// The permission mode a server declares for claude workers on it
+/// (`harness.claude.permission_mode`); a blank value counts as undeclared.
+pub fn claude_permission_mode(record: &ProviderRecord) -> Option<String> {
+    let profile = &record.decl.harness.claude;
+    profile
+        .permission_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }
 
 /// The one named record under a caller-pinned block: the built-in preset

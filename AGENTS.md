@@ -33,9 +33,9 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
-### No local compile: read each new crate path and serde default against its definition
-Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, and that every `#[serde(default)]` field's type, or container type, implements `Default`. A reading review calls both verified, and rustc rejects both in one pass. PR 579 spent nine CI errors and a moved head on them.
-- specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830
+### No local compile: read each new crate path, serde default and import scope against its definition
+Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, that every `#[serde(default)]` field's type, or container type, implements `Default`, and that every name a new helper uses is imported in the helper's own scope: a `use` inside one fn does not reach its sibling. A reading review calls all three verified, and rustc rejects them in one pass. PR 579 spent nine CI errors and a moved head on the first two. PR 1378's merge head failed E0433 on the third.
+- specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830, crates/fno-agent/src/gate/pr_status_facts.rs:231
 - graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
 - added: 2026-12-06
 
@@ -94,7 +94,7 @@ Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usa
 - **Lifecycle:** `intake -> triage -> ready/next -> done`. Side states: `blocked`, `deferred` (`defer`/`undefer`), `superseded`.
 - **Priority:** `p0`..`p3` (default `p2`); orthogonal to `--size S|M|L`.
 - **Editing:** `fno backlog update <id>` in place (`details+=text` appends, `blocked_by+=<id>` adds, ...). Never recreate via `idea` (dupes). Status moves through the same command: `update <id> --status <word>`, a repeatable `--set <field>=<value>`, and `--leave deferred|superseded`. The patch door validates the move. A refusal names the missing fact and the flag or command that supplies it.
-- **Operator asks:** file via `fno backlog idea "..." --audience internal --why s --done-means s --source-kind operator_request`. `fno inbox operator status` reads the queue. Ack disposes it.
+- **Operator asks:** file via `fno backlog idea "..." --audience internal --why "the goal" --done-means "what done reads as" --source-kind operator_request`. `fno inbox operator status` reads the queue. Ack disposes it.
 - **Subtasks:** `fno backlog contain <owner> <id>...` folds nodes into a feature with no plan. They stay on the board, never dispatch alone, and close when the owner PR names them. Never defer to mean contained.
 - **Board == work order:** non-Done cards share a rank suffix (live-epic children before epics, then priority, then created_at); project lane is a board-only display prefix; `rank <id> --top` orders, never dispatches; `_kanban_column` is the sole column authority. [backlog-board-ordering](docs/architecture/backlog-board-ordering.md).
 - **Hygiene:** `fno backlog groom` (daily pass), `triage health [--check]`, `maintain [--apply]`, `reconcile` (auto-fires on SessionStart), `advance` (merge-triggered auto-continue, opt-in).

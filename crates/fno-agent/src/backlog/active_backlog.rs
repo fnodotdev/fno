@@ -1631,6 +1631,39 @@ async fn output_with_cap(mut cmd: tokio::process::Command, cap: Duration) -> boo
     }
 }
 
+/// The `fno-agent` beside this binary, or `FNO_AGENT_BIN`; None when
+/// neither names a file.
+fn sibling_agent_bin() -> Option<PathBuf> {
+    std::env::var_os("FNO_AGENT_BIN")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("fno-agent")))
+        })
+        .filter(|p| p.is_file())
+}
+
+/// One fanout tick: `fno-agent status --fanout tick`, one launch. The
+/// `fno doctor event fanout tick` spelling is the fallback with no sibling:
+/// the front door starts that same fno-agent as a second process, and each
+/// launch of a non-Apple binary waits on syspolicyd.
+fn fanout_tick_command(fno_bin: &str, agent: Option<PathBuf>) -> tokio::process::Command {
+    match agent {
+        Some(bin) => {
+            let mut cmd = tokio::process::Command::new(bin);
+            cmd.args(["status", "--fanout", "tick"]);
+            cmd
+        }
+        None => {
+            let mut cmd = tokio::process::Command::new(fno_bin);
+            cmd.args(["doctor", "event", "fanout", "tick"]);
+            cmd
+        }
+    }
+}
+
 async fn per_project_fanout_loop(
     target: FanoutTarget,
     fno_bin: String,
@@ -1643,9 +1676,8 @@ async fn per_project_fanout_loop(
             break;
         }
         let interval = Duration::from_secs(interval.load(Ordering::SeqCst).max(1));
-        let mut cmd = tokio::process::Command::new(&fno_bin);
-        cmd.args(["doctor", "event", "fanout", "tick"])
-            .current_dir(&target.cwd);
+        let mut cmd = fanout_tick_command(&fno_bin, sibling_agent_bin());
+        cmd.current_dir(&target.cwd);
         // Failure otherwise swallowed (next tick retries; at-least-once cursor
         // semantics). The kill must NOT be silent - the one line below is required.
         if output_with_cap(cmd, TICK_CHILD_CAP).await {
@@ -1724,7 +1756,7 @@ fn spawn_provenance_env(cfg: &DrainConfig, arm: &str) -> Vec<(String, String)> {
         "kind": "non_session",
         "source": {
             "kind": "daemon",
-            "exe": "fno-agent-daemon",
+            "exe": "fno",
             "arm": arm,
             "cause": "ab",
         },

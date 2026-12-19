@@ -5,7 +5,7 @@
 use serde_json::json;
 
 use crate::client::{
-    check_daemon_drift, resolve_daemon_bin, restart_daemon, RestartError, RestartOutcome,
+    check_daemon_drift, daemon_lane, restart_daemon, RestartError, RestartOutcome,
 };
 use crate::drift::DriftState;
 use crate::paths::AgentsHome;
@@ -83,9 +83,13 @@ pub async fn restart_daemon_for_rm() -> Result<(), RestartError> {
     if !restart_gate(&check_daemon_drift(&home).await) {
         return Ok(());
     }
-    restart_daemon(&home, &resolve_daemon_bin(), false)
-        .await
-        .map(|_| ())
+    restart_daemon(
+        &home,
+        &daemon_lane().ok_or(RestartError::LaneMissing)?,
+        false,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Order the daemon-only drift repair before the `rm` RPC.
@@ -300,7 +304,13 @@ pub async fn run_release(json: bool) -> i32 {
             return 1;
         }
     };
-    let started = crate::client::ensure_daemon(&home, &resolve_daemon_bin()).await;
+    let started = match daemon_lane() {
+        Some(lane) => crate::client::ensure_daemon(&home, &lane).await,
+        None => {
+            eprintln!("fno-agent restart: {}", RestartError::LaneMissing);
+            return 1;
+        }
+    };
     let line = match (&lifted, &started) {
         (Some(hold), Ok(())) => format!("released: hold ({}) lifted; daemon serving", hold.reason),
         (None, Ok(())) => "no hold was set; daemon serving".to_string(),
@@ -343,12 +353,15 @@ pub async fn run_restart(
     if gated_restart_declines(&home, if_drifted, if_down).await {
         return 0;
     }
-    let daemon_bin = resolve_daemon_bin();
+    let lane = daemon_lane();
     // The thread snapshot: taken BEFORE the swap, compared after by FULL
     // session id - a row that comes back under the same name with a
     // different id is lost, and the receipt says so.
     let before = read_thread_rows(&home);
-    let outcome = restart_daemon(&home, &daemon_bin, force).await;
+    let outcome = match &lane {
+        Some(lane) => restart_daemon(&home, lane, force).await,
+        None => Err(RestartError::LaneMissing),
+    };
     let old_pid = outcome.as_ref().ok().and_then(|o| o.old_pid);
     let new_pid = outcome.as_ref().ok().map(|o| o.new_pid);
     let (out, err, code) = render_restart(&outcome);

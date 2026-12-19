@@ -25,6 +25,9 @@ The command reuses `drain-self`'s identity path (`canonical_handle` -> unread sc
 It renders the complete `UserPromptSubmit` JSON envelope in Rust, writes and flushes that envelope, and only then advances the cursor through the last rendered message.
 The shell hook relays the already-valid JSON directly, so no command substitution or second serializer can acknowledge mail before the final hook payload exists.
 A live hold (idle or wall) short-circuits before any render or ack, so a busy turn's mail stays pending for the next boundary.
+
+Hosted recovery does not change this cursor. A lost inject returns at the recipient’s next prompt. It does not wake a sleeping recipient. A session records its first recovery cutoff in the bus cursor directory. Older hosted messages keep their receipts. Recovery requires a readable transcript that covers the message timestamp and lacks its ID. The message must also be at least ten minutes old.
+
 There is no notify cursor: `SessionStart` and `UserPromptSubmit` race on the one canonical cursor, and whichever successfully drains first makes the other silent.
 
 - **Inbound:** unread envelopes addressed to the canonical session handle -> complete bodies, ids, and reply guidance inside a hook-owned `<system-reminder>` frame, followed by acknowledgement after flush.
@@ -55,8 +58,8 @@ Live injection is a bracketed paste into the recipient's input buffer. For a wor
 The fix is a recipient-level delivery policy, not a heuristic: `delivery_policy: bus-only` on the agents registry row. It is a lane capability with no end. A do-not-disturb hold is a different thing: one record per session in the fno-mail hold store, always with an end. `fno agent mail hold --on|--for|--minutes` sets it, capped at `mail.hold.max_minutes` (default 480).
 
 - **Who sets it:** the session itself, once: `fno agent registry register --delivery-policy bus-only` (in the human-attended session). `--delivery-policy off` clears it. A later flagless re-register preserves the stamp. The re-firing SessionStart hook cannot silently revert the recipient to injectable.
-- **What senders see:** `queued (durable) for <handle> [DND (bus-only): recipient polls the bus at each turn boundary]` on the name, job, and registered-agent lanes. No recovery warning, no send-time escalation. The queue is designed, not stranded, and it drains through this doc's own turn-boundary push (`fno agent internal mail notify-self`).
-- **What never happens:** a prompt-line paste, on any lane. The gate lives inside the three shared injectors (`_mail_inject_claude`, `_mail_inject_codex`, `_mux_pane_send` in `cli/src/fno/agents/dispatch.py`). Name, reply, job, project, raw, dispatch, ask, and annotate lanes inherit it rather than remembering to check.
+- **What senders see:** The name, job, and registered-agent lanes show `queued (durable)` with the bus-only reason. No recovery warning or send-time escalation follows. The queue drains through the turn-boundary push (`fno agent internal mail notify-self`).
+- **What never happens:** a prompt-line paste, on any lane. The shared injection gate lives in `crates/fno-agent/src/runtime/mail_inject.rs`. Name, reply, job, project, raw, dispatch, ask, and annotate lanes inherit it rather than remembering to check.
 - **The raw lane:** `--raw` never queues durable, so a raw send to a bus-only recipient refuses non-zero (`refused: ... is DND (delivery-policy bus-only)`). `--check` answers `not-injectable` naming the policy.
 - **The naming rule:** bus-only is a DELIVERY-POLICY fact, never a liveness verdict. A bus-only session can be alive and mid-turn. It just belongs on the bus. This is the same distinction that renamed `NOT_INJECTABLE` off "not-live" (see `mail_inject.rs`).
 

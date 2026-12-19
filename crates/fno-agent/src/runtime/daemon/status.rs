@@ -107,12 +107,16 @@ async fn fold_served_cached(home: AgentsHome) -> Option<Arc<crate::tick_ledger::
             Some(live) if live.home == home_path && live.day == day && live.key == key => {}
             // Changed facts, same home: fold the tail rows past the boundary.
             Some(live) if live.home == home_path => {
-                crate::tick_ledger::refresh_arm_fold(
+                // A refresh the stores refused keeps the old key, so the next
+                // read tries again; this one serves no fold.
+                if !crate::tick_ledger::refresh_arm_fold(
                     live.state.as_mut()?,
                     &journals,
                     &mut live.last_seqs,
-                    |j| crate::event_store::store_path(j),
-                );
+                    now,
+                ) {
+                    return None;
+                }
                 live.key = key;
                 live.day = day;
             }

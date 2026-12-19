@@ -90,6 +90,21 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
 }
 
 #[test]
+fn the_notice_names_the_asked_command_its_options_and_the_auto_deny() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let snap = ClaudeAgentsSnapshot::known(vec![waiting_row("30d6ff6a", "sid", "t-probe")]);
+    let mut w = observe(&home, 1_000_000, &snap).unwrap().remove(0);
+    let screen = "──────\n Bash command\n╌╌╌╌\n rm -rf /w/sub\n╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+    w.menu = crate::thread_dialog::read_menu(screen);
+    let text = notice(&w, 1_000_000 + PARK_AFTER_MS);
+    assert!(text.contains("'rm -rf /w/sub'"), "{text}");
+    assert!(text.contains("1. Yes | 2. No"), "{text}");
+    assert!(text.contains("denied at 30m"), "{text}");
+    assert!(!text.contains("Nothing answers it"), "{text}");
+}
+
+#[test]
 fn a_grant_screen_swaps_the_remedy_for_the_missing_grant() {
     let temp = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(temp.path().join("agents"));

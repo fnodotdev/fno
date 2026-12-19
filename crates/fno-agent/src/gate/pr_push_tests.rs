@@ -422,3 +422,85 @@ fn an_inline_tests_module_over_a_main_path_include_names_the_missing_fns() {
         .collect();
     assert_eq!(missing, vec!["added".to_string()]);
 }
+
+/// A doc gate that outlives its bound is a slow machine, not a red: the push
+/// skips it and CI runs the script. A gate that exits non-zero inside the
+/// bound still refuses.
+#[test]
+fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo docs/a.md;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    let ci = d.join("scripts").join("ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    write_exec(&ci, "check-skill-decision-ids.sh", "#!/bin/sh\nsleep 5\n");
+    write_exec(&ci, "check-no-internal-refs.sh", "#!/bin/sh\nexit 0\n");
+    let git = git.to_string_lossy().into_owned();
+
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_millis(500)).unwrap();
+    assert!(ok, "a timeout is no verdict: {report}");
+
+    write_exec(
+        &ci,
+        "check-skill-decision-ids.sh",
+        "#!/bin/sh\necho 'docs/a.md:1:x'\nexit 1\n",
+    );
+    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_secs(20)).unwrap();
+    assert!(!ok && report.contains("docs/a.md:1"), "{report}");
+}
+
+/// A push that gave no exit status is settled by the remote tip: landed when
+/// origin holds the sent sha, failed (naming both shas) when it holds another,
+/// unknown when the tip cannot be read.
+#[test]
+fn a_lost_push_is_settled_by_the_remote_tip() {
+    let sent = "759025d1b1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let cases: [(&str, &str); 4] = [
+        (
+            "echo \"759025d1b1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/heads/feat\"",
+            "",
+        ),
+        (
+            "echo \"7c3e72e354bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/heads/feat\"",
+            "7c3e72e354b",
+        ),
+        ("true", "origin has no refs/heads/feat"),
+        ("echo boom >&2; exit 1", "unknown"),
+    ];
+    for (ls_remote, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo {sent}; exit 0 ;;\n  ls-remote) {ls_remote}; exit 0 ;;\nesac\nexit 0\n"
+        );
+        let git = write_exec(dir.path(), "git", &body);
+        let ctx = PushCtx {
+            git_bin: git.to_string_lossy().into_owned(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: dir.path().to_path_buf(),
+            stamps_dir: dir.path().to_path_buf(),
+            force: true,
+            lease: None,
+            remote_branch: None,
+            source: None,
+        };
+        let got = landed_after_lost_push(&ctx, "feat", "external read pr-push outcome=timeout");
+        match (want.is_empty(), got) {
+            (true, Ok(())) => {}
+            (false, Err(PushOutcome::PushFailed(msg))) => {
+                assert!(msg.contains(want), "want {want:?} in {msg:?}");
+                assert!(msg.contains("outcome=timeout"), "{msg}");
+            }
+            (true, Err(_)) => panic!("ls-remote {ls_remote:?}: a landed push read as failed"),
+            (false, Ok(())) => panic!("ls-remote {ls_remote:?}: an unlanded push read as landed"),
+            (false, Err(_)) => panic!("ls-remote {ls_remote:?}: wrong outcome variant"),
+        }
+    }
+}

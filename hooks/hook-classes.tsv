@@ -4,9 +4,11 @@
 claude	PreToolUse	pretool-gate.sh	block	closed
 claude	PreToolUse	worktree-write-protect.sh	block	open
 claude	PreToolUse	plan-location-guard.sh	block	open
+claude	PreToolUse	artifact-review-page-guard.sh	block	open
 claude	PreToolUse	review-hold.sh	block	open
 claude	PermissionRequest	worktree-relocation-allow.sh	block	closed
 claude	PermissionRequest	session-state.sh	wait	-
+claude	PermissionRequest	permission-relay.sh	block	open
 claude	Notification	session-state.sh	wait	-
 claude	UserPromptSubmit	hook-front.sh	wait	-
 claude	Stop	hook-front.sh	block	open
@@ -18,9 +20,6 @@ claude	PostToolUse	hook-front.sh	wait	-
 claude	PostToolUse	code-review-attest.sh	block	closed
 claude	PostToolUse	capture-plan-mode.sh	wait	-
 claude	PostToolUse	session-join-prompt.sh	wait	-
-claude	PostToolUse	merge-capture.sh	wait	-
-claude	PostToolUse	diff-budget-commit.sh	wait	-
-claude	PostToolUse	refusal-streak-record.sh	wait	-
 claude	SubagentStart	target-subagent-guard.sh	wait	-
 claude	SubagentStop	target-subagent-guard.sh	wait	-
 claude	SubagentStop	code-review-attest.sh	block	closed

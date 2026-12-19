@@ -35,7 +35,8 @@ fn log_of(dir: &Path, name: &str) -> String {
 /// reads as a no-op. `rev-list --count` answers 3 until the fold merge
 /// touches `counted` (the integration happened), so the receipt reads
 /// behind-before=3 behind-after=0 on an integrating push and 3/3 on one that
-/// integrates nothing.
+/// integrates nothing. Write `docs-diff` to make `diff --name-only` report one
+/// path under `docs/`, so the push door owes its doc gates.
 fn stub_git(dir: &Path) {
     write_exec(
         dir,
@@ -84,7 +85,7 @@ case "$1" in
       exit 1
     fi
     exit 0 ;;
-  diff) if [ -f "$D/conflict" ]; then printf "src/a.rs\nsrc/b.rs\n"; fi; exit 0 ;;
+  diff) if [ -f "$D/docs-diff" ]; then printf "docs/guide.md\n"; elif [ -f "$D/conflict" ]; then printf "src/a.rs\nsrc/b.rs\n"; fi; exit 0 ;;
   log)
     case "$*" in
       *--merges*)
@@ -229,6 +230,51 @@ fn tmpdir() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
+fn total_deadline_reports_the_stopped_step_and_heads() {
+    let (_t, d) = tmpdir();
+    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
+    let started = std::time::Instant::now();
+    let (code, out, err) = run_command(&d, &["--timeout", "5s"]);
+    let receipt = format!("{out}\n{err}");
+    assert_ne!(code, 0, "{receipt}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "{receipt}"
+    );
+    assert!(receipt.contains("local_head=feedface00000"), "{receipt}");
+    assert!(receipt.contains("github_head=deadbeef00000"), "{receipt}");
+    assert!(receipt.contains("verdict=not pushed"), "{receipt}");
+    assert!(receipt.contains("step=fetch"), "{receipt}");
+}
+
+/// A push whose diff touches `docs/` owes the two shipped-text guards, and a
+/// red one refuses the push naming the file and the line each printed.
+#[test]
+fn docs_gates_refuse_a_docs_diff() {
+    let (_t, d) = tmpdir();
+    let ci = d.join("scripts").join("ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    write_exec(
+        &ci,
+        "check-skill-decision-ids.sh",
+        "#!/bin/sh\necho 'docs/guide.md:3:see d-1a2b3c4d' >&2\nexit 1\n",
+    );
+    write_exec(
+        &ci,
+        "check-no-internal-refs.sh",
+        "#!/bin/sh\necho 'docs/guide.md:9:internal path leak' >&2\nexit 1\n",
+    );
+    std::fs::write(d.join("docs-diff"), "").unwrap();
+
+    let (code, out, err) = run_command(&d, &[]);
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(err.contains("the doc gates are red"), "{err}");
+    assert!(err.contains("docs/guide.md:3"), "{err}");
+    assert!(err.contains("docs/guide.md:9"), "{err}");
+    assert_eq!(log_of(&d, "git.log").matches("git push").count(), 0);
+}
+
+#[test]
 fn behind_rows() {
     let (_t, d) = tmpdir();
     let (code, out, err) = run_command(&d, &[]);
@@ -282,7 +328,7 @@ fn behind_rows() {
     std::fs::write(d.join("clean-pr"), "").unwrap();
     std::fs::write(d.join("same-head"), "").unwrap();
     let (code, out, err) = run_command(&d, &[]);
-    assert_eq!(code, 0, "{out}\n{err}");
+    assert_ne!(code, 0, "{out}\n{err}");
     assert!(out.contains("integrate=none"), "{out}");
     assert!(out.contains("behind-before=3 behind-after=3"), "{out}");
     assert!(out.contains("pushed=0"), "{out}");

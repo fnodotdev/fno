@@ -1,6 +1,6 @@
 //! The settings modal's experimental tab: features still in progress, each
 //! behind a toggle that is off until the operator turns it on. The choice
-//! persists in the view store under the feature's name.
+//! persists in config under `experimental.<name>`.
 
 use super::*;
 
@@ -47,11 +47,40 @@ impl Flag {
         }
     }
 
+    fn key(self) -> &'static str {
+        match self {
+            Flag::PaneShare => "experimental.pane_share",
+            Flag::OtherMachines => "experimental.other_machines",
+        }
+    }
+
     pub(crate) fn on(self, flags: Flags) -> bool {
         match self {
             Flag::PaneShare => flags.pane_share,
             Flag::OtherMachines => flags.other_machines,
         }
+    }
+}
+
+/// Write one flag to config without waiting. Outside a runtime (a unit test
+/// built without one) the flip stays session-only.
+pub(crate) fn persist(flag: Flag, on: bool) {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        super::config_set::persist_in_background(flag.key(), on);
+    }
+}
+
+/// Read one flag for a new session. A flag the view store held before config
+/// took over moves into config once: an explicit on is kept, an off was the
+/// default already.
+pub(crate) fn load(flag: Flag) -> bool {
+    let on = crate::view_store::load_experimental(flag.name());
+    match crate::view_store::take_experimental(flag.name()) {
+        Some(true) if !on => {
+            persist(flag, true);
+            true
+        }
+        _ => on,
     }
 }
 
@@ -77,7 +106,7 @@ pub(crate) fn toggle(view: &mut View, flag: Flag) {
         }
         Flag::OtherMachines => super::machine_tree::set_on(view, on),
     }
-    crate::view_store::save_experimental(flag.name(), on);
+    persist(flag, on);
     let word = if on { "on" } else { "off" };
     view.set_notice(format!("experimental {}: {word}", flag.label()));
     view.reopen_settings_keeping_sel();

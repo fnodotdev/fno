@@ -268,6 +268,32 @@ const STYLE_EXCEPTION: &str = "operator answer verbatim: quoted decision text, n
 /// produced whenever no session resolved.
 const DELIVERY_SENDER: &str = "fno/questions";
 
+const CLEAR_USAGE: &str = "usage: fno inbox outstanding clear <qid>... [--answer <text>] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...\n       fno inbox outstanding clear <qid>... --duplicate-of <qid>\n       fno inbox outstanding clear <qid>... --expired --evidence \"<what you checked>\"\nThe last two withdraw a question with no answer: its asker, the user, or a lead whose scope holds its node.";
+
+/// The withdrawal the flags state, or the line that refuses them. A
+/// withdrawal never rides with an answer.
+fn withdraw_ground(
+    duplicate_of: Option<String>,
+    expired: bool,
+    evidence: Option<String>,
+    answers: bool,
+) -> Result<Option<crate::question_clear::WithdrawGround>, &'static str> {
+    use crate::question_clear::WithdrawGround;
+    let evidence = evidence.filter(|text| !text.trim().is_empty());
+    let ground = match (duplicate_of, expired, evidence) {
+        (None, false, None) => return Ok(None),
+        (Some(twin), false, None) => WithdrawGround::DuplicateOf(twin),
+        (None, true, Some(text)) => WithdrawGround::Expired(text),
+        (None, true, None) => return Err("--expired needs --evidence \"<what you checked>\""),
+        (Some(_), true, _) => return Err("--duplicate-of and --expired are two grounds; pass one"),
+        (_, false, Some(_)) => return Err("--evidence rides only with --expired"),
+    };
+    if answers {
+        return Err("a withdrawal writes no answer; drop --answer, --authority and --quote");
+    }
+    Ok(Some(ground))
+}
+
 /// The clear arm: validate the authority claim, resolve provenance once,
 /// close through the clear core, then deliver every answer to its asker.
 pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
@@ -279,11 +305,12 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     let mut expiry: Option<String> = None;
     let mut supersedes: Option<String> = None;
     let mut keep: Vec<String> = Vec::new();
+    let (mut duplicate_of, mut expired, mut evidence) = (None, false, None);
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding clear <qid>... [--answer <text>] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...");
+                println!("{CLEAR_USAGE}");
                 return 0;
             }
             "--answer" => match args.get(index + 1) {
@@ -313,6 +340,22 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
                 }
                 None => {
                     eprintln!("outstanding: --quote needs a value");
+                    return 2;
+                }
+            },
+            "--expired" => expired = true,
+            flag @ ("--duplicate-of" | "--evidence") => match args.get(index + 1) {
+                Some(value) => {
+                    let slot = if flag == "--evidence" {
+                        &mut evidence
+                    } else {
+                        &mut duplicate_of
+                    };
+                    *slot = Some(value.clone());
+                    index += 1;
+                }
+                None => {
+                    eprintln!("outstanding: {flag} needs a value");
                     return 2;
                 }
             },
@@ -361,9 +404,17 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
         index += 1;
     }
     if ids.is_empty() {
-        eprintln!("usage: fno inbox outstanding clear <qid>... [--answer <text>] [--authority <source>] [--quote <words>] [--origin <origin>] [--expiry node|pr|date:<when>|never] [--supersedes d-x|D<n>] [--keep d-x|D<n>]...");
+        eprintln!("{CLEAR_USAGE}");
         return 2;
     }
+    let answers = answer_text.is_some() || authority.is_some() || quote.is_some();
+    let ground = match withdraw_ground(duplicate_of, expired, evidence, answers) {
+        Ok(ground) => ground,
+        Err(why) => {
+            eprintln!("outstanding: {why}. Nothing was closed.");
+            return 2;
+        }
+    };
     if let Some(source) = &authority {
         let allowed = crate::decision_index::AUTHORITY_SOURCES;
         if !allowed.contains(&source.as_str()) {
@@ -473,6 +524,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
         provenance,
         closed_by: crate::outstanding::session_id(&cwd),
         closed_via_succession: None,
+        ground,
         caller: None,
         home: Some(home.clone()),
         journal_path: crate::paths::events_path(&cwd),
@@ -489,19 +541,58 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     // before delivery starts, so one bad recipient never costs the count.
     let raw_answer = answer_text.unwrap_or_default();
     for delivery in &result.deliveries {
-        eprintln!(
-            "{}",
-            deliver_answer(
-                &delivery.qid,
-                &delivery.question,
-                &delivery.asker,
-                delivery.session_id.as_deref(),
-                &delivery.decision_id,
-                &raw_answer,
-            )
-        );
+        eprintln!("{}", deliver(delivery, &raw_answer));
     }
     result.exit_code
+}
+
+/// Mail one close to its asker: the answer, or the notice a close with no
+/// answer carries. Returns the posture line.
+pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) -> String {
+    match &delivery.body {
+        Some(body) => deliver_notice(delivery, body),
+        None => deliver_answer(
+            &delivery.qid,
+            &delivery.question,
+            &delivery.asker,
+            delivery.session_id.as_deref(),
+            &delivery.decision_id,
+            answer,
+        ),
+    }
+}
+
+/// The notice mail. It is an agent's act, so it never claims the operator
+/// origin an answer mail carries, and it writes no delivery row: nothing was
+/// answered.
+fn deliver_notice(delivery: &crate::question_clear::Delivery, body: &str) -> String {
+    let shown = crate::numbers::display(&delivery.qid);
+    let asker = &delivery.asker;
+    let token = delivery.session_id.as_deref().unwrap_or(asker);
+    let Some(session) = crate::mail_cli::send::resolve::resolve_reachable(token).hit else {
+        return format!("outstanding: {shown}: {asker} has no stored session, nobody to tell.");
+    };
+    let to = if session.session_id.is_empty() {
+        token.to_string()
+    } else {
+        session.session_id.clone()
+    };
+    let argv = [
+        crate::mail_cli::send_raw::agents_binary(),
+        "mail".to_string(),
+        "send".to_string(),
+        to,
+        body.to_string(),
+        "--style-exception".to_string(),
+        "question withdrawal: quoted reason, not authored prose".to_string(),
+        "--from-name".to_string(),
+        DELIVERY_SENDER.to_string(),
+    ];
+    let (code, detail) = mail_send_captured(&argv);
+    if code != 0 {
+        return format!("outstanding: {shown}: the mail to {asker} failed ({detail})");
+    }
+    format!("outstanding: {shown}: told {asker}")
 }
 
 /// The remedy line a provenance refusal carries after its refusal sentence:
@@ -1298,7 +1389,7 @@ fn run_ask(args: &[String]) -> i32 {
     while index < args.len() {
         match args[index].as_str() {
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding ask [QUESTION] [--scope internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
+                println!("usage: fno inbox outstanding ask [QUESTION] [--scope internal|customers|customer:<persona>] [--why s] [--question-file <path>|-|template] [--ask <action>] [--option <choice>]... [--blocks <node>]... [--job <id>]... [--node <id>] [--subject <subject>] [--challenges <decision-id>] [--image <path>]...");
                 println!("  ask files at one stage: --scope (alias --audience; the record's audience when no --node carries it) and --why are required at the ask itself; there is no later scoping stage.");
                 return 0;
             }
@@ -1529,7 +1620,7 @@ pub(crate) struct QuestionFile<'a> {
 /// sections in the template's order.
 pub(crate) fn question_file_text(f: QuestionFile) -> String {
     let mut out = format!(
-        "---\nrecommend: {}\n\n{}\n\n## Options\n",
+        "---\nrecommend: {}\n---\n\n{}\n\n## Options\n",
         f.recommend, f.question
     );
     for (i, (choice, next)) in f.options.iter().enumerate() {
@@ -1615,10 +1706,30 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     };
     let who = crate::backlog::birth::display_name(&crate::paths::worktree_repo_root(&cwd));
     // Under the ladder the row sits with the asker's lead first; no lead with
-    // a session to wake is the user rung, today's behavior.
-    let rung = (!template && crate::question_ladder::ladder_on(&cwd))
-        .then(|| crate::question_ladder::place(&cwd, node.as_deref(), ident.session_id.as_deref()))
-        .flatten();
+    // a session to wake is the user rung, today's behavior. A permission ask
+    // holds a worker's call for the user, so no lead's beat delays it.
+    let permission_ask = subject
+        .as_deref()
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    let laddered = !template && !permission_ask && crate::question_ladder::ladder_on(&cwd);
+    let placed = laddered.then(|| {
+        let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+        let session = ident.session_id.as_deref();
+        crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
+    });
+    let machine_blocker = subject
+        .as_deref()
+        .is_some_and(|s| s.starts_with(crate::question_ladder::BLOCKER_SUBJECT));
+    let rung = match placed {
+        // A person's ask still lands on the board. A machine's blocker waits
+        // for the leads to read: its raiser runs again on the next pass.
+        Some(Err(error)) if machine_blocker => {
+            eprintln!("outstanding: nothing was filed: {error}");
+            return (1, None);
+        }
+        Some(Ok(rung)) => rung,
+        Some(Err(_)) | None => None,
+    };
     let wake_node = node.clone();
     let wake_question = text.clone();
     // Who and why have no default on a question either. A --node ask carries
@@ -1747,7 +1858,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // A user-rung ask sits invisible until the user next looks at the
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
-        // off the user's board until the lease lapses.
+        // off the user's board unless the climb brings it there.
         if crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {

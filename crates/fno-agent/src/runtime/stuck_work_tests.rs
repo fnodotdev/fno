@@ -46,6 +46,7 @@ fn hung_advance_is_a_finding() {
     let rows = vec![(
         66_853u32,
         12_540u64,
+        false,
         "/x/fno backlog advance --loose --project fno --source ab --json".to_string(),
     )];
     let findings = hung_commands(&rows, now);
@@ -60,6 +61,25 @@ fn hung_advance_is_a_finding() {
         f.line
     );
     assert!(f.line.ends_with("(over 1800s)"), "{}", f.line);
+}
+
+// The folded lanes run for days by design: the runtime lane prefix in
+// their argv excludes a long-lived daemon or keeper from the hang read,
+// the same shapes the standalone bins never matched by basename.
+#[test]
+fn lane_processes_are_never_hung_commands() {
+    let shapes = [
+        "fno agent internal runtime worker --pane w1 -- claude --bg",
+        "fno agent internal runtime daemon --home /x",
+    ];
+    for args in shapes {
+        let f = hung_command_core(49755, 86_400, args, 1_800_000_000, None);
+        assert!(
+            f.is_none(),
+            "{args} classified as a hang: {:?}",
+            f.map(|x| x.line)
+        );
+    }
 }
 
 // The daily baseline runs over an hour by design: output progress, not
@@ -143,6 +163,28 @@ fn the_shape_picks_the_log_and_freshness_reads_mtime() {
         Some(false),
         "a fresh run log never clears a gate shape"
     );
+}
+
+// An interactive view past the floor that sleeps in a terminal's foreground
+// is waiting on a key: no finding, never a kill candidate, one labelled line.
+#[test]
+fn a_view_waiting_on_a_key_is_labelled_never_hung() {
+    let now = 1_800_000_000u64;
+    let rows = vec![(
+        41_001u32,
+        7_200u64,
+        true,
+        "/x/fno backlog decisions --table".to_string(),
+    )];
+    assert!(hung_commands(&rows, now).is_empty());
+    let lines = waiting_on_key(&rows, now);
+    let [line] = lines.as_slice() else {
+        panic!("one labelled line, got {lines:?}");
+    };
+    assert!(line.starts_with("waiting on a key pid 41001 2h "), "{line}");
+    assert!(line.contains("do not kill"), "{line}");
+    assert!(stat_waits_on_key("S+") && stat_waits_on_key("Ss+"));
+    assert!(!stat_waits_on_key("S") && !stat_waits_on_key("R+"));
 }
 
 #[test]

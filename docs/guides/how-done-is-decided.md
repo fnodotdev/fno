@@ -1,20 +1,38 @@
 # How "done" is decided
 
-A target run keeps going until the world proves it is done.
-The agent does not self-certify.
-This page is the user view.
-For the internals, see [the control plane loop](../architecture/control-plane-loop.md).
+A target run continues until the facts prove that it is done. The agent cannot approve its own work. This page is the user view. For the internals, see [the control plane loop](../architecture/control-plane-loop.md).
 
 ## The short version
 
-Three external facts decide done:
+Four questions are separate. A yes to one is not a yes to the next.
 
-1. A PR exists for your commit.
-2. CI is green on that PR.
-3. Every required reviewer has approved it.
+| Question | What answers it |
+|---|---|
+| Did CI pass? | The checks on the current commit of the PR. |
+| Is the review complete? | Your review settings, and the verdicts recorded for the PR. |
+| Is the run done? | The first two answers, plus the checks below. |
+| Can the PR merge? | `ready_blockers` in `fno do pr status <number>`. Each entry names one condition that prevents the merge. The merge is yours unless you turn on auto-merge. |
 
-The agent cannot vouch for any of these.
-It reads them from GitHub through one decision command.
+A run ends as `DonePRGreen` only after all of these are true:
+
+1. A PR exists, and it contains your latest local commit.
+2. Each required check on that PR passed.
+3. Each bot in `config.review.required_bots` reviewed the PR, or the PR used all its review rounds.
+4. No blocking finding is open. [The review limit](#the-review-limit) has one exception.
+5. If a person must approve, that person approved the current commit.
+6. If the plan has `done_probes`, each of those commands passed.
+
+### The review limit
+
+`config.review.max_rounds` (default 2) limits the review rounds of one PR. At the limit, target stops asking for another review. Open findings from the review inside the session stay in the PR and no longer block the run. The limit does not clear a blocking finding from a review bot. Answer that finding or fix it.
+
+### Green but not reviewed
+
+If a review is required and no reviewer read the PR, the run ends as `DoneUnreviewed`. The PR is green, and target does not merge it. Review it and merge it yourself, or run `/fno:review` on the current commit.
+
+### Green but not done
+
+A plan can name `done_probes`. These are commands that prove the feature works, not only that the tests pass. Target runs them last, after CI and the review pass. For example, CI is green and the plan checks `curl -f http://localhost:8080/health`. If that command fails, the run cannot end. The stop hook names the failed command, and the agent continues the work.
 
 ## Watch a run that is still going
 
@@ -24,10 +42,7 @@ Read the PR's CI from outside the session:
 fno do pr status <PR_NUMBER>
 ```
 
-It prints the CI verdict: green, red, pending, or unknown.
-Exit code 0 is green, 1 is red, 2 is pending.
-This is the CI verdict alone.
-A green CI with a required reviewer still pending still reads green.
+Read `verdict` for the CI result: green, red, pending, or unknown. Exit code 0 is green, 1 is red, 2 is pending. Exit code 3 means the result is unknown, so run it again. Read `ready_blockers` for the conditions that still prevent a merge. Some of them hold the merge only, and not the run. A green CI result with a pending review still reads green.
 
 `checks.total` counts the whole rollup, which holds two different kinds of row. GitHub check-runs carry a `name` and come from Actions or a Checks-API app. Commit statuses carry a `context` and are posted to the statuses endpoint. `checks.check_runs` and `checks.statuses` split the total, so a total that disagrees with `gh api repos/OWNER/REPO/commits/SHA/check-runs` is legible rather than alarming: that endpoint returns only the first kind. On PR 994 the tally said 15, the endpoint named 13, and the two extra rows were fno's own `stacked-base-guard` and `fno/review-coverage` statuses.
 
@@ -45,8 +60,7 @@ Read the run's manifest:
 fno do state show
 ```
 
-It prints the node, the plan path, and the merge flags.
-For the live claim holder, check the claim:
+It prints the inputs of the run: the node, the plan path, and the merge flags. For the live claim holder, check the claim:
 
 ```bash
 fno agent claim status node:<id>
@@ -60,33 +74,25 @@ fno whoami status
 
 ## What "still going" usually means
 
-A run that has not stopped is usually waiting on something real.
-CI is pending, a review bot has not posted, or a budget cap has not tripped.
-None of those is the agent stuck in a loop.
-It is waiting because the world has not caught up.
+A run that has not stopped usually waits for something real. CI is pending, a review bot has not posted, or a finding has no answer. The stop hook names the missing item in the session each time.
 
 ## Read the verdict, not the mood
 
-The agent's own text is not evidence.
-"Almost done" in the transcript does not move the gate.
-The decision command reads GitHub, not the transcript.
-Trust `fno do pr status` for CI, not the agent's self-report.
+The agent's own text is not evidence. "Almost done" in the transcript does not move the gate. The decision command reads GitHub. Trust `fno do pr status` for CI, not the agent's report.
 
 ## Stop it yourself
 
-A run refuses to stop until done is proven, by design.
-To stop one on purpose:
+A run continues until it is done, until it reaches its cost or time limit, or until you cancel it. In the session, type `/fno:target cancel`.
+
+From another terminal, run `fno agent workspace worktree status` to find the worktree of the run. Go to that folder and write the cancel file:
 
 ```bash
+mkdir -p .fno
 printf 'author: operator\nreason: stopping the run\n' > .fno/.target-cancelled
 ```
 
-This is the supported off switch. The author and reason are echoed in the run's Interrupted line. A bare `touch` also works and reads as unattributed.
-Do not edit `.fno/target-state.md`.
-It is an immutable manifest.
+The file is a signal. The stop hook reads it at the next stop, ends the run as `Interrupted` and prints the author and the reason. A bare `touch` also works, and the line then names no author. The manifest stays in place, so never delete or edit it.
 
 ## The decision command
 
-The command behind all of this is `fno agent loop check`.
-It runs inside the session at the stop hook and reads only external truth.
-The full mechanism (the manifest, the shim, the done reads, the budget cap) is in [the control plane loop](../architecture/control-plane-loop.md).
+The command behind all of this is `fno agent loop check`. The stop hook runs it inside the session. [The control plane loop](../architecture/control-plane-loop.md) has the full mechanism.

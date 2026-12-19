@@ -311,7 +311,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args.no_merge,
             args.steps,
         )? {
-            return Ok(0);
+            return Ok(rebind_on_success(&node_id, &cwd, 0));
         }
         // No manifest in this tree (a stranded session): bind the EXISTING
         // tree instead of creating one - skip ensure and setup entirely.
@@ -325,7 +325,8 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args,
             plan_path.as_deref(),
             deadline,
-        );
+        )
+        .map(|code| rebind_on_success(&node_id, &cwd, code));
     }
 
     let repo_root_s = git_out(&cwd, &["rev-parse", "--show-toplevel"]);
@@ -503,7 +504,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         args.no_merge,
         args.steps,
     ) {
-        Ok(true) => return Ok(0),
+        Ok(true) => return Ok(rebind_on_success(&node, &wt_path, 0)),
         Ok(false) => {}
         Err(f) => {
             release_early_claim(&early_claim);
@@ -523,6 +524,55 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         plan_path.as_deref(),
         deadline,
     )
+    .map(|code| rebind_on_success(&node, &wt_path, code))
+}
+
+/// Point this session's registry row at the node it now holds, before the
+/// worker enters the worktree. A worker redirected to a second node keeps
+/// a row naming its first node, and the relocation hook reads that row
+/// first. The session id is the one init stamped in the manifest. A missing
+/// manifest, id or row, or a failed write, changes nothing: the claims leg
+/// of the hook still answers.
+fn rebind_on_success(node: &str, wt_path: &Path, code: i32) -> i32 {
+    if code != 0 {
+        return code;
+    }
+    let sid = worktree_manifest(wt_path)
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|text| crate::hook::stop::first_raw_field(&text, &["harness_session_id"]));
+    let (Some(sid), Some(home)) = (sid, AgentsHome::from_env_opt()) else {
+        return code;
+    };
+    let registry = home.registry_json();
+    let stale = crate::state::load_registry(&registry)
+        .ok()
+        .and_then(|reg| crate::hook::worktree_relocation_allow::claimed_node(&reg, &sid))
+        .is_some_and(|held| held != node);
+    if stale {
+        if let Err(e) = crate::state::update_registry(&registry, |reg| rebind_row(reg, &sid, node))
+        {
+            eprintln!("fno do target start: registry rebind to {node} failed (non-fatal): {e}");
+        }
+    }
+    code
+}
+
+/// Rebind the first row the hook reads for `sid` to `node`. The basis is
+/// cleared, because a claimed node reads as claimed by its absence. Returns
+/// true when a row changed.
+fn rebind_row(reg: &mut crate::state::Registry, sid: &str, node: &str) -> bool {
+    let row = reg
+        .entries
+        .iter_mut()
+        .find(|e| crate::hook::worktree_relocation_allow::row_names_session(e, sid));
+    match row {
+        Some(row) if row.node.as_deref() != Some(node) => {
+            row.node = Some(node.to_string());
+            row.node_basis = None;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn stage_timeout_secs(deadline: Instant) -> u64 {
@@ -965,6 +1015,17 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
         if handover_launch_record_names_node(&home.root(), worker, rec, env_sid.as_deref()) {
             return true;
         }
+        // The native lane hands its worker no env carrier, and its row holds
+        // only the bare session handle until the title push lands. Claude's
+        // own job record keeps the `--name` the daemon launched the session
+        // under, so it answers at the first `target start` when the record
+        // join above found nothing to claim.
+        let claude = crate::claude_ask::ClaudeHome::from_env();
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_claude_job_names_worker(&claude, worker, sid) {
+                return true;
+            }
+        }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
         // runs (state suspect), so the named worker never reached init.
@@ -1073,6 +1134,60 @@ fn handover_launch_record_names_node(
             && r.launch.name.as_deref().is_none_or(|n| n == worker)
             && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
     })
+}
+
+/// True when `holder` is a launch-window handover and claude's job record
+/// for `sid` names its worker. A fresh thread has no registry row, manifest
+/// or claimed launch record at its first tool call, so the job record is
+/// the one identity it can already show.
+pub(crate) fn handover_job_names_holder(
+    claude: &crate::claude_ask::ClaudeHome,
+    holder: &str,
+    sid: &str,
+) -> bool {
+    holder
+        .strip_prefix(crate::claim_commands::HANDOVER_HOLDER_PREFIX)
+        .filter(|worker| !worker.is_empty())
+        .is_some_and(|worker| handover_claude_job_names_worker(claude, worker, Some(sid)))
+}
+
+/// True when the claude job record for `sid`'s own 8-character head names
+/// `worker` as the `--name` the session was launched with. The job dir is
+/// keyed by this session's head, so a spawner's id reads the spawner's job and
+/// never the child's; a head that is not a plain id reads nothing.
+fn handover_claude_job_names_worker(
+    claude: &crate::claude_ask::ClaudeHome,
+    worker: &str,
+    sid: Option<&str>,
+) -> bool {
+    let Some(sid) = sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let head = crate::identity::canonical_handle(sid);
+    if !head
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(claude.jobs_dir_for(&head).join("state.json")) else {
+        return false;
+    };
+    #[derive(serde::Deserialize)]
+    struct JobState {
+        #[serde(default, rename = "respawnFlags")]
+        respawn_flags: Vec<String>,
+    }
+    let Ok(job) = serde_json::from_str::<JobState>(&text) else {
+        return false;
+    };
+    let mut tokens = job.respawn_flags.iter().map(String::as_str);
+    while let Some(token) = tokens.next() {
+        if token == "--name" || token == "-n" {
+            return tokens.next() == Some(worker);
+        }
+    }
+    false
 }
 
 /// True when the registry rows carry a row answering to `worker` whose session
@@ -2508,11 +2623,7 @@ fn run_bounded_init(
     deadline: Instant,
     node: &str,
 ) -> Result<i32, Fail> {
-    let Ok(self_exe) = std::env::current_exe() else {
-        return Err(refuse(
-            "fno do target start: could not resolve the init door (own binary)",
-        ));
-    };
+    let self_exe = crate::agent_binary::resolve();
     // The progress file names the init step in flight for the timeout
     // receipt: the door and the bash helper append markers when the variable
     // is set, and this parent reads the last line after the kill. Temp +

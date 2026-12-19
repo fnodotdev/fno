@@ -6,15 +6,7 @@ name: docs-regen
 # refuses a hand edit to those files, so a source edit that moves one used to
 # park the worker.
 #
-# This job builds the PR head, regenerates those docs with
-# scripts/ci/regen-generated-docs.sh, and commits the result to the PR branch.
-# The worker edits the source, pushes, and CI writes the page.
-#
-# It needs a DOCS_REGEN_TOKEN secret with contents write. A push made with the
-# default token triggers no workflow, so the regenerated head would never get
-# its CI run. Without the secret the job exits with a notice and does nothing;
-# the drift checks in cli-ci.yml and sandbox-e2e.yml still fail on stale
-# files, as before. Fork PRs are skipped: they hold no write token.
+# CI regenerates the PR head and supplies a patch when generated files drift.
 
 on:
   pull_request:
@@ -29,6 +21,7 @@ on:
       - docs/harnesses/launch/**
       - skills/*/SKILL.md
       - scripts/ci/regen-generated-docs.sh
+      - .github/workflows/docs-regen.yml
 
 permissions:
   contents: read
@@ -40,35 +33,18 @@ concurrency:
 jobs:
   regen:
     name: regenerate compiled-binary docs
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      REGEN_TOKEN: ${{ secrets.DOCS_REGEN_TOKEN }}
     steps:
-      - name: Token present
-        id: token
-        run: |
-          if [ -z "$REGEN_TOKEN" ]; then
-            echo "::notice::DOCS_REGEN_TOKEN is not set; compiled-binary docs are not regenerated here"
-            echo "have=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "have=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout the PR branch
-        if: steps.token.outputs.have == 'true'
+      - name: Checkout the PR head
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
-          token: ${{ secrets.DOCS_REGEN_TOKEN }}
+          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Install stable Rust toolchain
-        if: steps.token.outputs.have == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        if: steps.token.outputs.have == 'true'
         uses: actions/cache@v5
         with:
           path: |
@@ -79,24 +55,35 @@ jobs:
           key: ${{ runner.os }}-docs-regen-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
 
       - name: Regenerate
-        if: steps.token.outputs.have == 'true'
         run: bash scripts/ci/regen-generated-docs.sh
 
-      - name: Commit and push when anything moved
-        if: steps.token.outputs.have == 'true'
-        env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      - name: Prepare patch
+        id: patch
         run: |
           # Staged first: a new launch page is untracked, which neither
           # `git diff` nor `commit -a` sees.
           git add -A -- docs skills/agent/references crates/fno/config.example.toml crates/fno/tests/golden/config_schema
           if git diff --cached --quiet; then
-            echo "generated docs already match"
-            exit 0
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --cached --binary > "$RUNNER_TEMP/docs-regen.patch"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-          git config user.name "fno-docs-regen"
-          git config user.email "fno-docs-regen@users.noreply.github.com"
-          git commit -m "chore(docs): regenerate compiled-binary docs"
-          # Plain push: a head that moved meanwhile refuses it, and the next
-          # synchronize run regenerates against the new head.
-          git push origin "HEAD:refs/heads/$HEAD_REF"
+
+      - name: Upload patch
+        if: steps.patch.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-regen-patch
+          path: ${{ runner.temp }}/docs-regen.patch
+          if-no-files-found: error
+
+      - name: Print apply command
+        if: steps.patch.outputs.changed == 'true'
+        env:
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          echo "::error::Generated docs are stale. Run the command below, then commit and push the changes:"
+          echo 'dir=$(mktemp -d) && gh run download '"$RUN_ID"' --repo '"$REPO"' --name docs-regen-patch --dir "$dir" && git -C "$(git rev-parse --show-toplevel)" apply --index "$dir/docs-regen.patch" && rm -r "$dir"'
+          exit 1

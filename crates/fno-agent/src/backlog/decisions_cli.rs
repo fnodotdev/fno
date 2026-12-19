@@ -226,13 +226,17 @@ pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
         Err(e) => {
-            eprintln!(
-                "decide: the graph could not be read ({e}), so a subject only \
-                 matches the exact string it was recorded under."
-            );
+            note_unread_graph(&e);
             None
         }
     }
+}
+
+pub(crate) fn note_unread_graph(reason: &str) {
+    eprintln!(
+        "decide: the graph could not be read ({reason}), so a subject only \
+         matches the exact string it was recorded under."
+    );
 }
 
 /// The soft graph read a subject query takes up front, exactly once. A
@@ -642,6 +646,11 @@ fn list_core(
 /// the decision log's source.
 pub(crate) fn all_rows_for_log() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("all"), &mut None, false).map(|out| out.rows)
+}
+
+/// Every live row this project reads: the pruning pass's source.
+pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
 }
 
 /// One subject's `--state live` listing over injected store rows: the read

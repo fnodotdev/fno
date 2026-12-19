@@ -3,11 +3,11 @@
 # network. The release workflow checks out a pin branch, runs this, commits,
 # opens the pin PR and arms auto-merge.
 #
-# Both plugin.json versions are bumped to the version JUST released. The
-# version a user's update detection compares lives in the PINNED tree (the
-# tag), so this bump lands one release behind: each new tag's tree carries
-# the previous release's number, which still differs from the prior tag's
-# tree, so every release updates users.
+# Both plugin.json versions on main are bumped to the version JUST released.
+# The version a user's install reads lives in the PINNED tree: the stable
+# tag's stamp commit, which already carries this release's own number.
+# postinstall.sh fetches the release tarball by that number, so a pin to a
+# tree carrying any other version installs another release's binaries.
 set -euo pipefail
 tag=${1:?release tag, e.g. v0.4.9}
 sha=${2:?full sha of the tag commit}

@@ -108,7 +108,14 @@ fn launch_host(
             ))
         }
     };
-    let mut cmd = Command::new(crate::daemon::resolve_worker_bin());
+    let worker_launch = crate::lane::runtime_lane(crate::lane::Lane::Worker).ok_or_else(|| {
+        (
+            13,
+            "no fno image found; install the runtime first".to_string(),
+        )
+    })?;
+    let mut cmd = Command::new(&worker_launch.image);
+    cmd.args(worker_launch.lane_argv);
     cmd.arg("--muse-host")
         .args([spec_path, socket])
         .arg(name)
@@ -411,11 +418,11 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
             return 13;
         }
     };
-    revive_with(
+    let code = revive_with(
         home,
         &row,
         probe_host,
-        |row, message| {
+        |row, _message| {
             let sid = row
                 .harness_session_id
                 .as_deref()
@@ -463,13 +470,41 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
                 // code split stays in dispatch_thread.
                 Err((_code, why)) => return Err(why),
             };
-            if let Some(text) = message.filter(|m| !m.is_empty()) {
-                let _ = host_call(&socket, &json!({"op": "prompt", "text": text}));
-            }
             Ok(pid)
         },
         message,
-    )
+    );
+    if code != 0 {
+        return code;
+    }
+    if let Some(text) = message.filter(|m| !m.is_empty()) {
+        let Some(entry) = load_registry(&home.registry_json())
+            .ok()
+            .and_then(|registry| registry.entries.into_iter().find(|e| e.name == row_name))
+        else {
+            eprintln!("fno agent resume: {row_name}: host is live but its registry row is missing");
+            return 1;
+        };
+        let reply = deliver(&entry, text);
+        #[derive(serde::Deserialize)]
+        struct ResumeDelivery {
+            #[serde(default)]
+            delivered: bool,
+            #[serde(default)]
+            state: String,
+        }
+        let Ok(outcome) = serde_json::from_value::<ResumeDelivery>(reply.clone()) else {
+            eprintln!("fno agent resume: {row_name}: invalid delivery receipt: {reply}");
+            return 1;
+        };
+        if outcome.state == "injected" {
+            eprintln!("fno agent resume: {row_name}: message injected; transcript confirmation is pending");
+        } else if !outcome.delivered {
+            eprintln!("fno agent resume: {row_name}: message was not delivered: {reply}");
+            return 1;
+        }
+    }
+    0
 }
 
 /// `agent.deliver` for a muse thread row: submit the wrapped mail as a turn

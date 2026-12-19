@@ -52,13 +52,13 @@ mk_sandbox() {
   printf '#!/bin/sh\ntouch "%s/postinstall-ran"\nexit 0\n' "$sb" > "$sb/plugin/.claude-plugin/postinstall.sh"
   chmod +x "$sb/plugin/.claude-plugin/postinstall.sh"
 
-  # The binary install: the four binaries in ~/.fno/install/bin, the PATH
+  # The binary install: the pair in ~/.fno/install/bin, the PATH
   # links in ~/.local/bin.
   if [[ "$green" == 1 ]]; then
     mkdir -p "$sb/home/.fno/install/bin" "$sb/home/.local/bin"
     printf '#!/bin/sh\n[ "$1" = "mux" ] && exit 0\n[ "$1" = --version ] && { echo "fno 0.4.0"; exit 0; }\nexit 1\n' > "$sb/home/.fno/install/bin/fno"
     chmod +x "$sb/home/.fno/install/bin/fno"
-    for b in fno-agent fno-agent-daemon fno-agent-worker; do
+    for b in fno-agent; do
       printf '#!/bin/sh\nexit 0\n' > "$sb/home/.fno/install/bin/$b"
       chmod +x "$sb/home/.fno/install/bin/$b"
     done

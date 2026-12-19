@@ -3,9 +3,9 @@
 //! The Python `fno inbox` group keeps every other name; `law set`, `law
 //! stage`, and `law match` run natively. The door's machinery stays in the
 //! runtime crate, reached through the worker's one-shot `--law-exec` lane:
-//! the mux never links the runtime (crates/fno/tests/product_boundary.rs),
-//! so these commands spawn the worker exactly the way the store's `--store-exec`
-//! clients do. No top-level command exists (law d-fe66560a); the group stays
+//! the front links the runtime on the twin-pinned edge but has not folded
+//! these lanes yet (crates/fno/tests/product_boundary.rs), so the commands
+//! spawn the worker exactly the way the store's `--store-exec` clients do. No top-level command exists (law d-fe66560a); the group stays
 //! nested under `inbox`.
 
 use std::ffi::OsString;
@@ -140,6 +140,10 @@ pub fn run(args: &[OsString]) -> i32 {
         // terminal as stdin, so the door's operator proof is the real
         // tty - the one credential a piped lane can never carry.
         "retract" | "restore" | "renew" | "rescope" => law_exec_argv(sub, rest, Attended::Yes),
+        // Retiring approved rulings retracts law, so it needs the operator tty.
+        "upkeep" if rest.first().and_then(|a| a.to_str()) == Some("retire") => {
+            law_exec_argv(sub, rest, Attended::Yes)
+        }
         "history" | "recheck" | "upkeep" | "archive" => law_exec_argv(sub, rest, Attended::No),
         _ => {
             eprintln!(
@@ -255,13 +259,15 @@ pub fn run_decide(args: &[OsString]) -> i32 {
 /// and the exit code; unattended, the request rides a piped stdin. A missing
 /// worker is the door's refused exit (3), never an empty answer.
 fn law_exec(request: &str, attended: Attended) -> i32 {
-    let Some(binary) = crate::store_client::worker_binary() else {
+    let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno inbox decisions: refused: the fno-agent-worker binary is unavailable (set FNO_AGENT_WORKER, or install the worker beside fno)."
+            "fno inbox decisions: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
     };
-    let mut cmd = Command::new(&binary);
+    let mut cmd = Command::new(&launch.image);
+    cmd.args(launch.lane_argv);
     let piped = match attended {
         Attended::Yes => {
             cmd.arg("--law-exec-arg").arg(request);

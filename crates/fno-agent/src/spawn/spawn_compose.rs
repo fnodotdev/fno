@@ -8,6 +8,7 @@
 //! environment. Reached as payload kind `compose` on the spawn-overlay command.
 
 use crate::harness::{AsHarness, Harness};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -38,6 +39,18 @@ pub struct Inputs {
     pub apply_permission_builtin: bool,
     pub scan: Value,
     pub facts: Value,
+    /// `agents.leads` (empty table when unset): the per-scope lead-spawn
+    /// pin. Read only for a `--promote` or `--hand-off` spawn; a plain
+    /// spawn never consults it.
+    pub leads: toml::Value,
+    /// The calling session's registry row, read at admission for a lead
+    /// spawn only: the predecessor tier of the pin.
+    pub predecessor_model: Option<String>,
+    pub predecessor_harness: Option<String>,
+    /// The calling row's `role_scope`, passed in the admission payload: a
+    /// `--hand-off` spawn inherits it as its team-key scope. A `--promote`
+    /// argv names its own scope on the argv and ignores this.
+    pub hand_off_scope: Option<String>,
     /// The resolved node id (flag/env/seed) and its graph row.
     pub node: Option<String>,
     pub node_row: Option<Value>,
@@ -45,6 +58,17 @@ pub struct Inputs {
     /// Default false: a spawn prints what the user acts on; the provenance
     /// rides `--verbose`.
     pub verbose: bool,
+}
+
+/// The admission payload's lead-seed block, parsed once (R1: no
+/// string-literal `.get` reads): the predecessor tier and the hand-off
+/// scope the calling row supplies. Absent keys and nulls read as `None`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct LeadSeed<'a> {
+    predecessor_model: Option<&'a str>,
+    predecessor_harness: Option<&'a str>,
+    role_scope: Option<&'a str>,
 }
 
 /// Production read side: config subtrees, the node and its row, the ambient
@@ -55,6 +79,8 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
             .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()))
     };
     let scan = ask.get("scan").cloned().unwrap_or_else(|| json!({}));
+    // The lead seed, parsed once against the payload's borrowed value.
+    let seed = LeadSeed::deserialize(ask).unwrap_or_default();
     let env_node = ask
         .get("env_node")
         .and_then(Value::as_str)
@@ -98,6 +124,19 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
         .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new())),
         env_node,
         facts: ask.get("facts").cloned().unwrap_or_else(|| json!({})),
+        leads: cfg(&["agents", "leads"]),
+        predecessor_model: seed
+            .predecessor_model
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        predecessor_harness: seed
+            .predecessor_harness
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        hand_off_scope: seed
+            .role_scope
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
         node,
         node_row,
         node_command: ask
@@ -371,6 +410,12 @@ pub struct Answer {
     /// the answer to the in-process seam - never the environment, which a
     /// child inherits and any process can set.
     pub take_over: String,
+    /// The lead pin's model tier that applied, carried only when the spawn
+    /// is a lead spawn (`--promote`/`--hand-off`) and the pin chose the
+    /// model: the receipt names the tier (`agents.leads.<scope>`,
+    /// `agents.leads.default`, `predecessor`, `capabilities <harness>`).
+    /// Cleared when the pin's `--model` never landed behind the fence.
+    pub model_basis: Option<String>,
     /// The billing gate needs `facts.role_resolves` and the ask carried no
     /// answer: nothing applied, nothing journaled; the transport resolves
     /// the role once and asks again.
@@ -387,6 +432,7 @@ impl Answer {
             "events": self.events,
             "injected": self.injected,
             "take_over": self.take_over,
+            "model_basis": self.model_basis,
             "role_gate_needed": self.role_gate_needed,
         })
     }
@@ -403,6 +449,9 @@ struct Seam {
     /// A pick's model with no route: it rides the harness argv behind the
     /// `--` fence, after any lane bundle.
     harness_model: Option<String>,
+    /// The pin tier that chose `harness_model`, named in the receipt. Set
+    /// by the lead pin only; cleared when the fence skips the model.
+    model_basis: Option<String>,
     events: Vec<Value>,
     exit: Option<i32>,
     stdout: Option<Value>,
@@ -521,6 +570,13 @@ pub fn compose(inputs: &Inputs) -> Answer {
         events: seam.events,
         injected: seam.injected,
         take_over: std::mem::take(&mut seam.take_over),
+        // A refused spawn never launches, so the pin's tier dies with it -
+        // the same fallback rule the argv arm above applies.
+        model_basis: if seam.exit.unwrap_or(0) != 0 {
+            None
+        } else {
+            seam.model_basis.take()
+        },
         role_gate_needed: seam.role_gate_needed,
     }
 }
@@ -659,6 +715,7 @@ fn compose_body(inputs: &Inputs, scan: Axes, seam: &mut Seam) {
     harness_inject(&stage, seam);
     grid_inject(&mut stage, seam);
     lane_model_pin(&stage, seam);
+    lead_pin_stage(&stage, seam);
     billing_axes(&mut stage, seam);
     overlay_stage(&mut stage, seam);
     if seam.exit.is_some() {
@@ -1030,7 +1087,7 @@ fn argv_has_take_over(argv: &[String]) -> bool {
 }
 
 /// Whether the argv carries `--hand-off` before the boundary.
-fn argv_has_hand_off(argv: &[String]) -> bool {
+pub(crate) fn argv_has_hand_off(argv: &[String]) -> bool {
     argv.iter()
         .skip(1)
         .take_while(|t| t.as_str() != "--argv" && t.as_str() != "--")
@@ -1061,13 +1118,24 @@ fn overlays_present(stage: &Stage) -> bool {
 
 /// The early return: no config field resolved, no grid candidate, no
 /// receipts, no overlays - any `--model` here was typed, so only the vendor
-/// check and the journal run.
+/// check and the journal run. A lead spawn with no typed flags never takes
+/// this door: the lead pin is its untyped answer, so the "any `--model`
+/// here was typed" premise does not hold and the walk keeps going.
 fn early_return(stage: &Stage, fields: &Fields, seam: &mut Seam) -> bool {
     let any_field = !fields.route.0.is_empty()
         || !fields.account.0.is_empty()
         || !fields.pane_group.0.is_empty();
     let grid_candidate = grid_candidate(stage).is_some();
-    if any_field || grid_candidate || !seam.applied.is_empty() || overlays_present(stage) {
+    let argv = &stage.inputs.argv;
+    let lead_pending = !stage.scan.has_model
+        && !stage.scan.has_harness
+        && (argv_has_team(argv) || argv_has_hand_off(argv));
+    if any_field
+        || grid_candidate
+        || lead_pending
+        || !seam.applied.is_empty()
+        || overlays_present(stage)
+    {
         return false;
     }
     // Nothing else resolved, so a typed pin is the whole spawn: the floor
@@ -1187,7 +1255,8 @@ fn grid_inject(stage: &mut Stage, seam: &mut Seam) {
     // whose route did not apply puts its model on the harness argv, or the
     // harness launches its own default whatever the band picked.
     if route.is_empty() && !stage.scan.explicit_route {
-        applied_any |= pin_harness_model(stage, seam, &harness, &model, &src);
+        let launched = resolved_harness(stage).unwrap_or_default();
+        applied_any |= pin_harness_model(stage, seam, &harness, &model, &src, &launched);
     }
     // The receipt names a pick that applied, and always an operator pin row.
     if applied_any || !pin_row.is_empty() {
@@ -1205,11 +1274,11 @@ fn pin_harness_model(
     harness: &str,
     model: &str,
     src: &str,
+    launched: &str,
 ) -> bool {
     if model.is_empty() || stage.scan.has_model {
         return false;
     }
-    let launched = resolved_harness(stage).unwrap_or_default();
     if !harness.is_empty() && harness != launched {
         seam.detail(format!(
             "fno agent spawn: model skipped (pick is for harness {}, spawn launches {}); {} ignored",
@@ -1251,13 +1320,130 @@ fn lane_model_pin(stage: &Stage, seam: &mut Seam) {
         .to_string()
     };
     let src = format!("lane {}", s("lane", "lane"));
+    let launched = resolved_harness(stage).unwrap_or_default();
     pin_harness_model(
         stage,
         seam,
         &s("harness", "provider"),
         &s("model", "model"),
         &src,
+        &launched,
     );
+}
+
+/// The team scope a lead argv names: the first `--promote <value>` or
+/// `--promote=<value>` before the `--argv` boundary or a `--` fence. None
+/// for a `--hand-off` spawn, which names no scope on its argv - the pin
+/// then falls back to the calling row's `role_scope` (`Inputs::hand_off_scope`)
+/// before it reads only the `default` key, the predecessor and the
+/// capability.
+fn lead_scope(argv: &[String]) -> Option<String> {
+    let head: Vec<&String> = argv
+        .iter()
+        .skip(1)
+        .take_while(|t| t.as_str() != "--argv" && t.as_str() != "--")
+        .collect();
+    head.iter()
+        .position(|t| t.as_str() == "--promote")
+        .and_then(|i| head.get(i + 1))
+        .filter(|v| v.as_str() != "--argv" && v.as_str() != "--")
+        .map(|v| v.to_string())
+        .or_else(|| {
+            head.iter()
+                .find_map(|t| t.strip_prefix("--promote=").map(str::to_string))
+        })
+}
+
+/// The lead pin (`--promote` / `--hand-off`): a lead spawn always launches
+/// on an explicit model and harness resolved in order - the team key
+/// (`agents.leads.<scope>`), then the user default (`agents.leads.default`),
+/// then the predecessor's registry row, then the launched harness's
+/// packaged `lead_model`. The harness walks the same rungs before the model
+/// read, so a predecessor model only rides the harness it ran on. Typed
+/// flags win the whole stage, and a config pick that already answered (the
+/// walk's harness, a grid/lane model pin, a pending route) defers. The
+/// receipt's `model_basis` names the tier that chose the model.
+fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
+    let argv = &stage.inputs.argv;
+    if !(argv_has_team(argv) || argv_has_hand_off(argv)) {
+        return;
+    }
+    if stage.scan.has_model || stage.scan.has_harness {
+        return;
+    }
+    if picked_harness(stage).is_some()
+        || seam.harness_model.is_some()
+        || !stage.fields().route.0.is_empty()
+    {
+        return;
+    }
+    // A `--promote` argv names its scope; a `--hand-off` argv inherits the
+    // calling row's `role_scope` from the admission payload.
+    let scope = lead_scope(argv)
+        .or_else(|| stage.inputs.hand_off_scope.clone())
+        .unwrap_or_default();
+    let row_at = |key: &str| stage.inputs.leads.get(key).and_then(toml::Value::as_table);
+    let field = |table: &toml::Table, key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let team = row_at(&scope);
+    let default = row_at("default");
+    // The harness rung: team, then default, then the predecessor's harness.
+    // When none answers, the ambient harness stands (the walk declined).
+    let harness_pick = [
+        team.map(|t| (field(t, "harness"), format!("agents.leads.{scope}"))),
+        default.map(|t| (field(t, "harness"), "agents.leads.default".to_string())),
+        stage
+            .inputs
+            .predecessor_harness
+            .clone()
+            .map(|h| (h, "predecessor".to_string())),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|(harness, _)| !harness.is_empty());
+    let mut launched = resolved_harness(stage).unwrap_or_default();
+    if let Some((harness, src)) = harness_pick {
+        if harness != stage.inputs.ambient_harness {
+            seam.inject
+                .extend(["--harness".to_string(), harness.clone()]);
+            seam.applied.push(json!(["harness", harness, src]));
+        }
+        launched = harness;
+    }
+    // The model rung: team, then default, then the predecessor's model -
+    // which only rides the harness it ran on - then the launched harness's
+    // own packaged answer (D1888: a working global default, never
+    // lane-default). A config tier rides as-is: the user's own table, not
+    // fno's roster.
+    let model_pick = [
+        team.map(|t| (field(t, "model"), format!("agents.leads.{scope}"))),
+        default.map(|t| (field(t, "model"), "agents.leads.default".to_string())),
+        stage
+            .inputs
+            .predecessor_model
+            .clone()
+            .filter(|m| !m.is_empty())
+            .filter(|_| stage.inputs.predecessor_harness.as_deref() == Some(launched.as_str()))
+            .map(|m| (m, "predecessor".to_string())),
+        crate::harness_capabilities::HarnessContract::packaged()
+            .ok()
+            .and_then(|contract| contract.capabilities(&launched).ok().cloned())
+            .and_then(|caps| caps.lead_model)
+            .map(|m| (m, format!("capabilities {launched}"))),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|(model, _)| !model.is_empty());
+    if let Some((model, src)) = model_pick {
+        if pin_harness_model(stage, seam, &launched, &model, &src, &launched) {
+            seam.model_basis = Some(src);
+        }
+    }
 }
 
 /// The billing axes (route/account/model, ruling 4) through the one Rust
@@ -1431,7 +1617,11 @@ fn assemble(stage: &mut Stage, seam: &mut Seam) {
         seam.injected = true;
     }
     if let Some(model) = seam.harness_model.take() {
-        fence_model(&argv, &mut seam.bundle, model, &mut seam.stderr);
+        if !fence_model(&argv, &mut seam.bundle, model, &mut seam.stderr) {
+            // The pin's `--model` never landed (an `--argv` payload or a
+            // typed fence), so the receipt must not name a tier.
+            seam.model_basis = None;
+        }
     }
     if !seam.bundle.is_empty() {
         // typer fills MESSAGE first, so a spawn with no prompt keeps the
@@ -1449,12 +1639,17 @@ fn assemble(stage: &mut Stage, seam: &mut Seam) {
 /// Add `--model <model>` to the harness tokens. The typed passthrough wins:
 /// a fenced `--model`/`-m` keeps the operator's value. An `--argv` payload is
 /// a whole harness command, so nothing joins it.
-fn fence_model(argv: &[String], bundle: &mut Vec<String>, model: String, stderr: &mut Vec<String>) {
+fn fence_model(
+    argv: &[String],
+    bundle: &mut Vec<String>,
+    model: String,
+    stderr: &mut Vec<String>,
+) -> bool {
     if argv.iter().any(|t| t == "--argv") {
         stderr.push(format!(
             "fno agent spawn: model skipped (argv already carries an --argv payload); {model} ignored"
         ));
-        return;
+        return false;
     }
     let typed = argv.iter().position(|t| t == "--").map(|i| &argv[i + 1..]);
     let typed_model = typed.is_some_and(|tail| {
@@ -1462,12 +1657,13 @@ fn fence_model(argv: &[String], bundle: &mut Vec<String>, model: String, stderr:
             .any(|t| t == "--model" || t == "-m" || t.starts_with("--model="))
     });
     if typed_model {
-        return;
+        return false;
     }
     if typed.is_none() && bundle.is_empty() {
         bundle.push("--".to_string());
     }
     bundle.extend(["--model".to_string(), model]);
+    true
 }
 
 /// The spawn_defaults_applied receipt, through the journal op (the WRITE
@@ -1520,6 +1716,21 @@ fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// One scalar of a spawn-defaults block. The payload still names the lane
+/// word `substrate`, while config spells it `as`: `as` wins, and a YAML file
+/// that keeps the pre-rename `substrate` key still answers.
+fn overlay_field(table: &toml::Table, key: &str) -> String {
+    if key != "substrate" {
+        return cfg_str(Some(table), key);
+    }
+    let lane = cfg_str(Some(table), "as");
+    if lane.is_empty() {
+        cfg_str(Some(table), "substrate")
+    } else {
+        lane
+    }
+}
+
 /// One spawn-defaults block as the overlay command's JSON view (Python
 /// `_overlay_payload`): the typed dump carries every scalar plus the harness
 /// table.
@@ -1535,7 +1746,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
         "account",
         "pane_group",
     ] {
-        out.insert(key.to_string(), json!(cfg_str(Some(table), key)));
+        out.insert(key.to_string(), json!(overlay_field(table, key)));
     }
     if let Some(harness) = table.get("harness").and_then(toml::Value::as_table) {
         let mut blocks = Map::new();
@@ -1556,7 +1767,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
                     "account",
                     "pane_group",
                 ] {
-                    let value = cfg_str(Some(b), key);
+                    let value = overlay_field(b, key);
                     if !value.is_empty() {
                         view.insert(key.to_string(), json!(value));
                     }

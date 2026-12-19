@@ -720,7 +720,14 @@ fn inject_row(remote: &Remote, home: &std::path::Path, row: &BusRow) -> bool {
         let _ = mail_bus::mark(remote, &row.msg_id, mail_bus::REFUSED, Some(&reason));
         return true;
     }
-    let argv = local_send_argv(&row.to_name, &row.payload, row.raw, &row.from_id);
+    let argv = local_send_argv(
+        &row.to_name,
+        &row.payload,
+        row.raw,
+        &row.from_id,
+        &row.msg_id,
+        &row.in_reply_to,
+    );
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     match cmd.output_bounded(LOCAL_SECS) {
@@ -842,6 +849,7 @@ pub(crate) fn flush(remote: &Remote) -> Result<usize, String> {
             field("payload"),
             value.get("raw").and_then(|v| v.as_i64()).unwrap_or(0) != 0,
             None,
+            Some(field("in_reply_to")).filter(|p| !p.is_empty()),
         ) {
             Ok(_) => drained += 1,
             Err(e) => {

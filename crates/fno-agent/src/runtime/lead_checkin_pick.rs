@@ -2,10 +2,73 @@
 //! and the journal keys that say whether the next beat found it taken.
 //! The beat never decides; it names a command. A beat that offered a pick
 //! and finds it still offered, with no `--pick` answer, reads `reactive`.
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// The journal key that carries the rendered pick line.
 const PICK_LINE: &str = "pick_line";
+
+/// The journal key that carries the starts a `--pick` answer already settled.
+const PICK_ANSWERED: &str = "pick_answered";
+
+/// The most answers a beat remembers.
+const ANSWERED_CAP: usize = 16;
+
+/// How long an answer keeps a start off the pick. A decline that never ended
+/// hid startable nodes for good.
+const ANSWER_HOLD_S: i64 = 24 * 60 * 60;
+
+/// The beat keys that carry the spawn gate's verdict and its refused axis.
+const GATE: &str = "capacity_gate";
+const GATE_AXIS: &str = "capacity_gate_axis";
+
+/// One `--pick` answer. It settles the start command, not the node: a node
+/// that moves from a blueprint to a build is a new offer. A row of the older
+/// shape, a bare node id with no time, does not parse and so reads expired.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Answer {
+    node: String,
+    pub(crate) command: String,
+    ts: i64,
+}
+
+/// The pick the previous beat offered: its node and command.
+fn last_pick(previous: Option<&Value>) -> Option<(String, String)> {
+    let p = previous?;
+    let node = p["pick_node"].as_str()?;
+    let command = p["pick_offered"].as_str()?;
+    Some((node.to_string(), command.to_string()))
+}
+
+/// The answers that still hold at `now` (epoch seconds): the previous beat's,
+/// plus this beat's `--pick` against the last offer. An answer ends after a
+/// day. It also ends once `taken` says a worker has the node, so a worker that
+/// dies returns its node to the offers.
+pub(crate) fn settled(
+    previous: Option<&Value>,
+    pick: Option<&str>,
+    now: i64,
+    taken: impl Fn(&str) -> bool,
+) -> Vec<Answer> {
+    let mut answers: Vec<Answer> = previous
+        .and_then(|p| p[PICK_ANSWERED].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| Answer::deserialize(a).ok())
+        .collect();
+    if pick.is_some_and(|t| !t.trim().is_empty()) {
+        if let Some((node, command)) = last_pick(previous) {
+            answers.retain(|a| a.command != command);
+            answers.push(Answer {
+                node,
+                command,
+                ts: now,
+            });
+        }
+    }
+    answers.retain(|a| now - a.ts < ANSWER_HOLD_S && !taken(&a.node));
+    answers.split_off(answers.len().saturating_sub(ANSWERED_CAP))
+}
 
 fn ids(bp: &Value, key: &str) -> Vec<String> {
     bp.get(key)
@@ -19,10 +82,12 @@ fn ids(bp: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every node id the beat still names as startable, in offer order, with
-/// the command that starts it: a blueprint start, then an adjacent offer,
-/// then target-ready, then plan-ready, then a batch's contain command. An
-/// idle child offers nothing: its owner is usually the lead's own epic.
+/// Every node id the beat still names as startable, in offer order, with the
+/// command that starts it: a blueprint start, then target-ready, then
+/// plan-ready, then a batch's contain command. An idle child offers nothing:
+/// its owner is usually the lead's own epic. The outside offers come last.
+/// They print only when the scope is drained, and then the first one is the
+/// pick: a lead with nothing due takes the next work nobody leads closely.
 fn offers(bp: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     // Seat entries are typed on read (the blueprint's own SeatScope shape):
@@ -38,10 +103,7 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
     for s in &seats {
         out.push((
             s.scope.clone(),
-            format!(
-                "fno agent spawn --as thread --promote {} \"/fno:lead\"",
-                s.scope
-            ),
+            crate::lead_checkin_blueprint::seat_command(&s.scope),
         ));
     }
     for id in ids(bp, "starts") {
@@ -49,14 +111,6 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
             id.clone(),
             crate::lead_checkin_blueprint::start_command("/blueprint", &id, true),
         ));
-    }
-    for o in bp["offers"].as_array().into_iter().flatten() {
-        if let (Some(command), Some(id)) = (o["command"].as_str(), o["id"].as_str()) {
-            out.push((
-                id.to_string(),
-                crate::lead_checkin_blueprint::start_command(command, id, true),
-            ));
-        }
     }
     for key in ["target_ready", "plan_ready"] {
         for id in ids(bp, key) {
@@ -71,20 +125,42 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
             out.push((owner.to_string(), command.to_string()));
         }
     }
+    out.extend(crate::lead_checkin_blueprint::offer_starts(bp));
     out
+}
+
+/// Why a beat offers no pick: the gate refused, every start was answered, or
+/// the reading's own reason for an empty list.
+fn none_why(bp: &Value, refused_axis: Option<String>, offered: &[(String, String)]) -> String {
+    if let Some(axis) = refused_axis {
+        return format!("at capacity: {axis}");
+    }
+    if !offered.is_empty() {
+        let ids: Vec<&str> = offered.iter().map(|(id, _)| id.as_str()).collect();
+        return format!("answered in the last day: {}", ids.join(", "));
+    }
+    bp["skips"]
+        .as_array()
+        .and_then(|skips| skips.first())
+        .and_then(|skip| skip["reason"].as_str())
+        .unwrap_or("nothing startable in scope")
+        .to_string()
 }
 
 /// Add the pick keys to the beat's data: `pick_offered` (the command or
 /// null), `pick_node`, `pick` (the lead's `--pick` text or null), `pick_line`
 /// (the rendered line), and `reactive` (only when the previous beat offered
-/// a pick: true when it is still offered and no `--pick` answered it). With
-/// no blueprint reading the beat measured nothing, so no key claims it.
+/// a pick: true when it is still offered and no `--pick` answered it).
+/// `answers` comes from [`settled`]. A beat whose spawn gate refused offers
+/// nothing and names the axis. With no blueprint reading the beat measured
+/// nothing, so no key claims it.
 pub(crate) fn annotate(
     data: &mut Map<String, Value>,
     bp: Option<&Value>,
     previous: Option<&Value>,
     pick: Option<&str>,
     blueprint_error: Option<&str>,
+    answers: &[Answer],
 ) {
     let Some(bp) = bp else {
         // A failed blueprint reading measured nothing, but the pick line
@@ -105,29 +181,33 @@ pub(crate) fn annotate(
         );
         return;
     };
-    let now = offers(bp);
     let answer = pick.map(str::trim).filter(|t| !t.is_empty());
-    let last = previous.and_then(|p| {
-        let node = p["pick_node"].as_str()?;
-        let command = p["pick_offered"].as_str()?;
-        Some((node.to_string(), command.to_string()))
+    let last = last_pick(previous);
+    let refused_axis = (data.get(GATE).and_then(Value::as_str) == Some("refused")).then(|| {
+        data.get(GATE_AXIS)
+            .and_then(Value::as_str)
+            .unwrap_or("the spawn gate refuses")
+            .to_string()
     });
+    let offered = offers(bp);
+    let now: Vec<&(String, String)> = offered
+        .iter()
+        .filter(|(_, command)| {
+            refused_axis.is_none() && !answers.iter().any(|a| a.command == *command)
+        })
+        .collect();
     let reactive = last
         .as_ref()
-        .map(|(node, _)| answer.is_none() && now.iter().any(|(id, _)| id == node));
+        .map(|(_, command)| answer.is_none() && now.iter().any(|(_, c)| c == command));
     let first = now.first();
     let mut line = match first {
         Some((_, command)) => {
             format!("pick: {command} (answer with --pick \"<what you started>\")")
         }
-        None => {
-            let why = bp["skips"]
-                .as_array()
-                .and_then(|skips| skips.first())
-                .and_then(|skip| skip["reason"].as_str())
-                .unwrap_or("nothing startable in scope");
-            format!("pick: none offered ({why})")
-        }
+        None => format!(
+            "pick: none offered ({})",
+            none_why(bp, refused_axis, &offered)
+        ),
     };
     if let (Some(true), Some((_, command))) = (reactive, last.as_ref()) {
         line = format!("pick: the last offer ({command}) went untaken. {line}");
@@ -135,6 +215,7 @@ pub(crate) fn annotate(
     data.insert("pick_offered".into(), json!(first.map(|(_, c)| c)));
     data.insert("pick_node".into(), json!(first.map(|(n, _)| n)));
     data.insert("pick".into(), json!(answer));
+    data.insert(PICK_ANSWERED.into(), json!(answers));
     data.insert(PICK_LINE.into(), json!(line));
     if let Some(reactive) = reactive {
         data.insert("reactive".into(), json!(reactive));

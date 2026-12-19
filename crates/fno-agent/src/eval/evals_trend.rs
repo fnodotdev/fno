@@ -9,7 +9,12 @@
 //! at this PR's base): tier-segment stats, half-open windows, graduation
 //! candidates. The per-task compare of two runs lives in `evals_compare`.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+mod shipped;
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -18,7 +23,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 const EXIT_USAGE: i32 = 2;
-const USAGE: &str = "usage: fno-agent evals-trend --history <jsonl> (--mode report [--since K] [--graduate N] [--json] [--compare A --to B [--repeats N] [--bank DIR] [--prices JSON]] [--by-failure-type [--repeats N] [--bank DIR]] [--check-metrics [--bank DIR] [--spend]] [--judge-agreement <labels.yaml>] [--draft-labels <labels.yaml>] [--planned <json>] [--qualification <manifest.json>] [--by-cohort [--prices <json>]] [--predict [--bank DIR]] [--climb --baseline C --trial C [--cohorts-yaml P] [--stage V --trial-lane L]] | --mode trend | --mode summary) [--stale-days N] [--now <rfc3339>]";
+const USAGE: &str = "usage: fno-agent evals-trend --history <jsonl> (--mode report [--since K] [--graduate N] [--json] [--compare A --to B [--repeats N] [--bank DIR] [--prices JSON]] [--by-failure-type [--repeats N] [--bank DIR]] [--check-metrics [--bank DIR] [--spend]] [--judge-agreement <labels.yaml>] [--draft-labels <labels.yaml>] [--planned <json>] [--qualification <manifest.json>] [--by-cohort [--prices <json>] [--shipped]] [--predict [--bank DIR]] [--climb --baseline C --trial C [--cohorts-yaml P] [--stage V --trial-lane L]] | --mode trend | --mode summary) [--stale-days N] [--now <rfc3339>]";
 
 /// One history row: the fields the folds read. Absent keys read as the
 /// Python fold read them (missing `variant` is baseline, missing `ts` is
@@ -70,6 +75,15 @@ impl Row {
 
 pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usize>) -> Vec<Row> {
     let text = std::fs::read_to_string(history).unwrap_or_default();
+    let mut rows = parse_rows(&text, variant);
+    if let Some(k) = since {
+        let at = rows.len().saturating_sub(k);
+        rows.drain(..at);
+    }
+    rows
+}
+
+fn parse_rows(text: &str, variant: Option<&str>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -118,11 +132,89 @@ pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usiz
             raw: v,
         });
     }
-    if let Some(k) = since {
-        let at = rows.len().saturating_sub(k);
-        rows.drain(..at);
-    }
     rows
+}
+
+/// The baseline rows of one history file, held between calls. The file is
+/// append-only and tens of MB of it are other variants, so a call parses the
+/// bytes added since the last one and an unchanged file costs a stat.
+struct HeldHistory {
+    path: PathBuf,
+    inode: u64,
+    stamp: (u64, Option<std::time::SystemTime>),
+    /// The end of the last whole line parsed, and the bytes just before it:
+    /// a file that no longer holds them there was rewritten, not appended to.
+    parsed: u64,
+    mark: Vec<u8>,
+    rows: Arc<Vec<Row>>,
+}
+
+const HISTORY_MARK_BYTES: usize = 64;
+
+fn baseline_rows(history: &str) -> Arc<Vec<Row>> {
+    static HELD: Mutex<Option<HeldHistory>> = Mutex::new(None);
+    let mut slot = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let held = slot.take().filter(|h| h.path == Path::new(history));
+    let Ok(next) = read_held(history, held) else {
+        return Arc::default();
+    };
+    let rows = Arc::clone(&next.rows);
+    *slot = Some(next);
+    rows
+}
+
+fn read_held(history: &str, held: Option<HeldHistory>) -> std::io::Result<HeldHistory> {
+    let mut file = std::fs::File::open(history)?;
+    let meta = file.metadata()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    let held = held.filter(|h| h.inode == meta.ino());
+    let mut base = match held {
+        Some(held) if held.stamp == stamp => return Ok(held),
+        Some(held) if holds_mark(&mut file, &held)? => held,
+        _ => HeldHistory {
+            path: PathBuf::from(history),
+            inode: meta.ino(),
+            stamp,
+            parsed: 0,
+            mark: Vec::new(),
+            rows: Arc::default(),
+        },
+    };
+    file.seek(SeekFrom::Start(base.parsed))?;
+    let mut added = Vec::new();
+    file.read_to_end(&mut added)?;
+    // A last line that is not whole JSON yet is a write in flight: the next
+    // call reads it again.
+    let whole = added
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |at| at + 1);
+    let last = added.get(whole..).unwrap_or_default();
+    if serde_json::from_slice::<Value>(last).is_err() {
+        added.truncate(whole);
+    }
+    let fresh = parse_rows(&String::from_utf8_lossy(&added), Some("baseline"));
+    if !fresh.is_empty() {
+        Arc::make_mut(&mut base.rows).extend(fresh);
+    }
+    base.parsed += added.len() as u64;
+    let end = added.len().saturating_sub(HISTORY_MARK_BYTES);
+    base.mark
+        .extend_from_slice(added.get(end..).unwrap_or_default());
+    let excess = base.mark.len().saturating_sub(HISTORY_MARK_BYTES);
+    base.mark.drain(..excess);
+    base.stamp = stamp;
+    Ok(base)
+}
+
+fn holds_mark(file: &mut std::fs::File, held: &HeldHistory) -> std::io::Result<bool> {
+    if file.metadata()?.len() < held.parsed {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(held.parsed - held.mark.len() as u64))?;
+    let mut there = vec![0; held.mark.len()];
+    file.read_exact(&mut there)?;
+    Ok(there == held.mark)
 }
 
 /// Grades a task needs in a window before the window can say anything about
@@ -709,7 +801,7 @@ pub(crate) fn wilson_rate(n: usize, passes: usize) -> (f64, f64, f64) {
 /// regression-tier timestamp vs the window). Staleness lives here so Python
 /// carries the fields instead of re-folding them (d-b6cc1a2a).
 pub(crate) fn summary_payload(history: &str, stale_days: i64, now: DateTime<Utc>) -> Value {
-    let rows = read_rows(history, Some("baseline"), None);
+    let rows = baseline_rows(history);
     let (_, regressed) = trend_fold(&rows, stale_days, now);
     let w = chrono::Duration::days(stale_days);
     let recent_alarm = recent_alarm(&rows, now - w, now);
@@ -737,6 +829,9 @@ pub(crate) fn summary_payload(history: &str, stale_days: i64, now: DateTime<Utc>
         "regression_pass_rate": pass_rate,
         "flake_count": flake_count,
         "row_count": rows.len(),
+        // The regression-bank row count: the population "last run" and the
+        // regression pass rate measure, so a reader can see the bank's size.
+        "regression_rows": reg_rows.len(),
         "never_ran": never_ran,
         "age_days": age_days,
         "stale": stale,
@@ -966,6 +1061,7 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
     let mut planned: Option<BTreeMap<String, usize>> = None;
     let mut qualification: Option<String> = None;
     let mut by_cohort = false;
+    let mut shipped = false;
     let mut predict = false;
     let mut by_failure_type = false;
     let mut check_metrics = false;
@@ -1083,6 +1179,7 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
                 Err(()) => return EXIT_USAGE,
             },
             "--by-cohort" => by_cohort = true,
+            "--shipped" => shipped = true,
             "--predict" => predict = true,
             "--by-failure-type" => by_failure_type = true,
             "--check-metrics" => check_metrics = true,
@@ -1159,6 +1256,11 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
 
     if mode == "summary" {
         return print_summary(&history, stale_days, now);
+    }
+    if shipped && !by_cohort {
+        eprintln!("evals-trend: --shipped is a --by-cohort modifier");
+        eprintln!("{USAGE}");
+        return EXIT_USAGE;
     }
     if climb && (mode != "report" || qualification.is_some() || by_cohort || compare.is_some()) {
         eprintln!("evals-trend: --climb is a report-mode fold and refuses other views (got mode '{mode}')");
@@ -1249,7 +1351,19 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
     }
     if by_cohort {
         let rows = read_rows(&history, None, since);
-        let fold = cohort_fold(&rows, prices.as_ref());
+        let mut fold = cohort_fold(&rows, prices.as_ref());
+        if shipped {
+            let repo = std::env::current_dir().unwrap_or_default();
+            let plans = crate::paths_cli::plans_dir_for(&repo);
+            let landed = shipped::fold(&rows, &repo, plans.as_deref());
+            if let Some(cohorts) = fold.pointer_mut("/cohorts").and_then(Value::as_object_mut) {
+                for (id, c) in cohorts {
+                    if let (Some(v), Some(cell)) = (landed.get(id), c.as_object_mut()) {
+                        cell.insert("shipped".into(), v.clone());
+                    }
+                }
+            }
+        }
         if json_out {
             println!(
                 "{}",
@@ -1301,8 +1415,17 @@ pub fn run_evals_trend(args: &[String]) -> i32 {
                         parts.join(",")
                     };
                     let (lane, model) = (counts("requested_lanes"), counts("observed_models"));
+                    let suspects = match &c["shipped"] {
+                        Value::Null => String::new(),
+                        sh if sh["unresolved"] == true => " shipped=unresolved".into(),
+                        sh if sh["first"] == true => " shipped=first".into(),
+                        sh => format!(
+                            " shipped=prs{} nodes{} plans{}",
+                            sh["prs"], sh["nodes"], sh["plans"]
+                        ),
+                    };
                     println!(
-                        "  {id}: lane={lane} model={model} attempts={attempts} graded={graded} accepted={accepted} rate={rate_pct:.1}% [{lo_pct:.1},{hi_pct:.1}] median={median}s in={tok_in} out={tok_out} cache_r={cache_r} cache_w={cache_w} {cost}"
+                        "  {id}: lane={lane} model={model} attempts={attempts} graded={graded} accepted={accepted} rate={rate_pct:.1}% [{lo_pct:.1},{hi_pct:.1}] median={median}s in={tok_in} out={tok_out} cache_r={cache_r} cache_w={cache_w} {cost}{suspects}"
                     );
                 }
             }

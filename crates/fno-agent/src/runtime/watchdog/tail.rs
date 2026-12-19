@@ -5,6 +5,7 @@ use crate::backlog::worked::{
     claude_projects_root, normalize_record, record_epoch, record_text, resolve_transcript,
 };
 use crate::claude_transcript_paths::{store_listing, Hit};
+use serde::Deserialize;
 use serde_json::Value;
 use std::io::{Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,20 @@ pub(crate) const TAIL_RECORDS: usize = 60;
 /// Confirmation scans deeper, so a landed wake message is never read as refused
 /// because the attach that followed it was chatty.
 pub(crate) const CONFIRM_RECORDS: usize = 120;
+
+/// The two fields the harness stamps on a synthetic provider-error record.
+#[derive(Deserialize, Default)]
+struct ErrorFlags {
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error_message: Option<bool>,
+    error: Option<String>,
+}
+
+impl ErrorFlags {
+    fn flagged(&self) -> bool {
+        self.is_api_error_message == Some(true) || self.error.as_deref() == Some("rate_limit")
+    }
+}
 
 /// One PR fact from a transcript record.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +52,11 @@ pub(crate) struct TailFacts {
     pub(crate) last_role: Option<String>,
     pub(crate) last_text: String,
     pub(crate) pr_polls: Vec<PrPoll>,
+    /// Text of the newest assistant record when it is a provider error the
+    /// harness flagged (`isApiErrorMessage` or `error: rate_limit`) and no
+    /// assistant turn follows it. Records with no role (queue operations,
+    /// cost state) and user notifications queued after it are ignored.
+    pub(crate) api_error_text: Option<String>,
 }
 
 /// The transcript listing one sweep shares, so no row walks the store itself.
@@ -89,7 +109,7 @@ pub(crate) fn facts_from_entries(
     max_records: usize,
 ) -> Option<TailFacts> {
     let entries = entries?;
-    let mut windowed: Vec<(Option<f64>, String, Option<String>, Vec<PrPoll>)> =
+    let mut windowed: Vec<(Option<f64>, String, Option<String>, Vec<PrPoll>, bool)> =
         Vec::with_capacity(entries.len());
     for record in entries {
         let record = normalize_record(record.clone());
@@ -104,22 +124,31 @@ pub(crate) fn facts_from_entries(
             record_text(&record),
             role,
             pr_poll_record(&record),
+            ErrorFlags::deserialize(&record)
+                .unwrap_or_default()
+                .flagged(),
         ));
     }
     let skip = windowed.len().saturating_sub(max_records);
     let window = &windowed[skip..];
     let records: Vec<(Option<f64>, String)> =
-        window.iter().map(|(e, t, _, _)| (*e, t.clone())).collect();
+        window.iter().map(|(e, t, ..)| (*e, t.clone())).collect();
     let last_event_epoch = records.iter().rev().find_map(|(e, _)| *e);
     let mut last_role = None;
     let mut last_text = String::new();
-    for (_, text, role, _) in window.iter().rev() {
+    for (_, text, role, ..) in window.iter().rev() {
         if role.is_some() {
             last_role = role.clone();
             last_text = text.clone();
             break;
         }
     }
+    let api_error_text = window
+        .iter()
+        .rev()
+        .find(|w| w.2.as_deref() == Some("assistant"))
+        .filter(|w| w.4)
+        .map(|w| w.1.clone());
     let pr_polls: Vec<PrPoll> = window.iter().flat_map(|w| w.3.iter().cloned()).collect();
     let tail_text = records
         .iter()
@@ -133,6 +162,7 @@ pub(crate) fn facts_from_entries(
         last_role,
         last_text,
         pr_polls,
+        api_error_text,
     })
 }
 

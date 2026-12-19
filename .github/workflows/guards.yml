@@ -274,6 +274,16 @@ jobs:
         working-directory: crates/fno
         run: cargo build --bin fno
 
+      - name: Command surface and caller ratchet
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: crates/fno/target/debug/fno doctor lint command-ratchet
+
+      - name: Retired spec command references
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ci/check-no-stale-spec-refs.sh
+
       - name: State-roots ratchet (declared root)
         if: ${{ !cancelled() }}
         env:
@@ -320,6 +330,14 @@ jobs:
         env:
           FIXTURE_DATES_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-fixture-dates.sh
+
+      # Experimental exits: every experimental.<feature> key names the release
+      # that retires it (scripts/ci/experimental-exits.tsv), and a key still
+      # registered once a final release at or past that exit has shipped fails.
+      - name: Experimental exit release check
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: bash scripts/ci/check-experimental-exits.sh
 
       # The JSON-stdout house contract: a -J command prints exactly one JSON
       # document on stdout ([] on empty, {ok:false} on a refused read), so an
@@ -436,6 +454,11 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: bash scripts/ci/check-image-leaks.sh
+
+      - name: Image-leak host needle test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_image_leaks_hosts.sh
 
       - name: Commit identities are on the allowlist
         if: ${{ !cancelled() }}
@@ -889,11 +912,15 @@ jobs:
       # trigger made a README-only PR pay the full clean-runner
       # matrix for a scan that takes seconds. The matrix still runs daily,
       # on dispatch, and on install-surface change, and keeps its
-      # readme-commands row for those runs.
-      - name: README install commands are proven by matrix pass rows
+      # readme-commands row for those runs. The self-test watches the gate
+      # fail first: fixture trees plant an unproven command and a pass-rowless
+      # matrix, and the guard must refuse both.
+      - name: README install commands are proven by matrix pass rows (selftest, then check)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: bash scripts/ci/check-readme-install-commands.sh
+        run: |
+          bash scripts/ci/check-readme-install-commands.sh --self-test
+          bash scripts/ci/check-readme-install-commands.sh
 
       # From internal-refs.yml. The check-no-internal-refs guard blocks four
       # leak classes: internal/ vault-path literals in shipped prose,

@@ -14,6 +14,7 @@
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
+use crate::lane::{runtime_lane, Lane, LaneLaunch, IMAGE_NAME};
 use crate::paths::{self, AgentsHome};
 use crate::protocol::{
     read_request, write_request, write_response, ErrorCode, Namespace, Request, Response,
@@ -41,7 +42,7 @@ mod rm_refusal_detail;
 mod rm_teardown;
 pub(crate) mod roster_death;
 mod stop_by_session;
-mod stop_refusal_detail;
+pub mod stop_refusal_detail;
 pub(crate) mod store_socket_sweep;
 pub(crate) mod worktree_sweep;
 pub(crate) use self::blocking_bound::directory_bytes;
@@ -94,10 +95,11 @@ impl DaemonState {
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
     pub idle_exit: Duration,
-    /// Path to the `fno-agent-worker` binary. Resolved from the daemon's own
-    /// executable directory by default; overridable via `FNO_AGENT_WORKER_BIN`
-    /// (tests point this at the cargo-built binary).
-    pub worker_bin: PathBuf,
+    /// The worker lane the daemon launches for stream workers: the fno with the
+    /// nested `agent internal runtime worker` argv. Resolved once at
+    /// construction; `FNO_AGENT_WORKER_BIN` names the image directly (tests
+    /// point this at the cargo-built binary).
+    pub worker_launch: LaneLaunch,
     /// Run one bounded reconcile sweep on daemon startup, CONCURRENTLY with the
     /// accept loop (Architecture B, plan; concurrency per).
     /// It used to complete before the daemon served anything, which on a large
@@ -124,7 +126,7 @@ impl Default for DaemonOptions {
     fn default() -> Self {
         DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin: resolve_worker_bin(),
+            worker_launch: worker_lane_default(),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("."),
             notify_on_blocked: true,
@@ -133,15 +135,12 @@ impl Default for DaemonOptions {
     }
 }
 
-pub(crate) fn resolve_worker_bin() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
-        return PathBuf::from(v);
-    }
-    // Side-by-side with the daemon binary.
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fno-agent-worker")))
-        .unwrap_or_else(|| PathBuf::from("fno-agent-worker"))
+/// The worker lane for [`DaemonOptions::default`]. The shared resolver first; a
+/// machine with no resolvable lane still constructs (the options struct must be
+/// total), falling back to the legacy bare spelling for PATH lookup.
+fn worker_lane_default() -> LaneLaunch {
+    runtime_lane(Lane::Worker)
+        .unwrap_or_else(|| LaneLaunch::for_image(PathBuf::from(IMAGE_NAME), Lane::Worker))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1209,10 +1208,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         Ok(pair) => pair,
         Err(DaemonError::AlreadyRunning(sock)) => {
             // Race loser: the winner serves. Say so, or a clean exit reads as a dead daemon.
-            eprintln!(
-                "fno-agent-daemon: another daemon serves {}; exiting",
-                sock.display()
-            );
+            eprintln!("daemon: another daemon serves {}; exiting", sock.display());
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -1638,6 +1634,7 @@ type CodexThreadHandle = Arc<crate::codex_thread::CodexThreadActor>;
 
 use crate::codex_thread::InterruptOutcome;
 
+mod codex_thread_ask;
 mod codex_thread_lane;
 mod codex_thread_resume;
 mod connection;
@@ -2346,7 +2343,8 @@ async fn spawn_claude_stream_lane(
         &holder,
         &child_argv,
     );
-    let mut cmd = std::process::Command::new(&ctx.opts.worker_bin);
+    let mut cmd = std::process::Command::new(&ctx.opts.worker_launch.image);
+    cmd.args(ctx.opts.worker_launch.lane_argv);
     cmd.args(&worker_args);
     cmd.process_group(0);
     let child = match cmd.spawn() {
@@ -2845,60 +2843,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
                 );
             }
         } else {
-            let handle = match ensure_codex_thread_handle(ctx, &entry).await {
-                Ok(handle) => handle,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            // Submit + bounded wait: while a turn is driving this STEERS into
-            // it instead of queueing behind a whole 600s turn, and a turn
-            // longer than the bound answers `in_flight` (reply: null) with the
-            // turn id - the old shape held a lock past the client's 120s
-            // RESPONSE_DEADLINE and the ask failed silently while the daemon
-            // kept driving. The reply is never lost: it persists in the
-            // rollout and surfaces via `agent_ask_done` when the turn ends.
-            let submitted = match handle.submit(message).await {
-                Ok(reply_rx) => reply_rx,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            let turn = match tokio::time::timeout(crate::codex_thread::ask_wait(), submitted).await
-            {
-                Ok(Ok(Ok(receipt))) => receipt,
-                Ok(Ok(Err(error))) => {
-                    return Response::err(req.id, ErrorCode::Internal, error);
-                }
-                Ok(Err(_)) => {
-                    return Response::err(
-                        req.id,
-                        ErrorCode::Internal,
-                        "codex thread actor is gone",
-                    );
-                }
-                Err(_) => {
-                    return Response::ok(
-                        req.id,
-                        json!({
-                            "reply": null,
-                            "backend": "codex-thread",
-                            "turn_id": handle.current_turn_id(),
-                            "status": "in_flight",
-                            "harness_session_id": entry.harness_session_id,
-                        }),
-                    );
-                }
-            };
-            // The registry bump + agent_ask_done event fire from the actor's
-            // on-done hook now, not here: an in_flight ask returns before the
-            // turn ends, so this path only formats the answer.
-            return Response::ok(
-                req.id,
-                json!({
-                    "reply": turn.text,
-                    "backend": "codex-thread",
-                    "turn_id": turn.turn_id,
-                    "status": turn.status,
-                    "harness_session_id": entry.harness_session_id,
-                }),
-            );
+            return codex_thread_ask::ask_codex_thread(ctx, req, &entry, message).await;
         }
     }
 

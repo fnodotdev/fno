@@ -12,7 +12,7 @@
 /// list against that set, so a new command cannot land without a `--help` entry
 ///.
 pub const CLIENT_COMMAND_USAGE: &[&str] = &[
-    "spawn <name> [prompt] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [--tab <N|name|new>] [--portal N|new] [-x|--split left|right|up|down] [--from <portal N|worker|current>] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>] [--runbook <file>] [--rehearse]  # a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo; --runbook makes the runbook file the prompt and writes a run file under the agents home, --rehearse skips its irreversible steps [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
+    "spawn [prompt] [--name <name>] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [--tab <N|name|new>] [--portal N|new] [-x|--split left|right|up|down] [--from <portal N|worker|current>] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>] [--runbook <file>] [--rehearse]  # the one positional is the prompt, and a second refuses; --name names the worker, minted from --node or the prompt when omitted; a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo; --runbook makes the runbook file the prompt and writes a run file under the agents home, --rehearse skips its irreversible steps [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
     "ask <name> <message> [--cwd <dir>|--fresh|--here] [--answer allow_once|deny]",
     "list [--all] [--status <writing|quiet|parked|orphaned|refused|unknown|signed_out|harness_error>] [--progress <advancing|awaiting-operator|parked|refused|unknown>]",
     "status",
@@ -102,6 +102,90 @@ Required: --state, --transcript, --cwd. Unknown flags are tolerated for
 shim forward-compat. stdout is one JSON decision; exit 0 = a decision
 (verdict allow or block), 2 = bad arguments.
 ";
+
+/// Machine doors fno invokes itself: they parse their own grammar and refused
+/// `--help`. The intercept in `main` answers before any door runs, so a help
+/// request never reaches one that would do real work on it. A door with a
+/// richer help of its own stays out of this list.
+pub const MACHINE_DOORS: &[&str] = &[
+    "backlog-orphan-plans",
+    "board",
+    "canonical-check",
+    "chats",
+    "claim",
+    "claude-birth-exec",
+    "codex-assign-project",
+    "context-run",
+    "day",
+    "delivery-evaluate",
+    "detect",
+    "do",
+    "docs",
+    "evals",
+    "evals-arm",
+    "evals-attempt",
+    "evals-trend",
+    "harness-roster",
+    "hook",
+    "lead-shape",
+    "lead-state",
+    "machine-mail-send",
+    "mail-backfill",
+    "mail-envelope",
+    "mail-hold",
+    "mail-inject",
+    "mail-notify-self",
+    "mail-receipt",
+    "mail-record",
+    "mail-remote",
+    "mail-threads",
+    "manifest-eval",
+    "manifest-for-session",
+    "name-mint",
+    "node-origin",
+    "node-route",
+    "notify-watch",
+    "org-remote",
+    "pane-rebind",
+    "pending-session-row",
+    "plugin-install",
+    "pr-heal",
+    "pr-park",
+    "pr-push",
+    "pr-rebase",
+    "pr-worktree",
+    "publish-review",
+    "question-clear",
+    "question-intake",
+    "reclaim",
+    "reentry-plan",
+    "registry-commit",
+    "release-notes",
+    "resume-argv",
+    "resume-receipt",
+    "review-start",
+    "roster-reap",
+    "scratch",
+    "spawn-remote",
+    "state",
+    "sync-canonical",
+    "term-shape",
+    "term-state",
+    "terminals",
+    "territory-verdict",
+    "test-delta",
+    "update-journal",
+    "user-hours",
+    "wave",
+    "worker-wake",
+];
+
+/// The help body for a machine door, or `None` when `command` is not one.
+pub fn machine_door_help(command: &str) -> Option<String> {
+    MACHINE_DOORS.contains(&command).then(|| {
+        format!("usage: fno-agent {command} [args]  # an internal machine door that fno invokes itself, not a public command; its argument grammar is its module's own")
+    })
+}
 
 /// The fuller help body for `command`, when one exists above. `None` falls
 /// through to the one-line `command_usage` entry.

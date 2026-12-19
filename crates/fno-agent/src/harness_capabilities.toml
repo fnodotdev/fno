@@ -2,7 +2,7 @@
 # regenerates the one copy on every build: crates/fno/src/harness_capabilities.toml
 # (include_str!ed by the fno mux). Edit the canonical and rebuild; the
 # rust-ci generated-copies dirty-tree step fails on a hand-edited copy.
-map_version = 27
+map_version = 28
 
 [harness.claude]
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
@@ -52,6 +52,11 @@ permission_modes = ["default", "acceptEdits", "auto", "dontAsk", "plan", "bypass
 # roster (2026-09-27). Configured account records merge in on top at read
 # time, so a routed pin keeps its route.
 models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
+# The lead-spawn frontier model: the final tier of the lead pin when no
+# agents.leads key and no predecessor row answers (team key, then default,
+# then predecessor, then this). A row without the key leaves --promote and
+# --hand-off spawns lane-default.
+lead_model = "opus"
 # The composer's `--` flag picker: launch flags captured once off
 # `claude --help` (2.1.283, 2026-09-28), chip- and door-owned flags left
 # out. An entry carries ` <value>` when the flag takes one.
@@ -282,6 +287,11 @@ permission_modes = [
 # visibility=hide rows gpt-reserve and codex-auto-review are excluded). The
 # live cache merges in on top at read time, so a fresher catalog wins.
 models = ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
+# The lead-spawn frontier model: the final tier of the lead pin when no
+# agents.leads key and no predecessor row answers (team key, then default,
+# then predecessor, then this). A row without the key leaves --promote and
+# --hand-off spawns lane-default.
+lead_model = "gpt-6-astra"
 # The composer's `--` flag picker: launch flags captured once off
 # `codex --help` (0.157.1, 2026-09-28); --cd/-C and --worktree stay out
 # (the cwd chip and the worktree box own them), -m (model chip), -s
@@ -300,9 +310,9 @@ launch_flags = [
 ]
 resume = "native-thread"
 # A codex thread lives on the SHARED `codex app-server daemon`, which owns it.
-# So it survives mux death AND `fno-agent-daemon` death: neither process
+# So it survives mux death AND daemon-lane death: neither process
 # holds it. The bit was first flipped for mux survival alone, when the lane
-# forked a private app-server per worker as a child of `fno-agent-daemon`.
+# forked a private app-server per worker as a child of the daemon lane.
 # That child did survive mux death and did not obviously survive its own
 # parent's, so the bit promised more than it delivered; measured 2026-08-27,
 # corrected 2026-08-28 (docs/architecture/codex-thread-driver.md).
@@ -387,20 +397,25 @@ headless = "argv-add-dir"
 carries = ["model", "yolo", "permission_mode", "effort", "add_dir"]
 passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode"]
 
+# Keys answer a codex PANE's prompt. A thread answers the app-server's
+# requestApproval by its request id (runtime/codex_approval.rs).
 [harness.codex.permission_response.allow_once]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["1"]
+substrates = ["pane"]
 
 [harness.codex.permission_response.allow_always]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["2"]
+substrates = ["pane"]
 
 [harness.codex.permission_response.deny]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["3"]
+substrates = ["pane"]
 
 # `codex` bare is the interactive create. Measured 2026-09-13 (0.154.0): a
 # bare `codex -C` thread (01a09bcd) stayed absent from the daemon's loaded
@@ -829,8 +844,8 @@ native_verbs = ["/help", "/init", "/redo", "/share", "/undo"]
 # custom override is invisible to this table by construction.
 native_verb_meta = { "/help" = { use_when = "show help and built-in commands", risk = "safe", built_in = true }, "/init" = { use_when = "write the project AGENTS.md guide", risk = "safe", built_in = true }, "/redo" = { use_when = "re-apply the last undone change", risk = "safe", built_in = true }, "/share" = { use_when = "create a share link for this session", risk = "safe", built_in = true }, "/undo" = { use_when = "undo the agent's last file change", risk = "safe", built_in = true } }
 # opencode submits on two lanes. A serve thread takes the turn over HTTP
-# (`opencode_serve::steer_registered_session`, driven by `fno-agent-worker
-# --opencode-turn`) and reads no key. A pane takes a
+# (`opencode_serve::steer_registered_session`, driven by the worker lane's
+# `--opencode-turn`) and reads no key. A pane takes a
 # CR. Measured on a live 1.18.33 TUI, 2026-10-31: a CR after a typed line starts
 # the turn, on the home screen and in a session, and a line typed during a busy
 # turn queues as the next turn. A zero settle worked twice, so the 800 is the
@@ -870,7 +885,7 @@ headless = "unmeasured"
 # 2026-10-05: "zai-coding-plan/glm-5.3-flash": "high"). On 2.x it rides the
 # session's model ref as its variant. On both contracts the state-root grant
 # rides FNO_WORKER_ADD_DIRS -> per-session external_directory rules, and the
-# turn driver (`fno-agent-worker --opencode-turn`) answers each permission
+# turn driver (the worker lane's `--opencode-turn`) answers each permission
 # ask through the fnod ladder after the user's own opencode rules. fno writes
 # no serve permission config on either contract. The operator
 # --add-dir axis refuses on this lane (client.rs fail-closed matrix). Every
@@ -1027,7 +1042,7 @@ resume = "native-session"
 # TRUE, and the seven-step restart journey is the evidence (the retired
 # Python thread keeper journey, first green 2026-09-01 on pi 0.84.2; its
 # Rust successor is crates/fno-agent/tests/keeper_revival.rs): with the mux
-# server AND fno-agent-daemon
+# server AND the daemon lane
 # both SIGKILLed, the keeper-hosted child stayed alive under launchd with cwd
 # and session id unchanged, the restart sweep re-bound the same row (same
 # child pid, same socket, same session id), ~/.pi/agent/sessions gained no
@@ -2159,7 +2174,7 @@ state = "capable"
 #                  subscriber seat, and the daemon's keeper sweep already
 #                  rebinds rows by socket path. Same pid, same session id.
 #                  Basis: the pane and thread keepers are the same binary
-#                  (fno-agent-worker --keeper | --pane) and the daemon sweep
+#                  (the worker lane's --keeper | --pane arms) and the daemon sweep
 #                  keys on the socket path alone (daemon.rs keeper_registry_sweep).
 #   server-resume  the pane TUI owns its rollout in-process and must EXIT
 #                  before the daemon resumes the SAME rollout id through the
@@ -2319,12 +2334,12 @@ state = "missing"
 reason = "no fno hook registration for zcode (no plugin hook file and no capability install lane)"
 
 [harness.muse.hooks.lead_guard]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.muse.hooks.lead_reinject]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.claude.hooks.pretool_guards]
 state = "supported"
@@ -2371,8 +2386,8 @@ state = "missing"
 reason = "no fno hook registration for zcode (no plugin hook file and no capability install lane)"
 
 [harness.muse.hooks.pretool_guards]
-state = "missing"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane)"
+state = "impossible"
+reason = "no fno hook registration for muse beyond the Stop session shim (no pretool or reinject hook file)"
 
 [harness.claude.hooks.session_state]
 state = "supported"
@@ -2453,11 +2468,14 @@ blocked = "none"
 state = "supported"
 via = ["cli/src/fno/setup/assets/pi/footnote.ts", "crates/fno-agent/src/runtime/hook/adapter/pi.rs", "crates/fno-agent/src/runtime/hook/session_state.rs"]
 
-# omp has a `tool_approval_requested` event, but the extension does not push
-# it yet, so blocked stays "none" as on pi.
+# omp's wrapper emits `tool_approval_requested` when a tool needs approval and
+# an extension handler is registered; the extension pushes it as Notification.
+# `tool_approval_resolved` pushes PostToolUse, so an answered approval reads
+# working at once rather than at the next tool call. A denial reads working
+# until Stop. No screen backstop: pi's manifest declares no blocked rule.
 [harness.omp.hooks.session_state.wiring]
-events = { UserPromptSubmit = "working", PreToolUse = "working", Stop = "done" }
-blocked = "none"
+events = { UserPromptSubmit = "working", PreToolUse = "working", PostToolUse = "working", Stop = "done" }
+blocked = "Notification"
 
 [harness.gemini.hooks.session_state]
 state = "missing"
@@ -2484,8 +2502,18 @@ state = "missing"
 reason = "session-state push for zcode ships as hooks/zcode-session-report.sh via the shared plugin Stop shim hooks/session-state.sh, unproven until a live fire"
 
 [harness.muse.hooks.session_state]
-state = "missing"
-reason = "no fno hook registration for muse; the thread host (eval/muse/host.rs) shortens a live conversation hold at MSP turn/completed, and a muse TUI typed in a pane has no push"
+state = "supported"
+via = ["hooks/muse-session-state-stop.sh", "crates/fno-agent/src/runtime/hook/adapter/muse.rs", "crates/fno-agent/src/runtime/hook/session_state.rs", "crates/fno-agent/src/spawn/plugin_install.rs"]
+
+# muse's Stop ends the turn. The muse plugin bundle declares the shim as a
+# Stop hook (`fno config plugin install muse`). The thread host also shortens
+# at MSP turn/completed, and the two land the same. muse exposes no
+# permission-prompt hook event, so blocked stays "none". The payload carries
+# session_id (measured 1.4.28, echo provider) but the hook env is scrubbed,
+# so the push finds only a row already bound to that session id.
+[harness.muse.hooks.session_state.wiring]
+events = { stop = "done" }
+blocked = "none"
 
 # ── event_rules ────────────────────────────────────────────────────────────────
 # The Stop-boundary rule table (docs/architecture/event-rules.md). claude and
@@ -2539,4 +2567,4 @@ reason = "no fno hook registration for zcode beyond the shared claude plugin sta
 
 [harness.muse.hooks.event_rules]
 state = "impossible"
-reason = "no fno hook registration for muse (no plugin hook file and no capability install lane), so its Stop never reaches the rule engine"
+reason = "muse's Stop hook calls only the session-state shim, so its Stop never reaches the rule engine"

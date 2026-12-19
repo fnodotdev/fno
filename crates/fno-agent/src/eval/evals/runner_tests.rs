@@ -83,6 +83,69 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         "unavailable",
         "an old row with no started worker keeps its verdict"
     );
+
+    // The transcript-cleanup contract folds in here: the test-delta cap
+    // allows no new declaration in this scope, so the pass's aim rides
+    // this table test. A claude seat's cleanup must aim at the sandbox
+    // root the worker's CLAUDE_CONFIG_DIR pin creates, every other
+    // harness's at the ambient root; a pass forgets the dir the worker
+    // actually wrote; the archive lands beside the sandbox root.
+    let state = tempfile::tempdir().unwrap();
+    let ambient = tempfile::tempdir().unwrap();
+    // SAFETY: single-key writes, restored before the test returns; the
+    // crate's other env-scoped tests hold the same contract.
+    let state_previous = std::env::var_os("FNO_STATE_DIR");
+    let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
+    unsafe {
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
+    }
+    // The legacy sandbox spelling, the resolver ladder's first hit.
+    let sandbox = state.path().join("evals/claude-config");
+    std::fs::create_dir_all(sandbox.join("projects")).unwrap();
+    let workdir = ambient.path().join("trial-tree");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let slug = crate::claude_ask::claude_cwd_slug(&workdir);
+
+    let sandbox_dir = trial_transcript_dir(&workdir, true);
+    assert_eq!(sandbox_dir, sandbox.join("projects").join(&slug));
+    let ambient_dir = trial_transcript_dir(&workdir, false);
+    assert_eq!(
+        ambient_dir,
+        crate::claude_drive::claude_projects_dir().join(&slug)
+    );
+
+    // Every attempt archives the transcript the worker actually wrote and
+    // drops its projects dir: the claude seat's archive empties the sandbox
+    // dir and never touches the ambient tree.
+    std::fs::create_dir_all(&sandbox_dir).unwrap();
+    std::fs::create_dir_all(&ambient_dir).unwrap();
+    std::fs::write(sandbox_dir.join("sess-1.jsonl"), "{}\n").unwrap();
+    std::fs::write(ambient_dir.join("sess-2.jsonl"), "{}\n").unwrap();
+    let (path, session) = archive_trial_transcript(&workdir, true, "run-1", "att-1").unwrap();
+    assert_eq!(
+        path,
+        state.path().join("evals/transcripts/run-1/att-1.jsonl")
+    );
+    assert_eq!(session, "sess-1");
+    assert!(path.is_file());
+    assert!(!sandbox_dir.exists());
+    assert!(
+        ambient_dir.exists(),
+        "the ambient root is not a claude seat's cleanup target"
+    );
+    let (_, session) = archive_trial_transcript(&workdir, false, "run-1", "att-2").unwrap();
+    assert_eq!(session, "sess-2");
+    assert!(!ambient_dir.exists());
+    assert!(archive_trial_transcript(&workdir, false, "run-1", "att-3").is_none());
+    match state_previous {
+        Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
+        None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
+    }
+    match config_previous {
+        Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
+        None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
+    }
 }
 
 #[test]
@@ -161,6 +224,21 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     std::fs::write(tree.join("AGENTS.md"), "edited").unwrap();
     assert!(!untouched_tree(&tree, &head), "a tracked edit blocks reuse");
+
+    // A second tree for the same key clones the template: same head, and the
+    // edit above does not reach it.
+    let (second, second_head) = make_sealed_tree(
+        &repo,
+        &old,
+        Some(new.as_str()),
+        None,
+        "golden-y",
+        base.path(),
+    )
+    .unwrap();
+    assert_ne!(second, tree);
+    assert_eq!(second_head, head);
+    assert!(untouched_tree(&second, &head), "the clone is pristine");
     std::fs::write(tree.join("AGENTS.md"), "rules").unwrap();
     std::fs::write(tree.join(".gitignore"), "junk\n").unwrap();
     std::fs::write(tree.join("junk"), "x").unwrap();
@@ -337,6 +415,12 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
     assert!(
         pinned.is_dir(),
         "the pinned root exists while the guard lives"
+    );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(EVAL_WORKER_MARKER)
+                && v == Some(std::ffi::OsStr::new("1"))),
+        "every pinned worker carries the eval marker"
     );
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");

@@ -28,7 +28,20 @@ pub(super) fn legs() -> Vec<super::Leg> {
             3,
             super::user_prompt::friction_offer,
         ),
+        super::Leg::new("merge-capture", 4, merge_capture),
+        super::Leg::new("diff-budget-commit", 4, crate::hook::diff_budget::run),
+        super::Leg::new("refusal-streak-record", 4, crate::hook::refusal_streak::run),
     ]
+}
+
+/// The Bash merge backstop: a merge that skipped the gh proxy lands one
+/// `merge_requested` row. In process, so a Bash call costs no extra launch.
+/// The door writes nothing for a payload with no `tool_input.command`, so
+/// every other tool passes through untouched.
+fn merge_capture(_args: &[String]) -> i32 {
+    let hook: Value = serde_json::from_str(crate::hook::read_stdin().trim()).unwrap_or(Value::Null);
+    crate::merge_provenance::run_hook_door(&json!({ "merge_provenance": { "hook": hook } }));
+    0
 }
 
 fn session_state(_args: &[String]) -> i32 {
@@ -244,15 +257,9 @@ fn read_interactive_cap() -> Option<f64> {
     })
 }
 
-fn fno_json(args: &[&str], secs: u64) -> Option<Value> {
-    let mut cmd = Command::new(super::fno_bin()?);
-    cmd.args(args);
-    serde_json::from_str(&super::bounded_stdout(cmd, None, secs)?).ok()
-}
-
 /// Spend so far from the transcript; None on any failure.
 fn probe_cost(session: &str) -> Option<f64> {
-    let j = fno_json(&["cost", session, "--json"], 10)?;
+    let j = crate::session_cost::cost_json_quiet(session)?;
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Cost {
@@ -269,7 +276,8 @@ fn probe_cost(session: &str) -> Option<f64> {
 /// The running model from the transcript; None on any failure.
 fn probe_model(transcript: Option<&str>) -> Option<String> {
     let transcript = transcript.filter(|t| !t.is_empty())?;
-    let j = fno_json(&["context", "--transcript", transcript, "--json"], 8)?;
+    let j =
+        crate::context_run::transcript_reading(Path::new(transcript), "", &super::cwd()).ok()?;
     model_of(Some(&j))
 }
 

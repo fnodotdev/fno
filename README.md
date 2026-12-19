@@ -24,7 +24,7 @@ Set the targets. Your agents do the rest. Say F[no] to mostly done.
 
 ## Install
 
-The line at the top installs the `fno` binaries into `~/.fno/install/bin`. It wires the plugin into every agent CLI it finds and runs the one-time setup with defaults. `FNO_NO_WIRE=1` skips the wiring and the setup. `fno config setup run --check` names anything the machine still lacks. Keep it current with `fno update`.
+The line at the top installs the `fno` binaries into `~/.fno/install/bin`. On a terminal, run `fno` next: its first screen wires the plugin into every agent CLI it finds with one keypress. Without a terminal (an agent or CI), or with `--yes`, the installer wires the CLIs and runs the one-time setup with defaults itself. `FNO_NO_WIRE=1` skips the wiring and the setup. `fno config setup run --check` names anything the machine still lacks. Keep it current with `fno update`.
 
 [docs/install.md](docs/install.md) covers the other routes: plugin marketplaces, Homebrew, a source build from a clone, and each harness.
 

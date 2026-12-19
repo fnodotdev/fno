@@ -454,12 +454,15 @@ fn shape_review_coverage(data: &Value, head: Option<&str>, approval_satisfies: b
 /// log unscoped, the global log scoped by the repo slug. Newest ts wins; a
 /// same-ts tie takes the SAFER word (the uncovered one).
 fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Value>, String) {
+    // A row for this PR carries its number's digits; the substring test
+    // skips the JSON parse of every other PR's rows on each status read.
+    let pr_digits = pr.to_string();
     let scan = |journal: &Path, repo_scope: Option<&str>| -> (Option<Value>, String) {
         let text = crate::event_store::journal_text(journal, &["review_coverage"]);
         let mut latest: Option<Value> = None;
         let mut latest_ts = String::new();
         for line in text.lines() {
-            if !line.contains("review_coverage") {
+            if !line.contains("review_coverage") || !line.contains(pr_digits.as_str()) {
                 continue;
             }
             let Ok(ev) = serde_json::from_str::<Value>(line) else {

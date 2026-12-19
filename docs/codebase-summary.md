@@ -205,10 +205,9 @@ The `.fno/` directory at the project root stores runtime state. It is partially 
 
 | File | Tracked | Purpose |
 |------|---------|---------|
-| `target-state.md` | No | Current pipeline iteration state |
+| `target-state.md` | No | Inputs of the target session. New installs keep it in the state folder of the project. |
 | `STATE.md` | No | Wave/task progress tracking |
 | `SUMMARY.md` | No | Task completion notes |
-| `00-INDEX.md` | Varies | Execution strategy (from /blueprint) |
 | `current-PLAN.md` | No | Active plan for target agents |
 | `CONTEXT.md` | No | User constraints for current task |
 | `config.toml` | Yes | Plugin settings |
@@ -246,7 +245,7 @@ The plugin includes test scripts but no formal test framework:
 ./scripts/validate-test-first.sh
 
 # Validate plan structure
-./scripts/validate-plan.sh
+./scripts/validate-plan.sh path/to/plan.md
 
 # Scan for anti-patterns
 ./scripts/scan-antipatterns.sh
@@ -254,10 +253,9 @@ The plugin includes test scripts but no formal test framework:
 # Print the dispatchable tasks of a plan
 fno agent internal target wave ready path/to/plan.md
 
-# Test hook behavior
-./scripts/test_stop_hook_events.sh
-./scripts/test-target-state-recovery.sh
-./scripts/test-thrashing-detection.sh
+# Test the stop decision and state recovery
+bash tests/hooks/test_loop_check_e2e.sh
+bash tests/test-target-state-recovery.sh
 ```
 
 ## Quick Start

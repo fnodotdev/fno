@@ -332,7 +332,7 @@ _session_block_raw() {
   # label has no block.
   awk -v label="$1" '
     /^## / { heading = $0; next }
-    /<!-- fno:session -->/ { grab = (index(heading, label) > 0); next }
+    /<!-- fno:session -->/ { grab = (index(heading, label) > 0); heading = ""; next }
     grab && /<!-- \/fno:session -->/ { grab=0; next }
     grab { print }
   ' "$DOC_PATH" 2>/dev/null

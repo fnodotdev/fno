@@ -58,6 +58,7 @@ pub(crate) fn notify_to(bus_dir: &Path, session: &str, out: &mut impl std::io::W
         session,
         &crate::claude_drive::claude_projects_dir(),
         &[],
+        true,
     );
     // The sent-unclaimed nag rides the same payload, as it did in the
     // Python body. The scan is outbox-shaped and early-returns before any
@@ -159,18 +160,45 @@ pub(crate) fn pending<'a>(
     session: &str,
     projects_base: &Path,
     landed: &[String],
+    recover_hosted: bool,
 ) -> Pending<'a> {
     let handle = crate::identity::canonical_handle(session);
     let forms = [crate::spawn_context::session_identity_key(session)];
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut collected: Vec<&Value> = Vec::new();
+    let mut recovery_ids = std::collections::HashSet::new();
     for form in &forms {
-        for m in crate::mail_control_drain::unread_messages(bus_dir, msgs, form) {
+        let unread = crate::mail_control_drain::unread_messages(bus_dir, msgs, form);
+        let recovery = if recover_hosted {
+            crate::mail_control_drain::recoverable_hosted(bus_dir, msgs, form, projects_base)
+        } else {
+            Vec::new()
+        };
+        recovery_ids.extend(
+            recovery
+                .iter()
+                .map(|m| crate::bus_read::str_field(m, "id").to_string()),
+        );
+        for m in unread.into_iter().chain(recovery) {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             if form_by_id.insert(id.to_string(), form.clone()).is_none() {
                 collected.push(m);
             }
         }
+    }
+    if !recovery_ids.is_empty() {
+        let mut positions = HashMap::new();
+        for (index, row) in msgs.iter().enumerate() {
+            positions
+                .entry(crate::bus_read::str_field(row, "id"))
+                .or_insert(index);
+        }
+        collected.sort_by_key(|row| {
+            positions
+                .get(crate::bus_read::str_field(row, "id"))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
     }
     let unread = collected;
     // The transcript can run to tens of MB: read it only when there is mail.
@@ -183,8 +211,9 @@ pub(crate) fn pending<'a>(
         .into_iter()
         .map(|m| {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let seen =
-                present.as_ref().is_some_and(|p| p.contains(id)) || landed.iter().any(|l| l == id);
+            let seen = (!recovery_ids.contains(id)
+                && present.as_ref().is_some_and(|p| p.contains(id)))
+                || landed.iter().any(|l| l == id);
             (m, !seen)
         })
         .collect();
@@ -200,7 +229,10 @@ pub(crate) fn pending<'a>(
             let from = m.get("from").and_then(Value::as_str).unwrap_or("");
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!("\n--- from {from} ({ts})  id:{id} ---"));
+            lines.push(format!(
+                "\n--- from {from} ({ts})  id:{} ---",
+                crate::numbers::mail_token(id)
+            ));
             lines.push(body.trim_end_matches('\n').to_string());
         }
         lines.push(
@@ -400,6 +432,46 @@ mod tests {
         assert!(ctx.contains("[/system-reminder]"));
         assert!(ctx.contains("id:m1"));
         assert!(v.get("systemMessage").is_none());
+        recovered_mail_keeps_the_newer_cursor();
+    }
+
+    fn recovered_mail_keeps_the_newer_cursor() {
+        crate::mail_hold::tests::with_hold_env(|home| {
+            let session = "d9daf3e8-1111-2222-3333-444455556666";
+            let (_dir, bus) = bus_fixture("recovery-order");
+            let projects = home.join("projects");
+            std::fs::create_dir_all(projects.join("p")).unwrap();
+            std::fs::write(
+                projects.join("p").join(format!("{session}.jsonl")),
+                format!(
+                    "{}\n",
+                    json!({"type":"user", "timestamp":"2026-01-01T00:00:00Z"})
+                ),
+            )
+            .unwrap();
+            std::fs::create_dir_all(bus.join("cursors")).unwrap();
+            std::fs::write(
+                bus.join("cursors")
+                    .join(format!("{session}.hosted-recovery-start")),
+                "2026-02-01T00:00:00Z",
+            )
+            .unwrap();
+            let rows = vec![
+                json!({"id":"msg-old", "to":session, "from":"lead", "kind":"send", "body":"lost hosted", "ts":"2026-03-01T00:00:00Z"}),
+                json!({"id":"msg-old", "to":session, "delivery":"hosted"}),
+                json!({"id":"msg-new", "to":session, "from":"lead", "kind":"send", "body":"new unread", "ts":"2026-04-01T00:00:00Z"}),
+            ];
+            let first = pending(&bus, &rows, session, &projects, &[], true);
+            let text = first.lines.join("\n");
+            assert!(text.contains("lost hosted") && text.contains("new unread"));
+            acknowledge(&bus, &rows, &first);
+            let (cursor, _) = crate::bus_read::read_cursor_file(
+                &bus.join("cursors").join(format!("{session}.json")),
+            );
+            assert_eq!(cursor.as_deref(), Some("msg-new"));
+            let retry = pending(&bus, &rows, session, &projects, &[], true);
+            assert!(!retry.lines.join("\n").contains("new unread"));
+        });
     }
 
     /// A recipient the transcript walk cannot resolve claims neither state:

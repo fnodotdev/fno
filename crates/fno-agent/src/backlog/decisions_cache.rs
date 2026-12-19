@@ -7,15 +7,16 @@
 //! then read the store a second time for near misses. One decide pass
 //! spawned six such reads and the decide+effect double pass repeated
 //! them; under fleet contention each became a 60-80 s core, which is the load spike this module removes.
-//! This module reads the store once per store version (mtime and size
-//! keyed, so a store that changes on disk rebuilds on the next query)
-//! and renders the payload shape the CLI stdout carries. The fields no
-//! gate parser reads (`plan_rulings`, the standing-law block) stay
+//! This module reads the store once per decision written (keyed on the
+//! rows' own version, so a ruling that lands rebuilds on the next query and
+//! another graph write does not) and renders the payload shape the CLI
+//! stdout carries. The fields no gate parser reads (`plan_rulings`, the standing-law block) stay
 //! unset: `operator_law_rows`, `user_ruling_rows` and `held()` consume
 //! the `decisions` array alone.
 
 use serde_json::{json, Value};
 
+use super::decisions::ContentStamp;
 use super::decisions_cli::CoreError;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -105,58 +106,52 @@ fn parse_query(args: &[String]) -> Option<Query<'_>> {
     })
 }
 
-/// Store identity behind the cache: every file the store read touches,
-/// validated by mtime and size per call. The WAL sidecars ride the key
-/// because a WAL-mode store writes there first: the db file's own
-/// mtime and size can hold still across an append, and the authority
-/// recheck a long decide owes must see a decision that lands mid-process.
+type FileMeta = Option<(SystemTime, u64)>;
+
+/// Decision-store identity behind the caches, read per call: the table's own
+/// content version, plus the mtime and size of the journal files that hold
+/// the rest. Those files move only when a decision lands; the graph store's
+/// files move every few seconds under a working fleet, so they are no part
+/// of it. The user key whose signature wide law needs is part of it too: an
+/// installed certificate changes which rows are admitted and writes no row.
+/// The authority recheck a long decide owes must see a decision that
+/// lands mid-process, whichever side it lands on.
 #[derive(Debug, Clone, PartialEq)]
-struct StoreKey {
+pub(crate) struct StoreKey {
     graph: PathBuf,
-    db_meta: Option<(SystemTime, u64)>,
-    db_wal_meta: Option<(SystemTime, u64)>,
-    db_shm_meta: Option<(SystemTime, u64)>,
-    journal_meta: Option<(SystemTime, u64)>,
-    store_meta: Option<(SystemTime, u64)>,
-    store_wal_meta: Option<(SystemTime, u64)>,
+    rows: ContentStamp,
+    files: [FileMeta; 4],
+    user_key: Option<String>,
 }
 
-fn file_meta(path: &Path) -> Option<(SystemTime, u64)> {
+fn file_meta(path: &Path) -> FileMeta {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
-fn wal_metas(db: &Path) -> (Option<(SystemTime, u64)>, Option<(SystemTime, u64)>) {
-    let mut wal = db.as_os_str().to_os_string();
-    wal.push("-wal");
-    let mut shm = db.as_os_str().to_os_string();
-    shm.push("-shm");
-    (file_meta(Path::new(&wal)), file_meta(Path::new(&shm)))
-}
-
-fn store_key(graph: &Path, jsonl: &Path) -> StoreKey {
-    let db = crate::backlog::database_path(graph);
-    let (db_wal_meta, db_shm_meta) = wal_metas(&db);
+/// None when the table cannot be read: the caller then reads through and
+/// caches nothing.
+pub(crate) fn store_key(graph: &Path, jsonl: &Path) -> Option<StoreKey> {
     let store = crate::event_store::store_path(jsonl);
-    let (store_wal_meta, _) = wal_metas(&store);
-    StoreKey {
+    let mut wal = store.as_os_str().to_os_string();
+    wal.push("-wal");
+    Some(StoreKey {
         graph: graph.to_path_buf(),
-        db_meta: file_meta(&db),
-        db_wal_meta,
-        db_shm_meta,
-        journal_meta: file_meta(jsonl),
-        store_meta: file_meta(&store),
-        store_wal_meta,
-    }
+        rows: super::decisions::content_stamp(graph).ok()?,
+        files: [
+            file_meta(jsonl),
+            file_meta(&store),
+            file_meta(Path::new(&wal)),
+            file_meta(&jsonl.with_file_name("decisions-archive.jsonl")),
+        ],
+        user_key: crate::identity::trusted_user_key(),
+    })
 }
 
 struct CachedStore {
     key: StoreKey,
-    // The decisions rows and the graph entries share the entry: either side
-    // can fill first under a fresh key, and a key change rebuilds both.
-    rows: Option<Arc<Vec<Value>>>,
+    rows: Arc<Vec<Value>>,
     damaged: usize,
-    graph: Option<Arc<Vec<Value>>>,
 }
 
 fn cached_store() -> &'static Mutex<Option<CachedStore>> {
@@ -172,89 +167,50 @@ enum StoreRead {
 }
 
 /// The store rows for this process, admitted and damaged-counted, read
-/// once per store version. A store that changed on disk rebuilds here,
-/// so a long-lived gate process never answers from stale rows.
+/// once per decision written, so a long-lived gate process never answers
+/// from stale rows.
 fn store_rows() -> StoreRead {
     let graph = crate::graph_get::default_graph_path();
     let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
-    let key = store_key(&graph, &jsonl);
+    store_rows_at(&graph, &jsonl)
+}
+
+fn store_rows_at(graph: &Path, jsonl: &Path) -> StoreRead {
+    // Taken before the read: a ruling landing mid-read leaves an old key,
+    // and the next call reads again.
+    let key = store_key(graph, jsonl);
     let Ok(mut guard) = cached_store().lock() else {
         return StoreRead::Unreadable("the store cache lock poisoned".to_string());
     };
-    if let Some(hit) = guard.as_ref() {
-        if hit.key == key {
-            if let Some(rows) = &hit.rows {
-                return StoreRead::Rows(rows.clone(), hit.damaged);
-            }
-        }
+    if let Some(hit) = guard.as_ref().filter(|hit| key.as_ref() == Some(&hit.key)) {
+        return StoreRead::Rows(hit.rows.clone(), hit.damaged);
     }
-    match crate::decision_index::read_store_rows(&graph, &jsonl) {
+    match crate::decision_index::read_store_rows(graph, jsonl) {
         Ok((rows, damaged)) => {
             let rows = Arc::new(rows);
-            match guard.as_mut() {
-                // Same key, graph already cached: keep the graph slot.
-                Some(entry) if entry.key == key => {
-                    entry.rows = Some(rows.clone());
-                    entry.damaged = damaged;
-                }
-                _ => {
-                    *guard = Some(CachedStore {
-                        key,
-                        rows: Some(rows.clone()),
-                        damaged,
-                        graph: None,
-                    });
-                }
-            }
+            *guard = key.map(|key| CachedStore {
+                key,
+                rows: rows.clone(),
+                damaged,
+            });
             StoreRead::Rows(rows, damaged)
         }
         Err(reason) => StoreRead::Unreadable(reason),
     }
 }
 
-/// The machine graph rows for expiry and resolution, cached under the
-/// same StoreKey the decisions rows cache under: one store version costs
-/// one graph read per process, so the merge gate's per-PR law listing
-/// stops re-reading the whole graph on every call.
+/// The machine graph rows for expiry and resolution: the shared snapshot,
+/// one read per graph change, so the merge gate's per-PR law listing stops
+/// re-reading the whole graph on every call.
 pub(crate) fn cached_graph_entries() -> Result<Arc<Vec<Value>>, CoreError> {
+    static GRAPH: crate::gc_sweep::graph_snapshot::Snapshot<Arc<Vec<Value>>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
     let graph = crate::graph_get::default_graph_path();
-    let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
-    graph_from_cache(store_key(&graph, &jsonl), || {
-        super::decisions_cli::read_graph_entries().map_err(super::decisions_cli::CoreError::Read)
+    GRAPH.get_or_read(crate::gc_sweep::graph_snapshot::token(&graph, &[]), || {
+        super::decisions_cli::read_graph_entries()
+            .map(Arc::new)
+            .map_err(CoreError::Read)
     })
-}
-
-/// The cache half of `cached_graph_entries`, keyed and reader taken
-/// explicitly: the seam the hit and rebuild tests drive without a real
-/// graph store.
-fn graph_from_cache(
-    key: StoreKey,
-    read: impl FnOnce() -> Result<Vec<Value>, CoreError>,
-) -> Result<Arc<Vec<Value>>, CoreError> {
-    let Ok(mut guard) = cached_store().lock() else {
-        return Err(CoreError::Read("the store cache lock poisoned".to_string()));
-    };
-    if let Some(entry) = guard.as_ref() {
-        if entry.key == key {
-            if let Some(rows) = &entry.graph {
-                return Ok(rows.clone());
-            }
-        }
-    }
-    let rows = Arc::new(read()?);
-    match guard.as_mut() {
-        // Same key, rows already cached: keep the rows slot.
-        Some(entry) if entry.key == key => entry.graph = Some(rows.clone()),
-        _ => {
-            *guard = Some(CachedStore {
-                key,
-                rows: None,
-                damaged: 0,
-                graph: Some(rows.clone()),
-            });
-        }
-    }
-    Ok(rows)
 }
 
 /// The graph entries a subject query reads: its own row, or the whole graph
@@ -296,17 +252,16 @@ fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Soft> {
     }
 }
 
+/// The soft half of [`cached_graph_entries`]: an empty or unreadable graph
+/// matches subjects literally, and a failed read says so.
 fn whole_graph() -> Option<Arc<Vec<Value>>> {
-    static GRAPH: crate::gc_sweep::graph_snapshot::Snapshot<Arc<Vec<Value>>> =
-        crate::gc_sweep::graph_snapshot::Snapshot::new();
-    let graph = crate::graph_get::default_graph_path();
-    GRAPH
-        .get_or_read(crate::gc_sweep::graph_snapshot::token(&graph, &[]), || {
-            super::decisions_cli::read_entries_soft_at(&graph)
-                .map(Arc::new)
-                .ok_or(())
-        })
-        .ok()
+    match cached_graph_entries() {
+        Ok(rows) => (!rows.is_empty()).then_some(rows),
+        Err(error) => {
+            super::decisions_cli::note_unread_graph(&error.to_string());
+            None
+        }
+    }
 }
 
 /// One cached answer: the payload bytes the CLI stdout would carry, or
@@ -321,7 +276,71 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
-    Some(render(&query))
+    let graph = crate::graph_get::default_graph_path();
+    let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
+    // A render reads the graph too, so its version rides the key here.
+    let key = store_key(&graph, &jsonl).zip(crate::backlog::api_version(&graph).ok());
+    if let Some(bytes) = key.as_ref().and_then(|key| rendered_hit(key, args)) {
+        return Some(Answer::Bytes(bytes));
+    }
+    let answer = render(&query);
+    if let (Some(key), Answer::Bytes(bytes)) = (key, &answer) {
+        remember_rendered(key, args, bytes);
+    }
+    Some(answer)
+}
+
+/// How long one rendered answer serves the same argv over the same store
+/// version. One gate pass asks the identical law listing several times per
+/// PR; the bound keeps the clock-read expiry lifecycle current.
+const RENDER_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const RENDERED_CAP: usize = 16;
+
+type RenderKey = (StoreKey, i64);
+
+struct Rendered {
+    key: RenderKey,
+    args: Vec<String>,
+    at: std::time::Instant,
+    bytes: Vec<u8>,
+}
+
+fn rendered() -> &'static Mutex<Vec<Rendered>> {
+    static RENDERED: OnceLock<Mutex<Vec<Rendered>>> = OnceLock::new();
+    RENDERED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn rendered_hit(key: &RenderKey, args: &[String]) -> Option<Vec<u8>> {
+    let guard = rendered().lock().ok()?;
+    guard
+        .iter()
+        .find(|r| r.key == *key && r.args == args && r.at.elapsed() < RENDER_REUSE)
+        .map(|r| r.bytes.clone())
+}
+
+fn remember_rendered(key: RenderKey, args: &[String], bytes: &[u8]) {
+    let Ok(mut guard) = rendered().lock() else {
+        return;
+    };
+    guard.retain(|r| r.key == key && r.args != args && r.at.elapsed() < RENDER_REUSE);
+    if guard.len() >= RENDERED_CAP {
+        guard.clear();
+    }
+    guard.push(Rendered {
+        key,
+        args: args.to_vec(),
+        at: std::time::Instant::now(),
+        bytes: bytes.to_vec(),
+    });
+}
+
+/// The cached answer shaped as a spawned CLI's `(exit code, stdout,
+/// stderr)`, so a probe swaps the spawn for it without a second match.
+pub(crate) fn as_cli_output(args: &[String]) -> Option<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    Some(match payload(args)? {
+        Answer::Bytes(bytes) => (Some(0), bytes, Vec::new()),
+        Answer::Unreadable(reason) => (Some(1), Vec::new(), format!("{reason}\n").into_bytes()),
+    })
 }
 
 fn render(query: &Query) -> Answer {

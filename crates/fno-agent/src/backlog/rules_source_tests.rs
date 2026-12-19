@@ -604,3 +604,51 @@ fn the_tracked_project_rules_bind_the_registry_and_blueprint_laws_at_their_doors
     assert_eq!(law_of(spawn("blueprint")), [Some("d-801edf1f".to_string())]);
     assert!(law_of(spawn("execute")).is_empty());
 }
+
+/// Inside its floor a law read serves with no look at the store. Past the
+/// floor it looks: a ruling rebuilds it, and unchanged decisions renew it
+/// until its age runs out.
+#[test]
+fn held_laws_are_rechecked_past_the_floor_and_rebuilt_on_a_ruling_or_by_age() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let root = td.path().to_str().unwrap();
+    let _fno = crate::claims::EnvVarGuard::set("FNO_HOME", root);
+    let _agents = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, root);
+    let graph = td.path().join("graph.json");
+    let store = crate::backlog::api::Store::new(&graph);
+    let rule = |id: &str| {
+        let event = json!({"type": "operator_decision", "ts": "2026-10-30T00:00:00Z",
+                           "source": "backlog",
+                           "data": {"decision_id": id, "subject": id, "decision": "Ruling.",
+                                    "authority_source": "operator"}});
+        crate::backlog::api::decision_record(&store, event).unwrap();
+    };
+    let laws = || match cached_laws(&graph) {
+        Ok(laws) => laws,
+        Err(LawsUnread(reason)) => panic!("the store reads: {reason}"),
+    };
+    let backdate = |checked: Duration, built: Duration| {
+        let mut map = LAWS.get_or_init(Default::default).lock().unwrap();
+        let hit = map.get_mut(&graph).expect("a served read is held");
+        hit.checked -= checked;
+        hit.built -= built;
+    };
+
+    rule("d-00000001");
+    let first = laws();
+    rule("d-00000002");
+    assert!(Arc::ptr_eq(&first, &laws()), "inside the floor");
+
+    backdate(LAW_FLOOR, Duration::ZERO);
+    let second = laws();
+    assert_eq!((first.rows.len(), second.rows.len()), (1, 2));
+
+    backdate(LAW_FLOOR, Duration::ZERO);
+    assert!(Arc::ptr_eq(&second, &laws()), "no decision landed");
+
+    backdate(Duration::ZERO, LAW_MAX_AGE);
+    assert!(!Arc::ptr_eq(&second, &laws()), "the age bound rebuilds");
+}

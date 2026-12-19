@@ -334,9 +334,11 @@ fn row(
     })
 }
 
-/// Keeper rows off the process table: argv[0] basename `fno-agent-worker`,
-/// lane from the argv flag, socket and session from argv. Keepers sharing
-/// one socket are listed as duplicates (change 2 retires them).
+/// Keeper rows off the process table: argv names the worker lane (the nested
+/// `fno agent internal runtime worker` spelling, or the legacy standalone
+/// basename for one release - `lane::is_lane_process`), lane from the argv
+/// flag, socket and session from argv. Keepers sharing one socket are listed
+/// as duplicates (change 2 retires them).
 fn keeper_rows() -> Vec<Value> {
     let (table, _) = process_table();
     keeper_rows_from(&table)
@@ -348,15 +350,12 @@ fn keeper_rows_from(table: &[ProcRow]) -> Vec<Value> {
     for proc_row in table {
         let pid = proc_row.pid;
         let argv: Vec<&str> = proc_row.command.split_whitespace().collect();
+        if !crate::lane::is_lane_process(crate::lane::Lane::Worker, &argv) {
+            continue;
+        }
         let Some(argv0) = argv.first() else {
             continue;
         };
-        if Path::new(argv0)
-            .file_name()
-            .is_none_or(|n| n != "fno-agent-worker")
-        {
-            continue;
-        }
         let flag = argv
             .iter()
             .find(|a| ["--pane", "--keeper", "--store-keeper"].contains(a));
@@ -718,6 +717,23 @@ pub async fn run_command(args: &[String]) -> i32 {
             .and_then(|i| args.get(i + 1))
             .and_then(|v| v.parse::<f64>().ok());
         return crate::footprint_cause::spawn_rate_command(json_flag, secs, alarm);
+    }
+    // `fno doctor footprint --disk-writes`: the per-family disk-write meter.
+    // The window sleeps in 250ms ticks between table walks, so this arm is
+    // a doctor-shaped one-shot; the spawn gate never reads it.
+    if args.iter().any(|arg| arg == "--disk-writes") {
+        let json_flag = args.iter().any(|arg| arg == "--json" || arg == "-J");
+        let secs = args
+            .iter()
+            .position(|arg| arg == "--secs")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|v| v.parse::<u64>().ok());
+        let vault = args
+            .iter()
+            .position(|arg| arg == "--vault")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from);
+        return crate::disk_writes::disk_writes_command(json_flag, secs, vault.as_deref());
     }
     // `fno agent top`: the worker table, the census of live runs.
     if args.first().map(String::as_str) == Some("--workers") {

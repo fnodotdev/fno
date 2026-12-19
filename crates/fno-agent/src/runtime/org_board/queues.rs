@@ -865,6 +865,7 @@ fn undispatched_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<
                     "id": node.get("id"),
                     "priority": node.get("priority"),
                     "title": node.get("title"),
+                    "project": s_str(&node, "project"),
                 })
             })
             .collect()
@@ -918,6 +919,7 @@ fn unplanned_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> Vec<Value
                 "id": node.get("id"),
                 "priority": node.get("priority"),
                 "title": node.get("title"),
+                "project": s_str(&node, "project"),
                 // The command table reads these four; a slim row would refuse
                 // every candidate as undecidable, and a dropped declared
                 // command would lose its precedence over the derived answer.
@@ -1330,6 +1332,14 @@ fn undriven_rows(
             let pr_number = node.get("pr_number").and_then(Value::as_i64);
             if let Some(n) = pr_number {
                 if prs.numbers.contains(&n) {
+                    continue;
+                }
+                if prs.rows.iter().any(|row| {
+                    row["number"].as_i64() == Some(n)
+                        && row["ready_blockers"].as_array().is_some_and(|blockers| {
+                            blockers.iter().any(|blocker| blocker == "pr_hold")
+                        })
+                }) {
                     continue;
                 }
                 // Applied whatever `autonomous_merge` says: an unread gate is

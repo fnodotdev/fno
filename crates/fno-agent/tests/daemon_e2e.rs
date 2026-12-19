@@ -19,8 +19,21 @@ use std::time::{Duration, Instant};
 
 mod common;
 
-const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-daemon");
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
+
 const CLIENT_BIN: &str = env!("CARGO_BIN_EXE_fno-agent");
 
 /// Short home root (Unix-socket `sun_path` is ~104 bytes; `/var/folders/...` is
@@ -88,7 +101,8 @@ fn start_daemon(home: &AgentsHome) -> DaemonChild {
 /// an artificially-seeded mid-flight source row intact for a promote-admission
 /// assertion.
 fn start_daemon_env(home: &AgentsHome, extra: &[(&str, &str)]) -> DaemonChild {
-    start_daemon_env_in(home, home.root(), extra, Path::new(DAEMON_BIN))
+    let shim = common::write_lane_shim(home.root(), "daemon");
+    start_daemon_env_in(home, home.root(), extra, &shim)
 }
 
 /// [`start_daemon_env`] with an explicit launch cwd: the daemon keeps whoever
@@ -104,10 +118,11 @@ fn start_daemon_env_in(
     let stderr =
         std::fs::File::create(home.root().join("daemon.stderr")).expect("daemon.stderr creates");
     let mut cmd = Command::new(daemon_bin);
+    let worker_shim = common::write_lane_shim(home.root(), "worker");
     cmd.env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
         .envs(fno_agent::test_run::self_owner_env())
-        .env("FNO_AGENT_WORKER_BIN", WORKER_BIN)
+        .env("FNO_AGENT_WORKER_BIN", &worker_shim)
         .env("FNO_AGENT_IDLE_EXIT_SECS", "3600")
         .env("FNO_EVENTS_PATH", home.root().join(".fno/events.jsonl"))
         // Outside any git checkout, so the daily reclaim sweep's cargo-build-dirs
@@ -122,6 +137,17 @@ fn start_daemon_env_in(
     common::wait_for_path(&home.supervisor_sock(), Duration::from_secs(10));
     common::wait_for_event_count(home, "daemon_started", seen + 1, Duration::from_secs(10));
     DaemonChild(child)
+}
+
+/// The bare launch shape, no lane prefix: the image (a lane shim or the
+/// wrapper scripts below, both of which end in the daemon body) parses only
+/// its own flags. The nested spelling is what the `fno` image dispatches,
+/// and these tests hand clients the bare answer directly.
+fn bare_daemon_launch(bin: &Path) -> fno_agent::lane::LaneLaunch {
+    fno_agent::lane::LaneLaunch {
+        image: bin.to_path_buf(),
+        lane_argv: &[],
+    }
 }
 
 /// A stand-in daemon binary that records that it ran, then exits 0 without
@@ -168,10 +194,12 @@ fn daemon_env_bin(
     // `delay=unset` a constant this test printed about itself. With the unset
     // gone the printf reports the environment the daemon actually handed down,
     // so a leak has somewhere to show up.
+    let worker_shim = common::write_lane_shim(home.root(), "worker");
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
     let mut script = String::from("#!/bin/sh\nunset FNO_AGENT_WORKER_BIN\n");
     script.push_str(&format!(
         "export FNO_AGENT_WORKER_BIN={}\n",
-        shell_quote(WORKER_BIN),
+        shell_quote(&worker_shim.display().to_string()),
     ));
     // Every successor forked through this wrapper inherits the test binary as
     // its owner, so the daemon's watchdog reaps it when the test dies - even
@@ -190,7 +218,10 @@ fn daemon_env_bin(
             shell_quote(&marker.display().to_string()),
         ));
     }
-    script.push_str(&format!("exec {} \"$@\"\n", shell_quote(DAEMON_BIN)));
+    script.push_str(&format!(
+        "exec {} \"$@\"\n",
+        shell_quote(&daemon_shim.display().to_string())
+    ));
     std::fs::write(&path, script).expect("write environment probe daemon");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .expect("chmod environment probe daemon");
@@ -207,7 +238,8 @@ fn daemon_env_bin(
 async fn cold_start_reconciles_stale_ask_row_to_exited() {
     let home = short_home();
     home.ensure_root().unwrap();
-    let daemon_bin = PathBuf::from(DAEMON_BIN);
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
+    let daemon_bin = bare_daemon_launch(&daemon_shim);
 
     // Seed a stale ask row (empty short_id + no pid = one-shot ask) while the
     // daemon is DOWN, status recorded `live` and never reconciled.
@@ -345,7 +377,12 @@ async fn cold_start_reconciles_stale_ask_row_to_exited() {
 async fn client_declines_to_spawn_while_the_singleton_lock_is_held() {
     let home = short_home();
     home.ensure_root().unwrap();
-    let fake = fake_daemon_bin(&home);
+    // The stub ignores argv, so the nested shape `for_image` derives from its
+    // non-legacy basename is harmless to it.
+    let fake = fno_agent::lane::LaneLaunch::for_image(
+        fake_daemon_bin(&home),
+        fno_agent::lane::Lane::Daemon,
+    );
     let marker = home.root().join("fake-daemon-ran");
 
     // Positive control: with the lock free, the client does spawn the child.
@@ -660,17 +697,37 @@ exit 2
     assert!(String::from_utf8_lossy(&pre_claude.stdout).contains("e6f78b98"));
     assert!(String::from_utf8_lossy(&pre_mux.stdout).contains("pane_id"));
 
+    // The rm client resolves the daemon lane before it can send the RPC.
+    // Wave 4 deleted the legacy bin the sibling probe used to find beside
+    // the test binary, so hand the client the same shim the daemon runs
+    // under: a working daemon launcher, and the drift leg stays quiet
+    // because the running daemon reports this same build. The client also
+    // carries the daemon's env: whichever daemon answers the RPC (the one
+    // the test started, or the lazy start through that same shim) must see
+    // the shim PATH and the state files, or its `claude rm` leg is ENOENT.
+    let daemon_shim = common::write_lane_shim(home.root(), "daemon");
     let out = Command::new(CLIENT_BIN)
         .args(["rm", "three-surface-worker"])
         .envs(fno_agent::test_run::self_owner_env())
         .env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
+        .env("PATH", &path)
+        .env("CLAUDE_STATE", &claude_state_env)
+        .env("MUX_STATE", &mux_state_env)
+        .env("FNO_AGENT_DAEMON_BIN", &daemon_shim)
         .output()
         .expect("rm client runs");
     assert!(
         out.status.success(),
-        "rm failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        "rm failed: {}\n--- daemon.stderr tail: {}",
+        String::from_utf8_lossy(&out.stderr),
+        std::fs::read_to_string(home.root().join("daemon.stderr"))
+            .map(|text| {
+                let mut tail: Vec<&str> = text.lines().rev().take(20).collect();
+                tail.reverse();
+                tail.join("\n")
+            })
+            .unwrap_or_else(|_| "none".to_string())
     );
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("fno + claude + mux"),
@@ -737,7 +794,7 @@ async fn restart_force_refuses_to_signal_a_recycled_pid() {
     // SURVIVING the command that had every reason to kill it.
     let home = short_home();
     home.ensure_root().unwrap();
-    let daemon_bin = daemon_env_bin(&home, "restart-recycled", None, &[]);
+    let daemon_bin = bare_daemon_launch(&daemon_env_bin(&home, "restart-recycled", None, &[]));
 
     // A live, unrelated process the corrupt lockfile will name. Start time "1"
     // never matches a real process, so the pid-reuse guard must refuse it.
@@ -805,8 +862,8 @@ async fn restart_force_refuses_to_signal_a_recycled_pid() {
 }
 
 /// The argv-gate half of the merge-gate hop repair: a hop that mis-resolved
-/// the daemon binary fires `fno-agent-daemon pr-worktree` with the payload
-/// on stdin. The gate must refuse fast, name the argv, and publish no serving
+/// the daemon launch fires the daemon lane with an unknown arm
+/// (`pr-worktree`) with the payload on stdin. The gate must refuse fast, name the argv, and publish no serving
 /// socket - the old silent ignore booted a full resident daemon that won a
 /// freed singleton and served as the control plane under misleading argv.
 #[tokio::test]
@@ -814,12 +871,15 @@ async fn daemon_refuses_merge_gate_hop_argv_instead_of_serving() {
     let home = short_home();
     home.ensure_root().unwrap();
 
-    let mut child = Command::new(DAEMON_BIN)
+    let mut child = Command::new(common::write_lane_shim(home.root(), "daemon"))
         .arg("pr-worktree")
         .env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
         .envs(fno_agent::test_run::self_owner_env())
-        .env("FNO_AGENT_WORKER_BIN", WORKER_BIN)
+        .env(
+            "FNO_AGENT_WORKER_BIN",
+            common::write_lane_shim(home.root(), "worker"),
+        )
         .env("FNO_AGENT_IDLE_EXIT_SECS", "3600")
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -901,12 +961,12 @@ async fn restart_leaves_exactly_one_daemon(rows: usize) {
     let home = short_home();
     home.ensure_root().unwrap();
     let marker = home.root().join("daemon-env-probe.log");
-    let daemon_bin = daemon_env_bin(
+    let daemon_bin = bare_daemon_launch(&daemon_env_bin(
         &home,
         "restart-storm",
         Some(&marker),
         &[("FNO_AGENT_STARTUP_RECONCILE_DELAY_MS", "3000")],
-    );
+    ));
 
     for i in 0..rows {
         seed_codex_source(

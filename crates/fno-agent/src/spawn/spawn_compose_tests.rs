@@ -157,6 +157,10 @@ fn the_take_over_front_door_refuses_the_illegal_shapes() {
                 "name": "Maya", "positional_present": false
             }),
             facts: serde_json::json!({"role_resolves": null}),
+            leads: toml::Value::Table(toml::map::Map::new()),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: None,
             node: None,
             node_row: None,
             verbose: false,
@@ -261,6 +265,291 @@ fn the_take_over_front_door_refuses_the_illegal_shapes() {
     clear_hermetic(&root, saved);
 }
 
+/// AC1-HP/AC1-EDGE/AC2-HP/AC2-EDGE (x-7eed): a lead spawn resolves its
+/// model and harness in order - the team key (`agents.leads.<scope>`), the
+/// user default (`agents.leads.default`), the predecessor's registry row
+/// (only on the harness it ran on), then the launched harness's packaged
+/// `lead_model`. The receipt basis names the tier that chose the model, and
+/// a plain spawn never consults the table.
+#[test]
+fn lead_spawns_pin_model_and_harness_from_the_lead_rungs() {
+    let (guard, root, saved) = hermetic();
+    let make_inputs =
+        |tokens: &[&str], leads: &str, pred: (Option<&str>, Option<&str>)| -> Inputs {
+            Inputs {
+                argv: std::iter::once("spawn".to_string())
+                    .chain(tokens.iter().map(|t| t.to_string()))
+                    .collect(),
+                defaults: toml::Value::Table(toml::map::Map::new()),
+                profiles: toml::Value::Table(toml::map::Map::new()),
+                dispatch_commands: toml::Value::Table(toml::map::Map::new()),
+                roster: vec!["target".to_string()],
+                node_command: None,
+                env_node: None,
+                ambient_harness: "claude".to_string(),
+                apply_permission_builtin: true,
+                scan: serde_json::json!({
+                    "has_harness": false, "explicit_harness": null,
+                    "has_model": false, "has_effort": false,
+                    "explicit_route": false, "role": null,
+                    "has_permission": false, "seed": null,
+                    "name": "Maya", "positional_present": false
+                }),
+                facts: serde_json::json!({"role_resolves": null}),
+                leads: leads.parse().unwrap(),
+                predecessor_model: pred.0.map(String::from),
+                predecessor_harness: pred.1.map(String::from),
+                hand_off_scope: None,
+                node: None,
+                node_row: None,
+                verbose: false,
+            }
+        };
+    let has_pair = |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w == [a, b]);
+    // AC1-HP: the team key answers, model behind the fence, and the team's
+    // harness (claude) equals the ambient, so nothing injects.
+    let a = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        "alpha = { model = \"opus\", harness = \"claude\" }\ndefault = { model = \"fable\" }",
+        (None, None),
+    ));
+    assert_ne!(a.exit, 2, "{:?}", a.stderr);
+    assert!(has_pair(&a.argv, "--model", "opus"), "{:?}", a.argv);
+    assert_eq!(a.model_basis.as_deref(), Some("agents.leads.alpha"));
+    assert!(!a.argv.iter().any(|t| t == "--harness"), "{:?}", a.argv);
+    // AC1-EDGE: the scope misses the table, so the user default answers.
+    let b = compose(&make_inputs(
+        &["--promote", "beta", "--name", "Maya"],
+        "alpha = { model = \"opus\", harness = \"claude\" }\ndefault = { model = \"fable\" }",
+        (None, None),
+    ));
+    assert_ne!(b.exit, 2, "{:?}", b.stderr);
+    assert!(has_pair(&b.argv, "--model", "fable"), "{:?}", b.argv);
+    assert_eq!(b.model_basis.as_deref(), Some("agents.leads.default"));
+    // AC1-EDGE: a --hand-off spawn has no scope, so the default answers too.
+    let c = compose(&make_inputs(
+        &["--hand-off", "--name", "Maya"],
+        "alpha = { model = \"opus\", harness = \"claude\" }\ndefault = { model = \"fable\" }",
+        (None, None),
+    ));
+    assert_ne!(c.exit, 2, "{:?}", c.stderr);
+    assert!(has_pair(&c.argv, "--model", "fable"), "{:?}", c.argv);
+    assert_eq!(c.model_basis.as_deref(), Some("agents.leads.default"));
+    // AC1-EDGE: neither key answers, so the predecessor's row does - its
+    // model rides the harness it ran on (claude == claude).
+    let d = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        "",
+        (Some("sonnet"), Some("claude")),
+    ));
+    assert_ne!(d.exit, 2, "{:?}", d.stderr);
+    assert!(has_pair(&d.argv, "--model", "sonnet"), "{:?}", d.argv);
+    assert_eq!(d.model_basis.as_deref(), Some("predecessor"));
+    // D1888's floor: nothing answers, so the packaged capability does -
+    // the claude row ships opus, never lane-default.
+    let e = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        "",
+        (None, None),
+    ));
+    assert_ne!(e.exit, 2, "{:?}", e.stderr);
+    assert!(has_pair(&e.argv, "--model", "opus"), "{:?}", e.argv);
+    assert_eq!(e.model_basis.as_deref(), Some("capabilities claude"));
+    // AC2-HP: the team key moves the launch to codex; the model walks the
+    // codex rungs and the packaged codex row answers (gpt-6-astra).
+    let f = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        "alpha = { harness = \"codex\" }",
+        (None, None),
+    ));
+    assert_ne!(f.exit, 2, "{:?}", f.stderr);
+    assert!(has_pair(&f.argv, "--harness", "codex"), "{:?}", f.argv);
+    assert!(has_pair(&f.argv, "--model", "gpt-6-astra"), "{:?}", f.argv);
+    assert_eq!(f.model_basis.as_deref(), Some("capabilities codex"));
+    // AC2-EDGE: the predecessor ran claude/opus, the launch is codex - the
+    // model only rides the harness it ran on, so the capability answers.
+    let g = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        "alpha = { harness = \"codex\" }",
+        (Some("opus"), Some("claude")),
+    ));
+    assert_ne!(g.exit, 2, "{:?}", g.stderr);
+    assert!(has_pair(&g.argv, "--harness", "codex"), "{:?}", g.argv);
+    assert!(has_pair(&g.argv, "--model", "gpt-6-astra"), "{:?}", g.argv);
+    assert_eq!(g.model_basis.as_deref(), Some("capabilities codex"));
+    // A plain spawn never consults the table: nothing injects, no basis.
+    let h = compose(&make_inputs(
+        &["--name", "Maya"],
+        "alpha = { model = \"opus\", harness = \"claude\" }\ndefault = { model = \"fable\" }",
+        (None, None),
+    ));
+    assert_ne!(h.exit, 2, "{:?}", h.stderr);
+    assert!(
+        !h.argv.iter().any(|t| t == "--model" || t == "--harness"),
+        "{:?}",
+        h.argv
+    );
+    assert_eq!(h.model_basis, None);
+    // Held to the end: the sibling tests rewrite env the closer.
+    drop(guard);
+    clear_hermetic(&root, saved);
+}
+
+/// AC1-EDGE (x-7eed): a `--hand-off` spawn inherits the calling row's
+/// `role_scope` from the admission payload as its team-key scope, so the
+/// hand-off still hits `agents.leads.<scope>` before the default rung. A
+/// `--promote` argv names its own scope on the argv and ignores the
+/// payload's.
+#[test]
+fn hand_off_scope_rides_the_payload_and_promote_argv_wins() {
+    let (guard, root, saved) = hermetic();
+    let make_inputs = |tokens: &[&str], leads: &str, scope: Option<&str>| -> Inputs {
+        Inputs {
+            argv: std::iter::once("spawn".to_string())
+                .chain(tokens.iter().map(|t| t.to_string()))
+                .collect(),
+            defaults: toml::Value::Table(toml::map::Map::new()),
+            profiles: toml::Value::Table(toml::map::Map::new()),
+            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
+            roster: vec!["target".to_string()],
+            node_command: None,
+            env_node: None,
+            ambient_harness: "claude".to_string(),
+            apply_permission_builtin: true,
+            scan: serde_json::json!({
+                "has_harness": false, "explicit_harness": null,
+                "has_model": false, "has_effort": false,
+                "explicit_route": false, "role": null,
+                "has_permission": false, "seed": null,
+                "name": "Maya", "positional_present": false
+            }),
+            facts: serde_json::json!({"role_resolves": null}),
+            leads: leads.parse().unwrap(),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: scope.map(String::from),
+            node: None,
+            node_row: None,
+            verbose: false,
+        }
+    };
+    let has_pair = |argv: &[String], a: &str, b: &str| argv.windows(2).any(|w| w == [a, b]);
+    let leads = "alpha = { model = \"opus\", harness = \"claude\" }\ntown = { model = \"sonnet\", harness = \"claude\" }\ndefault = { model = \"fable\" }";
+    // The payload's role_scope answers the team rung for a hand-off: sonnet
+    // from `agents.leads.town`, harness equal to the ambient so nothing
+    // injects.
+    let a = compose(&make_inputs(
+        &["--hand-off", "--name", "Maya"],
+        leads,
+        Some("town"),
+    ));
+    assert_ne!(a.exit, 2, "{:?}", a.stderr);
+    assert!(has_pair(&a.argv, "--model", "sonnet"), "{:?}", a.argv);
+    assert_eq!(a.model_basis.as_deref(), Some("agents.leads.town"));
+    assert!(!a.argv.iter().any(|t| t == "--harness"), "{:?}", a.argv);
+    // The argv's own --promote scope wins over the payload's: alpha answers,
+    // town never consults.
+    let b = compose(&make_inputs(
+        &["--promote", "alpha", "--name", "Maya"],
+        leads,
+        Some("town"),
+    ));
+    assert_ne!(b.exit, 2, "{:?}", b.stderr);
+    assert!(has_pair(&b.argv, "--model", "opus"), "{:?}", b.argv);
+    assert_eq!(b.model_basis.as_deref(), Some("agents.leads.alpha"));
+    // Held to the end: the sibling tests rewrite env the closer.
+    drop(guard);
+    clear_hermetic(&root, saved);
+}
+
+/// AC3-HP (x-7eed): typed flags win the whole stage. A spawn whose command
+/// line carries `--model` or `--harness` skips the pin entirely - the
+/// operator's spelling rides untouched, and no basis lands (nothing was
+/// chosen for them).
+#[test]
+fn typed_flags_win_over_the_lead_pin() {
+    let (guard, root, saved) = hermetic();
+    let make_inputs = |tokens: &[&str]| -> Inputs {
+        let argv: Vec<String> = std::iter::once("spawn".to_string())
+            .chain(tokens.iter().map(|t| t.to_string()))
+            .collect();
+        Inputs {
+            argv,
+            defaults: toml::Value::Table(toml::map::Map::new()),
+            profiles: toml::Value::Table(toml::map::Map::new()),
+            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
+            roster: vec!["target".to_string()],
+            node_command: None,
+            env_node: None,
+            ambient_harness: "claude".to_string(),
+            apply_permission_builtin: true,
+            scan: serde_json::json!({
+                "has_harness": false, "explicit_harness": null,
+                "has_model": true, "has_effort": false,
+                "explicit_route": false, "role": null,
+                "has_permission": false, "seed": null,
+                "name": "Maya", "positional_present": false
+            }),
+            facts: serde_json::json!({"role_resolves": null}),
+            leads: "alpha = { model = \"opus\", harness = \"claude\" }"
+                .parse()
+                .unwrap(),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: None,
+            node: None,
+            node_row: None,
+            verbose: false,
+        }
+    };
+    let has_typed_model = |argv: &[String]| {
+        argv.iter()
+            .any(|t| t == "--model" || t.starts_with("--model="))
+    };
+    // AC3-HP: the typed `--model` wins the whole stage - the operator's
+    // spelling rides untouched and no basis lands.
+    let a = compose(&make_inputs(&[
+        "--promote",
+        "alpha",
+        "--name",
+        "w",
+        "--",
+        "--model",
+        "sonnet",
+    ]));
+    assert_ne!(a.exit, 2, "{:?}", a.stderr);
+    assert!(
+        has_typed_model(&a.argv),
+        "typed model rewritten: {:?}",
+        a.argv
+    );
+    assert_eq!(a.model_basis, None, "{:?}", a.model_basis);
+    assert!(!a.argv.iter().any(|t| t == "--harness"), "{:?}", a.argv);
+    // AC3-HP: the typed `--harness` skips the stage too - no second
+    // --harness injects, and no basis lands.
+    let b = compose(&make_inputs(&[
+        "--promote",
+        "alpha",
+        "--harness",
+        "codex",
+        "--name",
+        "w",
+    ]));
+    assert_ne!(b.exit, 2, "{:?}", b.stderr);
+    assert_eq!(
+        b.argv.iter().filter(|t| *t == "--harness").count(),
+        1,
+        "harness duplicated: {:?}",
+        b.argv
+    );
+    assert!(!has_typed_model(&b.argv), "{:?}", b.argv);
+    assert_eq!(b.model_basis, None);
+    // Held to the end: the sibling tests rewrite env the moment the lock
+    // frees.
+    drop(guard);
+    clear_hermetic(&root, saved);
+}
+
 /// A bare spawn from a claude lead picks a codex lane whose row names a
 /// codex account. The worker launches on codex, and the account stays off
 /// the claude-only --account overlay, which refuses a codex record.
@@ -294,6 +583,10 @@ fn a_codex_lane_launches_codex_and_keeps_its_account_off_the_overlay() {
             "name": "w", "positional_present": true
         }),
         facts: serde_json::json!({"role_resolves": null}),
+        leads: toml::Value::Table(toml::map::Map::new()),
+        predecessor_model: None,
+        predecessor_harness: None,
+        hand_off_scope: None,
         node: None,
         node_row: None,
         verbose: false,
@@ -356,6 +649,10 @@ fn a_resume_with_no_model_skips_the_role_lane_walk() {
             "name": "w", "positional_present": true
         }),
         facts: serde_json::json!({"role_resolves": null}),
+        leads: toml::Value::Table(toml::map::Map::new()),
+        predecessor_model: None,
+        predecessor_harness: None,
+        hand_off_scope: None,
         node: None,
         node_row: None,
         verbose: false,
@@ -408,6 +705,10 @@ fn a_fenced_typed_model_beats_a_routed_lane_of_any_vendor() {
         ambient_harness: "claude".to_string(),
         apply_permission_builtin: true,
         facts: serde_json::json!({"role_resolves": null}),
+        leads: toml::Value::Table(toml::map::Map::new()),
+        predecessor_model: None,
+        predecessor_harness: None,
+        hand_off_scope: None,
         node: None,
         node_row: None,
         verbose: true,
@@ -465,6 +766,10 @@ fn a_min_band_floor_refuses_a_typed_pin_below_it() {
             ambient_harness: "claude".to_string(),
             apply_permission_builtin: true,
             facts: serde_json::json!({"role_resolves": null}),
+            leads: toml::Value::Table(toml::map::Map::new()),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: None,
             node: None,
             node_row: None,
             verbose: false,
@@ -515,6 +820,10 @@ fn an_inherited_take_over_var_refuses_the_spawn() {
             "name": "w", "positional_present": true
         }),
         facts: serde_json::json!({"role_resolves": null}),
+        leads: toml::Value::Table(toml::map::Map::new()),
+        predecessor_model: None,
+        predecessor_harness: None,
+        hand_off_scope: None,
         node: None,
         node_row: None,
         verbose: false,

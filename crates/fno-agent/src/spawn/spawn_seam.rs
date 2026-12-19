@@ -28,6 +28,9 @@ pub struct SpawnTiming {
     gate_ms: u64,
     guard_ms: u64,
     queued_ms: u64,
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The lane receipt and the registry row read it.
+    model_basis: Option<String>,
 }
 
 impl SpawnTiming {
@@ -38,6 +41,7 @@ impl SpawnTiming {
             gate_ms: 0,
             guard_ms: 0,
             queued_ms: 0,
+            model_basis: None,
         })
     }
 
@@ -54,6 +58,17 @@ impl SpawnTiming {
         self.guard_ms = self.guard_ms.saturating_add(duration_ms(guard));
     }
 
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The caller carries it to the lane's receipt and row
+    /// write.
+    pub fn record_model_basis(&mut self, basis: Option<String>) {
+        self.model_basis = basis;
+    }
+
+    pub fn model_basis(&self) -> Option<&str> {
+        self.model_basis.as_deref()
+    }
+
     pub fn client_stage_ms(&self) -> serde_json::Value {
         serde_json::json!({
             "seam": self.seam_ms,
@@ -68,11 +83,23 @@ fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-/// Admit one argv. `Ok` is the argv to parse; `Err` is the exit code of a
+/// The seam's answer for one spawn argv: the argv to parse, and the basis
+/// string the compose answered for the model pin it applied, if any. A
+/// non-spawn argv carries no basis.
+pub struct SpawnAdmitted {
+    pub argv: Vec<String>,
+    pub model_basis: Option<String>,
+}
+
+/// Admit one argv. `Ok` is the admitted spawn (the argv to parse plus the
+/// model-pin basis the compose answered); `Err` is the exit code of a
 /// refusal whose lines are already printed.
-pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
+pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     if args.first().map(String::as_str) != Some("spawn") {
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     }
     // The positional boundary reads the CALLER's raw spelling, at the seam's
     // front, before any rewrite: resolve_prompt_file splices --message=<text>
@@ -82,7 +109,10 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     // prompt-file resolve, normalize and the parse unchanged.
     let Some(tail) = args.get(1..) else {
         // ["spawn"] alone: nothing to rewrite.
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     };
     // The + spelling folds before the boundary reads the line, so the
     // boundary, the parse and the daemon vocabulary answer one grammar
@@ -128,25 +158,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     let typed = flag_value(&args[1..], &["--name"]).is_some();
     // `--print` launches nothing, so it reserves nothing.
     let print = has_flag(&args[1..], "", &["--print"]);
-    let admitted = loop {
-        let admitted = crate::spawn_admission::admit(&args, &here, &names);
-        let Some(name) = reservable_name(&admitted, print) else {
-            break admitted;
-        };
-        match reserve_name(&name, None) {
-            Ok(()) => break admitted,
-            // A minted name another spawn holds: mint the next suffix. The
-            // mint gives up past `-5`, and that refusal ends the loop.
-            Err(_) if !typed && names.insert(name.clone()) => continue,
-            Err(holder) => {
-                eprintln!(
-                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
-                     inside its launch window; pass another --name or wait for that spawn"
-                );
-                return Err(2);
-            }
-        }
-    };
+    let admitted = admit_and_reserve(&args, &here, &mut names, &home, print, typed)?;
     for line in &admitted.stderr {
         eprintln!("{line}");
     }
@@ -156,16 +168,9 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     if let Some(code) = admitted.exit {
         return Err(code);
     }
-    for event in &admitted.events {
-        let fields: Vec<(&str, serde_json::Value)> = event
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
-    }
+    emit_model_events(&home, &admitted.events);
     let argv = admitted.argv;
+    let model_basis = admitted.model_basis;
     if let Some(refusal) = gate_seed(&argv)
         .and_then(|seed| crate::capability_leaves::loop_refusal(&spawn_harness(&argv), &seed, None))
     {
@@ -185,7 +190,51 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         argv.splice(1..1, ["--harness".to_string(), harness]);
     }
     crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
-    Ok(argv)
+    Ok(SpawnAdmitted { argv, model_basis })
+}
+
+/// Admit, then reserve the spawn's name. A minted name another spawn holds
+/// mints the next suffix; the mint gives up past `-5`, and that refusal ends
+/// the spawn with code 2.
+fn admit_and_reserve(
+    args: &[String],
+    here: &Path,
+    names: &mut HashSet<String>,
+    home: &crate::paths::AgentsHome,
+    print: bool,
+    typed: bool,
+) -> Result<crate::spawn_admission::Admission, i32> {
+    loop {
+        let admitted = crate::spawn_admission::admit(args, here, names, home);
+        let Some(name) = reservable_name(&admitted, print) else {
+            return Ok(admitted);
+        };
+        match reserve_name(&name, None) {
+            Ok(()) => return Ok(admitted),
+            Err(_) if !typed && names.insert(name.clone()) => continue,
+            Err(holder) => {
+                eprintln!(
+                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
+                     inside its launch window; pass another --name or wait for that spawn"
+                );
+                return Err(2);
+            }
+        }
+    }
+}
+
+/// The compose's model_vendor_mismatch events replay verbatim to the
+/// session's events file.
+fn emit_model_events(home: &crate::paths::AgentsHome, events: &[serde_json::Value]) {
+    for event in events {
+        let fields: Vec<(&str, serde_json::Value)> = event
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
+    }
 }
 
 /// The name an admitted spawn must reserve. A refusal carries an empty argv,
@@ -503,6 +552,10 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
 pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
     let mut roots: Vec<PathBuf> = Vec::new();
     roots.extend(crate::agents_config::state_dir(cwd));
+    let cache = crate::paths_cli::cache_home(cwd);
+    if std::fs::create_dir_all(&cache).is_ok() {
+        roots.push(cache);
+    }
     roots.extend(
         crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
     );
@@ -601,6 +654,14 @@ pub fn evals_claude_config_dir() -> Option<PathBuf> {
     Some(evals.join("claude-config"))
 }
 
+/// The projects root a claude eval worker's transcripts land in: the
+/// sandbox's `projects/`. The worker's `CLAUDE_CONFIG_DIR` pin sends its
+/// state writes here, so this is the root every trial-transcript cleanup
+/// for a claude attempt must aim at. `None` when no sandbox resolves.
+pub fn evals_claude_projects_dir() -> Option<PathBuf> {
+    evals_claude_config_dir().map(|dir| dir.join("projects"))
+}
+
 /// Stage the sandbox so a pinned worker keeps its ambient context while its
 /// state writes land sandbox-side. State files (`.credentials.json` auth,
 /// `.claude.json` onboarding, `settings.json`) copy in fresh on every call,
@@ -648,6 +709,15 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
         let Ok(bytes) = std::fs::read(&from) else {
             continue;
         };
+        // The ambient 99999 copied verbatim would disable claude's own
+        // project-dir expiry inside the sandbox. The sandbox stages its own
+        // short window; an unparseable source keeps the verbatim copy, the
+        // same degrade posture as every other stage step.
+        let bytes = if name == "settings.json" {
+            staged_settings_bytes(&bytes)
+        } else {
+            bytes
+        };
         let tmp = dir.join(format!("{name}.stage-{tag}"));
         if std::fs::write(&tmp, &bytes).is_ok() {
             std::fs::rename(&tmp, dir.join(name)).ok();
@@ -674,6 +744,29 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
 
 /// The state files a pinned worker needs copied to run headless.
 const STAGED_STATE_FILES: [&str; 3] = [".credentials.json", ".claude.json", "settings.json"];
+
+/// The eval sandbox's own cleanup window, in days. The runner's 14-day
+/// kept-transcript window governs first on a failed attempt, so 30 outlasts
+/// it without pinning residue forever the way the ambient `99999` does.
+const EVALS_CLEANUP_PERIOD_DAYS: i64 = 30;
+
+/// `settings.json` bytes for the sandbox: the verbatim copy with
+/// `cleanupPeriodDays` set to [`EVALS_CLEANUP_PERIOD_DAYS`]. An unparseable
+/// source returns the bytes untouched, so a staged spawn never fails on a
+/// file claude tolerates as absent.
+fn staged_settings_bytes(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return bytes.to_vec();
+    };
+    obj.insert(
+        "cleanupPeriodDays".to_string(),
+        serde_json::json!(EVALS_CLEANUP_PERIOD_DAYS),
+    );
+    serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec())
+}
 
 /// How old a stage temp must read before a sweep calls it abandoned and not
 /// a write still settling (the same bound the Claude temp reaper holds).

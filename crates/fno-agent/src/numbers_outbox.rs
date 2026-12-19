@@ -372,7 +372,10 @@ fn follow_up(queued: &Queued, label: &str) {
         After::Law { sweep } => crate::law_match::after_law(label, subject, decision, sweep),
         After::Decide { question } => {
             let authority = data.authority_source.as_deref();
-            if let Some(line) = crate::pr_admission::after_record(subject, decision, authority) {
+            let supersedes = data.supersedes.as_deref();
+            if let Some(line) =
+                crate::pr_admission::after_record(subject, decision, authority, supersedes)
+            {
                 eprintln!("{line}");
             }
             crate::decide_door::after_decide(

@@ -498,7 +498,7 @@ fn poll_gone(seams: &PaneStopSeams, pid: u32, ticks: usize) -> bool {
 /// observe. The classifier separates them and consults the harness's own
 /// reader before declaring anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PanePrecheck {
+pub enum PanePrecheck {
     /// The recorded process no longer runs AND the harness's own reader
     /// finds no live holder of the session.
     AlreadyStopped(String),

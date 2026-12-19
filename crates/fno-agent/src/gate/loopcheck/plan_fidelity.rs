@@ -10,11 +10,13 @@
 //! the bounded runner covered is unrepresentable here.
 
 use super::*;
-use crate::backlog::api::{self as backlog_api, Store as GraphStore};
+use crate::backlog::api as backlog_api;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::merge_gates::breadcrumb;
 use crate::plan_doc::codec as fm_codec;
 use serde_json::json;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 /// Plan-fidelity stop gate. The stop-gate half of AC5; the merge gate
 /// (`merge_gates::plan_fidelity_blocker`, which computes the same decision
@@ -246,30 +248,34 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
 
     // The tolerant run-row read (the one owner, `scoreboard::readers`); a
     // broken store is no planned rows, not a crash.
-    let rows: Vec<Value> =
-        crate::scoreboard::readers::load_ledger_rows(inputs.runs_journal).unwrap_or_default();
-    let graph_nodes: Vec<Value> = graph_rows(inputs.graph_path).unwrap_or_default();
+    let rows = ledger_rows(inputs.runs_journal);
 
     let origin = git_origin_url(inputs.cwd).unwrap_or_default();
     let project = remote_url_to_slug(&origin);
     let target = gate_plan_key(inputs.plan_path, project.as_deref());
     let target_file = resolve_loose(Path::new(plan_file_txt), inputs.cwd);
-    let node_plan_paths: std::collections::HashMap<String, PathBuf> = graph_nodes
-        .iter()
-        .filter_map(|node| {
-            let id = node.get("id")?.as_str()?;
-            let pp = node.get("plan_path")?.as_str()?;
-            Some((
-                id.to_string(),
-                resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd),
-            ))
-        })
-        .collect();
+    // Canonicalizing is a filesystem walk, so a node's plan path resolves only
+    // when a plan-less ledger row names that node.
+    let node_plan_paths: std::collections::HashMap<String, String> =
+        crate::graph_store::read_node_plans(inputs.graph_path)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let resolved_nodes = std::cell::RefCell::new(std::collections::HashMap::<&str, PathBuf>::new());
+    let node_plan_is_target = |nid: &str| {
+        let Some((id, pp)) = node_plan_paths.get_key_value(nid) else {
+            return false;
+        };
+        let mut resolved = resolved_nodes.borrow_mut();
+        *resolved.entry(id.as_str()).or_insert_with(|| {
+            resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd)
+        }) == target_file
+    };
 
     // Scope rows to this plan BEFORE the fold: it joins per plan, so an
     // unscoped global run store measures someone else's deliverables.
     let filtered: Vec<Value> = rows
-        .into_iter()
+        .iter()
         .filter(|row| {
             if let (Some(key), Some(t)) = (
                 gate_plan_key(
@@ -290,13 +296,11 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
                 return false;
             }
             match row.get("graph_node_id").and_then(Value::as_str) {
-                Some(nid) => node_plan_paths
-                    .get(nid)
-                    .map(|p| *p == target_file)
-                    .unwrap_or(false),
+                Some(nid) => node_plan_is_target(nid),
                 None => false,
             }
         })
+        .cloned()
         .collect();
 
     // Frontmatter declares the carveouts vocabulary and the node id; a
@@ -324,14 +328,24 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     };
     let node_id = scalar_word("node").or_else(|| scalar_word("claims"));
 
-    let now_iso = inputs.now.to_rfc3339();
-    let join = crate::scoreboard::plan_join::plan_fidelity_op(&json!({
-        "rows": filtered,
-        "entries": graph_nodes,
-        "since_days": inputs.since_days,
-        "now": now_iso,
-        "unmeasurable": "refuse",
-    }));
+    let named = filtered
+        .iter()
+        .filter_map(|row| row.pointer("/graph_node_id")?.as_str().map(str::to_string))
+        .chain(node_id.clone())
+        .collect();
+    let graph_nodes = named_nodes(inputs.graph_path, named);
+    let plan_pr = graph_nodes
+        .iter()
+        .find(|n| node_id.is_some() && row_id(n) == node_id.as_deref())
+        .and_then(|n| n.pointer("/pr_number")?.as_i64());
+
+    let join = crate::scoreboard::plan_join::plan_fidelity_over(
+        filtered,
+        graph_nodes,
+        inputs.since_days,
+        inputs.now,
+        "refuse",
+    );
     let mut decision = match join {
         Ok(pf) if pf.get("state").and_then(Value::as_str) == Some("ok") => {
             let plan_rows = pf
@@ -421,14 +435,7 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
         {
             return decision;
         }
-        let pr_number = node_id.as_ref().and_then(|nid| {
-            graph_nodes
-                .iter()
-                .find(|n| n.get("id").and_then(Value::as_str) == Some(nid.as_str()))
-                .and_then(|n| n.get("pr_number"))
-                .and_then(Value::as_i64)
-        });
-        let Some(pr_number) = pr_number else {
+        let Some(pr_number) = plan_pr else {
             return decision; // no PR yet; the stop gate runs only after one is open
         };
         decision["carveouts_pr"] = json!(pr_number);
@@ -461,9 +468,79 @@ fn read_plan_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn graph_rows(graph_path: &Path) -> Option<Vec<Value>> {
-    let store = GraphStore::new(graph_path);
-    backlog_api::rows(&store).ok()
+/// The run rows' own version: how many there are and the newest one. Every
+/// event moves the store's files, and a run row lands a few times an hour.
+fn runs_stamp(store: &Path) -> Option<(i64, i64)> {
+    crate::event_store::open_read(store)
+        .ok()?
+        .query_row(
+            "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM events
+             WHERE type IN ('run_recorded', 'run_imported')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+}
+
+struct HeldLedger {
+    journal: PathBuf,
+    stamp: (i64, i64),
+    rows: Arc<Vec<Value>>,
+}
+
+/// The tolerant run-row read; a broken store is no planned rows. The
+/// daemon's PR arms fold this decision for every open PR on every pass, so
+/// one parse serves them until a run row lands. A failed read is never held.
+fn ledger_rows(runs_journal: &Path) -> Arc<Vec<Value>> {
+    static HELD: Mutex<Option<HeldLedger>> = Mutex::new(None);
+    let stamp = crate::event_store::try_store_path(runs_journal)
+        .ok()
+        .and_then(|store| runs_stamp(&store));
+    if let Some(stamp) = stamp {
+        let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = held
+            .as_ref()
+            .filter(|h| h.journal == runs_journal && h.stamp == stamp)
+        {
+            return Arc::clone(&hit.rows);
+        }
+    }
+    let Ok(rows) = crate::scoreboard::readers::load_ledger_rows(runs_journal) else {
+        return Arc::default();
+    };
+    let rows = Arc::new(rows);
+    if let Some(stamp) = stamp {
+        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(HeldLedger {
+            journal: runs_journal.to_path_buf(),
+            stamp,
+            rows: Arc::clone(&rows),
+        });
+    }
+    rows
+}
+
+/// The graph rows of exactly `ids`. An unreadable store answers empty, as a
+/// graph that lost the nodes would.
+fn named_nodes(graph_path: &Path, ids: BTreeSet<String>) -> Vec<Value> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let query = crate::backlog::RowQuery {
+        filter: backlog_api::NodeFilter {
+            id_in: Some(ids.iter().cloned().collect()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let rows = crate::graph_store::read_rows_where(graph_path, &query).unwrap_or_default();
+    let mut rows = backlog_api::rows_in(&rows);
+    // id_in matches slugs and any case too; a ledger row names an exact id.
+    rows.retain(|row| row_id(row).is_some_and(|id| ids.contains(id)));
+    rows
+}
+
+fn row_id(row: &Value) -> Option<&str> {
+    row.pointer("/id")?.as_str()
 }
 
 fn git_origin_url(cwd: &Path) -> Option<String> {

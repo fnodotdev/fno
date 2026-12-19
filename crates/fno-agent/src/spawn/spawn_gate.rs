@@ -294,6 +294,54 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
     }
 }
 
+/// The shared refusal journal: the friction row, the feed event, the
+/// machine-sample stamp. Every gate refusal leaves a feed-visible row: a
+/// refused launch previously wrote nothing, so the feed showed nothing
+/// for a launch the operator watched refuse. The node rides the row when
+/// the payload named one: the stop gate's held-refusal fold reads the
+/// freshest cap refusal FOR A NODE back, and only a row that names the
+/// node can prove the hold. The source is the schema's one allowed source
+/// for this type (`daemon`, the dispatch door's own refusal rows);
+/// "spawn-gate" was refused by the judge at write time, so the feed showed
+/// nothing after all. `run_gate`'s `map_err` and [`incident_launch_gate`]
+/// both cross here, so every lane's row keeps one shape by construction,
+/// not by two kept copies.
+fn journal_refusal(r: Refusal, node: Option<&str>) -> Refusal {
+    let home = crate::paths::AgentsHome::from_env();
+    crate::friction::record_gate_refusal(
+        &home.events_jsonl(),
+        "spawn",
+        node,
+        &format!("{} {}", refusal_axis(&r), refusal_reason(&r)),
+        &verdict_line(&r),
+    );
+    let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
+        "agent_spawn_refused",
+        &serde_json::json!({
+            "argv": std::env::args().skip(1).collect::<Vec<String>>(),
+            "exit_code": r.exit_code,
+            "node": node,
+            "reason": verdict_line(&r),
+        }),
+    );
+    crate::machine_sample::stamp_refusal(r, &home.events_jsonl(), chrono::Utc::now())
+}
+
+/// The shared launch-gate helper for the two doors `run_gate` never sees
+/// (pane birth, cross-host relay): read the fleet incident stop, and on a
+/// hold journal through [`journal_refusal`], the body `run_gate`'s
+/// `map_err` also crosses, ending at `emit_refusal_event`, the one
+/// `spawn_gate_refused` construction site.
+pub fn incident_launch_gate(name: &str, substrate: &str, node: Option<&str>) -> Result<(), i32> {
+    let Err(r) = fleet_incident_gate() else {
+        return Ok(());
+    };
+    let r = journal_refusal(r, node);
+    emit_refusal_event(&r, name, substrate, node);
+    eprintln!("{}", verdict_line(&r));
+    Err(r.exit_code)
+}
+
 /// Queue mechanics (Claude's Discretion 2: targets, not contracts).
 const QUEUE_POLL: Duration = Duration::from_secs(2);
 /// Under the first-turn watch's 4 minute notice: a queued spawn answers its
@@ -817,14 +865,18 @@ pub(crate) fn check_territory_cap(
         }
     };
     let count = crate::territory::live_held_in(&members, &held);
-    if count as u32 >= cap {
+    // A territory named in agents.territory_caps binds its own cap; every
+    // other territory keeps the passed default. The unknown-territory receipts
+    // above stay on the default: there is no scope to look an override up by.
+    let effective_cap = agents_config::territory_cap_override(config_cwd, &scope).unwrap_or(cap);
+    if count as u32 >= effective_cap {
         return Err(serde_json::json!({
             "status": "refused",
             "reason": "territory_cap",
             "territory": scope,
             "count": count,
             "current_count": count,
-            "max_live_per_territory": cap,
+            "max_live_per_territory": effective_cap,
         })
         .to_string());
     }
@@ -1492,34 +1544,7 @@ pub fn run_gate(
     let substrate = input.substrate.clone();
     decide_gate(config_cwd, registry_path, input)
         .map_err(|r| {
-            let home = crate::paths::AgentsHome::from_env();
-            crate::friction::record_gate_refusal(
-                &home.events_jsonl(),
-                "spawn",
-                node.as_deref(),
-                &format!("{} {}", refusal_axis(&r), refusal_reason(&r)),
-                &verdict_line(&r),
-            );
-            // Every gate refusal leaves a feed-visible row: a refused
-            // launch previously wrote nothing, so the feed showed nothing
-            // for a launch the operator watched refuse. The node rides the
-            // row when the payload named one: the stop gate's held-refusal
-            // fold reads the freshest cap refusal FOR A NODE back, and only
-            // a row that names the node can prove the hold. The source is
-            // the schema's one allowed source for this type (`daemon`, the
-            // dispatch door's own refusal rows); "spawn-gate" was refused by
-            // the judge at write time, so the feed showed nothing after all.
-            let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
-                "agent_spawn_refused",
-                &serde_json::json!({
-                    "argv": std::env::args().skip(1).collect::<Vec<String>>(),
-                    "exit_code": r.exit_code,
-                    "node": node,
-                    "reason": verdict_line(&r),
-                }),
-            );
-            let r =
-                crate::machine_sample::stamp_refusal(r, &home.events_jsonl(), chrono::Utc::now());
+            let r = journal_refusal(r, node.as_deref());
             emit_refusal_event(&r, &name, &substrate, node.as_deref());
             r
         })

@@ -347,6 +347,10 @@ add_violation() {
 CLAUDE_ALLOWLIST=$(cat <<'EOF'
 crates/fno-agent/src/backlog/decision_reach.rs
 crates/fno-agent/src/spawn/auto_approve.rs
+# checkout_move.rs renames Claude Code's own ~/.claude/projects dirs and rewrites
+# path text in ~/.claude/settings.json when a checkout folder moves. It writes no
+# footnote state there; its test builds that tree under a temp dir.
+crates/fno/src/checks/doctor/checkout_move.rs
 # agent_skills_warn.rs reads the named agent file from Claude Code's own
 # <cwd>/.claude/agents and ~/.claude/agents to warn about its skills list. It
 # writes nothing; its test builds that tree under a temp dir.
@@ -415,6 +419,10 @@ crates/fno-agent/src/runtime/claude_drive.rs
 crates/fno-agent/src/runtime/claude_roster.rs
 crates/fno-agent/src/runtime/whoami.rs
 crates/fno-agent/src/backlog/plans_path.rs
+# receipt_model.rs reads the project's own Claude settings files to name the model a
+# worker will run on; it reads that tree and writes no footnote state there.
+crates/fno-agent/src/spawn/receipt_model.rs
+crates/fno-agent/src/spawn/receipt_model_tests.rs
 # plan_carry.rs tests build a per-project Claude settings fixture (the same
 # Claude's-own-config class as plans_path.rs); footnote state never lands there.
 crates/fno-agent/src/backlog/plan_carry.rs

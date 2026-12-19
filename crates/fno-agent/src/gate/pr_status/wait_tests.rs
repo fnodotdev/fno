@@ -211,7 +211,8 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// `extra_fail` adds a real failing row beside the aggregate red. `quirk`
 /// `"lag"` keys the aggregate by its job name and drops its run from the
 /// runs listing (the listing trails the check-runs one); `"coverage"` adds a
-/// failing review-coverage status.
+/// failing review-coverage status; `"closure"` names row 201
+/// check-pr-node-closure, a PR-body guard.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
@@ -235,6 +236,8 @@ fn hold_gate_stub(
             "wait for every run at the head",
             ".github/workflows/ci-required.yml",
         )
+    } else if quirk == Some("closure") {
+        ("check-pr-node-closure", ".github/workflows/guards.yml")
     } else {
         ("node-closure", ".github/workflows/node-closure.yml")
     };
@@ -291,11 +294,13 @@ exit 1
 /// The cancel surface at its owner boundary. A hold-only red - the
 /// ci-required aggregate failing on the pr-hold label with no real row
 /// beside it - cancels nothing and journals nothing; None keeps the
-/// wait polling. The same red without the label, a real failing row
-/// beside the hold, and a plain red all cancel, and the journal names
-/// the cause: the failing checks, the head, the PR, and each run's
-/// result. The stderr lines reach one session; the journal is the
-/// record the rest of the fleet reads.
+/// wait polling. A body-hold red (the PR-body guard failing alone)
+/// cancels nothing either; beside a real row it cancels as before.
+/// The same red without the label, a real failing row beside the hold,
+/// and a plain red all cancel, and the journal names the cause: the
+/// failing checks, the head, the PR, and each run's result. The stderr
+/// lines reach one session; the journal is the record the rest of the
+/// fleet reads.
 #[test]
 fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -339,6 +344,23 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "neither shape wrote a cancel row");
+    // The body hold: the only failed row names check-pr-node-closure, a
+    // PR-body guard. Its fix is a body edit, so no cancel POST and no
+    // journal row - the rust-ci run still in flight keeps testing.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, false, Some("closure"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    assert!(lines.is_none(), "{lines:?}");
+    assert!(!journal.exists(), "the body-hold red wrote no cancel row");
+    // A body hold beside a real failing row is a mixed red: the real row
+    // survives the filter, so the head's runs cancel as before.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", false, true, Some("closure"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    assert!(
+        lines.iter().all(|l| l.contains("cancelled run 302")),
+        "{lines:?}"
+    );
     // Journal: a plain red (a real failing row, no label) cancels and
     // the row names its cause. The store lands the row: read it back
     // through the sanctioned reader instead of the flat file the store
@@ -490,4 +512,138 @@ fn a_red_spares_the_run_hosting_the_bell_shots_job() {
     let other = row("hook latency", 302);
     assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
     assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
+}
+
+#[test]
+fn a_second_same_session_wait_on_one_pr_and_mode_exits_with_a_named_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let take = |session: &str, pr: u64, until: &str| {
+        single_wait_guard(Some(dir.path()), Some(session), "o/r", pr, until, &|_| {
+            false
+        })
+    };
+    let first = take("sess-a", 9, "settled").unwrap();
+    assert!(first.is_some(), "the first wait takes the lock");
+    let receipt = take("sess-a", 9, "settled").unwrap_err().to_string();
+    assert!(
+        receipt.contains("already runs a wait on PR 9 --until settled"),
+        "{receipt}"
+    );
+    assert!(
+        receipt.contains(&format!("pid {}", std::process::id())),
+        "{receipt}"
+    );
+    for (session, pr, until) in [
+        ("sess-a", 9, "review"),
+        ("sess-a", 10, "settled"),
+        ("sess-b", 9, "settled"),
+    ] {
+        assert!(
+            take(session, pr, until).unwrap().is_some(),
+            "{session} {pr} {until}"
+        );
+    }
+    drop(first);
+    assert!(
+        take("sess-a", 9, "settled").unwrap().is_some(),
+        "the lock frees on drop"
+    );
+    assert!(
+        single_wait_guard(Some(dir.path()), None, "o/r", 9, "settled", &|_| false)
+            .unwrap()
+            .is_none()
+    );
+    replay_an_orphan_of_the_last_host_does_not_block_a_new_wait();
+    replay_a_read_that_never_returns_ends_at_the_bound();
+}
+
+/// Pid 40517: `--timeout 10m`, alive at 38 minutes behind one read that never
+/// came back.
+fn replay_a_read_that_never_returns_ends_at_the_bound() {
+    let step = Step::new("the PR lookup");
+    let inner = step.clone();
+    // Held open so the hung read stays hung, and dropped at the test's end so
+    // its thread leaves.
+    let (_hold, hung) = std::sync::mpsc::channel::<()>();
+    let (reached, at_read) = std::sync::mpsc::channel::<()>();
+    let (code, stdout, stderr) = bounded_wait(2.0, Duration::from_millis(300), &step, move || {
+        inner.set("the live status read");
+        reached.send(()).ok();
+        hung.recv().ok();
+        (0, String::new(), "late".into())
+    });
+    at_read.recv().expect("the read started");
+    assert_eq!((code, stdout.as_str()), (2, ""), "{stderr}");
+    assert!(
+        stderr.contains("the live status read never came back"),
+        "{stderr}"
+    );
+    let answer = bounded_wait(60.0, WAIT_GRACE, &step, || (1, "out".into(), "err".into()));
+    assert_eq!(answer, (1, "out".into(), "err".into()), "a live answer");
+}
+
+/// The refused re-arm of 04:39:17Z: the host restarted, the old wait was
+/// reparented to launchd, and the guard still said "it wakes this session".
+fn replay_an_orphan_of_the_last_host_does_not_block_a_new_wait() {
+    const SPARE: &str = "claude bg-spare --bg-spare /tmp/cc-daemon-501/a/spare/b.claim.sock";
+    let table: BTreeMap<u32, ProcRow> = [
+        (10, 1, SPARE),
+        (11, 10, "/bin/zsh -c fno do pr wait 1428"),
+        (12, 11, "fno do pr wait 1428"),
+        (13, 10, "fno do pr wait 1428"),
+        (20, 1, "/bin/zsh -c fno do pr wait 1428"),
+        (21, 20, "fno do pr wait 1428"),
+        (30, 1, SPARE),
+        (31, 30, "fno do pr wait 1428"),
+        (41, 40, "fno do pr wait 1428"),
+    ]
+    .into_iter()
+    .map(|(pid, ppid, command)| {
+        let row = ProcRow {
+            pid,
+            ppid,
+            state: 'S',
+            elapsed_s: 0,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: command.to_string(),
+        };
+        (pid, row)
+    })
+    .collect();
+    // The table cannot read launchd; the short read answers for it.
+    let hidden = |pid: u32| (pid == 1).then(|| (0, "launchd".to_string()));
+    for (me, holder, orphan, why) in [
+        (12, 21, true, "the holder lost its host"),
+        (12, 31, true, "the holder answers to another host"),
+        (12, 13, false, "one host runs both"),
+        (12, 41, false, "a broken chain proves nothing"),
+        (12, 99, false, "an unread holder proves nothing"),
+        (21, 13, false, "no host of my own to compare"),
+    ] {
+        assert_eq!(
+            holder_is_orphan(&table, &hidden, me, holder),
+            orphan,
+            "{why}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let take = |orphan: bool| {
+        single_wait_guard(
+            Some(dir.path()),
+            Some("sess-a"),
+            "o/r",
+            1428,
+            "settled",
+            &move |_| orphan,
+        )
+    };
+    let old = take(false).unwrap();
+    let new = take(true).unwrap();
+    assert!(old.is_some() && new.is_some(), "the new wait runs");
+    assert!(
+        take(false).is_err(),
+        "the new wait holds the shape for this host"
+    );
 }

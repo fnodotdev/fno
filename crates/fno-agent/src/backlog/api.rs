@@ -1866,6 +1866,7 @@ pub fn session_open_parked(
         None,
         None,
         merge_grant.as_ref(),
+        None,
     )
     .map_err(|e| ApiError(e.to_string()))?;
     let mut found = false;

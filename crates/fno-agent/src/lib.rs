@@ -44,6 +44,7 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
 #[path = "birth_guard_tests.rs"]
@@ -57,6 +58,7 @@ pub mod client_transport;
 pub mod debug_log;
 pub mod door_argv;
 pub mod duration;
+pub mod entry;
 pub mod family_doors;
 pub mod git_paths;
 #[cfg(test)]
@@ -64,7 +66,7 @@ mod git_test_helpers;
 pub mod glob;
 pub mod help_router;
 pub mod json_output;
-pub mod legacy_env;
+pub use fno_proto::lane;
 mod lenient_de;
 #[cfg(test)]
 #[path = "mint_guard_tests.rs"]
@@ -77,6 +79,7 @@ pub mod remote;
 pub mod sandbox;
 pub mod single_flight;
 pub mod spawn;
+pub(crate) mod stamp_cache;
 pub mod text_or_file;
 pub mod trusted_config;
 pub mod version;
@@ -105,37 +108,38 @@ pub use backlog::{
     active_backlog, additional_prs, announce, ask_surface, backlog_ready, backlog_share,
     check_supersession, day, decide_door, decision_index, decision_log, decision_trace, digest,
     epic_issue, feed, fleet_law, graph_get, graph_keeper, graph_store, join_marker, keeper_wire,
-    law_archive, law_at, law_filters, law_firings, law_match, law_pr_shape, law_reach, law_recheck,
-    law_renew, law_rescope, law_restore, law_upkeep, law_when, lead_answers, lint_registry,
-    list_render, list_row, live_store_fence, needs, node_bind, node_branch, node_liveness,
-    node_origin, node_reading, node_route, node_seed, outstanding, outstanding_cmds, plan_carry,
-    plan_doc, plan_schema, planning_lane, plans_dirs, plans_path, question_bus, question_clear,
-    question_intake, question_judge, question_ladder, question_probe, question_sweep,
-    repeated_asks, row_truth, row_verdict, rules, rules_check, rules_source, rundown, select_read,
-    store_conn, store_exec, store_export, store_heal, store_remote, think_daily, think_dispatch,
-    think_inspect, user_question_route, wave, wave_ready, worked_nodes, you_threads,
+    law_archive, law_at, law_filters, law_firings, law_match, law_pr_shape, law_prune, law_reach,
+    law_recheck, law_renew, law_rescope, law_restore, law_upkeep, law_when, lead_answers,
+    lint_registry, list_render, list_row, live_store_fence, needs, node_bind, node_branch,
+    node_liveness, node_origin, node_reading, node_route, node_seed, outstanding, outstanding_cmds,
+    plan_carry, plan_doc, plan_schema, planning_lane, plans_dirs, plans_path, question_bus,
+    question_clear, question_intake, question_judge, question_ladder, question_probe,
+    question_sweep, repeated_asks, row_truth, row_verdict, rules, rules_check, rules_source,
+    rundown, select_read, store_conn, store_exec, store_export, store_heal, store_remote,
+    think_daily, think_dispatch, think_inspect, user_question_route, wave, wave_ready,
+    worked_nodes, you_threads,
 };
 pub(crate) use eval::lead_eval_grade;
 use eval::refusal_surface_owner;
 pub use eval::{
     bash_census, blueprint_judge, census, census_reads, context_audit, correction_detect,
-    correction_fold, correction_meter, correction_outcome, correction_readings, correction_seat,
-    delivery_eval, eval_attempt, eval_events, eval_part4, eval_reap, evals, evals_arm,
-    evals_candidates, evals_capability, evals_climb, evals_compare, evals_dashboard, evals_drafts,
-    evals_gate, evals_labels, evals_ledger, evals_macro, evals_power, evals_predict, evals_profile,
-    evals_propose, evals_qualification, evals_traces, evals_trend, evals_weekly, feedback,
-    friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html, intel_insights,
-    intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard, lead_checkin_evals,
-    lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export, prove_it_verdicts,
-    reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro, scoreboard,
-    scoreboard_escalation, scoreboard_provider, session_cost, session_report, skill_diff,
-    skill_drift, skill_use, stability_report, test_census, tick_ledger, usage_events, usage_report,
-    wake_meter,
+    correction_fold, correction_meter, correction_outcome, correction_pairs, correction_readings,
+    correction_seat, delivery_eval, eval_attempt, eval_events, eval_part4, eval_reap, evals,
+    evals_arm, evals_candidates, evals_capability, evals_climb, evals_compare, evals_dashboard,
+    evals_drafts, evals_gate, evals_labels, evals_ledger, evals_macro, evals_power, evals_predict,
+    evals_profile, evals_propose, evals_qualification, evals_traces, evals_trend, evals_weekly,
+    feedback, friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html,
+    intel_insights, intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard,
+    lead_checkin_evals, lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export,
+    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro,
+    scoreboard, scoreboard_escalation, scoreboard_provider, session_cost, session_report,
+    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, usage_events,
+    usage_report, wake_meter,
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
-    bank_pr, canonical_check, chokepoint, chokepoint_events, ci_cadence, ci_front, ci_tier,
-    ci_tier_cmd, delivery_completion, disposition_gate, distress, docs_front, docs_gate,
+    bank_pr, body_holds, canonical_check, chokepoint, chokepoint_events, ci_cadence, ci_front,
+    ci_tier, ci_tier_cmd, delivery_completion, disposition_gate, distress, docs_front, docs_gate,
     effect_gate, effect_map, escalation, evidence, finalize, finalize_run_summary, fleet_incident,
     flight_gate, gate_probes, gh_budget, gh_cache, gh_etag, gh_incident, gh_login, gh_poller,
     gh_spend, github_app, green_carry, hold_label, incident_claim, install_verify, kill_criteria,
@@ -154,6 +158,10 @@ pub use gate::{
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
+/// How a permission question spells a command. Public for the mux page's test,
+/// which proves the page shows every character of it.
+#[doc(hidden)]
+pub use runtime::thread_permission::quoted as permission_quoted;
 pub use runtime::{
     acp_stdio, agent_ref, agents_seam, agents_top, agy_hooks, agy_transcript, arm_repair,
     arm_watch, attach, attention, attention_arm, attention_chat, attention_file, attention_http,
@@ -164,48 +172,50 @@ pub use runtime::{
     claude_transcript_paths, claude_vault, codex_converge, codex_fake_daemon, codex_inject,
     codex_store, codex_thread, codex_watch, compaction, consult, context_run, context_window,
     convert, cutover, daemon, daemon_memory, daemon_predecessor, discovered_sessions, disk_floor,
-    disk_report, drift, event_rules, event_store, events, events_limits, first_check, fleet_beacon,
-    fleet_load, fleet_state, fleet_task, fleet_workspace, footnote_harness, footnote_transcript,
-    footprint_cause, frames, gc, gc_claude_stop, gc_inventory, gc_native, gc_open_pr_guard,
-    gc_sweep, gc_verify, grok_store, harness_beat, harness_daemon, harness_reader, heal, heal_pid,
-    heal_sweep, hold_marker, hook, identity, inbox_peers, install_drift, interrupt_classify,
-    keep_mark, lead_checkin, lead_checkin_blueprint, lead_checkin_lineup, lead_checkin_machine,
-    lead_checkin_orders, lead_escalation, lead_goal, lead_history, lead_hygiene, lead_lifecycle,
-    lead_mail, lead_ops, lead_pushback, lead_reads, lead_rebind, lead_settle, lead_soul,
-    lead_state, lead_term, lead_termination, lead_verdict_inputs, lead_wake, lead_wake_triggers,
-    lease_heartbeat, ledger_axes, link_dial, liveness_cmd, liveness_sweep, lock_queue, logs,
-    logs_args, logs_client, loop_lead, loop_runtime, loop_target, loops_pause, machine_load,
-    machine_mail, machine_sample, machine_watch, mail_arm, mail_backfill, mail_bus, mail_carrier,
-    mail_cli, mail_control_drain, mail_envelope, mail_header, mail_hold, mail_ids, mail_inject,
-    mail_notify_self, mail_paths, mail_receipt, mail_remote, mail_sent_core, mail_sent_env,
-    mail_teach, mail_threads, manifest, manifest_lookup, mcp, native_adopt, notice_route,
-    notify_dispatch, nudge, observer, opencode_serve, opencode_transcript, opencode_turn,
-    operator_notice, operator_turns, operator_witness, org_board, org_fold, org_remote, org_rivals,
-    orphan_reap, orphans, osc, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind,
-    pane_relaunch, pane_stop, peek, pending_session_row, pi_transcript, process_owner,
-    process_probe, project, provenance, question_stamp, quiet_retire, readiness, reap_release,
-    reap_render, receipt, reclaim, recovery_sweep, reentry, register, registry_commands,
-    registry_commit, registry_guard, registry_json, registry_read, registry_store,
-    remote_control_watch, removals, rename, reserve, restart_run, resume_args, resume_gate,
-    resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
-    rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
-    session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
-    session_truth, session_zombie, signal, silence_sweep, slot_cutover, source_pin, stale_spaces,
-    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
-    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
-    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
-    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
-    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
-    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
-    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
-    whoami, worker_wake, worktree, worktree_reapable, write_queue,
+    disk_report, disk_writes, drift, event_rules, event_store, events, events_limits, first_check,
+    fleet_beacon, fleet_load, fleet_state, fleet_task, fleet_workspace, footnote_harness,
+    footnote_transcript, footprint_cause, frames, gc, gc_claude_stop, gc_inventory, gc_native,
+    gc_open_pr_guard, gc_sweep, gc_verify, grok_store, harness_beat, harness_daemon,
+    harness_reader, heal, heal_pid, heal_sweep, hold_marker, hook, identity, inbox_peers,
+    install_drift, interrupt_classify, keep_mark, lead_checkin, lead_checkin_blueprint,
+    lead_checkin_lineup, lead_checkin_machine, lead_checkin_orders, lead_escalation, lead_goal,
+    lead_history, lead_hygiene, lead_lifecycle, lead_mail, lead_ops, lead_pushback, lead_reads,
+    lead_rebind, lead_settle, lead_soul, lead_state, lead_term, lead_termination,
+    lead_verdict_inputs, lead_wake, lead_wake_triggers, lease_heartbeat, ledger_axes, link_dial,
+    liveness_cmd, liveness_sweep, lock_queue, logs, logs_args, logs_client, loop_lead,
+    loop_runtime, loop_target, loops_pause, machine_load, machine_mail, machine_sample,
+    machine_watch, mail_arm, mail_backfill, mail_bus, mail_carrier, mail_cli, mail_control_drain,
+    mail_envelope, mail_header, mail_hold, mail_ids, mail_inject, mail_notify_self, mail_paths,
+    mail_receipt, mail_remote, mail_sent_core, mail_sent_env, mail_teach, mail_threads, manifest,
+    manifest_lookup, mcp, native_adopt, notice_route, notify_dispatch, nudge, observer,
+    opencode_serve, opencode_transcript, opencode_turn, operator_notice, operator_turns,
+    operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap, orphans, osc,
+    pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch, pane_stop, peek,
+    pending_session_row, pi_transcript, process_owner, process_probe, project, provenance,
+    question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt, reclaim,
+    recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
+    registry_json, registry_read, registry_store, remote_control_watch, removals, rename, reserve,
+    restart_run, resume_args, resume_gate, resume_pin, resume_receipt, resume_wake, rev_front,
+    revival_check, revive_proof, rm_receipt, rm_tombstone, roles, roster_reap, run_import,
+    run_outcome, run_state, scrape, scratch, screen, session_activity, session_backfill,
+    session_join, session_names_fold, session_start_bytes, session_truth, session_zombie, signal,
+    silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state, state_layout,
+    state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render, status_sinks,
+    stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
+    synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,
+    team_reap, team_rescope, team_settle, team_spend, team_split, team_widen, terminal_stop,
+    territory, tool_activity, tracker, transcript_activity, transcript_resolve, transcript_turns,
+    truth_cli, truth_probe, update_journal, visual_log_reader, visual_screen, wait, wake_name,
+    wake_read, watch, watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable,
+    write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, fnod, fnod_tags, footprint_cache, keeper_revival, lead_checkin_batch,
-    lead_checkin_beat_budget, lead_checkin_pick, ledger_register, ledger_workers,
-    opencode_permission, prompt_wait, reap_evidence, resume_reroute, resume_route, retired_lead,
-    served_liveness, session_receipt, shot_save, thread_dialog, thread_permission,
+    claude_restart_watch, codex_approval, fnod, fnod_tags, footprint_cache, keeper_revival,
+    lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick, ledger_register,
+    ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence, resume_reroute,
+    resume_route, retired_lead, served_liveness, session_receipt, shot_save, thread_dialog,
+    thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,
@@ -224,16 +234,16 @@ pub use spawn::{
     name_draw, name_ledger, naming, native_bg_mint, occupancy_classify, occupancy_login, omp,
     opencode_ask, opencode_config, opencode_install, opencode_local, pack_profile, pane_spawn, pi,
     pi_ask, plugin_install, plugins, project_sandbox, provider, provider_cap,
-    provider_cap_commands, provider_key, provider_route, retask, role_cwd, role_grant,
-    role_migration, route_capacity, route_gather, route_inventory, route_node_pin, route_recovery,
-    route_settings, route_slot, sandbox_launch, sandbox_probe, session_role, spawn_admission,
-    spawn_axes, spawn_backends, spawn_bare, spawn_compose, spawn_context, spawn_contract,
-    spawn_cwd, spawn_edge, spawn_gate, spawn_gate_admission, spawn_gate_command, spawn_gate_forced,
-    spawn_gate_lanes, spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay,
-    spawn_payload, spawn_phase, spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role,
-    spawn_route, spawn_seam, spawn_transaction, spawn_watch, stale_lane, subprocess_ask,
-    team_spawn, terminal_route, terminal_run, terminal_vocab, thread_host, usage, usage_refresh,
-    zcode, zcode_ask,
+    provider_cap_commands, provider_key, provider_route, receipt_model, retask, role_cwd,
+    role_grant, role_migration, route_capacity, route_gather, route_inventory, route_node_pin,
+    route_recovery, route_settings, route_slot, sandbox_launch, sandbox_probe, session_role,
+    spawn_admission, spawn_axes, spawn_backends, spawn_bare, spawn_compose, spawn_context,
+    spawn_contract, spawn_cwd, spawn_edge, spawn_gate, spawn_gate_admission, spawn_gate_command,
+    spawn_gate_forced, spawn_gate_lanes, spawn_gate_reservations, spawn_guard, spawn_lineage,
+    spawn_overlay, spawn_payload, spawn_phase, spawn_place, spawn_portal, spawn_promote,
+    spawn_remote, spawn_role, spawn_route, spawn_seam, spawn_transaction, spawn_watch, stale_lane,
+    subprocess_ask, team_spawn, terminal_route, terminal_run, terminal_vocab, thread_host, usage,
+    usage_refresh, zcode, zcode_ask,
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{

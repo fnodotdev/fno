@@ -10,17 +10,21 @@
 #   uuid-shaped session ids   [0-9a-f]{8}-...-[0-9a-f]{12}
 #   home path prefixes        /Users/<name>, /home/<name>
 # Machine names stay a capture-time check: `fno mux pane run --shot` scans
-# them with scutil, which only the captured machine can read. Existing
+# them with scutil, which only the captured machine can read. A runner that
+# holds the user's machine list (a private repo's CI) passes that file with
+# --hosts, and any image whose OCR names a listed host fails too. Existing
 # images are grandfathered; only changed files are scanned.
 #
-# Run: bash scripts/ci/check-image-leaks.sh [--base <ref>] [file...]
-#   --base <ref>  diff base; env BASE_REF wins over the origin/main default
-#   file...       scan exactly these files (local test mode, no diff)
-# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse.
+# Run: bash scripts/ci/check-image-leaks.sh [--base <ref>] [--hosts <file>] [file...]
+#   --base <ref>    diff base; env BASE_REF wins over the origin/main default
+#   --hosts <file>  one real host name per line; blank lines and # comments skipped
+#   file...         scan exactly these files (local test mode, no diff)
+# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included).
 
 set -euo pipefail
 
 BASE=""
+HOSTS_FILE=""
 FILES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,6 +33,11 @@ while [[ $# -gt 0 ]]; do
       BASE="$2"; shift 2 ;;
     --base=*)
       BASE="${1#--base=}"; shift ;;
+    --hosts)
+      [[ $# -ge 2 ]] || { echo "check-image-leaks: --hosts needs a file" >&2; exit 2; }
+      HOSTS_FILE="$2"; shift 2 ;;
+    --hosts=*)
+      HOSTS_FILE="${1#--hosts=}"; shift ;;
     -*)
       echo "check-image-leaks: unknown flag $1" >&2; exit 2 ;;
     *)
@@ -37,7 +46,6 @@ while [[ $# -gt 0 ]]; do
 done
 # BASE_REF carries a branch name (the workflow's github.base_ref), so it
 # resolves through origin/ like the sibling gates; --base takes any ref.
-BASE=""
 if [[ -z "$BASE" && -n "${BASE_REF:-}" ]]; then
   BASE="origin/${BASE_REF}"
 fi
@@ -67,6 +75,17 @@ if ! command -v tesseract >/dev/null 2>&1; then
   exit 1
 fi
 
+HOSTS=()
+if [[ -n "$HOSTS_FILE" ]]; then
+  [[ -r "$HOSTS_FILE" ]] || { echo "check-image-leaks: cannot read --hosts file $HOSTS_FILE" >&2; exit 2; }
+  while IFS= read -r h || [[ -n "$h" ]]; do
+    h="${h%%#*}"
+    h="$(printf '%s' "$h" | tr -d '[:space:]')"
+    [[ -n "$h" ]] && HOSTS+=("$h")
+  done < "$HOSTS_FILE"
+  [[ ${#HOSTS[@]} -gt 0 ]] || { echo "check-image-leaks: --hosts file $HOSTS_FILE names no host; an empty list would pass every image" >&2; exit 2; }
+fi
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -93,6 +112,12 @@ for f in ${FILES[@]+"${FILES[@]}"}; do
     grep -Ei '/(users|home)/[a-z0-9._-]+' "$stem.txt"
     leaked=1
   fi
+  for h in ${HOSTS[@]+"${HOSTS[@]}"}; do
+    if grep -Fiq -- "$h" "$stem.txt"; then
+      echo "leak: $orig: real host name: $h"
+      leaked=1
+    fi
+  done
 done
 
 if [[ $leaked -ne 0 ]]; then

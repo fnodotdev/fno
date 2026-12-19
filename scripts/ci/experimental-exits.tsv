@@ -1,0 +1,8 @@
+# Exit release of every experimental.<feature> config key: the release in which the
+# flag stops being a switch (the feature becomes default behavior, or the code is
+# deleted) and the key leaves the registry. One row per registered key, tab
+# separated: feature, exit release (X.Y.Z). check-experimental-exits.sh refuses a
+# registered key with no row, a row with no registered key, a malformed release,
+# and a key still registered once a final release at or past its exit has shipped.
+pane_share	0.5.0
+other_machines	0.5.0

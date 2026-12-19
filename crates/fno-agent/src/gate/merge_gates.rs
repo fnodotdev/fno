@@ -76,9 +76,7 @@ impl ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let client = crate::merge_command::hop_client_bin(&exe)
-            .ok_or("candidate reader binary is unavailable")?;
+        let client = crate::agent_binary::resolve();
         let payload =
             serde_json::json!({"op":"status-pr-info", "cwd":cwd, "repo":repo, "pr":pr}).to_string();
         let out = self.program(
@@ -136,6 +134,13 @@ impl GateReads for ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
+        // The merge command's visual and docs gates read decisions through
+        // here. A spawned CLI re-read the whole store cold each time, 60 to
+        // 76 s under fleet load; the in-process cache answers once per store
+        // version, as it does for the decide pass.
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
+        }
         let refs: Vec<_> = args.iter().map(String::as_str).collect();
         crate::authorized_merge::RealProbes::fno_env(
             cwd,
@@ -721,6 +726,33 @@ pub(crate) fn pr_file_paths<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Op
     )
 }
 
+/// The PR's changed source files whose patch declares a flag, a command
+/// attribute or a printed line. An unreadable list answers empty: the path
+/// match already ran, and this read only adds files.
+pub(crate) fn pr_cli_surface_files<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> Vec<String> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{{owner}}/{{repo}}/pulls/{pr}/files"),
+        "--paginate".to_string(),
+        "--jq".to_string(),
+        ".[] | select(.patch != null) | {filename, patch}".to_string(),
+    ];
+    let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
+        return Vec::new();
+    };
+    #[derive(serde::Deserialize)]
+    struct FilePatch {
+        filename: String,
+        patch: String,
+    }
+    serde_json::Deserializer::from_str(&stdout)
+        .into_iter::<FilePatch>()
+        .map_while(Result::ok)
+        .filter(|f| crate::docs_gate::patch_declares_cli_surface(&f.filename, &f.patch))
+        .map(|f| f.filename)
+        .collect()
+}
+
 /// Sorted intersection of two changed-file lists, documentation paths dropped
 /// from both sides first. Empty: no semantic conflict the merge could carry.
 fn overlaps(base_paths: &[String], pr_paths: &[String]) -> Vec<String> {
@@ -817,6 +849,147 @@ fn open_look_hold(root: &Path, pr: u64, touched: Option<&[&str]>) -> Option<Bloc
 /// process condition and only warns.
 pub(crate) fn visual_holds_merge(code: &str) -> bool {
     matches!(code, "visual_declined" | "visual_look_pending")
+}
+
+/// The note a lead posts on the PR's node when it adds a Visual Log entry:
+/// `Visual Log entry: PR <pr> head <sha> on <page> by <lead>`. The page sits
+/// on claude.ai, out of the gate's reach, so this note is the local record
+/// that the user was asked to look.
+const ENTRY_NOTE: &str = "Visual Log entry:";
+
+/// The reader's notes for an Approve tap on a page or a board.
+const ENTRY_APPROVALS: [&str; 2] = ["Visual Log: Approve", "Board verdict: Approve"];
+
+/// A Visual Log entry for the PR that the user has not approved.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenEntry {
+    pub(crate) page: String,
+    pub(crate) head: String,
+    pub(crate) lead: String,
+    pub(crate) at: String,
+}
+
+/// The word after `key` in a note, without trailing punctuation.
+fn note_word<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut words = text.split_whitespace();
+    words.find(|w| *w == key)?;
+    words
+        .next()
+        .map(|w| w.trim_end_matches(['.', ',', ';', ')']))
+        .filter(|w| !w.is_empty())
+}
+
+/// The open Visual Log entries for this PR among a node's notes. Only the
+/// newest entry on each page counts: a push adds a new entry and keeps the
+/// old one, whose taps then read Stale. An Approve note at the entry's head,
+/// written at or after the entry, closes it. A Change or Reject tap records
+/// no approval, so the entry stays open.
+pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
+    #[derive(serde::Deserialize, Default)]
+    struct Note {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        ts: String,
+        #[serde(default)]
+        source_session_id: String,
+    }
+    let notes: Vec<Note> = notes
+        .iter()
+        .map(|n| <Note as serde::Deserialize>::deserialize(n).unwrap_or_default())
+        .collect();
+    let mut newest: std::collections::BTreeMap<String, OpenEntry> = Default::default();
+    for note in &notes {
+        let Some(rest) = note.text.strip_prefix(ENTRY_NOTE) else {
+            continue;
+        };
+        let is_sha = |h: &&str| h.len() >= 7 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(head) = note_word(rest, "head").filter(is_sha) else {
+            continue;
+        };
+        if !page_names_pr(rest, pr) {
+            continue;
+        }
+        let page = note_word(rest, "on").unwrap_or("its page").to_string();
+        // The lead may be several words: the reader names "the lead of <epic>".
+        let lead = rest
+            .rsplit_once(" by ")
+            .map(|(_, lead)| lead.trim().trim_end_matches('.'))
+            .filter(|lead| !lead.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let session = match note.source_session_id.as_str() {
+                    "" => "unknown",
+                    id => id,
+                };
+                format!(
+                    "the lead that posted it (session {})",
+                    session.get(..8).unwrap_or(session)
+                )
+            });
+        let at = note.ts.clone();
+        if newest.get(&page).is_some_and(|e| e.at > at) {
+            continue;
+        }
+        let entry = OpenEntry {
+            page: page.clone(),
+            head: head.to_string(),
+            lead,
+            at,
+        };
+        newest.insert(page, entry);
+    }
+    newest
+        .into_values()
+        .filter(|entry| {
+            !notes.iter().any(|note| {
+                ENTRY_APPROVALS.iter().any(|p| note.text.starts_with(p))
+                    && page_names_pr(&note.text, pr)
+                    && note.ts >= entry.at
+                    && note_word(&note.text, "head").is_some_and(|h| {
+                        sha_names_head(h, &entry.head) || sha_names_head(&entry.head, h)
+                    })
+            })
+        })
+        .collect()
+}
+
+/// The hold for an open Visual Log entry on a paint PR: the user was asked to
+/// look on a lead's page and has not tapped Approve. The refusal names each
+/// open entry and the lead to ask.
+fn open_entry_hold(node: Option<&Value>, pr: u64, touched: &[&str]) -> Option<Blocker> {
+    #[derive(serde::Deserialize)]
+    struct Noted {
+        #[serde(default)]
+        progress_notes: Vec<Value>,
+    }
+    let noted = <Noted as serde::Deserialize>::deserialize(node?).ok()?;
+    let open = open_entries(&noted.progress_notes, pr);
+    if open.is_empty() {
+        return None;
+    }
+    let entries = open
+        .iter()
+        .map(|e| {
+            format!(
+                "the entry for head {} on page {} (posted {}) reads open; ask {} for the user's look",
+                e.head.get(..10).unwrap_or(&e.head),
+                e.page,
+                e.at,
+                e.lead
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Blocker::held(
+        "visual_look_pending",
+        format!(
+            "PR {pr} touches the paint surface ({}); Visual Log: {entries}. The merge holds \
+             until the user taps Approve on that entry. A Change tap keeps it open: fix, push, \
+             and post a new entry at the new head",
+            touched.join(", ")
+        ),
+    ))
 }
 
 /// Visual evidence for this head. Missing looks warn; an explicit user
@@ -918,6 +1091,11 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
         || law_chat_clears_pr(probes, cwd, pr, head);
     if exact_head_clear {
         return (None, None);
+    }
+    // An open Visual Log entry is a look the user was asked for at a named
+    // head: no carried approval from an earlier head answers it.
+    if let Some(hold) = open_entry_hold(entry.as_ref(), pr, &touched) {
+        return (Some(hold), None);
     }
     let mut declined_by = None;
     let mut carry_ask = None;
@@ -1507,7 +1685,7 @@ pub(crate) fn path_matches_paint(path: &str, patterns: &[String]) -> bool {
 /// A test file inside a `dir/**` subtree moves no pixel the user sees, so a
 /// test-only PR never waits on a look. Exact and bare-name patterns still
 /// match as written.
-fn is_test_path(rest: &str) -> bool {
+pub(crate) fn is_test_path(rest: &str) -> bool {
     let name = rest.rsplit('/').next().unwrap_or(rest);
     rest.contains("/tests/") || name == "tests.rs" || name.ends_with("_tests.rs")
 }

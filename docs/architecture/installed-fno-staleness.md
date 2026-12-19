@@ -28,7 +28,7 @@ The whole decision is now native, in `crates/fno-agent/src/runtime/source_pin.rs
 - An implicit linked-worktree pick must prove its HEAD is an ancestor of the local remote-default ref (`refs/remotes/origin/HEAD`, else `origin/main`). Otherwise update refuses before any install or pin write. Unprovable ancestry refuses too, naming the failed instrument.
 - An implicit main-checkout pick must prove the same ancestry. A proven non-ancestor refuses. That is the canonical checkout after a pull merged a ref origin never merged. The post-merge sync's update then fails and nothing installs. A main checkout whose ancestry cannot be proven keeps installing, as before.
 - A run from inside an fno repo resolves that repo's main checkout before the cache, from a linked worktree too. The post-merge sync and the stale-build repair both run from the canonical checkout. So they install main even after the cache names a reaped or stale worktree. The cache answers only a run from outside any fno checkout.
-- Package identity is proven at resolve time. A candidate is the `cli/` of a checkout whose `crates/fno/Cargo.toml` carries `[package] name = "fno"`. The `cli/pyproject.toml` marker the Python tree once carried is deleted and no longer counts.
+- Package identity is proven at resolve time. A candidate is the `cli/` of a checkout whose `crates/fno/Cargo.toml` carries `[package] name = "fno"`. The Python package marker the old tree carried no longer counts.
 - An explicit `--source` stays the one escape hatch. It is accepted with a warning naming path, branch or detached state, and both heads. `$FNO_SOURCE` alone never bypasses the refusal.
 - Non-git packaged candidates keep their existing behavior.
 - `record` atomically maintains BOTH pins. One is the legacy `source-path` file, kept for rollback. The other is the versioned companion `~/.fno/source-pin.json` with schema, timestamp, origin, worktree kind, branch, both heads, and eligibility. The companion is provenance only. Eligibility is always re-proven live.
@@ -37,11 +37,13 @@ The whole decision is now native, in `crates/fno-agent/src/runtime/source_pin.rs
 
 `fno doctor` prints the deployed build commit beside the source checkout, so the lag this gate prevents is visible without probing binaries by hand.
 
-The hidden `fno doctor plugin-file <active-skill-path>` diagnostic compares the active `skills/<name>/SKILL.md` bytes with the matching source file. When both files are readable, it reports `PLUGIN_FILE_FRESH`, `PLUGIN_FILE_STALE`, or `PLUGIN_FILE_UNKNOWN` with SHA-256 values. It exits 0, 3, or 4 respectively. A proven stale Claude cache names `claude plugin update fno@fno`, session restart, and the fact that `fno doctor update` does not refresh the Claude plugin registry.
+The hidden `fno doctor plugin-file <active-skill-path>` diagnostic compares the active `skills/<name>/SKILL.md` bytes with the matching source file. When both files are readable, it reports `PLUGIN_FILE_FRESH`, `PLUGIN_FILE_STALE`, or `PLUGIN_FILE_UNKNOWN` with SHA-256 values. It exits 0, 3, or 4 respectively. When the active skill is stale, review warns with both digests and continues. A proven stale Claude cache names `claude plugin update fno@fno`, session restart, and the fact that `fno doctor update` does not refresh the Claude plugin registry.
 
-Review instructions run this diagnostic before argument routing. A stale active skill stops the review before any lane marker or attestation can be produced. When comparison is unknown, the diagnostic warns and continues. This keeps a green CLI and a green emitter from hiding stale instructions that route the review elsewhere.
+Review instructions run this diagnostic before argument routing. A stale or unknown result warns and allows the review to continue. The warning records the active and source digests for a stale result.
 
 For the Rust side, `doctor` reports which `fno-agent` binary `auto` mode resolves (`~/.fno/install/bin` or `~/.cargo/bin`). It proves Rust staleness from the binary's embedded `crates_rev` compared with the source `crates/` tip. A missing binary, unknown revision, or unknown source tip degrades to `unknown`, never false `fresh`. Proven Rust staleness sets the overall status to `stale` and exits 1.
+
+If `fno-app` sits in the same cargo bin directory, `doctor` also reports the desktop app. `fno-app version --json` prints the `crates_rev` of the fno library it links, so the app row compares with the same source `crates/` tip. If the revisions differ, the app row reads `component fno-app: stale` with both revisions. An app built before `version --json` existed reads stale too, because it does not report a revision. The line names the repair, `cargo install --path <source>/crates/fno-app --bins`. `fno doctor update` does not install the app. So the row is advisory: it never changes the status, the exit code, or what `--fix` runs. If that directory holds no `fno-app`, no row appears. A `.app` bundle updates itself from the `fno-app-v*` release feed, and doctor does not read it.
 
 Plus an advisory **mux front-door** check: now that the Rust mux binary (`crates/fno`) is meant to own `fno` on PATH, `doctor` reports whether it does. `mux_front_door` is `active` (mux cargo-installed and `fno` on PATH resolves to it), `shadowed` (installed but another `fno`, or nothing, wins PATH), or `not-installed`. It never changes the status or exit code. A front-door setup problem is distinct from source-vs-installed staleness.
 
@@ -67,7 +69,7 @@ Both `fno doctor update`'s Rust-leg gate and `fno doctor`'s Rust verdict interro
 
 If the installed `crates_rev` matches source and the build is clean, the **`fno doctor update` gate** skips `cargo install`. The gate also reads the source crate's `[[bin]]` inventory. A bin the crate defines but the install dir lacks is a missing component. That gap deploys the tarball to fill the inventory instead of calling the install fresh. A missing binary, failed `version --json`, unknown revision, or dirty build triggers a rebuild. After rebuilding, update verifies the deployed binary. A remaining `crates_rev` mismatch halts the update. This catches stale artifacts and installs outside the runtime's resolved root. The old marker gate hid this lie: the marker was fresh while the binary was stale.
 
-**Triad sync:** The three bins must share one build in every install location. They are `fno-agent`, `fno-agent-daemon`, and `fno-agent-worker`. The daemon resolves beside the client through `resolve_daemon_bin`. On rebuilt and fresh paths, update atomically copies the triad into every OTHER live location already hosting one member. It never seeds new locations and halts on unwritable ones. The fresh path lets an interrupted prior run converge later. A split pair surfaces as `DaemonBinMissing`, which names `fno doctor update` and `FNO_AGENT_DAEMON_BIN` as fixes.
+**Pair sync:** The two bins must share one build in every install location. They are `fno-agent` and the `fno` image, and the daemon and worker lanes ride the image at their nested argv, resolved through the `lane.rs` ladder. On rebuilt and fresh paths, update atomically copies the pair into every OTHER live location already hosting one member. It never seeds new locations and halts on unwritable ones. The fresh path lets an interrupted prior run converge later. A missing image surfaces as `DaemonBinMissing`, which names `fno doctor update` and `FNO_AGENT_DAEMON_BIN` as fixes.
 
 **`fno doctor` verdict:** `rust_source_rev` is the last commit touching `crates/`. The binary's `crates_rev` becomes `rust_installed_rev`. With a cargo binary and both revisions known, the verdict compares them. A mismatch sets `rust_stale: true`. `git_rev` is labeled build provenance and is never compared with source. Therefore, "rust bins fresh" cannot coexist with a mismatch. A commit outside `crates/` after the last `crates/` change is not a mismatch.
 
@@ -103,11 +105,9 @@ A merge that changes `crates/` has no tarball until its CI build lands, 20 to 25
 
 A second update joins the first. It names the running pid, waits for it to exit, and exits with that run's journaled result. An update that runs past 60 seconds still installs, but exits 1 with a failed step `the 60s budget (took Ns)`.
 
-## Layer 2: the deferrals gate self-explains
+## No gate runs the update
 
-When the `deferrals_captured` gate is unsatisfied in strict mode, the audit probes whether the installed `fno` exposes `backlog capture` (`capture_command_available` in `scripts/lib/gates-reality.sh`). If the command is missing, the message says the installed CLI predates it. It instructs the operator to run `fno doctor update` or `fno doctor --fix`, then retry. `translate_capture_unknown_command` fires only on a non-zero exit carrying Typer's unknown-command signature for `capture` or its legacy `inbox` spelling. A real `empty-pass` runtime error keeps its existing handling.
-
-The gate path **instructs only**. It never invokes `fno doctor update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno doctor update`. It preserves update's refusal during an `IN_PROGRESS` target session.
+No gate invokes `fno doctor update`. Auto-fixing mid-gate can re-exec the CLI during a stop-hook check and risk a reinstall loop. Therefore, `--fix` is the only path that runs `fno doctor update`. It preserves update's refusal during an `IN_PROGRESS` target session.
 
 ## Surfacing staleness inside a running mux
 
@@ -163,7 +163,7 @@ The install can succeed on a local marketplace whose cache is not the live root.
 5. The `installed-rev` marker is written only after a successful install. Absence means "rev unknown", never "fresh".
 6. `fno doctor update --check --json` is the single resolver for mux update readiness. The TUI renders it and computes nothing. Guidance routes restart recovery through `fno agent session restart --mux` only, never `fno mux kill-server` (that routing fix is tracked separately). A command guaranteed to fail in the case it is offered for is worse than no guidance.
 
-Implementation: `crates/fno/src/checks/doctor/`, `crates/fno/src/install/doctor_update.rs`, `crates/fno-agent/src/runtime/restart_run.rs`, `crates/fno/src/ui/client.rs`, `crates/fno/src/mux/mux_cli.rs`, `scripts/lib/gates-reality.sh`, `scripts/lib/gate-audit.sh`.
+Implementation: `crates/fno/src/checks/doctor/`, `crates/fno/src/install/doctor_update.rs`, `crates/fno-agent/src/runtime/restart_run.rs`, `crates/fno/src/ui/client.rs`, `crates/fno/src/mux/mux_cli.rs`, `crates/fno-agent/src/spawn/component_update.rs`.
 
 ## Running processes: what restart reaches
 

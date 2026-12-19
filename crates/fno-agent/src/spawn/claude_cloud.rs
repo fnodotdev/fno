@@ -685,7 +685,12 @@ pub fn client_spawn_arm(
         eprint!("{}", outcome.stderr);
     }
     if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
+        // A cloud session never reads this machine's config: no model to name.
+        let model = crate::receipt_model::ReceiptModel {
+            model: None,
+            basis: "lane-default".into(),
+        };
+        print!("{}", model.stamp_line(&outcome.stdout));
     }
     Some(outcome.exit_code)
 }

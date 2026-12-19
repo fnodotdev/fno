@@ -1,6 +1,7 @@
 //! The `fno mux app` doors: an agent's drive surface for the fno-app
-//! desktop app. The CLI resolves the binary the way `resolve_daemon_bin`
-//! resolves the daemon (env override, sibling of the front door, PATH),
+//! desktop app. The CLI resolves the binary the way the daemon lane
+//! resolver (`fno_proto::lane`) resolves the daemon (env override, sibling
+//! of the front door, PATH),
 //! talks to a running app through the control file in the app's own
 //! Application Support dir, and never launches a build: a missing binary
 //! is a named refusal, not a compile.
@@ -19,11 +20,15 @@ pub fn bare_usage() -> String {
         .to_string()
 }
 
-/// Where the fno-app binary is: `FNO_APP_BIN` first (the demo rig's
-/// variable, kept as the override), then a sibling of the front door
-/// named `fno-app`, then PATH. `None` means every door refuses naming
-/// the lookup order.
-pub fn resolve_app_bin() -> Option<PathBuf> {
+/// Where the fno-app binary is: the `--bin` flag first (an explicit
+/// path is never second-guessed, so the caller refuses a flag that
+/// names no file), then `FNO_APP_BIN` (the demo rig's variable, kept
+/// as the fallback), then a sibling of the front door named `fno-app`,
+/// then PATH. `None` means every door refuses naming the lookup order.
+pub fn resolve_app_bin(flag: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = flag {
+        return Some(p.to_path_buf());
+    }
     if let Some(v) = std::env::var_os("FNO_APP_BIN") {
         let p = PathBuf::from(v);
         if p.is_file() {
@@ -45,13 +50,13 @@ pub fn resolve_app_bin() -> Option<PathBuf> {
 }
 
 /// The named refusal when no binary answers the lookup. Points at the
-/// installer door and the one legal way to produce a local binary (a
+/// app's own release line and the one legal way to produce a local binary (a
 /// build needs a go; the door never builds).
 fn missing_binary() -> i32 {
     eprintln!(
         "fno mux app: the fno-app binary was not found (a runnable $FNO_APP_BIN, \
-         beside the front door, or PATH). fno-app ships with fno from \
-         `fno doctor update`; a local build needs an explicit go."
+         beside the front door, or PATH; `shot` also takes --bin). fno-app ships on its own \
+         fno-app-v* release line, not with `fno doctor update`; a local build needs an explicit go."
     );
     127
 }
@@ -97,7 +102,7 @@ fn open(mode: &Option<AppView>, focus: Option<&str>, common: &crate::cli_args::M
     if !require_macos("open") {
         return 2;
     }
-    let Some(bin) = resolve_app_bin() else {
+    let Some(bin) = resolve_app_bin(None) else {
         return missing_binary();
     };
     let session = session_or_default(common.server.as_ref());
@@ -282,6 +287,36 @@ const SHOT_SEEDS: &[(&str, &str)] = &[
     ("p3", "Document the refund audit flow"),
 ];
 
+/// The plan body every seeded demo node binds: ready frontmatter so the
+/// bind derives the ready rung, and a one-wave Execution Strategy so the
+/// wave stamp lands 1 and the Planning fold renders a wave cell.
+const DEMO_PLAN_BODY: &str = r#"---
+status: ready
+kind: quick-plan
+---
+
+# {TITLE}
+
+A seeded demo plan. The bind stamps its one wave, so the HQ board's
+Planning fold renders the wave cell.
+
+## Execution Strategy
+
+```yaml
+execution_mode: sequential
+waves:
+  - wave: 1
+    mode: sequential
+    name: demo wave
+    difficulty: medium
+    tasks: ['1']
+tasks:
+  - id: '1'
+    title: {TITLE}
+    verify: the seeded task is done when the board shows it
+```
+"#;
+
 /// Identity keys the caller carried: left in, a child would join the
 /// world's fresh store as the real session, or read the caller's own
 /// config and bin overrides into the demo. Each world child strips them.
@@ -436,9 +471,11 @@ fn world_cmd(root: &Path, exe: &Path) -> Command {
     cmd
 }
 
-/// Wait for the world server's socket, 10 s budget, 100 ms poll.
+/// Wait for the world server's socket, 30 s budget, 100 ms poll. The
+/// budget holds 30 s because a cold bind under load measured past the
+/// old 10 s (4 of 7 door runs failed it, every one in first position).
 fn wait_for_socket(sock: &Path) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if sock.exists() {
             return true;
@@ -461,12 +498,48 @@ const DEMO_EPOCH: i64 = 1_794_096_000;
 /// The demo chat session: the transcript file the seed writes and the
 /// adopt seed registers, one uuid both sides name.
 const DEMO_CHAT_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+/// The pi and omp demo session. Not the claude uuid: the transcript scan
+/// returns the first file carrying a wanted uuid, so a shared one would
+/// open the claude file.
+const DEMO_PI_SESSION: &str = "00000000-0000-4000-8000-000000000002";
+/// The seeded seat's registry row: a harness row with no local process.
+/// The census keeps such a row alive on its live `worker:<name>` claim
+/// alone, which the seat claim below mints.
+const DEMO_SEAT_SESSION: &str = "seat-demo-0001";
+
+/// One front-door call in the world: true on success; a refusal or spawn
+/// failure prints and returns false, so a half-seeded world never shoots.
+/// `env` rides the child (the register door reads identity from the
+/// environment); it lands after the world pins, so it wins.
+fn world_step(root: &Path, front: &Path, what: &str, args: &[&str], env: &[(&str, &str)]) -> bool {
+    let mut cmd = world_cmd(root, front);
+    cmd.args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    match cmd.spawn().and_then(|child| child.wait_with_output()) {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            eprintln!(
+                "fno mux app shot: the {what} seed refused: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("fno mux app shot: the {what} seed failed to run: {e}");
+            false
+        }
+    }
+}
 
 /// Seed the world's graph through the front door's own backlog, one
 /// deterministic mint per card. Any refusal tears the world down, so a
 /// half-seeded board never shoots.
 fn seed_world(root: &Path, front: &Path) -> Option<String> {
-    let mut first_id = None;
+    let mut ids: Vec<String> = Vec::new();
     for (i, (prio, title)) in SHOT_SEEDS.iter().enumerate() {
         let mut cmd = world_cmd(root, front);
         cmd.args([
@@ -489,10 +562,11 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
         .stderr(std::process::Stdio::piped());
         match cmd.spawn().and_then(|child| child.wait_with_output()) {
             Ok(out) if out.status.success() => {
-                if i == 0 {
-                    first_id = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
-                        .ok()
-                        .and_then(|seed| seed.id);
+                if let Some(id) = serde_json::from_slice::<IdeaSeedOut>(&out.stdout)
+                    .ok()
+                    .and_then(|seed| seed.id)
+                {
+                    ids.push(id);
                 }
             }
             Ok(out) => {
@@ -508,58 +582,151 @@ fn seed_world(root: &Path, front: &Path) -> Option<String> {
             }
         }
     }
-    first_id
+    if ids.len() != SHOT_SEEDS.len() {
+        eprintln!("fno mux app shot: a seed mint carried no id");
+        return None;
+    }
+    // Bind a seeded one-wave plan to every node: the bind is the ready move
+    // (the rung derives from the plan's frontmatter) and it stamps
+    // waves_declared, so Next and Planning both paint. A ready move on a
+    // plan-less node refuses, so the bind carries the promotion.
+    let plans = root.join("plans");
+    if std::fs::create_dir_all(&plans).is_err() {
+        eprintln!(
+            "fno mux app shot: the seed failed to write {}",
+            plans.display()
+        );
+        return None;
+    }
+    for (i, (id, (_, title))) in ids.iter().zip(SHOT_SEEDS.iter()).enumerate() {
+        let plan = plans.join(format!("demo-plan-{}.md", i + 1));
+        let body = DEMO_PLAN_BODY.replace("{TITLE}", title);
+        if std::fs::write(&plan, body).is_err() {
+            eprintln!(
+                "fno mux app shot: the seed failed to write {}",
+                plan.display()
+            );
+            return None;
+        }
+        let bind = format!("plan_path={}", plan.display());
+        if !world_step(
+            root,
+            front,
+            "plan bind",
+            &["backlog", "update", id, &bind],
+            &[],
+        ) {
+            return None;
+        }
+    }
+    ids.into_iter().next()
+}
+
+/// The marker env pair the register child carries: the ambient family's
+/// marker, never a hardcoded one. world_cmd strips every session-marker
+/// name in both tables from the child env before world_step adds the one
+/// pair, so the child carries exactly one vendor marker and inherits
+/// none. The one live contradiction source is the ambient harness stamp
+/// and ancestry walk the child still sees, so the seat marker must name
+/// that same family; any other family lands Ambiguous, exit 4. With no
+/// ambient family, the walk names nothing and the shot's own first
+/// marker is uncontended; with neither (a bare shell), the claude
+/// marker resolves the same way.
+fn seat_register_marker() -> (String, String) {
+    let get = |name: &str| std::env::var(name).ok();
+    if let Some(family) = crate::self_identity::resolve_session_harness_ambient() {
+        if let Some((marker, _, _)) = crate::self_identity::present_markers(&get)
+            .into_iter()
+            .find(|(_, harness, _)| *harness == family)
+        {
+            return (marker, DEMO_SEAT_SESSION.to_string());
+        }
+        let found = crate::identity_markers::HARNESS_SESSION_MARKERS
+            .iter()
+            .chain(crate::identity_markers::LEGACY_HARNESS_SESSION_MARKERS.iter())
+            .find(|(_, h)| *h == family)
+            .map(|(marker, _)| *marker);
+        if let Some(marker) = found {
+            return (marker.to_string(), DEMO_SEAT_SESSION.to_string());
+        }
+    }
+    if let Some((marker, _harness, _value)) = crate::self_identity::present_markers(&get)
+        .into_iter()
+        .next()
+    {
+        return (marker, DEMO_SEAT_SESSION.to_string());
+    }
+    (
+        "CLAUDE_CODE_SESSION_ID".to_string(),
+        DEMO_SEAT_SESSION.to_string(),
+    )
 }
 
 /// Claim the first seeded node as a demo seat, so the board's seats
-/// panel carries a real row with work. The transcript is durable
-/// evidence, so the adopt door then writes the registry row the
-/// sideline and seat readers consume.
+/// panel carries a real row with work. A seat paints only when its
+/// registry row carries a live liveness oracle: a live pid, a roster
+/// match, or a live `worker:<name>` claim. The demo world has no
+/// process, so the register door mints a process-less row (status
+/// idle, no pid) whose oracle is the worker claim acquired below.
 fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
-    let mut cmd = world_cmd(root, front);
-    cmd.args([
-        "agent",
+    let claim = world_step(
+        root,
+        front,
         "claim",
-        "acquire",
-        &format!("node:{node_id}"),
-        "--holder",
-        "demo-worker",
-    ])
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped());
-    let claim = match cmd.spawn().and_then(|child| child.wait_with_output()) {
-        Ok(out) if out.status.success() => true,
-        Ok(out) => {
-            eprintln!(
-                "fno mux app shot: the claim seed refused: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            false
-        }
-        Err(e) => {
-            eprintln!("fno mux app shot: the claim seed failed to run: {e}");
-            false
-        }
-    };
-    let mut cmd = world_cmd(root, front);
-    cmd.args(["agent", "adopt", DEMO_CHAT_SESSION])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let adopt = match cmd.spawn().and_then(|child| child.wait_with_output()) {
-        Ok(out) if out.status.success() => true,
-        Ok(out) => {
-            eprintln!(
-                "fno mux app shot: the adopt seed refused: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            false
-        }
-        Err(e) => {
-            eprintln!("fno mux app shot: the adopt seed failed to run: {e}");
-            false
-        }
-    };
-    claim && adopt
+        &[
+            "agent",
+            "claim",
+            "acquire",
+            &format!("node:{node_id}"),
+            "--holder",
+            "demo-worker",
+        ],
+        &[],
+    );
+    let adopt = world_step(
+        root,
+        front,
+        "adopt",
+        &["agent", "adopt", DEMO_CHAT_SESSION],
+        &[],
+    );
+    // The seat name comes from the register door's own canonical_handle,
+    // not a hand copy of its rule, so the worker claim key names the row
+    // the register door mints.
+    let seat_name = fno_agent::runtime::mail_sent_core::canonical_handle(DEMO_SEAT_SESSION);
+    // The door resolves identity from harness session markers only, and
+    // world_cmd strips every inherited marker name before world_step adds
+    // the one seat pair, so the child carries exactly one vendor marker.
+    // It must speak the ambient family, the one contradiction source the
+    // strip cannot remove (the harness stamp and ancestry walk); any
+    // other family lands Ambiguous, exit 4. The census's claim oracle is
+    // harness-independent.
+    let (marker, value) = seat_register_marker();
+    let registered = world_step(
+        root,
+        front,
+        "register",
+        &["agent", "registry", "register"],
+        &[(marker.as_str(), value.as_str())],
+    );
+    let seat_claim = world_step(
+        root,
+        front,
+        "seat claim",
+        &[
+            "agent",
+            "claim",
+            "acquire",
+            &format!("worker:{seat_name}"),
+            "--holder",
+            "demo-worker",
+            "--ttl",
+            "24h",
+            "--pid-unavailable",
+        ],
+        &[],
+    );
+    claim && adopt && registered && seat_claim
 }
 
 /// The demo questions in the world's journal: five open asks of different
@@ -661,7 +828,12 @@ fn notice_row() -> String {
 /// A claude-shaped transcript in the world's projects dir, so the chat
 /// view renders a conversation. The FILE is the contract: rows carry
 /// type + message.content like the real transcripts the server reads.
-fn seed_transcript(root: &Path, ask: Option<&str>, notice: bool) -> bool {
+fn seed_transcript(
+    root: &Path,
+    ask: Option<&str>,
+    notice: bool,
+    chat_harness: Option<&str>,
+) -> bool {
     // The dir name is the project slug of the world children's cwd
     // (world_cmd pins them to code/checkout); that is the only name the
     // newest-lookup can find.
@@ -698,13 +870,91 @@ fn seed_transcript(root: &Path, ask: Option<&str>, notice: bool) -> bool {
     } else {
         rows
     };
-    match std::fs::write(dir.join(format!("{session}.jsonl")), rows) {
+    if let Err(e) = std::fs::write(dir.join(format!("{session}.jsonl")), rows) {
+        eprintln!("fno mux app shot: the transcript seed failed to write: {e}");
+        return false;
+    }
+    chat_harness.is_none_or(|harness| seed_pi_family(root, harness))
+}
+
+/// A pi or omp session file in the world's own HOME, where the server's
+/// transcript scan looks. omp writes a title slot before the header.
+fn seed_pi_family(root: &Path, harness: &str) -> bool {
+    let dir = root
+        .join(format!(".{harness}/agent/sessions"))
+        .join("--shot--");
+    let lead = if harness == "omp" {
+        "{\"title\":\"shot\"}\n"
+    } else {
+        ""
+    };
+    let rows = format!(
+        "{lead}{}",
+        concat!(
+            r#"{"type":"session","version":3,"id":"00000000-0000-4000-8000-000000000002","timestamp":"2026-11-24T10:00:00.000Z","cwd":"/shot"}"#,
+            "\n",
+            r#"{"type":"message","id":"e1","parentId":null,"timestamp":"2026-11-24T10:00:01.000Z","message":{"role":"user","content":"Which files does the shot door touch?"}}"#,
+            "\n",
+            r#"{"type":"message","id":"e2","parentId":"e1","timestamp":"2026-11-24T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"List the two files first."},{"type":"text","text":"Two files. I will read them."},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls crates/fno/src/mux"}}]}}"#,
+            "\n",
+            r#"{"type":"message","id":"e3","parentId":"e2","timestamp":"2026-11-24T10:00:03.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"app_cli.rs\nserver.rs"}],"isError":false}}"#,
+            "\n",
+            r#"{"type":"message","id":"e4","parentId":"e3","timestamp":"2026-11-24T10:00:04.000Z","message":{"role":"assistant","content":[{"type":"text","text":"The door lives in app_cli.rs. The server it shoots lives in server.rs."}]}}"#,
+            "\n",
+        )
+    );
+    let file = dir.join(format!("2026-11-24T10-00-00-000Z_{DEMO_PI_SESSION}.jsonl"));
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(file, rows)) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("fno mux app shot: the transcript seed failed to write: {e}");
+            eprintln!("fno mux app shot: the {harness} transcript seed failed: {e}");
             false
         }
     }
+}
+
+/// The shot world's empty directory tree and config, rooted under /tmp.
+/// macOS hands getcwd the physical path (/private/tmp), and the chat pin
+/// slugs that cwd to find the seed, so the root comes back canonical or
+/// every pin lands one symlink off the seed.
+fn shot_world(front: &Path) -> Option<ShotWorld> {
+    let root = std::path::Path::new("/tmp").join(format!("fno-shot-world-{}", std::process::id()));
+    std::fs::remove_dir_all(&root).ok();
+    let mut world = ShotWorld::new(root, front);
+    for dir in [
+        "mux",
+        ".fno/agents",
+        "code/checkout",
+        "claimroot/.fno/claims",
+        "transcripts",
+    ] {
+        if let Err(e) = std::fs::create_dir_all(world.root.join(dir)) {
+            eprintln!("fno mux app shot: the world dir failed: {e}");
+            return None;
+        }
+    }
+    world.root = std::fs::canonicalize(&world.root).unwrap_or_else(|_| world.root.clone());
+    if !seed_world_config(&world.root) {
+        return None;
+    }
+    Some(world)
+}
+
+/// The binary `shot` runs: an explicit `--bin` must name a file (it never
+/// falls through to another binary), else the shared lookup order. Prints
+/// the refusal and returns `None` when nothing answers.
+fn shot_bin(flag: Option<&str>) -> Option<PathBuf> {
+    if let Some(f) = flag {
+        if !Path::new(f).is_file() {
+            eprintln!("fno mux app shot: --bin {f} is not a file");
+            return None;
+        }
+    }
+    let bin = resolve_app_bin(flag.map(Path::new));
+    if bin.is_none() {
+        missing_binary();
+    }
+    bin
 }
 
 /// `mux app shot`: one offscreen demo frame as a png, from a world this
@@ -723,8 +973,8 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     if !require_macos("shot") {
         return 2;
     }
-    let Some(bin) = resolve_app_bin() else {
-        return missing_binary();
+    let Some(bin) = shot_bin(args.bin.as_deref()) else {
+        return 127;
     };
     let Ok(front) = std::env::current_exe() else {
         eprintln!("fno mux app shot: the front door's own path is unreadable");
@@ -733,28 +983,9 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
     // Absolutize the out path before the app chdirs into its theme pin:
     // a relative --out would resolve inside the pin dir and die with it.
     let out_abs = std::path::absolute(out).unwrap_or_else(|_| PathBuf::from(out));
-    let root = std::path::Path::new("/tmp").join(format!("fno-shot-world-{}", std::process::id()));
-    std::fs::remove_dir_all(&root).ok();
-    let mut world = ShotWorld::new(root, &front);
-    for dir in [
-        "mux",
-        ".fno/agents",
-        "code/checkout",
-        "claimroot/.fno/claims",
-        "transcripts",
-    ] {
-        if let Err(e) = std::fs::create_dir_all(world.root.join(dir)) {
-            eprintln!("fno mux app shot: the world dir failed: {e}");
-            return 1;
-        }
-    }
-    // macOS hands getcwd the physical path (/private/tmp), and the chat
-    // pin slugs that cwd to find the seed, so every pin below uses the
-    // canonical root or the lookup lands one symlink off the seed.
-    world.root = std::fs::canonicalize(&world.root).unwrap_or_else(|_| world.root.clone());
-    if !seed_world_config(&world.root) {
+    let Some(mut world) = shot_world(&front) else {
         return 1;
-    }
+    };
     let mut server_cmd = world_cmd(&world.root, &front);
     server_cmd
         .args(["mux", "server", "--server", "default"])
@@ -776,7 +1007,7 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
         return 1;
     };
     // The transcript lands first: the adopt seed reads it as evidence.
-    let transcript = seed_transcript(&world.root, ask, args.notice);
+    let transcript = seed_transcript(&world.root, ask, args.notice, args.chat_harness.as_deref());
     let fleet = seed_fleet(&world.root, &front, &first_node);
     let question = seed_question(&world.root);
     if !(transcript && fleet && question) {
@@ -803,13 +1034,19 @@ fn shot(args: &crate::cli_args::AppShotArgs) -> i32 {
             // The seeded session id, not `newest`: newest resolves inside
             // the cwd's project dir, and the shot world's transcript lives
             // in its own demo-project root the pin cwd never matches.
-            cmd.arg("--chat").arg(DEMO_CHAT_SESSION);
+            match args.chat_harness.as_deref() {
+                Some(harness) => cmd
+                    .arg("--chat")
+                    .arg(format!("{harness}:{DEMO_PI_SESSION}")),
+                None => cmd.arg("--chat").arg(DEMO_CHAT_SESSION),
+            };
         }
     }
     for (flag, value) in [
         ("--shot-find", find),
         ("--shot-tap", args.tap.as_deref()),
         ("--shot-ui", args.ui.as_deref()),
+        ("--shot-settings", args.settings.as_deref()),
         ("--shot-keys", args.keys.as_deref()),
     ] {
         if let Some(value) = value {
@@ -918,7 +1155,7 @@ mod tests {
     #[test]
     fn notice_seed_ends_the_transcript_on_a_task_notification_row() {
         let root = std::env::temp_dir().join(format!("fno-notice-seed-{}", std::process::id()));
-        assert!(seed_transcript(&root, None, true));
+        assert!(seed_transcript(&root, None, true, None));
         let slug = crate::ui::transcript_tail::claude_project_slug(&root.join("code/checkout"));
         let file = root
             .join("transcripts")
@@ -953,6 +1190,12 @@ mod tests {
         let listing = br#"[{"keeper_pid":10,"child_pid":11},{"keeper_pid":12,"child_pid":null},{"keeper_pid":13,"child_pid":14,"stale":"child pid 14 is gone"},{"socket":"x"}]"#;
         assert_eq!(keeper_pids(listing), vec![10, 11, 12, 13]);
         assert!(keeper_pids(b"not json").is_empty());
+    }
+
+    #[test]
+    fn the_bin_flag_wins_over_the_env_override() {
+        let flag = Path::new("/tmp/fno-app-flag-probe");
+        assert_eq!(resolve_app_bin(Some(flag)), Some(flag.to_path_buf()));
     }
 
     #[test]

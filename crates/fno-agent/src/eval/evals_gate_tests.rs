@@ -35,6 +35,8 @@ struct World {
     /// probe.
     room: Option<bool>,
     disarms: RefCell<Vec<String>>,
+    /// A PR head sha the real-git world answers instead of main's tip.
+    head_override: RefCell<Option<String>>,
 }
 
 impl World {
@@ -81,6 +83,7 @@ impl World {
             // and unreadable shapes set their own room.
             room: Some(true),
             disarms: RefCell::default(),
+            head_override: RefCell::default(),
         }
     }
 
@@ -164,6 +167,15 @@ impl World {
     }
 
     fn tick_as(&self, alive: bool, now: DateTime<Utc>, can_launch: bool) -> String {
+        self.drive(alive, now, |paths, deps| tick_with(paths, deps, can_launch))
+    }
+
+    fn drive<T>(
+        &self,
+        alive: bool,
+        now: DateTime<Utc>,
+        call: impl FnOnce(&Paths, &Deps) -> T,
+    ) -> T {
         let run = |args: &[&str], _: &Path| -> Option<Run> {
             match args {
                 ["git", "remote", ..] => ok("git@github.com:o/r.git\n"),
@@ -254,7 +266,9 @@ impl World {
                 ["gh", "api", ..] if args.iter().any(|a| a.contains("/pulls?")) => {
                     // The real-git world heads the PR at main, so the
                     // worktree add has a revision it can check out.
-                    let head = if self.real_git {
+                    let head = if let Some(h) = self.head_override.borrow().clone() {
+                        h
+                    } else if self.real_git {
                         String::from_utf8_lossy(
                             &std::process::Command::new("git")
                                 .args(["rev-parse", "main"])
@@ -314,7 +328,7 @@ impl World {
             room: &room_fn,
             now,
         };
-        tick_with(&paths, &deps, can_launch)
+        call(&paths, &deps)
     }
 
     /// A finished main run, so the head leg has its baseline.
@@ -366,6 +380,23 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
 }
 
 #[test]
+fn a_tier_file_no_golden_covers_is_named_in_the_status_and_a_covered_one_is_not() {
+    for (cover, named) in [("crates/x/", true), ("skills/x/", false)] {
+        let w = World::new("skills/x/SKILL.md\n");
+        std::fs::write(
+            w.dir.path().join("evals/bank/c1.yaml"),
+            format!("id: c1\ntier: regression\ngrade:\n  - kind: file-exists\n    path: x\ncovers: [\"{cover}\"]\n"),
+        )
+        .unwrap();
+        w.with_baseline();
+        w.tick(true, Utc::now());
+        let posts = w.posts.borrow().join("\n");
+        let note = "no golden covers: skills/x/SKILL.md";
+        assert_eq!(posts.contains(note), named, "{cover}: {posts}");
+    }
+}
+
+#[test]
 fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     let w = World::new_git("skills/x/SKILL.md\n");
     let y = String::from_utf8_lossy(
@@ -387,6 +418,68 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     assert!(argv.contains("--bank"), "{argv}");
     assert!(argv.contains(&format!("--ref {y}")), "{argv}");
     assert_eq!(w.adds.borrow().len(), 1, "one worktree add");
+    drop(spawns);
+    // A killed add leaves the slot locked: only a real repo shows the
+    // double-force remove clearing it, so the next head still gets its
+    // checkout.
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(w.dir.path())
+            .output()
+            .expect("git runs in the test repo");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let slot = dir_of(&w).join("ref-head");
+    git(&["worktree", "lock", &slot.to_string_lossy()]);
+    git(&["commit", "--allow-empty", "-m", "z"]);
+    git(&["branch", "-f", "main", "HEAD"]);
+    let z = git(&["rev-parse", "main"]);
+    w.state(|s| {
+        s.head_run = None;
+        s.heads.clear();
+    });
+    w.tick(true, Utc::now());
+    assert_eq!(w.adds.borrow().len(), 2, "the locked slot was rebuilt");
+    assert_eq!(w.spawns.borrow().len(), 2, "the new head launched");
+    assert_eq!(
+        git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]),
+        z
+    );
+    // A head whose object this repo never fetched: the add fails, the slot
+    // does not claim the missing sha, and nothing posts success for it.
+    let absent = "0123456789abcdef0123456789abcdef01234567";
+    *w.head_override.borrow_mut() = Some(absent.into());
+    let posted = w.posts.borrow().len();
+    w.state(|s| {
+        s.head_run = None;
+        s.heads.clear();
+    });
+    w.tick(true, Utc::now());
+    assert_eq!(
+        w.adds.borrow().len(),
+        3,
+        "the add was tried at the absent head"
+    );
+    let seated = std::process::Command::new("git")
+        .args(["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"])
+        .output()
+        .expect("git runs");
+    assert_ne!(String::from_utf8_lossy(&seated.stdout).trim(), absent);
+    assert!(
+        !w.posts
+            .borrow()
+            .iter()
+            .skip(posted)
+            .any(|p| p.starts_with("success")),
+        "{:?}",
+        w.posts.borrow()
+    );
 }
 
 #[test]
@@ -444,6 +537,35 @@ fn a_main_run_with_no_grade_keeps_its_cause_and_retries_up_to_the_cap() {
         state.last_note
     );
     assert!(state.worker.baseline.is_none());
+
+    let mut state = load_state(&dir);
+    if let Some(run) = state.main_run.clone() {
+        let seat = if run.seat == LEAD.name {
+            &LEAD
+        } else {
+            &WORKER
+        };
+        assert!(matches!(
+            clear_main(&mut state, seat),
+            Err(GateRunError::MainRunning(_))
+        ));
+        state.main_run = None;
+    }
+    clear_main(&mut state, &LEAD).unwrap();
+    assert!(
+        state.worker.main_failure.is_some(),
+        "lead clear leaves worker"
+    );
+    assert!(clear_main(&mut state, &WORKER)
+        .unwrap()
+        .contains("after 3 tries"));
+    save_state(&dir, &state);
+    w.tick(true, at(4));
+    assert_eq!(
+        w.spawns.borrow().len(),
+        MAIN_MAX_TRIES as usize + 2,
+        "a cleared give-up relaunches"
+    );
 }
 
 #[test]
@@ -699,6 +821,7 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
             started: (now - chrono::Duration::seconds(30)).timestamp(),
             tasks: vec!["g1".into()],
             skipped: Vec::new(),
+            uncovered: Vec::new(),
             built: true,
         });
     });
@@ -755,6 +878,7 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         started: (now - chrono::Duration::seconds(30)).timestamp(),
         tasks: vec!["g1".into()],
         skipped: Vec::new(),
+        uncovered: Vec::new(),
         built: true,
     });
     settle_head_run(&paths, &deps, &mut stale, slug, &prs);
@@ -814,4 +938,119 @@ fn a_capped_zai_lane_falls_back_to_the_fixed_sonnet_lane() {
                 assert!(!argv.contains(banned), "{argv}");
             }
         }
+}
+
+#[test]
+fn gate_run_seats_a_head_now_and_queues_one_behind_a_busy_slot() {
+    let mut w = World::new("skills/s\n");
+    w.files_b = "skills/t\n".into();
+    w.with_baseline();
+    let now = Utc::now();
+    let run = |prefix: &str, can_launch: bool| {
+        w.drive(true, now, |p, d| run_head_with(p, d, prefix, can_launch))
+    };
+    assert_eq!(
+        run("zzzzzzz", true).unwrap_err(),
+        GateRunError::NoPr("zzzzzzz".into())
+    );
+    assert!(run(&SHA[..7], true).unwrap().ends_with("launched"));
+    assert_eq!(w.spawns.borrow().len(), 1);
+    assert!(run(&SHA[..7], true).unwrap().ends_with("already running"));
+    let behind = run(&SHA2[..7], true).unwrap();
+    assert!(behind.contains("queued behind"), "{behind}");
+    assert_eq!(w.spawns.borrow().len(), 1, "one head run at a time");
+    // One pass owns the state at a time: while a holder has the gate, every
+    // other pass skips instead of saving a clone that predates its write.
+    let held = GateLock::try_acquire(&dir_of(&w)).expect("the gate is free");
+    assert_eq!(
+        run(&SHA[..7], true).unwrap_err(),
+        GateRunError::Busy,
+        "gate-run waits for the holder"
+    );
+    assert!(w.tick(true, now).starts_with("gate busy"));
+    assert_eq!(
+        w.drive(true, now, |p, d| daemon_settle_with(p, d)),
+        "gate busy"
+    );
+    drop(held);
+    assert!(GateLock::try_acquire(&dir_of(&w)).is_some());
+}
+
+// ── the alarms ─────────────────────────────────────────────────────────
+
+fn open_keys(store: &Path) -> Vec<String> {
+    crate::fleet_task::open_tasks(store)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.key)
+        .collect()
+}
+
+/// Three terminal no-result posts in a row page; a pending post between
+/// them is neither, and a graded head clears the page. A head leg that holds
+/// one shape for 30 minutes pages too.
+#[test]
+fn the_gate_pages_on_a_no_result_streak_and_on_a_stalled_head_leg() {
+    no_result_streak_pages_and_a_graded_head_clears_it();
+    stall_pages_at_30_minutes_and_a_move_clears_it();
+}
+
+fn no_result_streak_pages_and_a_graded_head_clears_it() {
+    let w = World::new("skills/x/SKILL.md\n");
+    let store = w.dir.path().join("questions.jsonl");
+    let now = Utc::now().timestamp();
+    let mut st = State::default();
+    let nores = no_result(SHA, "no grade: g1");
+    w.drive(true, Utc::now(), |p, _| {
+        st.note_terminal(SHA, "failure", &nores);
+        st.note_terminal(SHA, "pending", "queued for the gate goldens");
+        st.note_terminal(SHA2, "failure", &nores);
+        // The same head failing again is one head, not a third.
+        st.note_terminal(SHA2, "failure", &nores);
+        alarms(&store, p, &mut st, now);
+        assert!(open_keys(&store).is_empty(), "two heads is not a streak");
+        st.note_terminal("fedcba9876543210", "failure", &nores);
+        alarms(&store, p, &mut st, now);
+        assert_eq!(open_keys(&store), [STREAK_KEY]);
+        st.note_terminal(SHA, "failure", "regressed over 3 runs: g1");
+        alarms(&store, p, &mut st, now);
+        assert!(open_keys(&store).is_empty(), "a graded red resets it");
+    });
+}
+
+/// A head leg holding one shape with a head still owed a verdict pages at
+/// 30 minutes, and moves clear it.
+fn stall_pages_at_30_minutes_and_a_move_clears_it() {
+    let w = World::new("skills/x/SKILL.md\n");
+    let store = w.dir.path().join("questions.jsonl");
+    let t0 = Utc::now().timestamp();
+    let mut st = State::default();
+    st.heads.insert(SHA.into(), QUEUED.into());
+    w.drive(true, Utc::now(), |p, _| {
+        alarms(&store, p, &mut st, t0);
+        alarms(&store, p, &mut st, t0 + 29 * 60);
+        assert!(open_keys(&store).is_empty());
+        alarms(&store, p, &mut st, t0 + 31 * 60);
+        assert_eq!(open_keys(&store), [STALL_KEY]);
+        st.heads.insert(SHA.into(), DONE.into());
+        alarms(&store, p, &mut st, t0 + 32 * 60);
+        assert!(open_keys(&store).is_empty());
+        // An idle gate owes nothing, however long it sits.
+        alarms(&store, p, &mut st, t0 + 5 * 3600);
+        assert!(open_keys(&store).is_empty());
+        // A live main baseline holds the head leg by design.
+        st.heads.insert(SHA.into(), QUEUED.into());
+        st.main_run = Some(MainRun {
+            cohort: "gate-main".into(),
+            pid: 1,
+            started: t0,
+            seat: String::new(),
+        });
+        alarms(&store, p, &mut st, t0 + 6 * 3600);
+        alarms(&store, p, &mut st, t0 + 7 * 3600);
+        assert!(
+            open_keys(&store).is_empty(),
+            "no stall during a live main run"
+        );
+    });
 }

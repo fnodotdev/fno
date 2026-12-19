@@ -225,7 +225,6 @@ pub(crate) fn run_door(op: &str, payload: &Value) -> (i32, String, String) {
         "status-wait" => super::wait::run_wait(payload),
         "status-logs" => super::logs::run_logs_door(payload),
         "status-ci" => super::status_ci(payload),
-        "status-rerun" => status_rerun(payload),
         _ => (2, String::new(), format!("unknown status door op {op}\n")),
     }
 }
@@ -339,9 +338,9 @@ fn status_read(payload: &Value) -> (i32, String, String) {
 
 /// The status command's bounded read. A cold read is ~30 sequential gh
 /// subprocesses and runs past a minute under fleet load, so past `deadline`
-/// (zero means unbounded: the in-process merge gate and the warmer) the caller
-/// gets the newest row degraded to `status_slow`, and a detached copy of this
-/// command finishes the read into the cache for the next ask.
+/// (zero means unbounded: a warmer run and any request that omits deadline_s)
+/// the caller gets the newest row degraded to `status_slow`, and a detached
+/// copy of this command finishes the read into the cache for the next ask.
 fn bounded_status(
     cwd_str: &str,
     pr: u64,
@@ -400,9 +399,7 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if fresh {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }
@@ -584,7 +581,11 @@ pub(crate) fn cached_status_in(
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
     let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
-        Ok(lock) => lock,
+        Ok(MissLock::Acquired(lock)) => Some(lock),
+        Ok(MissLock::RefreshUnlocked) => None,
+        Ok(MissLock::Unavailable) => {
+            return live_through(cwd, pr, None, &slug, &dir, "", Some(&pulls), hold_state);
+        }
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
     let prior = read_row(&dir, &key)
@@ -617,6 +618,13 @@ pub(crate) fn cached_status_in(
 /// retry bound. `tries` is None for the real bound. A busy lock under
 /// `refresh` yields no lock rather than a wait row: the flag bought one live
 /// read, so the caller runs its own.
+#[derive(Debug)]
+enum MissLock {
+    Acquired(crate::gh_budget::FileLock),
+    RefreshUnlocked,
+    Unavailable,
+}
+
 fn miss_lock(
     dir: &Path,
     key: &str,
@@ -624,15 +632,16 @@ fn miss_lock(
     pr: u64,
     refresh: bool,
     tries: Option<u32>,
-) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
+) -> Result<MissLock, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
     match locked {
-        Ok(lock) => Ok(Some(lock)),
-        Err(_) if refresh => Ok(None),
+        Ok(lock) => Ok(MissLock::Acquired(lock)),
+        Err(why) if why.starts_with("cannot open ") => Ok(MissLock::Unavailable),
+        Err(_) if refresh => Ok(MissLock::RefreshUnlocked),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }
@@ -703,6 +712,16 @@ fn follower_serve<P: GhProbe>(
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
         return None;
     }
+    // The share rides this host's resolved store (`primary` resolves the
+    // same configured store the row was published through), so the rebuilt
+    // row carries this host's word and the peer's freeze verdict transfers.
+    let Some(obj) = row.as_object_mut() else {
+        return None;
+    };
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -743,38 +762,6 @@ fn fresh_probe() -> CountingProbe<crate::pr_status_facts::RealGhProbe> {
     }
 }
 
-/// The `status-rerun` door op: the rerun-recovery fact for a PR head,
-/// fail-open (`{"recovered": false, "failed": []}` on any read error). The
-/// merge gate asks with the covered head it already holds; no sha asks the
-/// light head read.
-fn status_rerun(payload: &Value) -> (i32, String, String) {
-    let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let pr = payload.get("pr").and_then(Value::as_u64).unwrap_or(0);
-    let cwd = Path::new(cwd_str);
-    let no_recovery = || json!({"recovered": false, "failed": []}).to_string();
-    let Some(slug) = git_slug(cwd) else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    let probe = fresh_probe();
-    let sha = payload
-        .get("sha")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            read_head(&probe, cwd, &slug, pr).ok().and_then(|info| {
-                info.get("head_sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-        });
-    let Some(sha) = sha else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None);
-    (0, format!("{fact}\n"), String::new())
-}
-
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let url = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -784,6 +771,40 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
     crate::merge_gates::repo_slug_from_origin(&url)
+}
+
+/// What the newest stored answer says about a PR, with no network read.
+pub(crate) struct CachedFacts {
+    pub head: String,
+    /// A red this PR can fix: a red made only of outside holds is not one.
+    pub red: bool,
+    /// The facts two stops are compared on.
+    pub world: String,
+}
+
+pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
+    let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let out = row.pointer("/output")?;
+    let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
+    let failed: Vec<String> = out["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
+        .collect();
+    let head = out["head"].as_str().unwrap_or_default().to_string();
+    Some(CachedFacts {
+        red: out["verdict"].as_str() == Some("red")
+            && !crate::outside_holds::all_outside_holds(&failed),
+        world: format!(
+            "{head}|{}|{}|{}",
+            fact("/pr_state"),
+            fact("/verdict"),
+            fact("/review_coverage/reviewed_count")
+        ),
+        head,
+    })
 }
 
 pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> {
@@ -805,6 +826,18 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
         None => true,
         Some(head) => row_head(row) == Some(head),
     }
+}
+
+/// A row answers only when it was minted under the freeze store this
+/// process resolves: a row minted under another store's word, or before
+/// rows carried the word, may replay a merge_freeze verdict this store
+/// cannot vouch for (a stale blocker once outlived a restart: the cache
+/// file survived while the resolved store changed). The key-matched serves
+/// need no check - their key digest
+/// already carries the word - and the degraded serves replace blockers.
+fn freeze_store_ok(row: &Value) -> bool {
+    row.pointer("/freeze_store").and_then(Value::as_str)
+        == Some(crate::pr_status_facts::freeze_store_word().as_str())
 }
 
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
@@ -912,10 +945,52 @@ fn fresh_serve<P: GhProbe>(
     if !serve_head_ok(&row, require_head) {
         return None;
     }
+    if !freeze_store_ok(&row) {
+        return None;
+    }
     if !architecture_fresh(cwd, pr, &row) {
         return None;
     }
     if plateau_serve(&row, pinned) && !settled_row_current(probe, cwd, slug, &row) {
+        return None;
+    }
+    serve(&row, false)
+}
+
+/// The newest row for `pr` when it is under `max_age_s` old, served with no
+/// network; None past that or when nothing resolves, so the caller falls
+/// through to the door. For a daemon reader that runs each sweep pass and
+/// tolerates an answer as old as the beat that refreshes it. Only a row
+/// minted for the checkout's own HEAD serves: a pushed fix misses at once.
+pub(crate) fn serve_within(cwd: &str, pr: u64, max_age_s: u64) -> Option<(i32, String, String)> {
+    let path = Path::new(cwd);
+    let head = super::wait::local_head_sha(path)?;
+    let slug = crate::gate::loopcheck::pr_read::session_node_pr_repo(path, pr)
+        .filter(|s| !s.is_empty())
+        .or_else(|| git_slug(path))?;
+    let dir = cache_dir(path)?;
+    let (slug_key, pr) = (slug.replace('/', "--"), pr.to_string());
+    aged_serve(path, &dir, &slug_key, &pr, now_secs(), max_age_s, &head)
+}
+
+/// The nudge ladder's reuse read, and the stamp guard rides here too: a row
+/// minted under another freeze store (or before rows carried the stamp)
+/// must not answer any status-shaped reader, the ladder's included.
+fn aged_serve(
+    cwd: &Path,
+    dir: &Path,
+    slug_key: &str,
+    pr: &str,
+    now: f64,
+    max_age_s: u64,
+    head: &str,
+) -> Option<(i32, String, String)> {
+    let row = newest_row(dir, slug_key, pr)?;
+    if now - num(&row, "ts") >= max_age_s as f64
+        || !serve_head_ok(&row, Some(head))
+        || !architecture_fresh(cwd, pr, &row)
+        || !freeze_store_ok(&row)
+    {
         return None;
     }
     serve(&row, false)
@@ -1118,7 +1193,13 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
-        let row = json!({"ts": now_secs(), "exit": code, "output": out, "architect": {"repo": repo, "material": material}});
+        let row = json!({
+            "ts": now_secs(),
+            "exit": code,
+            "output": out,
+            "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "architect": {"repo": repo, "material": material},
+        });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
         prune_rows(dir, &slug_key, &pr.to_string(), key);

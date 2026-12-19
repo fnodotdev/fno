@@ -91,3 +91,22 @@ fn recall_unread_warns_and_proceeds() {
     std::fs::write(&doc, "# Canon doc\n\nRecall word: 99887766\n").unwrap();
     assert!(recall_note(dir.path(), "fnh,fno", None).unwrap().is_some());
 }
+
+/// The successor's first check-in prints the outgoing lead's dated session
+/// entry: the entry lines live inside the canon doc's session block, so they
+/// ride the block the first-beat print already emits. No separate print path.
+#[test]
+fn first_beat_prints_dated_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("canon-role-alpha.md");
+    let entry = "- 2026-12-14 19:5xZ: moved the fleet to m5max and lifted D3863";
+    std::fs::write(
+        &doc,
+        format!("## Session\n<!-- fno:session -->\n{entry}\n<!-- /fno:session -->\n"),
+    )
+    .unwrap();
+    let printed = r_session_orders(dir.path(), "alpha", Some("successor-1")).unwrap();
+    let printed = printed.as_str().expect("the first beat prints a string");
+    assert!(printed.contains("## Session"), "{printed}");
+    assert!(printed.contains(entry), "{printed}");
+}

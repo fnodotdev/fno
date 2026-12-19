@@ -10,7 +10,7 @@ The `fno` mux hosts agent PTYs. The `fno-agent` daemon keeps the registry (the s
 
 ## What moved
 
-An interactive agent used to be a daemon-owned PTY worker (`fno-agent-worker`), observed and driven over a WebSocket (`fno agent grid` / `fno agent drive`). That whole surface was deleted:
+An interactive agent used to be a daemon-owned PTY worker (the image's worker lane), observed and driven over a WebSocket (`fno agent grid` / `fno agent drive`). That whole surface was deleted:
 
 - **Grid + drive** — the TUI compositor and the WebSocket drive/watch surface. Agent panes now live in the mux; observe them in the sideline and script them with `fno mux pane ls|read|run|send|wait|kill`. `fno mux block pipe --from <pane> --to <pane> [--block last|<seq>] [--json]` composes two of those into cross-pane block piping: read a completed, typed block from the source pane and land its text in the target pane's input (trailing newlines stripped, so it fills the input line and never submits). An open or byte-cap-truncated source block refuses with exit 14 (partial text never pipes). A receive-side idle guard mirrors the block-rerun guard's policy on the target: an agent badged working/blocked refuses (busy), an agent row with no fresh report refuses fail-closed (not provably idle), while done agents, plain shell panes (no registry row), and exited agents receive; session-scoped, since pane ids collide across sessions. `--force` overrides the idle guard only, and a guard refusal exits 15 so scripts can tell it from an error.
 - **Daemon PTY hosting** — the `handle_spawn` PTY back-half, the PTY worker (`worker.rs` + `pty.rs`), the `agent.deliver` PTY inject lane, and the injection gate.
@@ -24,7 +24,7 @@ Each harness's native lane names where an off-thread agent runs (the substrate f
 - **`bg`** — a detached `claude --bg` thread. Crash-isolated from the mux (survives a mux server crash). claude-only.
 - **`headless`** — a one-shot (`claude -p` / `codex --exec` / `agy -p`).
 
-The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`), which resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches `fno-agent-worker --stream`, which does not open a PTY.
+The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`). It resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches the image's stream lane (`fno agent internal runtime worker --stream`), which does not open a PTY.
 
 ## Accepted cost and the undo
 

@@ -602,7 +602,10 @@ fn epic_line(org: &Value) -> String {
 }
 
 fn r_capacity() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["doctor", "footprint", "--json"])?;
+    // The cause-only door: the beat reads only the admission verdict, and
+    // the full readout also times three binary launches, which crawl for
+    // tens of seconds on a machine whose exec assessment is saturated.
+    let (_, out, err) = fno_command(&["doctor", "footprint", "--json", "--cause-only"])?;
     if out.trim().is_empty() {
         return Err(format!("footprint unavailable: {}", stderr_cause(&err)));
     }
@@ -1154,6 +1157,8 @@ fn r_boot_revival() -> Result<Value, String> {
 struct Beat {
     board: Result<Value, String>,
     folded: Result<Value, String>,
+    /// The start commands a `--pick` answer still settles.
+    answered: std::collections::HashSet<String>,
 }
 
 /// Spawn one beat read on a detached thread: a spawn failure closes the
@@ -1440,6 +1445,7 @@ fn collect_readings(
         let idea_children = idea_children.clone();
         let seat_rows = std::sync::Arc::clone(rows);
         let seat_level = ctx.level;
+        let answered = beat.answered.clone();
         let idea_rows: Vec<Value> = idea_children
             .as_ref()
             .ok()
@@ -1467,9 +1473,7 @@ fn collect_readings(
             )
             .share
             .ok_or_else(|| "lead share unreadable".to_string());
-            let floor = crate::agents_config::config_lookup(&cwd, &["dispatch", "blueprint_floor"])
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+            let floor = crate::backlog_ready::blueprint_floor_for(&cwd);
             let other_owned = crate::lead_checkin_blueprint::other_owned_scopes(&folded, &scope);
             let seat = crate::lead_checkin_blueprint::seat_leads(
                 &scope,
@@ -1478,6 +1482,15 @@ fn collect_readings(
                 folded.as_ref().ok(),
                 board.as_ref().ok(),
             );
+            let teams = crate::territory::live_teams(&home.registry_json()).map_err(|e| e.0)?;
+            let outside = crate::lead_checkin_blueprint::OutsideView {
+                held: crate::lead_checkin_blueprint::held_near(
+                    folded.as_ref().ok(),
+                    seat_level,
+                    &teams,
+                ),
+                answered,
+            };
             crate::lead_checkin_blueprint::r_blueprint(
                 &board,
                 &cwd,
@@ -1497,6 +1510,7 @@ fn collect_readings(
                 &seat,
                 &scope,
                 &seat_rows,
+                &outside,
             )
         }
     });
@@ -1564,10 +1578,13 @@ fn collect_readings(
         let workers_payload = workers_payload.clone();
         let scope_ids = scope_ids.clone();
         let cwd = cwd.clone();
+        let portfolio = ctx.level == Some(0);
         move || {
             let top = workers_payload.as_ref().ok();
             match (top, scope_ids.as_ref()) {
-                (Some(top), Ok(ids)) => crate::lead_answers::quiet_reading(Some(top), ids, &cwd),
+                (Some(top), Ok(ids)) => {
+                    crate::lead_answers::quiet_reading(Some(top), (!portfolio).then_some(ids), &cwd)
+                }
                 (None, _) => Err("the workers reading failed; quiet workers are unreadable".into()),
                 (_, Err(e)) => Err(e.clone()),
             }
@@ -3387,6 +3404,13 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         let level = ctx.level;
         move || fetch_fold(rows, &graph, &cwd, &scope, level)
     });
+    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
+    let answers = crate::lead_checkin_pick::settled(
+        previous_data,
+        pick.as_deref(),
+        chrono::Utc::now().timestamp(),
+        |node| crate::lead_checkin_blueprint::taken(&graph_rows, node),
+    );
     let beat = Beat {
         board: await_reading(board_rx, "board fetch", READER_DEADLINE),
         // The fold prefetch rides the reader deadline like the readers:
@@ -3394,6 +3418,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         // the beat, so the partial-journaling guarantee covers the leg
         // before collect_readings.
         folded: await_reading(fold_rx, "fold prefetch", READER_DEADLINE),
+        answered: answers.iter().map(|a| a.command.clone()).collect(),
     };
     let readings = collect_readings(&ctx, &beat, since, &graph_rows);
     let mut data = build_data(&readings, &ctx.scope);
@@ -3401,7 +3426,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     if let Some(holder) = holder.as_deref() {
         data.insert("holder_session".into(), json!(holder));
     }
-    let previous_data = prev_view.as_ref().and_then(|p| p.data.as_ref());
     let blueprint = readings.iter().find(|r| r.name == "blueprint" && r.ok);
     let blueprint_error = readings
         .iter()
@@ -3413,6 +3437,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         previous_data,
         pick.as_deref(),
         blueprint_error,
+        &answers,
     );
     let trend_dir = home.refusal_trend_dir();
     let trend_key = holder.as_deref().unwrap_or(&ctx.scope);

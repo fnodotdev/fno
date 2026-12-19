@@ -32,6 +32,14 @@ PERMISSION_MODE = "bypassPermissions"
 SESSIONS_DIR = "/logs/agent/footnote/sessions"
 LOG_FILE = "/logs/agent/footnote.txt"
 TRANSCRIPT_COPY = "/logs/agent/footnote-transcript.jsonl"
+# The static build reads only the system root store; some task images ship none.
+HOST_CA = Path(os.environ.get("FOOTNOTE_CA_BUNDLE", "/etc/ssl/cert.pem"))
+CONTAINER_CA = "/usr/local/share/footnote-ca.pem"
+# No catalog row for the model means an 8192 output cap, which GLM thinking fills.
+# 32000 matches the pi arm's maxTokens.
+MAX_OUTPUT_TOKENS = 32_000
+# Unbounded GLM thinking fills the whole reply before any tool call.
+THINKING_BUDGET = os.environ.get("FOOTNOTE_THINKING_ARM", "off")
 
 
 def default_linux_bin() -> Path:
@@ -53,6 +61,8 @@ class Footnote(BaseInstalledAgent):
             raise FileNotFoundError(f"no linux/amd64 footnote at {src}; run setup-imac.sh")
         await environment.upload_file(src, "/usr/local/bin/footnote")
         await self.exec_as_root(environment, command="chmod 755 /usr/local/bin/footnote")
+        await environment.upload_file(HOST_CA, CONTAINER_CA)
+        await self.exec_as_root(environment, command=f"chmod 644 {CONTAINER_CA}")
 
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext) -> None:
         key = self._get_env("ZAI_API_KEY")
@@ -67,7 +77,7 @@ class Footnote(BaseInstalledAgent):
             "v": SPEC_V,
             "mode": "create",
             "fno_id": fno_id,
-            "session_dir": SESSIONS_DIR,
+            "session_dir": f"{SESSIONS_DIR}/{fno_id}",
             "cwd": (pwd.stdout or "").strip(),
             "model": self.model_name or MODEL,
             "message": instruction,
@@ -92,12 +102,17 @@ class Footnote(BaseInstalledAgent):
             },
         }
         await self.exec_as_agent(environment, command=f"mkdir -p {shlex.quote(SESSIONS_DIR)}")
+        cfg = f"[providers.zai]\\nmax_output_tokens = {MAX_OUTPUT_TOKENS}\\n"
+        await self.exec_as_agent(
+            environment,
+            command=f'mkdir -p "$HOME/.footnote" && printf {shlex.quote(cfg)} > "$HOME/.footnote/config.toml"',
+        )
         await self._upload_config_text(
             environment, content=json.dumps(spec), remote_path=spec_path, filename="launch-spec.json",
         )
         await self.exec_as_agent(
             environment,
-            command=f"footnote < {shlex.quote(spec_path)} > {shlex.quote(LOG_FILE)} 2>&1",
+            command=f"SSL_CERT_FILE={CONTAINER_CA} FOOTNOTE_THINKING={shlex.quote(THINKING_BUDGET)} footnote < {shlex.quote(spec_path)} > {shlex.quote(LOG_FILE)} 2>&1",
         )
         transcript = f"{SESSIONS_DIR}/{fno_id}.jsonl"
         out = await self.exec_as_agent(environment, command=f"cat {shlex.quote(transcript)}")

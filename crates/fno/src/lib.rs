@@ -28,7 +28,6 @@ pub mod harness;
 #[cfg(feature = "app")]
 pub mod identity_markers;
 pub mod keeper_wire;
-pub mod legacy_env;
 #[cfg(feature = "app")]
 mod lenient_de;
 #[cfg(feature = "app")]
@@ -65,6 +64,7 @@ pub mod sandbox_door;
 pub mod self_identity;
 #[cfg(feature = "app")]
 pub mod store_conn;
+pub mod termination;
 #[cfg(all(test, feature = "app"))]
 mod test_keeper_cleanup;
 #[cfg(all(test, feature = "app"))]

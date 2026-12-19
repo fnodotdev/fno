@@ -39,6 +39,10 @@ pub struct Launch {
     /// names none and holds no lane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The model the dispatcher's route named, carried so the minted row
+    /// records the request before any transcript shows what ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// The session a `claude --bg --resume <id>` line continues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
@@ -511,6 +515,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 node: seed_node(pos.last()),
                 slot: None,
                 provider: None,
+                model: None,
                 cwd: here.clone(),
             })
         }
@@ -553,6 +558,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                         node: seed_node(pos.last()),
                         slot: None,
                         provider: None,
+                        model: None,
                         cwd,
                     })
                 }
@@ -575,6 +581,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                         node: seed_node(pos_all.last()),
                         slot: None,
                         provider: None,
+                        model: None,
                         cwd,
                     })
                 }
@@ -604,6 +611,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 node: flag_value(rest, &["--node"]).or_else(|| seed_node(pos.first())),
                 slot: None,
                 provider: None,
+                model: None,
                 cwd,
             })
         }
@@ -627,6 +635,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 node: seed_node(seed.as_ref()),
                 slot: None,
                 provider: None,
+                model: None,
                 cwd: here.clone(),
             })
         }

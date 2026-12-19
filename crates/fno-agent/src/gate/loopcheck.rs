@@ -32,108 +32,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 // ── public types ──────────────────────────────────────────────────────────────
 
-/// Why the loop terminated. Serialized as the exact string enum the spec names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TerminationReason {
-    DonePRGreen,
-    /// The PR merged (a human, the queue, or a worker) while checks at its
-    /// head had not passed: some pending, some failing. The merge IS the
-    /// delivery, so it ships, frees the claim and closes the node like
-    /// `DonePRGreen`, but it never reads as green and never arms a merge.
-    /// The message names the counts.
-    DoneMergedUnsettled,
-    DoneAdvisory,
-    DoneDelivery,
-    /// A batch-lane member (batch-lane Wave 2/3): its commits live on a shared
-    /// batch branch and ship via the batch PR, not its own, so there is no
-    /// per-node PR to go green. Terminal, but NOT a ship reason - the batch's
-    /// own `/fno:ship pr create` graduates the plan; a member must not.
-    DoneBatched,
-    /// Work complete (PR open, mergeable, reviewed, HEAD shipped) but `done()`
-    /// fails SOLELY on CI-green because main itself is red on the same checks,
-    /// and a bg agent cannot merge. Proven pre-existing main-red (strict
-    /// check-name subset against current main HEAD) terminates the loop with a
-    /// one-shot merge-recommendation notify instead of burning to NoProgress.
-    /// Terminal, but NOT a ship reason (like DoneBatched): never merges, never
-    /// marks the node done - a human merge then the out-of-band-merge reconcile
-    /// path closes it, and DonePRGreen always wins when observable.
-    DoneAwaitingMerge,
-    /// A PR is green, mergeable, and nothing objected - but nothing reviewed it
-    /// either (coverage 0 or Unknown; the old conjuncts all asked "did anyone
-    /// object", never "did anyone review", ). Terminal on the first
-    /// evaluation (no iteration spent waiting) and NOT a ship reason, shaped
-    /// like `DoneAwaitingMerge`: `should_arm_auto_merge` arms only on
-    /// `DonePRGreen`, so a human merge plus reconcile closes it. The
-    /// discriminator is coverage, NOT the `attended` manifest field (:
-    /// that field lies for spawned workers).
-    DoneUnreviewed,
-    /// Work complete (PR open, green, HEAD shipped) but `done()` fails because a
-    /// required review bot is rate-limited: it posted a usage-limit (quota)
-    /// comment instead of a review, so the gate cannot be auto-satisfied. The
-    /// agent cannot make a rate-limited bot recover, so holding would wedge to
-    /// budget death (the PR #214 shape); instead the loop terminates cleanly.
-    /// Terminal, but NOT a ship reason (like DoneAwaitingMerge): never merges,
-    /// never graduates - a human merges after a real review (or quota recovery
-    /// / a local review and a re-run), then the out-of-band-merge reconcile
-    /// path closes it. This is the fail-closed flip of the old "drop the bot
-    /// and proceed" behavior that let ~10 PRs (#890-#912) merge unreviewed
-    ///.
-    DoneAwaitingReview,
-    /// The question gate's second fire on a question that is still genuinely
-    /// open (ask row present, no close row on any substrate the gate folds):
-    /// the work sits complete but the only missing input is the user's
-    /// ruling, so the loop stops clean instead of classifying the wait as a
-    /// stuck abort. Shaped like `DoneAwaitingMerge`: NOT a ship reason, never
-    /// arms auto-merge, never closes the node - the user answers, a later
-    /// run ships. Kept apart from `HeldOnQuestion`, which stays the terminal
-    /// for the held-refusal and gh-auth parks (dispatch cap, unauthenticated
-    /// gh): those are refusals, not ruling waits.
-    DoneAwaitingRuling,
-    /// A plan-only thread reached the plan boundary cleanly (manifest `planned`
-    /// flag + a promise). It produced planning output, not a delivery, so it is
-    /// terminal but deliberately NOT a ship reason (out of finalize.SHIP_REASONS
-    /// -> no plan stamp/graduate) and NOT a postmortem reason (a plan is not
-    /// stuck). Benign like NoWork; distinct from DoneAdvisory, which DOES
-    /// graduate. The scoreboard's `planned` bucket is keyed on the phase set,
-    /// never on this terminal.
-    DonePlanned,
-    NoWork,
-    Budget,
-    NoProgress,
-    /// A run held by a refusal, not a ruling wait: the dispatch hold (every
-    /// dispatch refused on a cap - lead share, provider - while the node
-    /// reads undispatched blocks once naming the hold, then terminates here
-    /// instead of re-waking into the same refusal until budget) and the
-    /// gh-unauthenticated park. The question gate's ruling wait terminated
-    /// `DoneAwaitingRuling` instead, so a postmortem can tell a wait for the
-    /// user from a hold the fleet refused.
-    HeldOnQuestion,
-    Interrupted,
-    Aborted,
-}
-
-impl TerminationReason {
-    /// Whether a run ending on this reason counts as DELIVERED for telemetry.
-    /// The one vocabulary, so the ledger promotion gate and the scoreboard
-    /// fold cannot drift into two delivered sets. `DoneAwaitingMerge` is
-    /// deliberately absent: the work is complete but the PR is not merged
-    /// (human-gated), so counting it would inflate delivery metrics before
-    /// the work lands. `DoneUnreviewed` is absent for the same reason: it
-    /// means waiting, not landed. `DoneBatched` stays - it delivers via the
-    /// shared batch PR. Looser than the plan-graduate ship set
-    /// (DonePRGreen | DoneAdvisory): "delivered for telemetry" and "graduate
-    /// the plan" differ.
-    pub fn is_delivered(&self) -> bool {
-        matches!(
-            self,
-            TerminationReason::DonePRGreen
-                | TerminationReason::DoneMergedUnsettled
-                | TerminationReason::DoneAdvisory
-                | TerminationReason::DoneDelivery
-                | TerminationReason::DoneBatched
-        )
-    }
-}
+/// Why the loop terminated; defined in `fno-proto` so the `fno` contract build names the same enum.
+pub use fno_proto::termination::TerminationReason;
 
 /// The run-summary line for a merged PR whose head had checks that had not
 /// passed. `None` when everything passed, so the caller keeps `DonePRGreen`.
@@ -172,6 +72,8 @@ mod awaiting_merge;
 mod coverage_receipt;
 mod held_refusal;
 mod holds;
+mod person_park;
+pub(crate) use person_park::PARK_LEASE_MS;
 mod lead_decide;
 mod range_tiling;
 mod session_binding;
@@ -660,7 +562,28 @@ pub(crate) fn decide_with_payload(
         .session_id
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
-    let emit = |event_type: &str, data: serde_json::Value| {
+    // The harness session every row names: the payload's own id first, else
+    // the one init recorded in the manifest.
+    let harness_session = parsed
+        .harness_session
+        .as_deref()
+        .or(manifest.harness_session_id.as_deref())
+        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
+        .map(str::to_string);
+    // A stop row names its session by the run id, while the daemon's readers
+    // join on the harness session id, so the row carries both.
+    let emit = |event_type: &str, mut data: serde_json::Value| {
+        if let (true, Some(sid)) = (
+            matches!(
+                event_type,
+                "loop_check" | "termination" | "loop_check_question_gate"
+            ),
+            harness_session.as_deref(),
+        ) {
+            if let Some(fields) = data.as_object_mut() {
+                fields.insert("harness_session_id".into(), serde_json::json!(sid));
+            }
+        }
         emit_to_both(&project_events, &global_events, event_type, data);
     };
 
@@ -674,14 +597,6 @@ pub(crate) fn decide_with_payload(
             .and_then(|k| k.strip_prefix("node:").map(|s| s.to_string()))
     });
     let harness = scan_manifest_field(&manifest_content, "harness");
-    // The harness session the friction row names: the payload's own id
-    // first, else the one init recorded in the manifest.
-    let harness_session = parsed
-        .harness_session
-        .as_deref()
-        .or(manifest.harness_session_id.as_deref())
-        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
-        .map(str::to_string);
     // The receipt's clear half: a loop-check fire means the loop was
     // entered again. Clear before deciding; a terminal-allowing fire
     // re-writes the receipt in finalize moments later. Same population as
@@ -875,19 +790,49 @@ pub(crate) fn decide_with_payload(
     // Both folds live in `holds` beside the scans they drive; the journal
     // union, the emit rows, and the order (unrecorded first, then held) are
     // theirs.
+    let git_bin = &parsed.git_bin;
+    let head_sha = git_head_sha(git_bin, &cwd);
+    let question_journals = holds::question_journals(&project_events, &global_events, &cwd);
+    let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
+    let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+    let can_wake = || {
+        can_idle
+            && watch_lease::codex_watch_target(
+                author_harness.as_deref(),
+                &manifest_content,
+                &session_id,
+            )
+            .map_or(true, |thread| {
+                crate::codex_inject::thread_loaded(&thread) == Ok(true)
+            })
+    };
+    let park_fire = person_park::Fire {
+        cwd: &cwd,
+        session_id: &session_id,
+        node_id: node_id.as_deref().unwrap_or(""),
+        manifest: &manifest_content,
+        head_sha: &head_sha,
+        journals: &question_journals,
+        can_wake: &can_wake,
+    };
     if session_id != "unknown" {
-        match holds::question_gates(
-            &project_events,
-            &global_events,
-            &cwd,
-            &session_id,
-            node_id.as_deref().unwrap_or(""),
-            &|id| holds::node_is_done(&cwd, id),
-            &emit,
-        ) {
+        person_park::settle_repeats(&intent, &park_fire, &mut crate::burn_watch::run_command);
+        let stop = person_park::person_gate(&intent, &park_fire, &emit).unwrap_or_else(|| {
+            holds::question_gates(
+                &project_events,
+                &global_events,
+                &park_fire,
+                &|id| holds::node_is_done(&cwd, id),
+                &emit,
+            )
+        });
+        match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
                 return (0, allow_output("block", None, &reason, 0, None));
+            }
+            holds::QuestionGateStop::Park { message } => {
+                return (0, allow_output("allow", None, &message, 0, None));
             }
             holds::QuestionGateStop::Terminate { reason, message } => {
                 return (0, allow_output("allow", Some(reason), &message, 0, None));
@@ -1140,8 +1085,6 @@ pub(crate) fn decide_with_payload(
 
     // ── Step 4: backstop history (the intent is read above, beside the
     // question gates) ────────────────────────────────────────────────────────
-    let git_bin = &parsed.git_bin;
-    let head_sha = git_head_sha(git_bin, &cwd);
     let gh_bin = &parsed.gh_bin;
     // The fleet's ONE GitHub request budget ledger: the stand-down below and
     // the failed-read refusal recording both key off it.
@@ -1254,10 +1197,24 @@ pub(crate) fn decide_with_payload(
         ref timeout,
         ref pr,
         ref task_id,
+        ..
     } = intent
     {
-        let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
-        let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+        let (blocker, pr_number) = watch_target(reason, pr.as_deref());
+        let wait_key = person_park::repeat_key(blocker, pr_number, &park_fire);
+        let repeated = wait_key
+            .as_deref()
+            .filter(|_| node_id.is_some())
+            .and_then(|key| Some((key, fire_history::repeated_wait(fires.as_ref(), key)?)));
+        let raised = repeated.and_then(|(_, held_since)| {
+            person_park::raise_repeat(
+                blocker,
+                pr_number,
+                &held_since,
+                &park_fire,
+                &mut crate::burn_watch::run_command,
+            )
+        });
         // US6a: a codex session parks only when its thread is inject-routable
         // (the daemon's waker must be able to reach it); the thread id rides
         // the idle event so the daemon's consumer never re-resolves it. A
@@ -1299,7 +1256,6 @@ pub(crate) fn decide_with_payload(
         let claimless_local =
             watch_lease::local_watch_without_claim(claim.is_some(), reason, task_id.as_deref());
         if can_idle && (renewed || claimless_local) && routable == Ok(true) {
-            let (blocker, pr_number) = watch_target(reason, pr.as_deref());
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1315,6 +1271,7 @@ pub(crate) fn decide_with_payload(
                 "reason": reason,
                 "lease_ms": window_ms,
                 "harness": author_harness,
+                "harness_session_id": harness_session,
                 "cwd": &cwd,
                 "codex_thread_id": codex_thread,
             });
@@ -1339,6 +1296,7 @@ pub(crate) fn decide_with_payload(
                         "decision": "allow",
                         "intent": "watching",
                         "intent_source": intent_source,
+                        "wait_key": wait_key,
                         "pr_state": last_pr_state,
                         "ci": last_ci,
                         "reviewed": false,
@@ -1346,10 +1304,13 @@ pub(crate) fn decide_with_payload(
                         "dur_ms": fire_started.elapsed().as_millis() as u64
                     }),
                 );
+                let raised = raised.map(|note| format!(". {note}")).unwrap_or_default();
                 return terminal(
                     "allow",
                     None,
-                    "watching: idling until the watcher fires; this fire read no PR state",
+                    &format!(
+                        "watching: idling until the watcher fires; this fire read no PR state{raised}"
+                    ),
                 );
             }
             watching_codex_refusal = Some((EMIT_FAILED_REFUSAL, "emit_failed"));
@@ -2335,6 +2296,38 @@ pub(crate) fn decide_with_payload(
                         .missing_bots
                         .iter()
                         .any(|b| b == SAME_MODEL_PEER_SENTINEL);
+                let push_wait = pr_open
+                    && !head_shipped
+                    && crate::pr_status::cache::git_slug(&cwd).is_some_and(|slug| {
+                        crate::ci_tier::session_push_wait(
+                            &global_events,
+                            &cwd,
+                            &slug,
+                            harness_session.as_deref().unwrap_or(&session_id),
+                            pr_info.number.unsigned_abs(),
+                            &head_sha,
+                            now.timestamp_millis(),
+                        )
+                    });
+                if push_wait
+                    && watch_lease::park_ci_tier(
+                        &manifest_content,
+                        &session_id,
+                        harness_session.as_deref(),
+                        author_harness.as_deref(),
+                        &cwd,
+                        &project_events,
+                        &global_events,
+                        now.timestamp_millis(),
+                    )
+                {
+                    fire_row("allow", "watching", false, serde_json::json!({}));
+                    return terminal(
+                        "allow",
+                        None,
+                        "CI tier is full; the keeper will wake this session when its slot opens.",
+                    );
+                }
 
                 // ── The undispatched-node hold ──────────────────────────────
                 // A run whose every dispatch is refused on a cap (lead share,
@@ -2435,6 +2428,7 @@ pub(crate) fn decide_with_payload(
                     && (!pr_open || !ci_ok || !pr_info.reviewed || probe_block.is_some())
                     && !sole_blocker_is_awaiting
                     && !sole_blocker_is_observed_wait
+                    && !push_wait
                 {
                     // Backstop tripped + done() false -> NoProgress. AC13:
                     // when a nudged bot never answered, the operator's question is

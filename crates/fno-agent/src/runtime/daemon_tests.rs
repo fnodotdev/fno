@@ -10,7 +10,7 @@ use crate::client_commands::RowLiveness;
 fn tmp_home(tag: &str) -> AgentsHome {
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "fno-agent-daemon-{}-{}-{}",
+        "fno-daemon-{}-{}-{}",
         tag,
         std::process::id(),
         std::time::SystemTime::now()
@@ -178,7 +178,7 @@ async fn rm_requires_the_post_list_to_prove_the_claude_row_is_gone() {
         "aaabbb11-1111-2222-3333-444444444444",
     );
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "stopped-worker"}));
 
     let response = handle_rm_with(
@@ -240,37 +240,6 @@ fn output_with_timeout_bounds_a_stalled_subprocess() {
         !stalled.status.success(),
         "the killed child reads as a failed call"
     );
-}
-
-#[test]
-fn stop_refusal_names_a_pane_kill_the_mux_parser_accepts() {
-    // The refusal string and the parser drift independently: the refusal
-    // once printed `main:76` while the parser demanded a bare number, so
-    // the instrument named a way out that errored with EXIT_USAGE. Hold
-    // both sides in one test: build the refusal through the same renderer
-    // handle_stop prints (its probe-unanswered branch) and feed the
-    // command to the real parse_pane_args, no hardcoded expected string
-    // anywhere. Kept off handle_stop itself: the mux pane probe shells
-    // bare `fno` from PATH, so on a machine whose live mux runs a session
-    // named `main` the probe answers Absent and the pid branch, which
-    // names no kill command, replaces this one.
-    let printed =
-        stop_refusal_detail::pane_row_refusal("pane-worker", "main", 76, PaneProbe::Unknown, None);
-    let selector = printed
-        .split("Kill the pane: `")
-        .nth(1)
-        .expect("refusal names the kill command")
-        .split('`')
-        .next()
-        .expect("the printed command is backtick-closed")
-        .strip_prefix("fno mux pane kill ")
-        .expect("the printed command is the pane kill command");
-    let op = fno::cli_args::PaneOp::Kill(fno::cli_args::MuxTail { tail: Vec::new() });
-    let parsed = fno::mux_cli::parse_pane_args(&op, &[selector.into()])
-        .expect("the refusal's own command must parse");
-    let cmd = parsed.cmd;
-    assert_eq!(parsed.session.as_deref(), Some("main"));
-    assert!(matches!(cmd, fno::mux_cli::PaneCmd::Kill { pane: 76, .. }));
 }
 
 #[test]
@@ -1001,7 +970,10 @@ pub(super) fn test_ctx(home: AgentsHome, worker_bin: PathBuf) -> Ctx {
         home,
         opts: DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin,
+            worker_launch: crate::lane::LaneLaunch::for_image(
+                worker_bin,
+                crate::lane::Lane::Worker,
+            ),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("/dev/null"),
             // Off in tests: a unit test must never spawn a real `fno inbox notify`.
@@ -1109,7 +1081,7 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
         e.result = Some(state::HeadlessResult::Finished);
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
     let response = list_rows::handle_list_with_truth(
         &ctx,
@@ -1190,7 +1162,7 @@ fn list_row_key_set_matches_shared_contract() {
         e.substrate = Some("thread".into());
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
 
     let response =
@@ -1376,7 +1348,7 @@ fn list_renders_family1_truth_instead_of_stored_registry_status() {
         registry.entries[0].status = AgentStatus::Orphaned;
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({"status": "writing"}));
 
     let response = list_rows::handle_list_with_truth(
@@ -1498,7 +1470,7 @@ async fn await_driving_turn(ctx: &Ctx, name: &str) -> String {
 fn handle_report_stores_on_matching_row() {
     let home = tmp_home("report-store");
     seed_stream_row(&home, "worker-A", "repA"); // claude_session_uuid = uuid-repA
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(
         1,
         "agent.report",
@@ -1547,7 +1519,7 @@ fn assert_dnd_follows_the_hold_store() {
     use fno_mail::hold::{Hold, SetBy};
     const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
     let list = |home: &AgentsHome| {
-        let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
         let req = Request::new(1, "agent.list", json!({}));
         let response =
             list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));

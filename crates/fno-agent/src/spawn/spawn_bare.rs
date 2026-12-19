@@ -22,6 +22,12 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[derive(serde::Deserialize)]
+struct SubstrateSelection {
+    #[serde(default)]
+    implicit_substrate: bool,
+}
+
 /// The harness passthrough flags that never refuse post-prompt: they are the
 /// harness's own vocabulary (law d-00122536's "no harness flag is retired"),
 /// so the pair rides the argv verbatim wherever it stands. The daemon-side
@@ -357,7 +363,7 @@ pub fn seed_fence_warning(tail: &[String]) -> String {
     format!(
         "fno agent spawn: a prompt after the -- is harness argv, never a seed; \
          this release still seeds from it, and the next release refuses. \
-         The corrected form is: fno agent spawn <name> {seed}"
+         The corrected form is: fno agent spawn --name <name> {seed}"
     )
 }
 
@@ -464,7 +470,10 @@ pub fn settle_substrate(params: &mut Map<String, Value>) {
     let substrate = params.get("substrate").and_then(Value::as_str);
     let settled = match substrate {
         None if once => "headless",
-        None => "thread",
+        None => {
+            params.insert("implicit_substrate".into(), Value::Bool(true));
+            "thread"
+        }
         Some("pane") if once => "headless",
         Some(_) => return,
     };
@@ -518,11 +527,9 @@ pub fn thread_refusal(
         None if seatable => return None,
         None => "is not seatable".to_string(),
     };
-    // The remediation names a lane that seats. A seatable harness's pane lane
-    // carries what its thread fence cannot; a not-seatable one (footnote, muse)
-    // has no proven thread, so the resolver's own fallback lane is the answer
-    // (muse has no pane lane, and "add --as pane" would dead-end there). An
-    // unknown harness has no lane at all, so the roster is the remediation.
+    // A default-seatable harness can fall back to a pane for uncarried flags.
+    // Other harnesses use headless; Muse has no pane lane. Unknown harnesses
+    // get the roster instead.
     if caps.is_err() {
         let roster: Vec<&str> = contract.harness.keys().map(String::as_str).collect();
         return Some(format!(
@@ -583,7 +590,18 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
             .unwrap_or_default();
         let contract =
             HarnessContract::packaged().map_err(|e| (format!("fno agent spawn: {e}"), 2))?;
-        if let Some(line) = thread_refusal(&contract, &harness, &fenced) {
+        let selection: SubstrateSelection = serde_json::from_value(Value::Object(params.clone()))
+            .map_err(|e| {
+            (
+                format!("fno agent spawn: invalid substrate selection: {e}"),
+                2,
+            )
+        })?;
+        let explicit_muse = harness == "muse"
+            && !selection.implicit_substrate
+            && fence_uncarried(&contract, &harness, &fenced).is_none();
+        if let Some(line) = thread_refusal(&contract, &harness, &fenced).filter(|_| !explicit_muse)
+        {
             return Err((line, 2));
         }
     }
@@ -712,10 +730,10 @@ fn render_node_seed(
         .unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
         });
-    let floor = crate::agents_config::config_lookup(&cfg_root, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor_root = crate::backlog::settings::node_row_checkout(row)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| cfg_root.clone());
+    let floor = crate::backlog_ready::blueprint_floor_for(&floor_root);
     let (command, lifecycle) = node_seed_command(row, &floor, named)?;
     let brief = crate::backlog::autobrief::resolve_dispatch_brief(row);
     let stage = lifecycle.0.clone().unwrap_or_else(|| command.clone());
@@ -815,6 +833,16 @@ pub(crate) fn node_seed_command(
     let lifecycle =
         crate::backlog_ready::effective_command_with_floor(row, floor).map_err(|e| (e, 2))?;
     if let Some(named) = named {
+        if named == "/target" && lifecycle.0.as_deref() == Some("/blueprint") {
+            let node = row
+                .pointer("/id")
+                .and_then(Value::as_str)
+                .unwrap_or("this node");
+            return Err((
+                crate::backlog::node_seed::owes_plan_message(node, &lifecycle.1),
+                2,
+            ));
+        }
         let note = format!("command=named({named}; {})", lifecycle.1);
         return Ok((named.to_string(), (Some(named.to_string()), note)));
     }
@@ -1159,14 +1187,35 @@ pub fn native_lane(params: &Value, name: &str, route: Option<&Route>, cwd: &Path
             return Some(2);
         }
     };
-    println!("{answer}");
     let code = answer.get("exit").and_then(Value::as_i64).unwrap_or(0) as i32;
+    // The spawn CLI answers with the receipt, not the overlay runner's bare
+    // exit line: the lead reads stdout to find the worker it named. A launch
+    // that did not take keeps the exit line, the only honest answer then.
     if code == 0 {
+        println!("{}", native_receipt(name, route));
         eprintln!(
             "spawn: {name} launched on the native lane; the row lands at its SessionStart adopt"
         );
+    } else {
+        println!("{answer}");
     }
     Some(code)
+}
+
+/// The native lane's receipt. The dispatcher prints
+/// `{name, short_id, harness, model_basis | provider+model+model_basis,
+/// status}` (`claude_ask.rs:3131`); the native lane knows every key but
+/// `short_id`, because its row mints at the SessionStart adopt
+/// (`launch_exec.rs:6-8`). So the line omits `short_id` and reads
+/// `spawning`, the status `claude_ask.rs:3018` already uses for an
+/// unresolved identity.
+fn native_receipt(name: &str, route: &Route) -> String {
+    format!(
+        r#"{{"name": {}, "harness": "claude", "provider": {}, "model": {}, "model_basis": "route", "status": "spawning"}}"#,
+        crate::claude_ask::json_string_ascii(name),
+        crate::claude_ask::json_string_ascii(&route.provider),
+        crate::claude_ask::json_string_ascii(&route.model),
+    )
 }
 
 #[cfg(test)]

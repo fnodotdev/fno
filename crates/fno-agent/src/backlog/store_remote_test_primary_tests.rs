@@ -50,6 +50,8 @@ pub(crate) fn start_tls() -> Primary {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let chain = vec![CertificateDer::from_pem_slice(&pem("leaf.pem")).unwrap()];
     let key = PrivateKeyDer::from_pem_slice(&pem("leaf.pk8.pem")).unwrap();
+    // ring provider, same rationale as tls_config in store_remote.rs.
+    #[allow(deprecated)]
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

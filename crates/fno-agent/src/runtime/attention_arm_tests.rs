@@ -45,7 +45,8 @@ fn an_answer_mints_the_operator_law_row_once() {
     assert!(!superseded);
     // The in-append mint is silent on failure, so the direct call names
     // any mint error this fixture can hit.
-    mint_answer_law_row(&home, "q-law", &answer, "mux-board", None).expect("direct mint failed");
+    mint_answer_law_row(&home, "q-law", &answer, None, "mux-board", None)
+        .expect("direct mint failed");
     let decisions_path = crate::decision_index::default_state_path("decisions.jsonl");
     // The mirror commits through the store twin, so read the same layer
     // the door's own tests read, never the raw bytes.
@@ -85,6 +86,37 @@ fn an_answer_mints_the_operator_law_row_once() {
     assert_eq!(
         law_count, before_count,
         "no second law row on a superseded append"
+    );
+    // Notes ride beside the option pick: the ruling text renders both.
+    let row2 = serde_json::json!({"ts": "2026-11-06T10:05:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": "q-law-notes", "question": "PR 81 paint approval: merge as painted?",
+            "cwd": repo.display().to_string(), "node": "x-law",
+            "options": [{"n": 1, "text": "Merge as painted"}, {"n": 2, "text": "Hold for changes"}]}});
+    crate::event_store::append_envelope(&index, &row2.to_string(), None).unwrap();
+    let notes_answer = crate::attention_file::FileAnswer::Option(2);
+    let (_, notes_won) = append_answer_row_stamped(
+        &home,
+        "q-law-notes",
+        "mux",
+        &notes_answer,
+        Some("keep the paint"),
+        "mux_board",
+        "arm",
+        "mux-board",
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(!notes_won);
+    let with_notes = crate::event_store::journal_text(&decisions_path, &["operator_decision"]);
+    let notes_law = with_notes
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|r| r.pointer("/data/question_id").and_then(Value::as_str) == Some("q-law-notes"))
+        .unwrap_or_else(|| panic!("no notes law row: {with_notes}"));
+    assert_eq!(
+        notes_law.pointer("/data/decision").and_then(Value::as_str),
+        Some("Hold for changes - notes: keep the paint")
     );
     match saved_home {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
@@ -134,6 +166,7 @@ fn an_applied_peer_answer_records_no_law_row() {
         "q-peer",
         "peer:hostb",
         &crate::attention_file::FileAnswer::Option(1),
+        None,
         "sink",
         "question_bus",
         "m-B",

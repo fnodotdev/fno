@@ -16,7 +16,7 @@ Each pass reads the world and names the furthest stage it can prove.
 
 - **gate**: no worker row, and the gate holds no `worker:<name>` admission. A refused or abandoned call reads the same way.
 - **launch**: the gate admitted the spawn, and no worker row exists yet.
-- **adopt**: the launch printed its `backgrounded` head line, and no SessionStart adopt and no live roster row followed. The head proves `claude --bg` started a session. It does not prove the session still runs. The stage names the missing adopt, so a dead worker reads as one.
+- **adopt**: the launch printed its `backgrounded` head line, and no SessionStart adopt and no live roster row followed. The head proves `claude --bg` started a session. It does not prove the session still runs. The stage names the missing adopt, so a dead worker reads as one. The notice also carries the exit reading. For the head, the roster shows a terminal state, a row with no live process, or no row. No row means the session vanished before it left a trace. The notice ends with `claude logs <head>`, which prints the session's own last output. A roster that cannot be read proves no exit, and the notice says so.
 - **harness boot**: a worker row exists, and it has no harness session id yet.
 - **first prompt**: the session started, and its transcript holds no assistant line yet.
 
@@ -59,3 +59,9 @@ The same action denied twice for one node gets no more follow-up turns. The arm 
 ### Reaching the user from the phone
 
 The parked-prompt line already rides the attention path, so a configured ntfy sink delivers it to the phone. Answering from the phone is not verified. Remote Control carries `--permission-mode` into the sessions it spawns, and it has a permission nudge event. No source in the vault says a phone can approve or deny a prompt on a `claude --bg` daemon thread. Proving it needs a phone and a Remote Control session, so it stays open until someone runs that check.
+
+## A headless worker whose spawner died with it
+
+A `--as headless` claude worker has no watch above. Its caller waits on it. When the reply has no return, the caller mails the spawner. That mail needs the caller alive. A 137 on a lead's Bash kills the caller, and the worker can die beside it. Then nobody mails the lead.
+
+So the caller leaves a record before it waits. The record is `<agents home>/headless-exit/<name>-<child pid>.json`, so a respawn under one name never overwrites a record whose mail is still owed. It names the worker, the spawner, the node, and the pids of both processes with their start times. Only a worker that a `spawn-handover:<name>` claim binds to a node gets a record. When the caller sees the exit, it sends its own notice and deletes the record. The daemon arm `crates/fno-agent/src/runtime/headless_exit_watch.rs` ticks every 60 seconds. It waits while either pid still runs. When both are gone and the record still stands, it mails `fno/headless-exit` to the node's live lead. If the spawner is another row, it gets the mail too. A node with no live team still reaches the spawner. The exit code is lost with the caller, and so is any RESULT the worker printed. The mail says the worker ended unwatched and names the node claim to check. A record that cannot be delivered for 24 hours is dropped.

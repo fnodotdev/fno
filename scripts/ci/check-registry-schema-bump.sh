@@ -44,12 +44,9 @@ cd "$REPO_ROOT" || {
 }
 
 SCHEMA_FILE="crates/fno-agent/src/registry_schema.toml"
-# The crate's path before the fno-agent rename. A base cut before the rename
-# holds the schema there; drop this once no open base predates the rename.
-OLD_SCHEMA_FILE="crates/fno-agents/src/registry_schema.toml"
 
 schema_blob() {
-    git show "$1:$SCHEMA_FILE" 2>/dev/null || git show "$1:$OLD_SCHEMA_FILE"
+    git show "$1:$SCHEMA_FILE"
 }
 
 # version and fields at a rev, failing loud on anything unparseable. An
@@ -153,8 +150,7 @@ BASE_TIP="$(git rev-parse --verify --quiet "$REMOTE/$BASE_REF")" || {
     echo "ERROR: cannot resolve $REMOTE/$BASE_REF - unable to verify the bump" >&2
     exit 2
 }
-if ! git cat-file -e "$BASE_TIP:$SCHEMA_FILE" 2>/dev/null \
-    && ! git cat-file -e "$BASE_TIP:$OLD_SCHEMA_FILE" 2>/dev/null; then
+if ! git cat-file -e "$BASE_TIP:$SCHEMA_FILE" 2>/dev/null; then
     echo "ERROR: $SCHEMA_FILE does not exist at $REMOTE/$BASE_REF - this guard is stale" >&2
     exit 2
 fi
@@ -216,7 +212,7 @@ while read -r older; do
     [[ "$(read_fields "$older" "base history" 2>/dev/null)" == "$HEAD_F" ]] || continue
     STALE_AT="$older"
     break
-done < <(git log --format=%H -n 200 "$BASE_TIP" -- "$SCHEMA_FILE" "$OLD_SCHEMA_FILE" 2>/dev/null)
+done < <(git log --format=%H -n 200 "$BASE_TIP" -- "$SCHEMA_FILE" 2>/dev/null)
 if [[ -n "$STALE_AT" ]]; then
     echo "  This branch is stale, not missing a bump: its schema equals $STALE_AT," >&2
     echo "  an older commit of $REMOTE/$BASE_REF, and $REMOTE/$BASE_REF changed it after the fork." >&2

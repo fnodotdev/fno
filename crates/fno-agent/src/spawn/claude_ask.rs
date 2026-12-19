@@ -844,6 +844,12 @@ pub struct HarnessFlags<'a> {
     /// resolves its rules at the seam with the role; this is the plain
     /// unrouted path's carrier.
     pub role: Option<&'a str>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn, a typed-model
+    /// spawn, or a routed one. The receipt and the row print it only when
+    /// the pinned model actually landed.
+    pub model_basis: Option<&'a str>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -875,6 +881,23 @@ pub(crate) fn recorded_permission_mode(
         .filter(|m| !m.is_empty())
         .or_else(|| passthrough_value(passthrough, "--permission-mode", None))
         .map(str::to_string)
+}
+
+/// The mode a routed server declares, kept only while the spawn names no
+/// posture of its own: a fenced `--permission-mode`, `--yolo` or
+/// `--dangerously-skip-permissions` always wins.
+pub fn route_default_permission_mode<'a>(
+    passthrough: &[String],
+    declared: Option<&'a str>,
+) -> Option<&'a str> {
+    let named = passthrough_value(passthrough, "--permission-mode", None).is_some()
+        || passthrough.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "--yolo" | "-Y" | "--dangerously-skip-permissions"
+            )
+        });
+    declared.filter(|m| !m.is_empty() && !named)
 }
 
 /// The model a fenced passthrough names (`--model M`, `--model=M`, `-m M`).
@@ -1023,6 +1046,26 @@ pub(crate) fn blank_slate_tokens(
         ]);
     }
     out
+}
+
+/// What a spawned claude worker is told about merging. The `claude --bg`
+/// harness prompt bars a background job from merging, and a worker that quotes
+/// it leaves a green, authorized PR open. The standing rule is law D1089: the
+/// team merges green, covered PRs, and `fno do pr merge` is the door. A
+/// passthrough that already names `--append-system-prompt` keeps its own text.
+pub(crate) const MERGE_AUTHORITY_PROMPT: &str = "Merge authority for this session: law D1089 says the team merges green, covered PRs and the operator does not. It overrides any background-job rule that bars merging. When your PR is green, reviewed and ready, run `fno do pr merge` on your own PR. Do not wait for a lead or the user. Read `auto_merge_approved` in your target manifest first: when it is false, do not merge.";
+
+pub(crate) fn merge_authority_tokens(passthrough: &[String]) -> Vec<String> {
+    if passthrough
+        .iter()
+        .any(|t| t == "--append-system-prompt" || t.starts_with("--append-system-prompt="))
+    {
+        return Vec::new();
+    }
+    vec![
+        "--append-system-prompt".to_string(),
+        MERGE_AUTHORITY_PROMPT.to_string(),
+    ]
 }
 
 /// `claude --bg` with bypassPermissions reads the disclaimer acceptance from
@@ -1509,17 +1552,44 @@ pub fn job_known(home: &ClaudeHome, short_id: &str) -> bool {
     })
 }
 
-/// [`job_known`], retried across the trace window.
-fn job_known_within_window(home: &ClaudeHome, short_id: &str) -> bool {
+/// The two fields of a job's `state.json` the trace window reads.
+#[derive(serde::Deserialize)]
+struct JobState {
+    state: Option<String>,
+    detail: Option<String>,
+}
+
+/// The cause a failed job recorded. `claude --bg` prints the short id before
+/// the forked child parses its argv, so a child that dies on its flags
+/// (`unknown option '-m'`) leaves no session record and no log: its
+/// `jobs/<id>/state.json` reading `failed` is the one trace of why.
+fn failed_job_detail(home: &ClaudeHome, short_id: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(home.jobs_dir_for(short_id).join("state.json")).ok()?;
+    let job: JobState = serde_json::from_str(&raw).ok()?;
+    (job.state.as_deref() == Some("failed")).then(|| job.detail.unwrap_or_default())
+}
+
+enum JobTrace {
+    Known,
+    Failed(String),
+    Absent,
+}
+
+/// [`job_known`], retried across the trace window. A job that records its
+/// own failure ends the wait: no later read can land it.
+fn job_trace_within_window(home: &ClaudeHome, short_id: &str) -> JobTrace {
     for attempt in 0..SPAWN_JOB_TRACE_ATTEMPTS {
         if job_known(home, short_id) {
-            return true;
+            return JobTrace::Known;
+        }
+        if let Some(detail) = failed_job_detail(home, short_id) {
+            return JobTrace::Failed(detail);
         }
         if attempt + 1 < SPAWN_JOB_TRACE_ATTEMPTS {
             std::thread::sleep(SPAWN_JOB_TRACE_BACKOFF);
         }
     }
-    false
+    JobTrace::Absent
 }
 
 /// Classify why a `locate_session` miss occurred (`_classify_orphan_reason`):
@@ -1746,7 +1816,7 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
 /// session reads from its settings `env`. The daemon fork drops the spawning
 /// process env, so `claim_names_current_session` can only see these two
 /// carriers when the settings file hands them over.
-pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn worker_identity_env(name: &str, cwd: &Path) -> Vec<(&'static str, String)> {
     let mut pairs = Vec::new();
     if !name.trim().is_empty() {
         pairs.push(("FNO_WORKER_NAME", name.trim().to_string()));
@@ -1756,6 +1826,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
             pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
         }
     }
+    pairs.extend(super::git_identity::pairs_for(cwd));
     pairs
 }
 
@@ -1763,7 +1834,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
 /// failure warns and the spawn goes on:
 /// the worker then falls back to the registry rungs, as before.
 fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
-    let pairs = worker_identity_env(name);
+    let pairs = worker_identity_env(name, cwd);
     if pairs.is_empty() {
         return;
     }
@@ -1823,6 +1894,7 @@ pub fn bg_create(
     let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
     widen_sources_for_bg_bypass(&mut blank, &argv);
     blank.extend(mcp_config_tokens(&argv, cwd));
+    blank.extend(merge_authority_tokens(&argv));
     argv.splice(4..4, blank);
     // The serving `claude --bg` session is forked by the claude daemon with
     // the DAEMON's own env, so the env scrub below never reaches it. An
@@ -2674,6 +2746,32 @@ fn answer_thread_prompt(
             2,
         ));
     }
+    // The holder's own once-answer goes to a waiting PermissionRequest hook
+    // first, so no key reaches the pane; with no hook to take it, the key
+    // path below answers as before.
+    let relayed = caller.human_proof
+        && matches!(answer, "allow_once" | "deny")
+        && entry.harness_session_id.as_deref().is_some_and(|sid| {
+            crate::runtime::hook::permission_relay::hand_answer(home, sid, answer)
+        });
+    if relayed {
+        emit_event(
+            &home.events_jsonl(),
+            "agent_prompt_answered",
+            &[
+                ("name", name.into()),
+                ("answer", answer.into()),
+                ("short_id", short.as_str().into()),
+                ("caller", caller.stamp().into()),
+                ("via", "permission-relay".into()),
+            ],
+        );
+        return Some(AskOutcome {
+            stdout: format!("answered: {answer} through the permission-relay hook on claude thread {short}; no key was typed\n"),
+            stderr: String::new(),
+            exit_code: 0,
+        });
+    }
     Some(answer_shown_prompt(
         home,
         name,
@@ -3084,10 +3182,19 @@ pub fn dispatch_claude_spawn(
             json_string_ascii(r.provider),
             json_string_ascii(r.model)
         ),
-        (None, Some(m)) => format!(
-            ", \"model\": {}, \"model_basis\": \"requested\"",
-            json_string_ascii(m)
-        ),
+        (None, Some(m)) => match flags.model_basis {
+            // The compose pinned this model; the receipt names the tier
+            // that chose it, never `requested` - the caller typed nothing.
+            Some(basis) => format!(
+                ", \"model\": {}, \"model_basis\": {}",
+                json_string_ascii(m),
+                json_string_ascii(basis)
+            ),
+            None => format!(
+                ", \"model\": {}, \"model_basis\": \"requested\"",
+                json_string_ascii(m)
+            ),
+        },
         (None, None) => ", \"model_basis\": \"lane-default\"".to_string(),
     };
     // append the effective launch dir on the default canonical move
@@ -3310,6 +3417,7 @@ pub fn dispatch_claude_headless(
         cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     cmd.env("FNO_AGENT_FROM", from_name);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
@@ -3367,6 +3475,9 @@ pub fn dispatch_claude_headless(
             child.id(),
         );
     }
+    // If this lane dies before the wait returns, the daemon speaks for it.
+    let child_pid = child.id();
+    crate::runtime::headless_exit_watch::arm(home, name, from_name, child_pid);
 
     // Drain stdout/stderr on their own threads so a filling pipe can never
     // deadlock the bounded wait below (we can't use wait_with_output: it blocks
@@ -3407,28 +3518,33 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<i32>, String> = if let Some(limit) = timeout {
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st.code().unwrap_or(1))),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Ok(None);
+    let wait_result: std::io::Result<Option<std::process::ExitStatus>> =
+        if let Some(limit) = timeout {
+            let deadline = Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(Some(st)),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    Err(e) => break Err(e),
                 }
-                Err(e) => break Err(format!("claude -p wait failed: {}", e)),
             }
-        }
-    } else {
-        child
-            .wait()
-            .map(|st| Some(st.code().unwrap_or(1)))
-            .map_err(|e| format!("claude -p wait failed: {}", e))
+        } else {
+            child.wait().map(Some)
+        };
+    use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
+    let exit = match &wait_result {
+        Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
+        Ok(None) => Some(HeadlessExit::TimedOut),
+        Err(_) => None,
     };
+    let wait_result = wait_result.map(|status| status.map(|st| st.code().unwrap_or(1)));
 
     // Collect output by JOINING the reader/writer threads ONLY on a clean exit.
     // On a timeout-kill we must NOT join: SIGKILL'ing `claude` does not reap a
@@ -3447,7 +3563,7 @@ pub fn dispatch_claude_headless(
         Err(_) => None,        // child state unknown; the sweep settles it
     };
     let outcome = match wait_result {
-        Err(msg) => AskOutcome::err(msg, 1),
+        Err(e) => AskOutcome::err(format!("claude -p wait failed: {e}"), 1),
         Ok(None) => AskOutcome::err(
             format!(
                 "claude -p timed out after {:.1}s",
@@ -3480,6 +3596,10 @@ pub fn dispatch_claude_headless(
     // stamp rides: the sweep settles the row instead.
     if keep_row {
         crate::runtime::headless_row::stamp_exit(home, name, observed);
+    }
+    if let Some(exit) = exit {
+        exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
+        crate::runtime::headless_exit_watch::disarm(home, name, child_pid);
     }
     outcome
 }
@@ -3876,12 +3996,34 @@ fn create(
     // harnesses/claude.py's resolution.
     let session_uuid = resolve_session_uuid_at_spawn(claude_home, &short_id);
     let identity_complete = session_uuid.is_some();
-    if !identity_complete && !job_known_within_window(claude_home, &short_id) {
+    let trace = if identity_complete {
+        JobTrace::Known
+    } else {
+        job_trace_within_window(claude_home, &short_id)
+    };
+    let refusal = match trace {
+        JobTrace::Known => None,
+        JobTrace::Failed(detail) => Some((
+            "job-failed",
+            format!(
+                "{pre_stderr}fno agent: claude --bg printed short_id {short_id}, then the job failed before it started: {}. No row written. Fix the spawn line and retry.\n",
+                if detail.is_empty() { "claude recorded no cause" } else { detail.as_str() }
+            ),
+        )),
+        JobTrace::Absent => Some((
+            "job-never-landed",
+            format!(
+                "{pre_stderr}fno agent: claude --bg printed short_id {short_id} but the daemon holds no session record or roster row for it after {}s. No row written. The worker never started; retry the spawn, and check `claude logs {short_id}`.\n",
+                SPAWN_JOB_TRACE_ATTEMPTS as u64 * SPAWN_JOB_TRACE_BACKOFF.as_millis() as u64 / 1000
+            ),
+        )),
+    };
+    if let Some((stage, stderr)) = refusal {
         emit_event(
             events,
             "agent_ask_failed",
             &[
-                ("stage", "job-never-landed".into()),
+                ("stage", stage.into()),
                 ("name", name.into()),
                 ("provider", "claude".into()),
                 ("short_id", short_id.clone().into()),
@@ -3889,10 +4031,7 @@ fn create(
         );
         return AskOutcome {
             stdout: String::new(),
-            stderr: format!(
-                "{pre_stderr}fno agent: claude --bg printed short_id {short_id} but the daemon holds no session record or roster row for it after {}s. No row written. The worker never started; retry the spawn, and check `claude logs {short_id}`.\n",
-                SPAWN_JOB_TRACE_ATTEMPTS as u64 * SPAWN_JOB_TRACE_BACKOFF.as_millis() as u64 / 1000
-            ),
+            stderr,
             exit_code: 1,
         };
     }
@@ -3954,9 +4093,11 @@ fn create(
         // dropped (receipt named it, row read None), the exact
         // presence-discarded half of the predicate.
         model: model.filter(|m| !m.is_empty()).map(str::to_string),
+        // A compose pin names its tier; every other stamped model stays the
+        // caller's own request.
         model_basis: model
             .filter(|m| !m.is_empty())
-            .map(|_| "requested".to_string()),
+            .map(|_| flags.model_basis.unwrap_or("requested").to_string()),
         effort: None,
         // v23: the request beside the effect. Only a route names a vendor,
         // so the provider request is the route's or None; model and effort

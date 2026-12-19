@@ -1926,6 +1926,12 @@ pub fn recompute_statuses_with_plan_rungs(
 
     normalize_legacy_deferred(entries);
 
+    let completed_ids: std::collections::HashSet<String> = entries
+        .iter()
+        .filter(|e| RowFacts::of(e).is_some_and(|f| f.completed_at().is_set()))
+        .filter_map(|e| RowFacts::id_of(e).map(str::to_string))
+        .collect();
+
     for e in entries.iter_mut() {
         if RowFacts::id_of(e).is_none() {
             continue;
@@ -1957,7 +1963,22 @@ pub fn recompute_statuses_with_plan_rungs(
             .any(|row| is_open_phase_facts(&row, "execute"));
         let node_id = facts.id().value().cloned().unwrap_or(Value::Null);
         let holder = facts.locked_by().value().cloned().unwrap_or(Value::Null);
-        let rung = if !locked && !open_do && !completed && !superseded && !deferred && !has_pr {
+        // A stored `blocked` that still names an unfinished blocker is a
+        // settled fact: the rung must not overwrite it, or the container
+        // rollup reads a different child set on each derivation form.
+        let holds_blocked = facts.status().as_str() == Some("blocked")
+            && facts
+                .blocked_by()
+                .str_items()
+                .any(|blocker| !completed_ids.contains(blocker));
+        let rung = if !locked
+            && !open_do
+            && !completed
+            && !superseded
+            && !deferred
+            && !has_pr
+            && !holds_blocked
+        {
             match plan_rungs {
                 Some(map) => Some(supplied_plan_rung(e, map)),
                 // No plan data supplied: the ladder write below is skipped and
@@ -3034,6 +3055,7 @@ fn prepare_mutate(
     let now_iso = now_isoformat();
     stamp_parent_edges(&raw, &mut entries, &now_iso);
     recompute_statuses_with_plan_rungs(&mut entries, plan_rungs.as_ref());
+    crate::wave::stamp_waves_declared(&raw, &mut entries);
 
     // touched_at stamp: a curation-field change vs the pre-image. The
     // pre-image is defaulted, so the compare reads the defaulted view too:
@@ -3349,6 +3371,52 @@ pub(crate) fn read_contract_rows(path: &Path) -> Result<Vec<Value>, StoreError> 
         }
     }
     Ok(ids.into_iter().filter_map(|id| by_id.remove(&id)).collect())
+}
+
+/// Every distinct folder a node names as its `cwd` or `source_cwd`, read from
+/// those columns alone.
+pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT cwd FROM nodes WHERE cwd <> ''
+             UNION
+             SELECT source_cwd FROM node_provenance WHERE source_cwd <> ''
+             UNION
+             SELECT e.value FROM nodes_raw, json_each(
+                    CASE WHEN json_valid(body) AND json_type(body) = 'object'
+                         THEN body ELSE '{}' END) e
+             WHERE e.key IN ('cwd', 'source_cwd') AND e.type = 'text' AND e.value <> ''",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let dirs = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(dirs)
+}
+
+/// Each node's id and plan path, for a reader that matches plans and
+/// needs no other field.
+pub(crate) fn read_node_plans(path: &Path) -> Result<Vec<(String, String)>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT id, plan_path FROM nodes WHERE plan_path IS NOT NULL
+             UNION ALL
+             SELECT r.id, e.value FROM nodes_raw r, json_each(
+                    CASE WHEN json_valid(r.body) AND json_type(r.body) = 'object'
+                         THEN r.body ELSE '{}' END) e
+             WHERE r.id IS NOT NULL AND e.key = 'plan_path' AND e.type = 'text'",
+        )
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let paths = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .and_then(Iterator::collect)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    Ok(paths)
 }
 
 pub fn read_rows_where_strict(

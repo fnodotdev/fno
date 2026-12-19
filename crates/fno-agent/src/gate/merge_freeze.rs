@@ -301,6 +301,12 @@ pub(crate) fn holds_pr(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
     matches!(holds_verdict(home, pr, repo), Some(Verdict::Frozen { .. }))
 }
 
+/// Whether the record answers that no freeze holds this PR. An unreadable
+/// record is not a lift.
+pub(crate) fn lifted(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
+    matches!(holds_verdict(home, pr, repo), Some(Verdict::Clear))
+}
+
 /// The PR-scoped hold line the stop gate renders: the same live-freeze read
 /// as `holds_pr`, carrying the subject and the lift doors so a blocked
 /// worker can name what holds the merge. None on Clear, on no record, and
@@ -376,12 +382,20 @@ fn active_freeze_line_in(store: &Store, repo: Option<&str>, laws: Laws) -> Optio
 pub(crate) fn probe(facts: &PrFacts) -> ProbeOutcome {
     let repo = crate::merge_grant::repo_slug_from_pr_url(&facts.url);
     let verdict = match Store::from_env() {
-        Ok(store) => verdict_for_in(
-            &store,
-            Some(facts.number),
-            repo.as_deref(),
-            &decision_index::default_store_live,
-        ),
+        Ok(store) => {
+            // The lift check reads one subject's rows, so the read loads only
+            // that subject's nodes, not every node a decision names.
+            let subject = read_record(&store)
+                .ok()
+                .flatten()
+                .map(|record| record.lift_subject());
+            let laws = || match subject.as_deref() {
+                Some(subject) => decision_index::default_store_live_for_subject_ci(subject)
+                    .ok_or_else(|| "the decision store is unreadable".to_string()),
+                None => decision_index::default_store_live(),
+            };
+            verdict_for_in(&store, Some(facts.number), repo.as_deref(), &laws)
+        }
         Err(detail) => Verdict::Unavailable { detail },
     };
     probe_outcome(verdict, facts, &|n| {

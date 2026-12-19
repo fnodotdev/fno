@@ -601,6 +601,53 @@ pub fn classify_node(
     })
 }
 
+fn entries_by_id(entries: &[Value]) -> BTreeMap<String, &Map<String, Value>> {
+    entries
+        .iter()
+        .filter_map(Value::as_object)
+        .filter_map(|obj| Some((str_field(obj, "id")?.to_string(), obj)))
+        .collect()
+}
+
+/// The class of every node in `by_id` and of every node id only a row names,
+/// plus how many rows name no node.
+fn classify_nodes(
+    by_id: &BTreeMap<String, &Map<String, Value>>,
+    rows: &[Value],
+    vocab: &TerminalVocabulary,
+) -> (Map<String, Value>, usize) {
+    let mut rows_by_node: BTreeMap<String, Vec<&Map<String, Value>>> = BTreeMap::new();
+    let mut rowless = 0;
+    for obj in rows.iter().filter_map(Value::as_object) {
+        match str_field(obj, "graph_node_id") {
+            Some(nid) => rows_by_node.entry(nid.to_string()).or_default().push(obj),
+            None => rowless += 1,
+        }
+    }
+    let mut by_node = Map::new();
+    for (id, node) in by_id {
+        let node_rows = rows_by_node.remove(id).unwrap_or_default();
+        by_node.insert(id.clone(), classify_node(Some(node), id, &node_rows, vocab));
+    }
+    // Row-referenced ids the graph does not carry: the inferred population.
+    for (id, node_rows) in &rows_by_node {
+        by_node.insert(id.clone(), classify_node(None, id, node_rows, vocab));
+    }
+    (by_node, rowless)
+}
+
+/// The `by_node` map of [`classify`] alone: no survival, no flow. The plan
+/// join asks only whether a row's node was delivered.
+pub(crate) fn deliveries(entries: &[Value], rows: &[Value]) -> Value {
+    let (doc, delivery, ship) = default_terminal_lists();
+    let vocab = TerminalVocabulary {
+        doc: &doc,
+        delivery: &delivery,
+        ship: &ship,
+    };
+    Value::Object(classify_nodes(&entries_by_id(entries), rows, &vocab).0)
+}
+
 /// Classify every node in `entries` plus every row-referenced node id the
 /// graph does not carry. Params: `entries` (graph nodes), `rows` (ledger
 /// rows). Returns `{"by_node": {...}, "coverage": {...}}`. Pure; no file I/O.
@@ -679,42 +726,8 @@ pub fn classify(params: &Value) -> Result<Value, String> {
         ship: &ship,
     };
 
-    let mut by_id: BTreeMap<String, &Map<String, Value>> = BTreeMap::new();
-    for entry in &entries {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(id) = str_field(obj, "id") else {
-            continue;
-        };
-        by_id.insert(id.to_string(), obj);
-    }
-
-    let mut rows_by_node: BTreeMap<String, Vec<&Map<String, Value>>> = BTreeMap::new();
-    let mut rowless: Vec<&Map<String, Value>> = Vec::new();
-    for row in &rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
-        match str_field(obj, "graph_node_id") {
-            Some(nid) => rows_by_node.entry(nid.to_string()).or_default().push(obj),
-            None => rowless.push(obj),
-        }
-    }
-
-    let mut by_node = Map::new();
-    for (id, node) in &by_id {
-        let node_rows: Vec<&Map<String, Value>> = rows_by_node.remove(id).unwrap_or_default();
-        by_node.insert(
-            id.clone(),
-            classify_node(Some(node), id, &node_rows, &vocab),
-        );
-    }
-    // Row-referenced ids the graph does not carry: the inferred population.
-    for (id, node_rows) in &rows_by_node {
-        by_node.insert(id.clone(), classify_node(None, id, node_rows, &vocab));
-    }
-
+    let by_id = entries_by_id(&entries);
+    let (by_node, rowless) = classify_nodes(&by_id, &rows, &vocab);
     let inferred = by_node
         .values()
         .filter(|c| c["class"] == "inferred")
@@ -774,8 +787,8 @@ pub fn classify(params: &Value) -> Result<Value, String> {
         "by_node": by_node,
         "coverage": {
             "nodes": by_id.len(),
-            "rows_with_node": rows.len() - rowless.len(),
-            "rows_without_node": rowless.len(),
+            "rows_with_node": rows.len() - rowless,
+            "rows_without_node": rowless,
             "inferred_nodes": inferred,
         },
         "survival": survival,
@@ -805,6 +818,7 @@ mod args;
 mod context_trace;
 mod door;
 pub(crate) mod plan_join;
+pub(crate) mod plan_report;
 pub(crate) mod readers;
 mod render;
 mod views;

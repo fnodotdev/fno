@@ -105,6 +105,11 @@ pub(crate) fn head_of(runs: &[Value], gate: &str) -> Head {
                     head.recancelled.push(id(run));
                 }
             }
+            // The ci-required aggregate's own red is a pr-hold label or the
+            // aggregate's timeout: a real failure also fails the code run
+            // itself. Read as failed, a held head's cancelled code runs
+            // would never rerun, and its code CI would never finish.
+            ("completed", _) if word(run, "/name") == crate::pr_status::AGGREGATE_JOB => {}
             ("completed", _) => head.failed = true,
             _ => head.in_flight.push(id(run)),
         }
@@ -134,9 +139,22 @@ fn recancelled_after_rerun(run: &Value, now_ms: i64) -> bool {
 /// the PRs whose visual approval is pinned to the head under test: their CI
 /// cannot restart by a push, so the tier never cancels one and reruns its
 /// cancelled runs at once, outside the slot count.
-pub(crate) fn plan(ranked: &[(Rank, Head)], slots: usize, approved: &HashSet<u64>) -> Plan {
+pub(crate) fn plan(
+    ranked: &[(Rank, Head)],
+    slots: usize,
+    approved: &HashSet<u64>,
+    holders: &HashSet<u64>,
+) -> Plan {
     let mut plan = Plan::default();
-    for ((.., pr), head) in ranked {
+    let mut ordered: Vec<_> = ranked.iter().collect();
+    ordered.sort_by_key(|(rank, head)| {
+        (
+            rank.0,
+            !(holders.contains(&rank.3) && !head.in_flight.is_empty()),
+            *rank,
+        )
+    });
+    for ((.., pr), head) in ordered {
         let idle = head.in_flight.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
@@ -299,6 +317,65 @@ fn rows_of(path: &Path, kind: &str, slug: &str, since_ms: i64) -> Result<Vec<Val
         .collect())
 }
 
+fn session_waits_for_wake(
+    holds: &[Value],
+    wakes: &[Value],
+    session: &str,
+    pr: u64,
+    head: &str,
+) -> bool {
+    holds.iter().any(|held| {
+        if word(held, "/data/session_id") != session
+            || held.pointer("/data/pr").and_then(Value::as_u64) != Some(pr)
+            || head.is_empty()
+            || word(held, "/data/head") != head
+        {
+            return false;
+        }
+        let Some(held_ms) = crate::ci_cadence::ts_ms(held) else {
+            return false;
+        };
+        let branch = word(held, "/data/branch");
+        !branch.is_empty()
+            && !wakes.iter().any(|wake| {
+                word(wake, "/data/branch") == branch
+                    && wake
+                        .pointer("/data/held_ms")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|ms| ms >= held_ms)
+            })
+    })
+}
+
+pub(crate) fn session_push_wait(
+    path: &Path,
+    root: &Path,
+    slug: &str,
+    session: &str,
+    pr: u64,
+    head: &str,
+    now: i64,
+) -> bool {
+    if session.is_empty() || session == "unknown" || !tier_on(root) {
+        return false;
+    }
+    if newest_pass_row(path, slug, FRESH_MS)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    let since = now - 7 * DAY_MS;
+    match (
+        rows_of(path, HELD_EVENT, slug, since),
+        rows_of(path, WAKE_EVENT, slug, since),
+    ) {
+        (Ok(holds), Ok(wakes)) => session_waits_for_wake(&holds, &wakes, session, pr, head),
+        _ => false,
+    }
+}
+
 /// The runs this tier cancelled, from its own rows. No longer the rerun
 /// gate: it attributes each rerun the pass row carries.
 fn ours(passes: &[Value]) -> HashSet<u64> {
@@ -430,7 +507,7 @@ pub(crate) fn newest_pass_row(
 /// The refusal for a push of `branch` from `cwd`, or None to push. A tier
 /// that is off never holds. A held push writes one `ci_tier_held` row,
 /// which the arm wakes from.
-pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
+pub(crate) fn push_hold(cwd: &Path, branch: &str, git: &str) -> Option<String> {
     if !tier_on(cwd) {
         return None;
     }
@@ -440,9 +517,23 @@ pub(crate) fn push_hold(cwd: &Path, branch: &str) -> Option<String> {
     let now = crate::ci_cadence::millis_now();
     let passes = rows_of(&path, PASS_EVENT, &slug, now - FRESH_MS).ok()?;
     let (pr, sentence) = hold_reason(passes.last()?, branch, now)?;
+    let head = crate::pr_push::run_labeled(
+        "pr-push",
+        git,
+        &["rev-parse", "HEAD"],
+        cwd,
+        crate::pr_push::READ_TIMEOUT,
+    )
+    .ok()
+    .filter(|(ok, _, _)| *ok)
+    .map(|(_, out, _)| out.trim().to_string())
+    .unwrap_or_default();
+    if head.is_empty() {
+        eprintln!("pr-push: could not read HEAD; this hold cannot park the session");
+    }
     let (session_id, _) = crate::claims::resolve_identity();
     let row = json!({"slug": slug, "branch": branch, "pr": pr,
-        "cwd": cwd.to_string_lossy(), "session_id": session_id});
+        "cwd": cwd.to_string_lossy(), "session_id": session_id, "head": head});
     let emitter = crate::events::EventEmitter::new(path, "rust");
     if let Err(e) = emitter.emit(HELD_EVENT, &row) {
         eprintln!("pr-push: the {HELD_EVENT} row did not land ({e}); no wake for this hold");
@@ -721,7 +812,16 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    let plan = plan(&ranked, slots, &approved);
+    let holders: HashSet<u64> = passes
+        .last()
+        .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))
+        .and_then(|row| row.pointer("/data/active"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let plan = plan(&ranked, slots, &approved, &holders);
     let cancelled = act(root, &plan.cancel, "cancel", "ci_tier");
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);

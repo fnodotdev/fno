@@ -17,7 +17,7 @@ use super::{Closed, EMPTY_AFTER};
 use crate::find;
 use crate::palette::Palette;
 use crate::ui::{self, Role};
-use crate::window::{Action, Root};
+use crate::window::{Action, MainView, Root};
 use fno::app_api::client::agent_lattice_state;
 use fno::app_api::client::card_line::card_facts;
 use fno::app_api::lattice::{lattice_glyph, status_long};
@@ -353,12 +353,14 @@ fn markdown(ix: usize, blocks: &[Block], color: u32, root: &Root) -> Div {
 }
 
 fn bubble(content: &Content, pending: bool, p: Palette, hl: &[(Range<usize>, bool)]) -> Div {
+    let fill = p.you_fill();
+    let p = p.on_you();
     let body = div()
         .max_w(px(560.0))
         .px_3()
         .py_2()
         .rounded_lg()
-        .bg(rgb(p.raised))
+        .bg(rgb(fill))
         .text_color(rgb(p.fg))
         .flex()
         .flex_col()
@@ -644,10 +646,7 @@ fn clock(ms: i64) -> Option<String> {
 /// The agent whose conversation shows: the one whose session the chat reads.
 fn agent(root: &Root) -> Option<&AgentRow> {
     let key = root.chat.key.as_ref()?;
-    root.layout
-        .agents
-        .iter()
-        .find(|a| a.harness_session_id.as_deref() == Some(key.session_id.as_str()))
+    super::focused_agent(&root.layout, MainView::Chat, Some(key.session_id.as_str()))
 }
 
 /// One line over the conversation: whose it is, the node, the state and

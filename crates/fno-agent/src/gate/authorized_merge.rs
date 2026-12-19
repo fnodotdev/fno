@@ -2418,15 +2418,8 @@ impl RealProbes {
         // read in process: six spawns per decide pass became zero, and the
         // decide+effect double pass answers from the same cache. Non-hooks
         // argv and an unreadable-store line keep the spawn path.
-        if let Some(answer) = crate::backlog::decisions_cache::payload(args) {
-            return Ok(match answer {
-                crate::backlog::decisions_cache::Answer::Bytes(bytes) => {
-                    (Some(0), bytes, Vec::new())
-                }
-                crate::backlog::decisions_cache::Answer::Unreadable(reason) => {
-                    (Some(1), Vec::new(), format!("{reason}\n").into_bytes())
-                }
-            });
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
         }
         Self::fno_env(
             cwd,
@@ -2689,9 +2682,10 @@ refusing to assume no review is running"
 
     fn take_slot(&self, cwd: &Path, base_ref: &str, pr: u64) -> Result<(), String> {
         let _step = step_timer::step("take_slot");
-        // `merge-slot:` is repo-local, so rootless claim operations share the
-        // current repo space with every worktree.
-        let key = slot_key(base_ref);
+        // The slot is repo-local, so the rootless key names this repo's
+        // space and every worktree of the repo mints the same one.
+        let key = slot_key(cwd, base_ref);
+        let legacy_key = legacy_slot_key(base_ref);
         let holder = slot_holder_key(pr);
         let (state, record) = claims::status(&key, None);
         let primary_holder = slot_holder_from_record(&key, state, record)?;
@@ -2701,7 +2695,7 @@ refusing to assume no review is running"
                 primary_holder.unwrap()
             ));
         }
-        let legacy_holder = legacy_slot_holder(cwd, &key)?;
+        let legacy_holder = legacy_slot_holder(cwd, &legacy_key)?;
         if legacy_holder.is_some_and(|existing| existing != pr) {
             return Err(format!(
                 "merge slot already held by pr:{}",
@@ -2720,21 +2714,23 @@ refusing to assume no review is running"
         };
         match crate::claims::acquire(&key, &holder, opts) {
             crate::claims::AcquireOutcome::Acquired(_) if primary_holder.is_some() => Ok(()),
-            crate::claims::AcquireOutcome::Acquired(_) => match legacy_slot_holder(cwd, &key) {
-                Ok(None) => Ok(()),
-                Ok(Some(existing)) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    if existing == pr {
-                        Ok(())
-                    } else {
-                        Err(format!("merge slot already held by pr:{existing}"))
+            crate::claims::AcquireOutcome::Acquired(_) => {
+                match legacy_slot_holder(cwd, &legacy_key) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(existing)) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        if existing == pr {
+                            Ok(())
+                        } else {
+                            Err(format!("merge slot already held by pr:{existing}"))
+                        }
+                    }
+                    Err(error) => {
+                        let _ = crate::claims::release(&key, &holder, None, None);
+                        Err(error)
                     }
                 }
-                Err(error) => {
-                    let _ = crate::claims::release(&key, &holder, None, None);
-                    Err(error)
-                }
-            },
+            }
             crate::claims::AcquireOutcome::HeldByOther { holder, .. } => {
                 Err(format!("merge slot already held by {holder}"))
             }
@@ -2744,10 +2740,11 @@ refusing to assume no review is running"
 
     fn release_slot(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("release_slot");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let _ = crate::claims::release(&key, &holder, None, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::release(&key, &holder, Some(&root), None);
         }
     }
@@ -2768,7 +2765,7 @@ refusing to assume no review is running"
                 r.holder == holder && r.metadata.get("retested") == Some(&json!(true))
             })
         }
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let (_, record) = crate::claims::status(&key, None);
         if retested(record, &holder) {
@@ -2776,7 +2773,7 @@ refusing to assume no review is running"
         }
         match canonical_repo_root(cwd) {
             Some(root) => {
-                let (_, legacy) = crate::claims::status(&key, Some(&root));
+                let (_, legacy) = crate::claims::status(&legacy_slot_key(base_ref), Some(&root));
                 retested(legacy, &holder)
             }
             None => false,
@@ -2785,7 +2782,7 @@ refusing to assume no review is running"
 
     fn mark_slot_retested(&self, cwd: &Path, base_ref: &str, pr: u64) {
         let _step = step_timer::step("mark_slot_retested");
-        let key = slot_key(base_ref);
+        let key = slot_key(cwd, base_ref);
         let holder = slot_holder_key(pr);
         let mut metadata = serde_json::Map::new();
         metadata.insert("retested".to_string(), json!(true));
@@ -2793,6 +2790,7 @@ refusing to assume no review is running"
         // and costs one open, so covering the legacy window is unconditional.
         let _ = crate::claims::mark_metadata(&key, &holder, &metadata, None);
         if let Some(root) = canonical_repo_root(cwd) {
+            let key = legacy_slot_key(base_ref);
             let _ = crate::claims::mark_metadata(&key, &holder, &metadata, Some(&root));
         }
     }
@@ -2802,10 +2800,7 @@ refusing to assume no review is running"
         // One owner: the CI verdict answers in process through the status
         // door. A preview ask never re-enters here (supplied facts win), so
         // the decision reads the same payload it would have spawned for.
-        let payload = serde_json::json!({
-            "cwd": cwd.display().to_string(),
-            "pr": pr,
-        });
+        let payload = status_read_payload(cwd, pr);
         let (_code, stdout, _stderr) = crate::pr_status::cache::run_door("status-read", &payload);
         let checks = parse_checks_read(stdout.as_bytes());
         // The green carry: a pending read at a head that only merged main in
@@ -3001,6 +2996,17 @@ fn verdict_word(v: &Value) -> String {
     .to_string()
 }
 
+/// The status-read request `checks_read` issues through the status door.
+/// `deadline_s` bounds the door's live read; absent or zero reads unbounded
+/// there, which is why the bound must ride every request the gate sends.
+fn status_read_payload(cwd: &Path, pr: u64) -> Value {
+    serde_json::json!({
+        "cwd": cwd.display().to_string(),
+        "pr": pr,
+        "deadline_s": crate::agents_config::merge_gh_read_secs(cwd),
+    })
+}
+
 /// Parse one `fno do pr status` stdout into both facts the door needs. An
 /// unreadable read claims neither: `unknown` holds under `require_checks`
 /// exactly as before, and no GitHub hold is asserted from output that never
@@ -3147,10 +3153,24 @@ fn retest_on_current_base<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) ->
     }
 }
 
-/// The merge-slot claim key for a base branch. It is repo-local, so rootless
-/// claim operations resolve the shared space directory for every worktree.
-fn slot_key(base_ref: &str) -> String {
-    format!("merge-slot:{base_ref}")
+pub(crate) const MERGE_SLOT_PREFIX: &str = "merge-slot:";
+
+/// The merge-slot claim key for a base branch. It is repo-local: every repo
+/// has a `main`, and claims share one store, so the key carries the repo's
+/// space slug and every worktree of one repo mints the same key.
+pub(crate) fn slot_key(cwd: &Path, base_ref: &str) -> String {
+    crate::claims_root::scoped_key_in(MERGE_SLOT_PREFIX, base_ref, cwd)
+}
+
+/// The prefix of every merge-slot key in the repo `cwd` belongs to.
+pub(crate) fn slot_prefix(cwd: &Path) -> String {
+    slot_key(cwd, "")
+}
+
+/// The key a slot held in the repo-root store (the migration window) carries:
+/// that store is per repo already, so it never took the slug.
+fn legacy_slot_key(base_ref: &str) -> String {
+    format!("{MERGE_SLOT_PREFIX}{base_ref}")
 }
 
 fn slot_holder_key(pr: u64) -> String {
@@ -3168,11 +3188,11 @@ pub(crate) fn parse_slot_holder(holder: &str) -> Option<u64> {
 /// read uses the repo-space lockfile; a pre-move lockfile at the canonical root
 /// remains a migration fallback until its lease ends.
 fn slot_holder_read(cwd: &Path, base_ref: &str) -> Result<Option<u64>, String> {
-    let key = slot_key(base_ref);
+    let key = slot_key(cwd, base_ref);
     let (state, record) = claims::status(&key, None);
     match slot_holder_from_record(&key, state, record)? {
         Some(holder) => Ok(Some(holder)),
-        None => legacy_slot_holder(cwd, &key),
+        None => legacy_slot_holder(cwd, &legacy_slot_key(base_ref)),
     }
 }
 
@@ -3435,7 +3455,7 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
 fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut entries = node_projection(graph_path)?.as_ref().clone();
+    let mut entries = node_projection(graph_path).ok()?.as_ref().clone();
     let mut carriers = bound_node_rows(graph_path, facts)?;
     entries.append(&mut carriers);
     Some(entries)
@@ -3444,30 +3464,29 @@ fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>
 /// The light projection is the same for every PR in a pass, so the daemon
 /// reads it once per graph change (the shared snapshot) instead of once per
 /// open PR and probe.
-fn node_projection(graph_path: &Path) -> Option<std::sync::Arc<Vec<Value>>> {
+pub(crate) fn node_projection(
+    graph_path: &Path,
+) -> Result<std::sync::Arc<Vec<Value>>, crate::graph_store::StoreError> {
     static PROJECTION: crate::gc_sweep::graph_snapshot::Snapshot<std::sync::Arc<Vec<Value>>> =
         crate::gc_sweep::graph_snapshot::Snapshot::new();
-    PROJECTION
-        .get_or_read(
-            crate::gc_sweep::graph_snapshot::token(graph_path, &[]),
-            || {
-                crate::graph_store::read_rows_where(
-                    graph_path,
-                    &crate::backlog::RowQuery {
-                        fields: Some(
-                            ["id", "cwd", "project", "tags", "status"]
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect(),
-                        ),
-                        ..Default::default()
-                    },
-                )
-                .map(std::sync::Arc::new)
-                .map_err(|_| ())
-            },
-        )
-        .ok()
+    PROJECTION.get_or_read(
+        crate::gc_sweep::graph_snapshot::token(graph_path, &[]),
+        || {
+            crate::graph_store::read_rows_where(
+                graph_path,
+                &crate::backlog::RowQuery {
+                    fields: Some(
+                        ["id", "cwd", "project", "tags", "status"]
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .map(std::sync::Arc::new)
+        },
+    )
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
@@ -3840,13 +3859,6 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
         Ok(value) => value,
         Err(message) => return (2, String::new(), message),
     };
-    if payload.get("op").and_then(Value::as_str) == Some("pr-head") {
-        return (
-            0,
-            format!("{}\n", head_probe::receipt(&payload)),
-            String::new(),
-        );
-    }
     // The check-stage door: `{"op": "hold-check", "pr": ..., "cwd": ...}`
     // answers the plan-hold read in process, the transport the status
     // cache-key op and the seams probe ride instead of spawning the Python
@@ -4003,7 +4015,7 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
     (0, format!("{receipt}\n"), notes)
 }
 
-mod head_probe;
+pub(crate) mod head_probe;
 mod preview_receipt;
 pub mod step_timer;
 

@@ -1117,6 +1117,7 @@ pub(crate) fn fold_fleet_rows(
             "to": to_key,
             "summary": crate::mail_header::summary_of(&body),
             "subject": Some(&r.subject).filter(|s| !s.is_empty()),
+            "in_reply_to": Some(&r.in_reply_to).filter(|p| !p.is_empty()),
             "body": body,
             "state": r.status,
             "system": false,

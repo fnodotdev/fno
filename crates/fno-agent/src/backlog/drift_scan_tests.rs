@@ -306,3 +306,64 @@ fn a_retargeted_binding_survives_an_open_binding_sweep() {
     assert!(heals.is_empty(), "{heals:?}");
     assert!(advisories.is_empty(), "{advisories:?}");
 }
+
+#[test]
+fn owed_pr_reads_run_in_parallel_and_once_per_pr() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let entries: Vec<Value> = (0..12)
+        .map(|i| {
+            open_node(json!({
+                "id": format!("x-{i:04x}"),
+                "status": "in_review",
+                "pr_number": 100 + i % 6,
+                "pr_url": format!("https://github.com/o/r/pull/{}", 100 + i % 6),
+            }))
+        })
+        .collect();
+    let calls = AtomicUsize::new(0);
+    let in_flight = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let records = scan_merge_drift_prefetched(&entries, None, None, |pr, _, _, _| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        in_flight.fetch_sub(1, Ordering::SeqCst);
+        Ok(PrMergeState {
+            number: pr,
+            state: "OPEN".into(),
+            url: None,
+            merged_at: None,
+            merge_sha: None,
+            changed_files: Vec::new(),
+            files_truncated: false,
+            body: None,
+        })
+    });
+    assert!(records.is_empty(), "{records:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 6, "one read per distinct PR");
+    assert!(peak.load(Ordering::SeqCst) > 1, "reads must overlap");
+}
+
+#[test]
+fn merged_listing_stop_stops_only_below_the_oldest_candidate() {
+    // Rows arrive newest-created first (the pinned sort), so the predicate
+    // reads only the oldest row fetched against the cutoff.
+    let row = |created: &str| json!({"createdAt": created, "mergedAt": created});
+    let rows = vec![
+        row("2026-06-01T00:00:00Z"),
+        row("2026-05-01T00:00:00Z"),
+        row("2026-01-01T00:00:00Z"),
+    ];
+    let cutoff = Some("2026-03-01T00:00:00Z");
+    // Newest page still holds rows the candidates could own: keep walking.
+    let (newest_page, _) = rows.split_at(2);
+    assert!(!merged_listing_stop(newest_page, cutoff));
+    // The oldest row predates every candidate node: deeper pages are dead.
+    assert!(merged_listing_stop(&rows, cutoff));
+    // No cutoff snapshot: the full page budget stays loud.
+    assert!(!merged_listing_stop(&rows, None));
+    // A row with no usable stamp never earns an early stop.
+    assert!(!merged_listing_stop(&[json!({"createdAt": null})], cutoff));
+    assert!(!merged_listing_stop(&[], cutoff));
+}

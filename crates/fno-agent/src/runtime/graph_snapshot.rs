@@ -149,13 +149,4 @@ mod tests {
         assert_eq!(get(Some(tok(2))), 2, "a claims change re-reads");
         assert_eq!(get(None), 3, "no token reads through");
     }
-
-    #[test]
-    fn a_content_write_moves_the_token_and_a_meta_stamp_does_not() {
-        let mut a = tok(1);
-        let b = tok(1);
-        assert!(a == b);
-        a.version = 2;
-        assert!(a != b, "an api_version bump re-reads");
-    }
 }

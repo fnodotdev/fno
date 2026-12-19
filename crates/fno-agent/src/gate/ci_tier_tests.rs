@@ -36,6 +36,20 @@ fn a_head_folds_to_its_latest_run_per_workflow_and_skips_the_queue_gate() {
         head_of(&runs, "merge-queue-gate.yml"),
         head(&[11], &[13], false, 1, 3)
     );
+    // A held head: the aggregate fails on the pr-hold label alone, so the
+    // head is not failed and its cancelled code run stays rerunnable. A
+    // real code failure beside it still fails the head.
+    let held = vec![
+        run(30, "ci-required", "completed", "failure"),
+        run(31, "rust-ci", "completed", "cancelled"),
+    ];
+    assert_eq!(
+        head_of(&held, "merge-queue-gate.yml"),
+        head(&[], &[31], false, 0, 2)
+    );
+    let mut red = held.clone();
+    red.push(run(32, "cli-ci", "completed", "failure"));
+    assert!(head_of(&red, "merge-queue-gate.yml").failed);
     // A custom gate name from config keeps its runs out of the fold too.
     assert_eq!(
         head_of(&[run(20, "my-gate", "completed", "success")], "my-gate.yml"),
@@ -54,12 +68,20 @@ fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry
         (pr(6, 2), head(&[60], &[], false, 1, 5)),
         (pr(7, 3), head(&[], &[90], false, 0, 1)),
     ];
-    let plan = plan(&ranked, 2, &HashSet::new());
+    let result = plan(&ranked, 2, &HashSet::new(), &HashSet::new());
+    let holders = HashSet::from([6]);
+    let retained = plan(&ranked, 2, &HashSet::new(), &holders);
+    assert_eq!(retained.active, vec![6, 2]);
+    let mut repair = ranked.clone();
+    if let Some((rank, _)) = repair.get_mut(1) {
+        rank.0 = false;
+    }
+    assert_eq!(plan(&repair, 1, &HashSet::new(), &holders).active, vec![2]);
     // Green 1 and idle red 4 hold no slot.
-    assert_eq!(plan.active, vec![2, 3]);
-    assert_eq!(plan.rerun, vec![(3, vec![70])]);
+    assert_eq!(result.active, vec![2, 3]);
+    assert_eq!(result.rerun, vec![(3, vec![70])]);
     // 5 has 80 percent passed; 7 waits with nothing to cancel.
-    assert_eq!(plan.cancel, vec![(6, vec![60])]);
+    assert_eq!(result.cancel, vec![(6, vec![60])]);
     // The rerun ledger: a cancel no hold row names reruns wherever it
     // was made; a hold-named run stays owned by its hold.
     let named: HashSet<u64> = [70u64].into();
@@ -129,6 +151,9 @@ fn a_push_waits_only_below_a_full_fresh_tier() {
     }
     assert_eq!(hold_reason(&row(5, 3, &[1, 3]), "b4", now), None);
     assert_eq!(hold_reason(&row(20, 2, &[1, 3]), "b4", now), None);
+    let held = json!({"ts": "2026-10-27T12:00:00Z", "data": {"branch": "b4", "session_id": "s", "pr": 4, "head": "old"}});
+    assert!(session_waits_for_wake(&[held.clone()], &[], "s", 4, "old"));
+    assert!(!session_waits_for_wake(&[held], &[], "s", 4, "new"));
 }
 
 #[test]

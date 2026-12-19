@@ -239,7 +239,108 @@ pub(crate) fn open_directory(dir: &Path) -> Result<Connection, String> {
         }
     }
     import_lockfiles(&mut connection, dir)?;
+    // A failed import never refuses a claim operation.
+    if let Err(error) = import_space_claims(&connection, dir) {
+        eprintln!("claims: space store import deferred: {error}");
+    }
     Ok(connection)
+}
+
+/// Claims once lived in one graph.db per repo space beside the global store,
+/// so a read from one space missed the holders in another. Move every space
+/// row into the global store, once. A `merge-slot:` key takes its space slug
+/// on the way, as every writer now spells it. A
+/// `spawn-name:` row is a launch-window reservation whose holder exited with
+/// its client, so it is dropped (the source keeps it in `claim_history`).
+fn import_space_claims(connection: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    let marked: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM claim_meta WHERE key = 'space_claims_v1')",
+        [],
+        |r| r.get(0),
+    )?;
+    if marked {
+        return Ok(());
+    }
+    // Only the machine's own global store takes space rows. A store under an
+    // explicit root (a test, a relocated claims root) has no spaces to fold.
+    let global = claims::global_claims_root_from(
+        std::env::var_os("FNO_CLAIMS_ROOT"),
+        std::env::var_os("HOME"),
+    )
+    .map(|root| root.join(crate::claims_root::CLAIMS_DIRNAME));
+    let Some(spaces) = crate::paths::spaces_root_opt() else {
+        return Ok(());
+    };
+    if global.as_deref() != Some(dir) {
+        return Ok(());
+    }
+    let (Ok(own), Ok(entries)) = (
+        database_path_from_directory(dir),
+        std::fs::read_dir(&spaces),
+    ) else {
+        return Ok(());
+    };
+    let mut failed = Vec::new();
+    for entry in entries.flatten() {
+        let store = entry.path().join("db").join("graph.db");
+        if store == own || !store.is_file() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().into_owned();
+        if let Err(error) = move_space_claims(connection, &slug, &store) {
+            failed.push(format!("{}: {error}", store.display()));
+        }
+    }
+    // The marker lands even when a store failed: one unreadable store (a
+    // truncated test space, a locked file) must not rescan every space on
+    // each of the daemon's dozens of opens a minute. Claims are leases, so a
+    // skipped row costs one re-acquire.
+    if !failed.is_empty() {
+        eprintln!("claims: space stores left unmoved: {}", failed.join("; "));
+    }
+    connection.execute(
+        "INSERT OR REPLACE INTO claim_meta (key, value) VALUES ('space_claims_v1', '1')",
+        [],
+    )?;
+    Ok(())
+}
+
+fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> rusqlite::Result<()> {
+    let has_claims: bool = {
+        let source = Connection::open_with_flags(
+            store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        source.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'claims')",
+            [],
+            |r| r.get(0),
+        )?
+    };
+    if !has_claims {
+        return Ok(());
+    }
+    connection.execute(
+        "ATTACH DATABASE ?1 AS space_src",
+        params![store.to_string_lossy()],
+    )?;
+    let moved = (|| -> rusqlite::Result<()> {
+        let copy = format!(
+            "INSERT OR IGNORE INTO main.claims ({COLUMNS})
+             SELECT CASE
+                      WHEN key LIKE 'merge-slot:%' THEN 'merge-slot:' || ?1 || ':' || substr(key, 12)
+                      ELSE key END,
+                    holder, schema_version, acquired_at, expires_at, pid, pid_unavailable,
+                    host, machine_id, reason, harness, session_id, pid_provenance, metadata
+             FROM space_src.claims WHERE key NOT LIKE 'spawn-name:%'"
+        );
+        connection.execute(&copy, params![slug])?;
+        connection.execute("DELETE FROM space_src.claims", [])?;
+        Ok(())
+    })();
+    let detached = connection.execute("DETACH DATABASE space_src", []);
+    moved?;
+    detached.map(|_| ())
 }
 
 /// Stores whose claim DDL this process has already ensured, keyed by the
@@ -908,6 +1009,47 @@ pub(crate) fn acquire(
             })
         }
     }
+}
+
+/// Fixture door for the merge-command parity corpus: the "merge lock held"
+/// case stages one live peer holder the in-process lock reads see, which
+/// stub answers can no longer supply now the lock lifecycle rides this
+/// store directly. `acquired_at` is written verbatim so the case freezes
+/// the held report: the case stages a future stamp, which floors the
+/// report's `held Ns` suffix to zero. The row reads exactly like the real
+/// peer it models: a live pid, this machine's identity, no lease. Mirrors
+/// `graph_store::seed_rows` (fixture writer, no production caller). Panics
+/// instead of returning a Result: the R6 shrink-only gate bars new
+/// String-typed errors, and the parity corpus only ever unwraps.
+#[doc(hidden)]
+pub fn stage_claim_row(key: &str, root: &Path, holder: &str, pid: u32, acquired_at: i64) {
+    let opts = AcquireOpts {
+        pid: Some(pid),
+        reason: Some("merge parity corpus peer holder".into()),
+        root: Some(root.to_path_buf()),
+        // The audit line lands inside the throwaway case root, never in the
+        // test process's cwd.
+        events_dir: Some(root.parent().unwrap_or(root).join("journals")),
+        ..Default::default()
+    };
+    let seeded =
+        acquire(key, holder, &opts, None).expect("staging acquires in the case claim store");
+    assert!(
+        matches!(seeded, AcquireOutcome::Acquired(_)),
+        "staging {key} must acquire fresh, got {seeded:?}"
+    );
+    let db = open_for_key(key, Some(root)).expect("staging opens the case claim store");
+    let updated = db
+        .execute(
+            "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
+            &[
+                SqlValue::Integer(acquired_at),
+                SqlValue::Text(key.to_string()),
+                SqlValue::Text(holder.to_string()),
+            ],
+        )
+        .expect("staging rewrites the staged row's acquired_at");
+    assert_eq!(updated, 1, "staging {key} must match exactly one row");
 }
 
 /// Every column of `record` in [`COLUMNS`] order.

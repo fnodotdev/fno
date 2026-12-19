@@ -6,12 +6,12 @@ fn running_fingerprint_parses_and_rejects() {
     // fingerprint and the pure `classify`; the classification matrix itself is
     // tested in `crate::drift`. No env mutation, so this is parallel-safe.
     let status = json!({"daemon": {
-        "exe_path": "/opt/fno-agent-daemon",
+        "exe_path": "/opt/fno",
         "exe_mtime": 1_700_000_000_000_000_000_i64,
         "exe_size": 4242_u64,
     }});
     let fp = running_fingerprint(&status).expect("parses a full fingerprint");
-    assert_eq!(fp.path, PathBuf::from("/opt/fno-agent-daemon"));
+    assert_eq!(fp.path, PathBuf::from("/opt/fno"));
     assert_eq!(fp.mtime_nanos, 1_700_000_000_000_000_000);
     assert_eq!(fp.size, 4242);
 

@@ -1,0 +1,92 @@
+use super::*;
+
+/// Poisons the child lane for the duration of one test: `FNO_AGENT_BIN`
+/// points at a path that cannot spawn, so any child hop fails to launch
+/// while an in-process read answers normally. The prior value is restored
+/// on every exit path; nextest runs this test in its own process, and the
+/// restore also keeps a threaded `cargo test` from leaking the poison.
+pub(crate) struct MissingBin(Option<std::ffi::OsString>);
+
+impl MissingBin {
+    pub(crate) fn poison() -> Self {
+        let prior = std::env::var_os("FNO_AGENT_BIN");
+        std::env::set_var("FNO_AGENT_BIN", "/nonexistent/fno-agent-poisoned");
+        MissingBin(prior)
+    }
+}
+
+impl Drop for MissingBin {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(v) => std::env::set_var("FNO_AGENT_BIN", v),
+            None => std::env::remove_var("FNO_AGENT_BIN"),
+        }
+    }
+}
+
+/// Points `FNO_CLAIMS_ROOT` at a scratch store for one test: the merge lock
+/// writes its claim row under the tempdir instead of the machine store. The
+/// prior value is restored on every exit path, mirroring [`MissingBin`].
+pub(crate) struct SandboxClaimRoot(Option<std::ffi::OsString>);
+
+impl SandboxClaimRoot {
+    pub(crate) fn at(root: &std::path::Path) -> Self {
+        let prior = std::env::var_os("FNO_CLAIMS_ROOT");
+        std::env::set_var("FNO_CLAIMS_ROOT", root);
+        SandboxClaimRoot(prior)
+    }
+}
+
+impl Drop for SandboxClaimRoot {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(v) => std::env::set_var("FNO_CLAIMS_ROOT", v),
+            None => std::env::remove_var("FNO_CLAIMS_ROOT"),
+        }
+    }
+}
+
+/// The cut legs ride in-process readers, so they answer even when no child
+/// binary can spawn. Each leg once launched an `authorized-merge` child per
+/// read; under load each launch cost 10-20s wall, and a failed launch read
+/// as `unknown` or dropped the leg's evidence, which the merge receipt then
+/// reported as an unread grant or a missing probe.
+#[test]
+fn cut_legs_answer_in_process_without_a_child_hop() {
+    let _poison = MissingBin::poison();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (state, reason) = resolve_durable_grant(1320, dir.path());
+    assert_eq!(state, "absent");
+    assert_eq!(reason, "no graph-linked node carries this PR");
+    // Cut 3: the pr-head receipt rides the head_probe read in process. The
+    // fixture carries no origin, so the read answers a receipt that carries
+    // a head field, never a child-spawn error.
+    assert_eq!(
+        pr_head_receipt(dir.path(), 1320).map(|receipt| receipt.get("head").is_some()),
+        Ok(true),
+        "the pr-head receipt must answer in process without a child hop"
+    );
+    // Cut 4: the pr-worktree resolve rides the worktree read in process. The
+    // tempdir carries no origin, so the gh read refuses; the refusal names
+    // the read it ran, never the child seam.
+    assert!(
+        matches!(&resolve_pr_worktree(1320, dir.path()),
+            Err(message) if (message.contains("gh") || message.contains("read"))
+                && !message.contains("fno-agent")),
+        "the pr-worktree resolve must answer in process without a child hop"
+    );
+    // Cut 5: the merge lock rides the claims store in process. The sandboxed
+    // store keeps the acquire off the machine store; with the child lane
+    // poisoned, the acquire wins and the drop releases, both in process.
+    let _root = SandboxClaimRoot::at(dir.path());
+    let outcome = acquire_merge_lock(dir.path(), 1320);
+    assert!(
+        matches!(outcome, LockOutcome::Acquired(_)),
+        "the merge lock acquire must answer in process without a child hop"
+    );
+    drop(outcome);
+    assert!(
+        merge_lock_is_free(dir.path()),
+        "the guard drop must release the merge lock in process"
+    );
+}

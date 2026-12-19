@@ -418,38 +418,73 @@ pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-    let Some(slug) = crate::merge_grant::repo_slug_from_pr_url(&facts.url) else {
-        return ProbeOutcome::Inconclusive("pr_hold: the PR URL named no repository".to_string());
-    };
-    // The cached in-process read answers the exact argv the CLI would take
-    // in process; the spawn stays for an argv shape the cache declines.
-    let args = hold_read_args(&slug, facts.number);
-    let out = crate::backlog::decisions_cache::payload(&args);
-    let stdout = match out {
-        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Some(bytes),
+/// The ways the hold subject's decisions read fails.
+#[derive(Debug, thiserror::Error)]
+enum HoldReadError {
+    #[error("the decisions read exited 1: {0}")]
+    Unreadable(String),
+    #[error("the decisions read exited {code}: {stderr}")]
+    Exited { code: i32, stderr: String },
+    #[error("{0}")]
+    Spawn(String),
+}
+
+/// The decisions payload at one PR's hold subject. The cached in-process
+/// read answers the exact argv the CLI would take in process; the spawn
+/// stays for an argv shape the cache declines.
+fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
+    let args = hold_read_args(slug, pr);
+    match crate::backlog::decisions_cache::payload(&args) {
+        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Ok(bytes),
         Some(crate::backlog::decisions_cache::Answer::Unreadable(reason)) => {
-            return ProbeOutcome::Inconclusive(format!(
-                "pr_hold: the decisions read exited 1: {reason}"
-            ))
+            Err(HoldReadError::Unreadable(reason.to_string()))
         }
         None => {
             let spawned = std::process::Command::new(crate::scrape::fno_bin())
                 .args(&args)
                 .current_dir(cwd)
-                .output_bounded(LOCAL_SECS);
-            match spawned {
-                Ok(o) if o.status.success() => Some(o.stdout),
-                Ok(o) => {
-                    return ProbeOutcome::Inconclusive(format!(
-                        "pr_hold: the decisions read exited {}: {}",
-                        o.status.code().unwrap_or(-1),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    ))
-                }
-                Err(e) => return ProbeOutcome::Inconclusive(format!("pr_hold: {e}")),
+                .output_bounded(LOCAL_SECS)
+                .map_err(|e| HoldReadError::Spawn(e.to_string()))?;
+            if spawned.status.success() {
+                Ok(spawned.stdout)
+            } else {
+                Err(HoldReadError::Exited {
+                    code: spawned.status.code().unwrap_or(-1),
+                    stderr: String::from_utf8_lossy(&spawned.stderr).trim().to_string(),
+                })
             }
         }
+    }
+}
+
+/// Whether `supersedes` names a hold row at this PR's own subject. The
+/// door checks only that the target exists and that the caller may
+/// supersede it, so a release naming some other row must not lift the
+/// label. Both sides resolve through the number table: the read prints a
+/// display number, the door stores the hash. An unreadable read answers
+/// false, and the label stays.
+fn supersedes_hold(slug: &str, pr: u64, supersedes: &str) -> bool {
+    let key = |t: &str| crate::numbers::resolve('d', t.trim()).unwrap_or_else(|| t.trim().into());
+    let want = key(supersedes);
+    let Ok(bytes) = hold_read(Path::new("."), slug, pr) else {
+        return false;
+    };
+    hold_rows(&bytes).into_iter().flatten().any(|row| {
+        is_hold_text(row.decision.as_deref().unwrap_or(""))
+            && row
+                .decision_id
+                .as_deref()
+                .is_some_and(|id| key(id).eq_ignore_ascii_case(&want))
+    })
+}
+
+pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+    let Some(slug) = crate::merge_grant::repo_slug_from_pr_url(&facts.url) else {
+        return ProbeOutcome::Inconclusive("pr_hold: the PR URL named no repository".to_string());
+    };
+    let stdout = match hold_read(cwd, &slug, facts.number) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => return ProbeOutcome::Inconclusive(format!("pr_hold: {e}")),
     };
     match held(stdout.as_deref()) {
         Ok(None) => ProbeOutcome::Clear,
@@ -475,12 +510,23 @@ pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// the PR and labels it `pr-hold`. A `release` row restores ready, drops
 /// the label and reruns the failed ci-required run at the head. Never
 /// fails the record; other subjects return None with no process spawned.
+/// `supersedes` is the row the release names; a release acts on it only
+/// when it names a hold row at this PR's own subject.
 pub(crate) fn after_record(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    supersedes: Option<&str>,
 ) -> Option<String> {
-    after_record_with(&real_gh, subject, decision, authority)
+    let lifts_hold = supersedes
+        .filter(|id| !id.trim().is_empty() && is_release_text(decision))
+        .and_then(|id| {
+            let rest = subject.strip_prefix(HOLD_SUBJECT)?.strip_prefix(':')?;
+            let (slug, pr) = rest.split_once('#')?;
+            Some(supersedes_hold(slug, pr.parse().ok()?, id))
+        })
+        .unwrap_or(false);
+    after_record_with(&real_gh, subject, decision, authority, lifts_hold)
 }
 
 /// Called by the decide door after a ruling is queued. A hold stops work
@@ -502,7 +548,7 @@ fn after_queue_with(
     if !is_hold_text(decision) {
         return None;
     }
-    after_record_with(gh, subject, decision, authority)
+    after_record_with(gh, subject, decision, authority, false)
 }
 
 pub(crate) fn after_record_with(
@@ -510,6 +556,7 @@ pub(crate) fn after_record_with(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    lifts_hold: bool,
 ) -> Option<String> {
     let rest = subject.strip_prefix(HOLD_SUBJECT)?.strip_prefix(':')?;
     let (slug, pr) = rest.split_once('#')?;
@@ -520,9 +567,13 @@ pub(crate) fn after_record_with(
     if is_hold_text(decision) {
         return Some(hold_effects(gh, slug, pr));
     }
-    // The release word takes a trailing rationale like the hold does. Only
-    // an operator or role row can supersede a hold, so only those act.
-    if authority != Some("operator") && authority != Some("role") {
+    // The release word takes a trailing rationale like the hold does. An
+    // operator or role release acts. Any other release acts only when it
+    // supersedes this PR's hold row: the door admitted that supersession,
+    // so the merge gate already reads the hold released, and a label left
+    // behind keeps ci-required red on a PR nothing holds.
+    let trusted = authority == Some("operator") || authority == Some("role");
+    if !trusted && !lifts_hold {
         return None;
     }
     if is_release_text(decision) {

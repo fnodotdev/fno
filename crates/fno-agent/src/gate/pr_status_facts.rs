@@ -281,9 +281,26 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     material.push_str(&hold_word);
     material.push('|');
 
+    // The resolved freeze store's word. The status read supplies the word
+    // its own process resolved (`freeze_store_word`); the op door runs the
+    // same flow in process for callers that did not. A changed store
+    // resolution rekeys every row of the repo, so a merge_freeze verdict
+    // minted under another store never serves inside the TTL (a stale
+    // blocker once outlived a restart on the pre-key cache).
+    let freeze_word = match payload
+        .pointer("/freeze_store_word")
+        .and_then(Value::as_str)
+    {
+        Some(word) => word.to_string(),
+        None => freeze_store_word(),
+    };
+    material.push_str(&freeze_word);
+    material.push('|');
+
     // Every live merge-slot row in this repo's space: a take or a move rekeys
     // the status fact used by every queued PR.
-    if let Ok(records) = crate::claim_store::list_repo_space("merge-slot:", false) {
+    let slot_prefix = crate::authorized_merge::slot_prefix(&cwd);
+    if let Ok(records) = crate::claim_store::list_repo_space(&slot_prefix, false) {
         material.push_str(&serde_json::to_string(&records).unwrap_or_default());
     }
     material.push('|');
@@ -309,6 +326,30 @@ pub(crate) fn status_cache_key(payload: &Value) -> Value {
     hasher.update(material.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
     json!({"key": format!("{slug}-{pr}-{}", &digest[..12])})
+}
+
+/// The word for the freeze store this process resolves: a sha256 digest of
+/// the store URL when one is configured, a stable local word when the repo
+/// keeps no remote store, or a digest of the resolution fault's detail.
+/// Rows never carry the plain URL or fault text. The key material and the
+/// row stamp share it, so within one process they agree by construction
+/// (the `configured()` OnceLock).
+pub(crate) fn freeze_store_word() -> String {
+    match crate::store_remote::configured() {
+        Ok(None) => "local".to_string(),
+        Ok(Some(remote)) => word_digest(remote.url()),
+        Err(detail) => word_digest(&detail),
+    }
+}
+
+/// The stamp form for anything the store resolution names: a hex digest, so
+/// a cache row never leaks the address or fault text it was minted under.
+fn word_digest(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 // ---------------------------------------------------------------------------

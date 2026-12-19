@@ -425,6 +425,11 @@ fn handoff_out(args: &[String], cwd: &Path, home: Option<&Path>) -> Result<Strin
     Ok(render_handoff(&directory, &filename, name_only))
 }
 
+/// The `config paths handoff` answer as a library read; `None` on a refusal.
+pub(crate) fn handoff_path(args: &[String], cwd: &Path, home: Option<&Path>) -> Option<String> {
+    handoff_out(args, cwd, home).ok()
+}
+
 /// The printed answer: just the filename under --name-only, else the full path.
 fn render_handoff(directory: &Path, filename: &str, name_only: bool) -> String {
     if name_only {
@@ -1129,7 +1134,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("verify") => run_verify(&args[1..]),
         _ => {
             eprintln!(
-                "usage: fno-agent-worker --paths-exec <emit-shell|shell-stub|verify|handoff> [args...]"
+                "usage: fno agent internal runtime worker --paths-exec <emit-shell|shell-stub|verify|handoff> [args...]"
             );
             2
         }

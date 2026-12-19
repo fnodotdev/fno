@@ -5,7 +5,9 @@
 //! and its tests are the bulk of what it costs. Keeping it here lets the
 //! dispatcher stay a dispatcher.
 
-use crate::gc_sweep::{GcSummary, StateFilesReapSummary, StateReapFamilySummary};
+use crate::gc_sweep::{
+    state_reap_families, GcSummary, StateFilesReapSummary, StateReapFamilySummary,
+};
 use serde_json::{json, Value};
 
 /// The roster reaper's no-node keep, spelled once for both renderers.
@@ -15,16 +17,14 @@ pub(crate) const NO_PROVENANCE: &str =
 /// Render the file-only reap receipt independently from row retirement.
 pub fn render_state_files_reap(summary: &StateFilesReapSummary, json_out: bool) -> String {
     if json_out {
+        let mut families = serde_json::Map::new();
+        for (name, family) in state_reap_families(summary) {
+            families.insert(name.to_string(), json!(family));
+        }
         return format!(
             "{}\n",
             json!({
-                "families": {
-                    "expired_claims": summary.expired_claims,
-                    "plan_locks": summary.plan_locks,
-                    "agent_locks": summary.agent_locks,
-                    "pr_status_cache": summary.pr_status_cache,
-                    "claim_tmp": summary.claim_tmp,
-                },
+                "families": families,
                 "totals": summary.totals,
                 "applied": summary.applied,
                 "dry_run": summary.dry_run,
@@ -54,13 +54,7 @@ pub fn render_state_files_reap(summary: &StateFilesReapSummary, json_out: bool) 
     }
 
     let mut out = String::new();
-    for (name, family) in [
-        ("expired_claims", &summary.expired_claims),
-        ("plan_locks", &summary.plan_locks),
-        ("agent_locks", &summary.agent_locks),
-        ("pr_status_cache", &summary.pr_status_cache),
-        ("claim_tmp", &summary.claim_tmp),
-    ] {
+    for (name, family) in state_reap_families(summary) {
         out.push_str(&family_line(name, family));
     }
     let oldest = summary

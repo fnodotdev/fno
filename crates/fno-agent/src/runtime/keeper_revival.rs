@@ -3,10 +3,10 @@
 //! After the resume door proves the row's contract carries a same-id revival
 //! (`[harness.<h>.keeper]` lists `resume_session_id`), this module composes
 //! the pieces that already exist: the keeper socket probe
-//! (`daemon::probe_keeper_socket`), the worker binary
-//! (`daemon::resolve_worker_bin`), the thread socket path and row flip
-//! (`convert::keeper_rebind`), and the keeper mail lane. It starts
-//! `fno-agent-worker --keeper` on the row's own `interactive_resume` form,
+//! (`daemon::probe_keeper_socket`), the worker lane
+//! (`lane::runtime_lane`), the thread socket path and row flip
+//! (`convert::keeper_rebind`), and the keeper mail lane. It starts the
+//! worker lane's `--keeper` form on the row's own `interactive_resume` argv,
 //! proves the child stayed up, and flips the SAME registry row live.
 //!
 //! Port seam: the Python spawn lane (`_lane_b_thread_spawn`) is the other
@@ -159,9 +159,19 @@ where
             let _ = std::fs::remove_file(sock);
         }
     }
-    let mut argv = vec![crate::daemon::resolve_worker_bin()
-        .to_string_lossy()
-        .into_owned()];
+    let worker_launch = match crate::lane::runtime_lane(crate::lane::Lane::Worker) {
+        Some(lane) => lane,
+        None => {
+            eprintln!(
+                "fno agent resume: {row_name}: no fno image found; \
+                 install the runtime first"
+            );
+            crate::resume_gate::release_revival_claims(session_id);
+            return 13;
+        }
+    };
+    let mut argv = vec![worker_launch.image.to_string_lossy().into_owned()];
+    argv.extend(worker_launch.lane_argv.iter().map(|s| s.to_string()));
     argv.extend([
         "--keeper".to_string(),
         "--sock".to_string(),
@@ -540,6 +550,7 @@ pub(crate) fn launch_keeper(spec: &LaunchSpec) -> Result<u32, String> {
         &spec.harness,
         Some(&spec.session_id),
     );
+    crate::spawn::git_identity::stamp(&mut command);
     command.env("FNO_AGENT_SESSION_ID", &spec.session_id);
     command
         .spawn()

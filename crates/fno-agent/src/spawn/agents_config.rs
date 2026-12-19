@@ -161,15 +161,29 @@ pub(crate) fn parse_config(content: &str) -> Option<toml::Table> {
 /// First candidate config.toml that yields `Some(T)` via `extract`.
 pub(crate) fn resolve<T>(cwd: &Path, extract: impl Fn(&toml::Table) -> Option<T>) -> Option<T> {
     for path in config_candidates(cwd) {
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Some(table) = parse_config(&content) {
-                if let Some(v) = extract(&table) {
-                    return Some(v);
-                }
+        if let Some(table) = parsed_config(&path) {
+            if let Some(v) = extract(&table) {
+                return Some(v);
             }
         }
     }
     None
+}
+
+static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<toml::Table>>> =
+    crate::stamp_cache::StampCache::new();
+
+/// One candidate's parsed table, reused while the file is unchanged. Path
+/// resolution reads config on every call, and one PR door resolves paths
+/// hundreds of times: re-parsing the same TOML was a measured share of
+/// `pr status`. An unreadable file answers `None`, as a failed read did.
+fn parsed_config(path: &Path) -> Option<std::sync::Arc<toml::Table>> {
+    PARSED_CONFIGS
+        .get_or_read(path, |p| {
+            let content = std::fs::read_to_string(p).ok()?;
+            Some(parse_config(&content).map(std::sync::Arc::new))
+        })
+        .flatten()
 }
 
 /// Walk a dotted key path (`["paths", "graph_json"]`) through the candidate
@@ -568,6 +582,45 @@ pub fn merge_gh_read_secs(cwd: &Path) -> u64 {
         .and_then(|i| u64::try_from(i).ok())
         .filter(|v| *v > 0)
         .unwrap_or(DEFAULT_MERGE_GH_READ_SECS)
+}
+
+/// Wall ceiling for one whole merge flow: every pre-effect stage boundary
+/// checks it, so a flow that cannot advance trips held with the stage it was
+/// waiting on instead of hanging. Unlike the per-read bound, env and config
+/// accept 0 as a genuine zero ceiling (it walls the flow in at its first
+/// boundary, the deterministic trip tests and tuning probes read); the
+/// `--flow-ceiling-secs` flag refuses 0 as a typo, which keeps the flag's
+/// 0=unset atomic encoding.
+pub const DEFAULT_MERGE_FLOW_CEILING_SECS: u64 = 120;
+
+static MERGE_FLOW_CEILING_FLAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Record one merge flow's `--flow-ceiling-secs`. 0 clears it, so a later
+/// flow in the same process never inherits it.
+pub fn set_merge_flow_ceiling_flag(secs: u64) {
+    MERGE_FLOW_CEILING_FLAG.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn merge_flow_ceiling_flag() -> u64 {
+    MERGE_FLOW_CEILING_FLAG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resolve the merge flow's wall ceiling: the `--flow-ceiling-secs` flag,
+/// env, config, default.
+pub fn merge_flow_ceiling_secs(cwd: &Path) -> u64 {
+    let flag = merge_flow_ceiling_flag();
+    if flag > 0 {
+        return flag;
+    }
+    if let Some(v) = non_empty_env("FNO_MERGE_FLOW_CEILING_SECS")
+        .and_then(|s| s.to_str().and_then(|s| s.trim().parse::<u64>().ok()))
+    {
+        return v;
+    }
+    config_lookup(cwd, &["bounds", "merge_flow_ceiling_secs"])
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u64::try_from(i).ok())
+        .unwrap_or(DEFAULT_MERGE_FLOW_CEILING_SECS)
 }
 
 /// Apply the shared headless confinement boundary for harnesses whose own argv
@@ -1076,6 +1129,18 @@ pub fn territory_max_live(cwd: &Path) -> u32 {
         Some(v) if v >= 1 => v,
         _ => DEFAULT_MAX_LIVE_PER_TERRITORY,
     }
+}
+
+/// Resolve `agents.territory_caps.<scope>`: a per-territory cap override that
+/// sits beside the `agents.max_live_per_territory` default. `Some(v)` when the
+/// scope is in the map with a value >= 1; `None` when the map is absent, the
+/// scope is not in it, or the value coerces below 1, so the caller falls back
+/// to the default. A `0` or negative entry never walls a territory off.
+pub fn territory_cap_override(cwd: &Path, scope: &str) -> Option<u32> {
+    config_lookup(cwd, &["agents", "territory_caps", scope])
+        .and_then(|v| v.as_integer())
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|v| *v >= 1)
 }
 
 /// Blueprint thread cap defaults (operator law): no more than five

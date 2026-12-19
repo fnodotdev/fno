@@ -4,6 +4,10 @@ fn bp(target_ready: &[&str]) -> Value {
     json!({"starts": [], "target_ready": target_ready, "plan_ready": [], "skips": []})
 }
 
+fn start(id: &str) -> String {
+    format!("fno agent spawn \"/fno:target {id}\"")
+}
+
 fn at<'a>(data: &'a Map<String, Value>, key: &str) -> &'a Value {
     data.get(key).unwrap_or(&Value::Null)
 }
@@ -19,7 +23,7 @@ fn a_seat_entry_offers_the_seat_command_first() {
         "skips": [],
     });
     let mut data = Map::new();
-    annotate(&mut data, Some(&bp), None, None, None);
+    annotate(&mut data, Some(&bp), None, None, None, &[]);
     assert_eq!(
         *at(&data, "pick_offered"),
         "fno agent spawn --as thread --promote x-eSeat \"/fno:lead\""
@@ -33,21 +37,35 @@ fn a_seat_entry_offers_the_seat_command_first() {
 #[test]
 fn an_offer_is_reactive_until_taken_or_answered() {
     let mut data = Map::new();
-    annotate(&mut data, Some(&bp(&["x-aaaa"])), None, None, None);
+    annotate(&mut data, Some(&bp(&["x-aaaa"])), None, None, None, &[]);
     assert_eq!(
         *at(&data, "pick_offered"),
         "fno agent spawn \"/fno:target x-aaaa\""
     );
     assert!(!data.contains_key("reactive"));
 
-    let prior = json!({"pick_offered": "c", "pick_node": "x-aaaa"});
+    let prior = json!({"pick_offered": start("x-aaaa"), "pick_node": "x-aaaa"});
     let mut open = Map::new();
-    annotate(&mut open, Some(&bp(&["x-aaaa"])), Some(&prior), None, None);
+    annotate(
+        &mut open,
+        Some(&bp(&["x-aaaa"])),
+        Some(&prior),
+        None,
+        None,
+        &[],
+    );
     assert_eq!(*at(&open, "reactive"), true);
     assert!(lines(&open).concat().contains("went untaken"));
 
     let mut gone = Map::new();
-    annotate(&mut gone, Some(&bp(&["x-bbbb"])), Some(&prior), None, None);
+    annotate(
+        &mut gone,
+        Some(&bp(&["x-bbbb"])),
+        Some(&prior),
+        None,
+        None,
+        &[],
+    );
     assert_eq!(*at(&gone, "reactive"), false);
     let mut answered = Map::new();
     annotate(
@@ -56,11 +74,12 @@ fn an_offer_is_reactive_until_taken_or_answered() {
         Some(&prior),
         Some("planned it"),
         None,
+        &[],
     );
     assert_eq!(*at(&answered, "reactive"), false);
     assert_eq!(*at(&answered, "pick"), "planned it");
     a_seat_entry_offers_the_seat_command_first();
-    a_drained_beats_offer_is_the_pick();
+    an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day();
     a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line();
 }
 
@@ -76,6 +95,7 @@ fn a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line() {
         None,
         None,
         Some("unplanned queue over_budget: boom"),
+        &[],
     );
     assert_eq!(
         lines(&failed),
@@ -84,14 +104,15 @@ fn a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line() {
     assert!(at(&failed, "pick_offered").is_null());
     assert!(at(&failed, "pick_node").is_null());
     let mut unmeasured = Map::new();
-    annotate(&mut unmeasured, None, None, None, None);
+    annotate(&mut unmeasured, None, None, None, None, &[]);
     assert!(lines(&unmeasured).is_empty());
     assert!(!unmeasured.contains_key("pick_offered"));
 }
 
-/// A drained beat's offer is the pick: the pick names the offered node
-/// with the command that starts it. With no offer the pick stays null.
-fn a_drained_beats_offer_is_the_pick() {
+/// A drained beat's first outside offer is the pick. An answer keeps its
+/// start off the pick for a day, then the start is offered again; a row of
+/// the older shape, with no time, reads expired.
+fn an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day() {
     let reading = json!({
         "starts": [],
         "offers": [{"id": "x-out", "command": "/target"}],
@@ -100,27 +121,67 @@ fn a_drained_beats_offer_is_the_pick() {
         "skips": [],
     });
     let mut data = Map::new();
-    annotate(&mut data, Some(&reading), None, None, None);
-    assert_eq!(
-        *at(&data, "pick_offered"),
-        "fno agent spawn \"/fno:target x-out\""
-    );
+    annotate(&mut data, Some(&reading), None, None, None, &[]);
+    assert_eq!(*at(&data, "pick_offered"), start("x-out"));
     assert_eq!(*at(&data, "pick_node"), "x-out");
 
-    // A blueprint offer keeps the `start` word the pick line prints.
-    let mut plan = Map::new();
-    let reading = json!({"offers": [{"id": "x-plan", "command": "/blueprint"}]});
-    annotate(&mut plan, Some(&reading), None, None, None);
-    assert_eq!(
-        *at(&plan, "pick_offered"),
-        "start /fno:blueprint subagent x-plan"
+    // Eight startable rows, every one answered: the line says so.
+    let nodes = ["x-1", "x-2", "x-3", "x-4", "x-5", "x-6", "x-7", "x-8"];
+    let old: Vec<Value> = nodes
+        .iter()
+        .map(|n| json!({"node": n, "command": start(n), "ts": 1_000}))
+        .collect();
+    let previous = json!({
+        "pick_answered": old, "pick_node": "x-1", "pick_offered": start("x-1"),
+    });
+    let free = |_: &str| false;
+    let held = settled(Some(&previous), None, 1_000 + 3_600, free);
+    let mut none = Map::new();
+    annotate(
+        &mut none,
+        Some(&bp(&nodes)),
+        Some(&previous),
+        None,
+        None,
+        &held,
+    );
+    assert!(at(&none, "pick_offered").is_null());
+    assert_eq!(*at(&none, "reactive"), false);
+    assert!(
+        lines(&none)
+            .concat()
+            .contains("answered in the last day: x-1"),
+        "{none:?}"
     );
 
-    let mut none = Map::new();
-    annotate(&mut none, Some(&bp(&[])), None, None, None);
-    assert!(at(&none, "pick_offered").is_null());
+    // A day later the first is offered again, unless this beat answers it.
+    let later = 1_000 + ANSWER_HOLD_S;
+    assert_eq!(settled(Some(&previous), None, later, free), vec![]);
+    let answered = settled(Some(&previous), Some("declined"), later, free);
+    let mut next = Map::new();
+    annotate(
+        &mut next,
+        Some(&bp(&nodes)),
+        Some(&previous),
+        Some("declined"),
+        None,
+        &answered,
+    );
+    assert_eq!(*at(&next, "pick_node"), "x-2");
     assert_eq!(
-        lines(&none),
+        *at(&next, "pick_answered"),
+        json!([{"node": "x-1", "command": start("x-1"), "ts": later}])
+    );
+    // A node a worker took is forgotten, so a dead worker returns it.
+    let spawned = settled(Some(&previous), Some("spawned"), later, |_| true);
+    assert_eq!(spawned, vec![]);
+    let legacy = json!({"pick_answered": ["x-1"]});
+    assert_eq!(settled(Some(&legacy), None, later, free), vec![]);
+
+    let mut empty = Map::new();
+    annotate(&mut empty, Some(&bp(&[])), None, None, None, &[]);
+    assert_eq!(
+        lines(&empty),
         vec!["pick: none offered (nothing startable in scope)".to_string()]
     );
 }

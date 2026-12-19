@@ -1955,6 +1955,7 @@ pub(crate) fn append_answer_row(
         item_id,
         sink,
         answer,
+        None,
         authority,
         mapped_by,
         attested_by,
@@ -1966,11 +1967,14 @@ pub(crate) fn append_answer_row(
 /// [`append_answer_row`] with the answering login. A row from the command
 /// page carries `email`, and `person` is that login, since an invite has no
 /// other name. Without a login the row keeps the machine's own person.
+/// `notes` is free text that rides beside a `FileAnswer::Option` pick and
+/// lands in the row's `words`; the other arms ignore it.
 pub(crate) fn append_answer_row_stamped(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     sink: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     authority: &str,
     mapped_by: &str,
     attested_by: &str,
@@ -1978,7 +1982,13 @@ pub(crate) fn append_answer_row_stamped(
     mint_law_row: bool,
 ) -> Result<(String, bool), String> {
     let (option, words, done) = match answer {
-        crate::attention_file::FileAnswer::Option(n) => (Some(*n as i64), String::new(), false),
+        // Notes ride only with FileAnswer::Option; every other arm ignores
+        // the parameter.
+        crate::attention_file::FileAnswer::Option(n) => (
+            Some(*n as i64),
+            notes.unwrap_or_default().to_string(),
+            false,
+        ),
         crate::attention_file::FileAnswer::Words(w) => (None, w.clone(), false),
         crate::attention_file::FileAnswer::Done => (None, String::new(), true),
         crate::attention_file::FileAnswer::Delegate => (
@@ -1994,32 +2004,8 @@ pub(crate) fn append_answer_row_stamped(
     // First answer wins across writers: an earlier unsuperseded row for
     // this item makes this one a superseded marker that changes nothing.
     let path = crate::provider_cap::questions_path(home);
-    // First-answer-wins is check-and-append: two lanes racing both read an
-    // empty journal and both append unsuperseded rows. The per-agent flock
-    // serializes the whole critical section across processes.
-    let _lock = crate::agent_lock::AgentLock::acquire(
-        home,
-        "attention-answer",
-        std::time::Duration::from_secs(5),
-    )
-    .map_err(|_| "another answer writer holds the lock; retry".to_string())?;
-    let already_won = crate::event_store::journal_text(&path, &[])
-        .lines()
-        .any(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .is_some_and(|v| {
-                    v.get("type").and_then(serde_json::Value::as_str) == Some("attention_answer")
-                        && v.get("data")
-                            .and_then(|d| d.get("item_id"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some(item_id)
-                        && v.get("data")
-                            .and_then(|d| d.get("superseded"))
-                            .and_then(serde_json::Value::as_bool)
-                            != Some(true)
-                })
-        });
+    let _lock = lock_answers(home)?;
+    let already_won = answer_stands(&path, item_id);
     let receipt = match (answer, already_won) {
         (crate::attention_file::FileAnswer::Option(n), false) => {
             format!("Recorded: option {n} ({sink})")
@@ -2081,11 +2067,72 @@ pub(crate) fn append_answer_row_stamped(
                 | crate::attention_file::FileAnswer::Words(_)
         )
     {
-        if let Err(e) = mint_answer_law_row(home, item_id, answer, attested_by, email) {
+        if let Err(e) = mint_answer_law_row(home, item_id, answer, notes, attested_by, email) {
             eprintln!("fno-agent attention: decision row for {item_id}: {e}");
         }
     }
     Ok((receipt, already_won))
+}
+
+/// First-answer-wins is check-and-append: two lanes racing both read an
+/// empty journal and both append unsuperseded rows. The per-agent flock
+/// serializes the whole critical section across processes.
+fn lock_answers(
+    home: &crate::paths::AgentsHome,
+) -> Result<crate::agent_lock::AgentLock, &'static str> {
+    crate::agent_lock::AgentLock::acquire(
+        home,
+        "attention-answer",
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|_| "another answer writer holds the lock; retry")
+}
+
+/// Whether an unsuperseded answer row already stands for `item_id`.
+fn answer_stands(questions: &Path, item_id: &str) -> bool {
+    crate::event_store::journal_text(questions, &["attention_answer"])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|v| {
+            v.pointer("/type").and_then(Value::as_str) == Some("attention_answer")
+                && v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id)
+                && v.pointer("/data/superseded").and_then(Value::as_bool) != Some(true)
+        })
+}
+
+/// Record what this machine sends to the machine that asked: the user's chat
+/// answer, or a withdrawal. The row is written `superseded`, so every reader
+/// that folds answers skips it. A daemon that predates the relay skips it too,
+/// so a chat answer or a withdrawal can never travel as the user's own
+/// board answer. Returns `false` when an answer or the same kind of relay
+/// already stands, and then writes nothing.
+pub(crate) fn append_relay_row(
+    home: &crate::paths::AgentsHome,
+    item_id: &str,
+    relay: &crate::question_bus::Relay,
+) -> Result<bool, crate::backlog::api::ApiError> {
+    let failed = crate::backlog::api::ApiError;
+    let path = crate::provider_cap::questions_path(home);
+    let _lock = lock_answers(home).map_err(|e| failed(e.to_string()))?;
+    let stands = answer_stands(&path, item_id)
+        || crate::question_bus::relays(&path, item_id)
+            .iter()
+            .any(|earlier| earlier.outranks(relay));
+    if stands {
+        return Ok(false);
+    }
+    let body = serde_json::to_value(relay).map_err(|e| failed(e.to_string()))?;
+    let mut fields = serde_json::Map::new();
+    fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("sink".into(), Value::from("terminal"));
+    fields.insert("authority".into(), Value::from(relay.authority()));
+    fields.insert("mapped_by".into(), Value::from("question_clear"));
+    fields.insert("superseded".into(), Value::from(true));
+    fields.insert("relay".into(), body);
+    crate::events::EventEmitter::new(&path, "daemon")
+        .emit_fields("attention_answer", fields)
+        .map_err(|e| failed(format!("relay row for {item_id}: {e}")))?;
+    Ok(true)
 }
 
 /// Mint the operator law row a user answer deserves: the clear door stamps
@@ -2094,11 +2141,13 @@ pub(crate) fn append_answer_row_stamped(
 /// `fno backlog decisions --lane user` to recover. Best effort: the answer
 /// row above is the durable half; the door's live_decision read never mints
 /// a second row for the same question, so the file lane's later clear is a
-/// no-op resume.
+/// no-op resume. `notes` rides beside an option pick and renders after the
+/// option text in the ruling.
 fn mint_answer_law_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     attested_by: &str,
     email: Option<&str>,
 ) -> Result<(), String> {
@@ -2111,13 +2160,20 @@ fn mint_answer_law_row(
         .remove(item_id)
         .ok_or("no operator_question row names this id")?;
     let text = match answer {
-        crate::attention_file::FileAnswer::Option(n) => question["data"]["options"]
-            .as_array()
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("option {n}")),
+        crate::attention_file::FileAnswer::Option(n) => {
+            let text = question
+                .pointer("/data/options")
+                .and_then(Value::as_array)
+                .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
+                .and_then(|o| o.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("option {n}"));
+            match notes.filter(|w| !w.is_empty()) {
+                Some(w) => format!("{text} - notes: {w}"),
+                None => text,
+            }
+        }
         crate::attention_file::FileAnswer::Words(w) => w.clone(),
         _ => return Ok(()),
     };
@@ -2142,6 +2198,7 @@ fn mint_answer_law_row(
         }),
         closed_by: None,
         closed_via_succession: None,
+        ground: None,
         caller: None,
         home: Some(home.clone()),
         journal_path: crate::paths::events_path(&cwd),

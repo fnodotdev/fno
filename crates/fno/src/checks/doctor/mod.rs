@@ -12,6 +12,7 @@
 
 mod bind_canary;
 mod bundle;
+mod checkout_move;
 mod human;
 mod report;
 
@@ -33,7 +34,8 @@ pub enum Claim {
     /// `-h`/`--help`: the door answers the family usage itself. Help used to
     /// fall through to the Python forward, whose signpost handed it straight
     /// back; the pair ping-ponged until the process chain ate the machine.
-    Help,
+    /// The payload is the usage text: the family's, or a leaf's own.
+    Help(&'static str),
     /// A pure transport leaf: exec the fno-agent binary with this argv
     /// (label names the leaf for the exec refusal).
     AgentsExec(&'static str, Vec<OsString>),
@@ -54,6 +56,20 @@ report. Leaves answer here (`fno doctor update`, `fno doctor lint`,
 lists every family.
 ";
 
+/// The usage `fno doctor footprint --help` prints.
+pub const FOOTPRINT_HELP: &str = "\
+fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
+
+Measure sustained fleet CPU, process count and spawn rate.
+
+  --spawn-rate     report the process spawn rate
+  --disk-writes    report the top disk writers by program with launch counts
+  --vault <path>   with --disk-writes: the vault to attribute writes under
+  --cause-only     print only the cause line (not with --spawn-rate or --disk-writes)
+  --secs N         sampling window in seconds
+  --json, -J       machine-readable output
+";
+
 pub fn classify(args: &[OsString]) -> Option<Claim> {
     if args.first()?.to_str()? != "doctor" {
         return None;
@@ -61,7 +77,7 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
     let second = args.get(1).and_then(|a| a.to_str());
     match second {
         None => Some(Claim::Home(vec![])),
-        Some("-h") | Some("--help") => Some(Claim::Help),
+        Some("-h") | Some("--help") => Some(Claim::Help(HELP_TEXT)),
         Some("bundle") | Some("plugin-file") => Some(Claim::Home(args[1..].to_vec())),
         Some(word) if FOREIGN_LEAVES.contains(&word) => None,
         Some("evals") => {
@@ -135,10 +151,20 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         // The diag-family leaves: pure transports onto the census op
         // (shrink law d-fe66560a: no new fno-agent client action).
         Some("footprint") => {
+            if args
+                .iter()
+                .skip(2)
+                .any(|a| matches!(a.to_str(), Some("-h") | Some("--help")))
+            {
+                return Some(Claim::Help(FOOTPRINT_HELP));
+            }
             let spawn_rate = args.iter().any(|a| a.to_str() == Some("--spawn-rate"));
+            let disk_writes = args.iter().any(|a| a.to_str() == Some("--disk-writes"));
             let mut argv = vec![
                 OsString::from("census"),
-                OsString::from(if spawn_rate {
+                OsString::from(if disk_writes {
+                    "--disk-writes"
+                } else if spawn_rate {
                     "--spawn-rate"
                 } else {
                     "--footprint"
@@ -148,8 +174,19 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
             while i < args.len() {
                 match args[i].to_str() {
                     Some("--json") | Some("-J") => argv.push(args[i].clone()),
-                    Some("--cause-only") if !spawn_rate => argv.push(OsString::from("--cause")),
+                    Some("--cause-only") if !spawn_rate && !disk_writes => {
+                        argv.push(OsString::from("--cause"))
+                    }
                     Some("--spawn-rate") => {}
+                    Some("--disk-writes") => {}
+                    Some("--vault") if disk_writes => {
+                        let Some(v) = args.get(i + 1) else {
+                            return None;
+                        };
+                        argv.push(OsString::from("--vault"));
+                        argv.push(v.clone());
+                        i += 1;
+                    }
                     Some("--secs") => {
                         let Some(v) = args.get(i + 1) else {
                             return None;
@@ -225,6 +262,9 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
         }
         // `migrate ids [--check|--dry-run|--apply|--rollback <dir>] [--json]`:
         // the q-/d- hex keys to their numbers, riding `census --ids`.
+        Some("migrate") if args.get(2).and_then(|a| a.to_str()) == Some("checkout") => {
+            Some(Claim::Home(args.get(1..).unwrap_or_default().to_vec()))
+        }
         Some("migrate") => {
             if args.get(2).and_then(|a| a.to_str()) != Some("ids") {
                 return None;
@@ -543,6 +583,7 @@ pub fn run(tail: &[OsString]) -> i32 {
     match words.first().map(String::as_str) {
         Some("bundle") => run_bundle(&words[1..]),
         Some("plugin-file") => run_plugin_file(&words[1..]),
+        Some("migrate") => checkout_move::run(words.get(2..).unwrap_or_default()),
         _ => run_home(&words),
     }
 }
@@ -1105,6 +1146,30 @@ mod tests {
         args.iter().map(std::ffi::OsString::from).collect()
     }
 
+    /// A daemon born with only some telemetry keys still counts as missing.
+    #[test]
+    fn daemon_env_with_a_partial_telemetry_set_names_the_absent_keys() {
+        let all: Vec<String> = crate::claude_otel_env::KEYS
+            .iter()
+            .map(|key| format!("{key}=1"))
+            .collect();
+        let full = format!("claude daemon run HOME=/h {}", all.join(" "));
+        assert!(report::missing_otel_keys(&full).is_empty());
+        let first: Vec<&str> = all.iter().take(1).map(String::as_str).collect();
+        let partial = format!("claude daemon run HOME=/h {}", first.join(" "));
+        assert_eq!(
+            report::missing_otel_keys(&partial),
+            crate::claude_otel_env::KEYS[1..].to_vec()
+        );
+        assert_eq!(
+            report::missing_otel_keys("claude HOME=/h NOT_OTEL_LOGS_EXPORTER=otlp").len(),
+            6
+        );
+        let own_collector = "claude HOME=/h CLAUDE_CODE_ENABLE_TELEMETRY=1 \
+            OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://otel.example/v1/logs";
+        assert!(report::missing_otel_keys(own_collector).is_empty());
+    }
+
     /// A fall-through is the front door usage refusal, exit 2.
     #[test]
     fn context_audit_is_claimed_natively() {
@@ -1157,7 +1222,7 @@ mod tests {
             assert!(
                 matches!(
                     super::classify(&os(&["doctor", spelling])),
-                    Some(super::Claim::Help)
+                    Some(super::Claim::Help(_))
                 ),
                 "{spelling} must claim"
             );
@@ -1166,6 +1231,18 @@ mod tests {
             super::classify(&os(&["doctor"])),
             Some(super::Claim::Home(_))
         ));
+    }
+
+    #[test]
+    fn footprint_help_answers_its_own_usage() {
+        for spelling in ["-h", "--help"] {
+            let Some(super::Claim::Help(text)) =
+                super::classify(&os(&["doctor", "footprint", spelling]))
+            else {
+                panic!("{spelling} must claim help");
+            };
+            assert!(text.contains("--disk-writes") && text.contains("--spawn-rate"));
+        }
     }
 
     /// The deleted Python transport's contract (its

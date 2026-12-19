@@ -85,6 +85,7 @@ pub(super) struct FleetArms {
     first_check: crate::first_check::Arm,
     spawn_watch: crate::first_check::Arm,
     prompt_wait: crate::first_check::Arm,
+    headless_exit: crate::first_check::Arm,
     lease_heartbeat: crate::lease_heartbeat::Arm,
     backlog_share: crate::backlog_share::Arm,
     mail: crate::mail_arm::Arm,
@@ -216,6 +217,10 @@ impl FleetArms {
             first_check: crate::first_check::Arm::default(),
             spawn_watch: crate::first_check::Arm::new("spawn-watch", crate::spawn_watch::run_pass),
             prompt_wait: crate::first_check::Arm::new("prompt-wait", crate::prompt_wait::run_pass),
+            headless_exit: crate::first_check::Arm::new(
+                "headless-exit",
+                crate::runtime::headless_exit_watch::run_pass,
+            ),
             lease_heartbeat: crate::lease_heartbeat::Arm::default(),
             backlog_share: crate::backlog_share::Arm::default(),
             mail: crate::mail_arm::Arm::default(),
@@ -597,6 +602,11 @@ impl FleetArms {
         // its spawner and lead; it has no pane for the check-in to scrape.
         if warm.admit("prompt_wait") {
             self.prompt_wait.tick(ctx.home.clone());
+        }
+        // A node-bound headless worker whose spawner died with it mails the
+        // node's lead; the dead lane cannot.
+        if warm.admit("headless_exit") {
+            self.headless_exit.tick(ctx.home.clone());
         }
         // With a shared primary set, renew this machine's dispatch leases.
         crate::lease_heartbeat::maybe_tick(&self.lease_heartbeat);

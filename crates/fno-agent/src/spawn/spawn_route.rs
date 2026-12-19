@@ -2,7 +2,8 @@
 //! spawn's route env and `--settings` file from the one Rust owner of each
 //! fact (`provider_route`, `route_gather`, `route_settings`, `spawn_role`).
 //! The refusal lines copy `cmd_spawn`'s byte for byte. The pane spine
-//! resolves its own route (`pane_spawn::claude`).
+//! resolves its own route (`pane_spawn::claude`) and reads the declared
+//! mode through [`declared_permission_mode`].
 
 use crate::harness::{AsHarness, Harness};
 use std::collections::BTreeMap;
@@ -24,6 +25,9 @@ pub struct Route {
     pub model: String,
     pub effort: Option<String>,
     pub settings: String,
+    /// The mode the routed server declares for claude workers. It applies
+    /// only when the spawn names none.
+    pub permission_mode: Option<String>,
     /// A codex route's `-c` tokens and key env; `env` then holds only the
     /// provider stamp, so no settings file or `--print` line carries the key.
     pub codex: Option<crate::codex_route::CodexRoute>,
@@ -137,6 +141,7 @@ fn codex_seam(route: &str, substrate: &str, cwd: &Path) -> RouteSeam {
             model: codex.model.clone(),
             effort,
             settings: String::new(),
+            permission_mode: None,
             codex: Some(codex),
         }),
     }
@@ -247,6 +252,15 @@ pub fn resolve_target(
     })
 }
 
+/// The mode a routed server declares for claude workers
+/// (`harness.claude.permission_mode`), the one read the thread, headless and
+/// pane lanes share.
+pub(crate) fn declared_permission_mode(cwd: &Path, provider: &str) -> Option<String> {
+    crate::provider_route::provider_record(cwd, &provider.to_lowercase())
+        .as_ref()
+        .and_then(crate::provider_route::claude_permission_mode)
+}
+
 /// Write the route's `--settings` file and hand the lane its route. A write
 /// failure refuses in the caller's own line, `refuse(reason)`.
 fn settled(
@@ -274,12 +288,14 @@ fn settled(
         Ok(None) => return RouteSeam::Refuse(refuse("the route wrote no settings file")),
         Err(e) => return RouteSeam::Refuse(refuse(&e)),
     };
+    let permission_mode = declared_permission_mode(cwd, &target.provider);
     RouteSeam::Routed(Route {
         env: target.env,
         provider: target.provider,
         model: target.model,
         effort: target.effort,
         settings,
+        permission_mode,
         codex: None,
     })
 }

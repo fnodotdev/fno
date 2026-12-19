@@ -37,13 +37,15 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use crate::agents_view::{self, RegistryAgent};
 use crate::backlog_view;
 use crate::mux_log::server_breadcrumb as e2e_log;
+#[cfg(test)]
+use crate::proto::MouseButton;
 use crate::proto::{
     bind_or_probe, check_attach_version, err_code, read_msg, write_msg, AgentBadge,
     AgentNoPaneReason, AnchoredLayoutSpec, BacklogCard, BindOutcome, BlockDir, BlockSel, CardState,
     ClientMsg, Command, ControlCommand, Frame, LayoutBinding, LayoutScope, LayoutSlot, LayoutSpec,
-    LayoutTreeChild, LayoutTreeSpec, MouseButton, MouseEvent, MouseKind, PaneInfo, PanePlacement,
-    PaneTarget, PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow,
-    ServerMsg, SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
+    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneInfo, PanePlacement, PaneTarget,
+    PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow, ServerMsg,
+    SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
     TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
 };
 use crate::pty::{shell_candidates, PaneChunk, PtyShell};
@@ -63,7 +65,6 @@ use self::mouse_route::{route_mouse, sgr_mouse_bytes, MouseAction};
 use self::slot_capture::SlotCapture;
 use crate::thread_viewer::Portal;
 use crate::tree::{self, Axis, Dir, Node, Rect, Tab, TabId};
-use crate::vt::BlockJumpOutcome;
 use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
@@ -71,6 +72,7 @@ pub(crate) mod agent_launch;
 mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
+mod block_nav;
 mod chat_stream;
 mod client_input;
 mod client_read;
@@ -83,6 +85,7 @@ mod focus_recall;
 mod fresh_attach;
 mod grid_reconcile;
 mod human_input;
+pub(crate) mod image_refs;
 mod input_echo;
 mod keeper_adopt;
 pub(crate) mod lifecycle_target;
@@ -110,6 +113,7 @@ mod pane_release;
 mod pane_reseat;
 mod pane_run;
 mod pane_spawn;
+pub(crate) mod pasted_images;
 mod place;
 use pane_spawn::{SpawnOrder, KEEPER_ROAD};
 pub(crate) mod placement_fit;
@@ -141,7 +145,7 @@ use self::agent_actions::{
     run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
     sanitize_mail_text,
 };
-use self::keeper_adopt::{keeper_worker_bin, AdoptedKeeper};
+use self::keeper_adopt::{keeper_worker_launch, AdoptedKeeper};
 use self::resume_argv::{
     declared_resume_form, resume_argv_for, resume_target_from_argv, ResumeReplay,
 };
@@ -374,6 +378,8 @@ fn reap_plain_child(pid: u32) {
 pub(crate) enum BlockNavOp {
     Jump(BlockDir),
     Select(BlockDir),
+    /// (v139) Select one block by seq: a click on its gutter.
+    Pick(u64),
     Rerun,
 }
 
@@ -1618,13 +1624,9 @@ pub(crate) struct Core {
     /// Code, Codex) reads "too big, too fast" - the gate clips the flood
     /// instead of forwarding every tick the app then multiplies.
     wheel_passthrough_rate: u32,
-    /// Per-pane claimed fno-token click pair `(row, col, client)`; see
-    /// [`Core::claim_fno_token_click`]. Purged with the pane, `wheel_gate`'s
-    /// pattern.
-    fno_token_claims: HashMap<u64, (u16, u16, u64)>,
-    /// Per-pane claimed alt-click link pair `(row, col, client)`; see
-    /// [`Core::claim_link_click`]. Purged with the pane, same pattern.
-    link_click_claims: HashMap<u64, (u16, u16, u64)>,
+    /// Per-pane claimed click pair; see [`Core::claim_click`]. Purged with
+    /// the pane, `wheel_gate`'s pattern.
+    click_claims: HashMap<u64, open_link::ClickClaim>,
     /// Failed `human_touch` emits (AC4-ERR): counted, never raised to the
     /// steering path; read by the scoreboard stats answer (v78).
     touch_emit_failures: Arc<AtomicU64>,
@@ -7816,9 +7818,8 @@ impl Core {
     /// Route a client's pane-rect mouse event (brief Locked 2, US1/US2/US3).
     /// An app that negotiated SGR mouse reporting owns its mouse: the event is
     /// SGR-encoded onto its PTY and the mux consumes nothing (AC3-HP) - except
-    /// a click pair on an fno token cell (see [`Core::claim_fno_token_click`])
-    /// and an alt-click pair over a link (see [`Core::claim_link_click`]),
-    /// which the mux claims and answers itself. Otherwise the mux
+    /// the click pairs [`Core::claim_click`] claims (a token, an image, an
+    /// alt-click on a link). Otherwise the mux
     /// interprets it - wheel scrolls the pane's history (US1), a left drag
     /// paints a server-side selection all viewers see (US2), and release
     /// auto-copies (Warp behavior). Selection is per-pane, independent of
@@ -7832,14 +7833,9 @@ impl Core {
                 // Rate-gate ONLY wheel ticks (brief Locked 2): drop stale ticks
                 // beyond the budget before the PTY; everything else forwards
                 // byte-identical. The gate runs before the pane borrow; the
-                // top-of-fn return proved the pane live. An fno-token click
-                // pair is claimed first (the helper below owns the why), then
-                // an alt-click pair over a link (the v112 link-open gesture on
-                // a pane the app owns).
-                if self.claim_fno_token_click(client_id, pane, &event) {
-                    return;
-                }
-                if self.claim_link_click(client_id, pane, &event) {
+                // top-of-fn return proved the pane live. A click the mux
+                // owns is claimed first (the helper owns the why).
+                if self.claim_click(client_id, pane, &event) {
                     return;
                 }
                 let forward = match event.kind {
@@ -7898,13 +7894,7 @@ impl Core {
                             .and_then(|c| c.last_press.take())
                             == Some((pane, event.row, event.col));
                         if clicked {
-                            let url = self.panes.get(&pane).and_then(|e| {
-                                let cwd = crate::pane_cwd::live_or_spawn(e.pty.child_pid(), &e.cwd);
-                                e.vt.link_at(event.row, event.col, &cwd)
-                            });
-                            if let Some(url) = url {
-                                self.send_open_link(client_id, url);
-                            }
+                            self.open_click(client_id, pane, event.row, event.col);
                         }
                         if let Some(e) = self.panes.get_mut(&pane) {
                             e.vt.selection_clear();
@@ -7931,116 +7921,6 @@ impl Core {
             crate::mux_log!(error; "fno mux: client {client_id} reliable channel wedged on Copy; dropping it");
             self.clients.retain(|c| c.id != client_id);
             self.push_layout(true);
-        }
-    }
-
-    /// (v56, hover affordance) One link-span lookup for the requesting client
-    /// only: resolve the link under pane-local `(row, col)` and reply with its
-    /// visible cells. The guards mirror the click path's ownership rule: the
-    /// pane must be in the requester's live view, and a plain left click must
-    /// be MUX-owned - a pane whose app negotiated mouse reporting gets no
-    /// hover affordance, because its grid interaction belongs to the app.
-    /// Coordinates only, never text; every miss (non-link cell, invisible
-    /// pane, app-owned click) answers an EMPTY cell list so the client clears
-    /// the underline instead of waiting. No pane state changes, no broadcast:
-    /// co-viewers never see another viewer's hover.
-    fn link_hover(&mut self, client_id: u64, pane: u64, row: u16, col: u16, seq: u64) {
-        // Bind the requester once: the visibility check and the reply send
-        // name the same client, and two independent finds are two places to
-        // drift. The wedge path mutates `clients`, so it runs after the
-        // borrows drop.
-        let wedged = {
-            let Some(c) = self.clients.iter().find(|c| c.id == client_id) else {
-                return;
-            };
-            let cells = match self.panes.get(&pane) {
-                Some(e)
-                    if route_mouse(e.vt.modes(), MouseKind::Release(MouseButton::Left))
-                        == MouseAction::SelectRelease
-                        && c.visible.contains(&pane) =>
-                {
-                    self.pane_link_span(pane, row, col)
-                        .map(|span| span.cells)
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            };
-            c.reliable_tx
-                .try_send(ServerMsg::LinkHover {
-                    pane_id: pane,
-                    seq,
-                    cells,
-                })
-                .is_err()
-        };
-        if wedged {
-            crate::mux_log!(error;
-                "fno mux: client {client_id} reliable channel wedged on LinkHover; dropping it"
-            );
-            self.clients.retain(|c| c.id != client_id);
-            self.push_layout(true);
-        }
-    }
-
-    /// Apply one block-navigation op to `pane` (v8). Jump moves the
-    /// shared scroll and select moves the shared block selection - both broadcast
-    /// so every co-viewer tracks (tmux precedent, brief). Rerun re-sends the
-    /// selected block's command line, guarded idle. A pane with no blocks / no
-    /// command / a busy pane gets a one-line notice to the requester, never a
-    /// silent no-op.
-    fn block_nav(&mut self, client_id: u64, pane: u64, op: BlockNavOp) {
-        // One pane lookup per branch; a missing pane (client focus raced a pane
-        // close) is a visible "pane not found", never a silent drop.
-        match op {
-            BlockNavOp::Jump(dir) => {
-                match self.panes.get_mut(&pane).map(|e| e.vt.block_jump(dir)) {
-                    Some(BlockJumpOutcome::Moved { .. }) | Some(BlockJumpOutcome::AtLive) => {
-                        self.broadcast_pane(pane)
-                    }
-                    Some(BlockJumpOutcome::NoBlocks) => self.notice(client_id, "no command blocks"),
-                    None => self.notice(client_id, "pane not found"),
-                }
-            }
-            BlockNavOp::Select(dir) => {
-                match self.panes.get_mut(&pane).map(|e| e.vt.block_select(dir)) {
-                    Some(Some(_)) => self.broadcast_pane(pane),
-                    Some(None) => self.notice(client_id, "no command blocks"),
-                    None => self.notice(client_id, "pane not found"),
-                }
-            }
-            BlockNavOp::Rerun => {
-                if !self.panes.contains_key(&pane) {
-                    self.notice(client_id, "pane not found");
-                    return;
-                }
-                // Idle guard FIRST (false-ready is the forbidden direction):
-                // refuse an agent pane that is not provably idle before the PTY.
-                if let Err(reason) = self.pane_rerun_allowed(pane) {
-                    self.notice(client_id, reason);
-                    return;
-                }
-                // Rerun is human input, so honor the writer-claim interlock the
-                // same as CoreMsg::Input: a live relay holder bounces with the
-                // `busy: relay` notice (never inject into its in-flight write); a
-                // dead holder releases here (AC3-FR), so rerun resumes.
-                if let Some(&holder) = self.claims.get(&pane) {
-                    if pid_alive(holder) {
-                        self.notice(client_id, "busy: relay");
-                        return;
-                    }
-                    self.claims.remove(&pane);
-                }
-                let cmd = self.panes.get(&pane).and_then(|e| e.vt.rerun_command());
-                match cmd {
-                    Some(mut line) => {
-                        line.push('\r');
-                        if let Some(entry) = self.panes.get(&pane) {
-                            let _ = entry.pty.write_input(line.as_bytes());
-                        }
-                    }
-                    None => self.notice(client_id, "block has no command to rerun"),
-                }
-            }
         }
     }
 

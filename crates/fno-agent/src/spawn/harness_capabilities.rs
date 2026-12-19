@@ -376,6 +376,13 @@ pub struct HarnessCapabilities {
     /// time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
+    /// The row's lead-spawn frontier model: the final tier of the lead pin
+    /// when no config key and no predecessor row answers (config team key,
+    /// then config default, then predecessor, then this). A row without the
+    /// key keeps `None` and the spawn runs lane-default. Refuses when not a
+    /// member of this row's `models` list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_model: Option<String>,
     /// The composer's `--` flag picker: this harness's launch flags,
     /// captured once off its own `--help` (chip- and door-owned flags left
     /// out). Each entry is the flag spelling plus ` <value>` when the flag
@@ -866,6 +873,10 @@ pub struct PermissionResponse {
     pub supported: bool,
     pub rule_ids: Vec<String>,
     pub keys: Vec<String>,
+    /// The substrates the keys answer on. Empty is every one; a harness whose
+    /// threads answer over a protocol names `pane`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substrates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1643,6 +1654,17 @@ fn validate_row(harness: &str, caps: &HarnessCapabilities) -> Result<(), Contrac
                 &format!("bad keys for {action}"),
             ));
         }
+        if let Some(unknown) = response
+            .substrates
+            .iter()
+            .find(|s| !matches!(s.as_str(), "pane" | "thread" | "headless"))
+        {
+            return Err(field_error(
+                harness,
+                "permission_response",
+                &format!("{action} names unknown substrate {unknown:?}"),
+            ));
+        }
         if response.supported
             && (response.keys.is_empty() || response.rule_ids.iter().any(String::is_empty))
         {
@@ -1792,6 +1814,17 @@ fn validate_row(harness: &str, caps: &HarnessCapabilities) -> Result<(), Contrac
     }
     if !FRESH_REVIEW.contains(&caps.fresh_review.as_str()) {
         return Err(field_error(harness, "fresh_review", "unknown member"));
+    }
+    // A lead pin that names a model the row's own roster does not carry
+    // would hand a lead spawn a model id the harness cannot launch.
+    if let (Some(lead), Some(roster)) = (&caps.lead_model, &caps.models) {
+        if !roster.contains(lead) {
+            return Err(field_error(
+                harness,
+                "lead_model",
+                "not a member of this row's models list",
+            ));
+        }
     }
     // Only an `extension` row may name an artifact: a `native` row
     // closes its loop through a shell hook and a `none` row closes it

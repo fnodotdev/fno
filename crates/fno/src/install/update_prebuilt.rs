@@ -27,13 +27,17 @@ const FETCH_SECS: &str = "45";
 const LOCAL_PROBE_SECS: u64 = 30;
 const UNPACK_SECS: u64 = 120;
 
-/// The four binaries every tarball must carry: the fno-agent triad and the
-/// `fno` front door. The standalone `footnote` harness left the tarball when
+/// The pair every tarball must carry: the `fno-agent` client and the
+/// `fno` image. The standalone `footnote` harness left the tarball when
 /// crates/footnote was retired; requiring it here refused every update. This
 /// is the required core, not the inventory: swap_into lands every binary the
 /// tarball carries, so a bin added to crates/fno-agent reaches machines
 /// without this list learning about it.
-pub(crate) const BINARIES: [&str; 4] = ["fno-agent", "fno-agent-daemon", "fno-agent-worker", "fno"];
+pub(crate) const BINARIES: [&str; 2] = ["fno-agent", "fno"];
+
+/// Shims the tarball carries only so an updater that predates the fold finds
+/// the bins it requires (crates/fno/compat-bins). This updater never lands them.
+const COMPAT_SHIMS: [&str; 2] = ["fno-agent-daemon", "fno-agent-worker"];
 
 /// The compat stub's own markers: a sh shebang on the first line plus the
 /// retirement line anywhere in the file. Only a file carrying both is the
@@ -477,6 +481,7 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
             .filter(|e| e.path().is_file())
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !is_release_archive(n) && !COMPAT_SHIMS.contains(&n.as_str()))
             .collect(),
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
@@ -500,8 +505,26 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
         std::fs::rename(tmp, dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     }
     remove_installed_stub(bin_dir);
-    crate::install::legacy_links::retarget(bin_dir);
+    remove_stray_archives(bin_dir);
     Ok(())
+}
+
+/// A release tarball or its sum is download residue, never a binary.
+fn is_release_archive(name: &str) -> bool {
+    name.ends_with(".tar.gz") || name.ends_with(".tar.gz.sha256")
+}
+
+/// Earlier installers left the downloaded archive in the bin dir. Best effort.
+fn remove_stray_archives(bin_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(bin_dir) else {
+        return;
+    };
+    for e in entries.filter_map(|e| e.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("fno-agent") && is_release_archive(&name) {
+            std::fs::remove_file(e.path()).ok();
+        }
+    }
 }
 
 /// The tarball stopped carrying `footnote`, and swap_into lands only members
@@ -537,10 +560,51 @@ mod tests {
     }
 
     #[test]
+    fn swap_leaves_no_release_archive_in_bin() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        for name in BINARIES {
+            std::fs::write(src.path().join(name), b"new").unwrap();
+        }
+        std::fs::write(src.path().join("fno-agent-linux-x64.tar.gz"), b"z").unwrap();
+        std::fs::write(src.path().join("fno-agent-linux-x64.tar.gz.sha256"), b"h").unwrap();
+        std::fs::write(dest.path().join("fno-agent-linux-x64.tar.gz"), b"old").unwrap();
+        swap_into(src.path(), dest.path()).unwrap();
+        let mut got: Vec<String> = std::fs::read_dir(dest.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        got.sort();
+        assert!(got.iter().all(|n| !n.contains(".tar.gz")), "{got:?}");
+    }
+
+    #[test]
+    fn swap_skips_the_compat_shims_and_the_shims_delegate_to_the_image() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        for name in BINARIES.iter().chain(COMPAT_SHIMS.iter()) {
+            std::fs::write(src.path().join(name), b"new").unwrap();
+        }
+        swap_into(src.path(), dest.path()).unwrap();
+        for name in COMPAT_SHIMS {
+            assert!(!dest.path().join(name).exists(), "{name} landed");
+        }
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("compat-bins");
+        for (name, lane) in COMPAT_SHIMS.iter().zip(["daemon", "worker"]) {
+            let text = std::fs::read_to_string(shipped.join(name)).unwrap();
+            assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+            assert!(
+                text.contains(&format!("agent internal runtime {lane} ")),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn swap_moves_every_tarball_binary_or_none() {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
-        for name in &BINARIES[..3] {
+        for name in &BINARIES[..1] {
             std::fs::write(src.path().join(name), b"new").unwrap();
         }
         std::fs::write(dest.path().join("fno-agent"), b"old").unwrap();
@@ -551,9 +615,9 @@ mod tests {
             b"old"
         );
 
-        // The core four swap; so does anything else the tarball carries (a
-        // bin added to crates/fno-agent after this machine's first install).
-        std::fs::write(src.path().join(BINARIES[3]), b"new").unwrap();
+        // The pair swaps; so does anything else the tarball carries (a bin
+        // added to crates/fno-agent after this machine's first install).
+        std::fs::write(src.path().join(BINARIES[1]), b"new").unwrap();
         std::fs::write(src.path().join("fno-gh-proxy"), b"proxy").unwrap();
         swap_into(src.path(), dest.path()).unwrap();
         for name in BINARIES {

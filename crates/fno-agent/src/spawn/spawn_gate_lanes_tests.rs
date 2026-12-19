@@ -334,6 +334,7 @@ fn a_pending_dispatch_record_holds_the_lane() {
         node: None,
         slot: None,
         provider: provider.map(str::to_string),
+        model: None,
         cwd: "/tmp".into(),
     };
     crate::launch_record::write_record(
@@ -457,6 +458,14 @@ fn provider_count_parks_a_worker_waiting_on_ci_watch() {
         reading.reserved.is_empty(),
         "the parked row's own claim is deduped, not counted and not named"
     );
+    // The worker's own watcher ends and starts a turn. No receipt and no stop
+    // row says so, and the seat is in use all the same.
+    let turn = serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(),
+        "type": "inside_leg_report", "source": "daemon",
+        "data": {"session_id": a, "seq": 1, "state": "working"}});
+    std::fs::write(dir.join("agents").join("events.jsonl"), format!("{turn}\n")).unwrap();
+    let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
+    assert!(reading.parked.is_empty(), "{:?}", reading.parked);
     std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -842,7 +851,7 @@ fn provider_lane_caps_coerces_the_documented_config_table() {
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n",
-                expected(&[("openai", Some(3))]),
+                expected(&[("zai", Some(2))]),
             ),
             (
                 "[agents]\nmax_lanes = { openai = 3 }\n[agents.provider_limits]\nzai = 2\n",

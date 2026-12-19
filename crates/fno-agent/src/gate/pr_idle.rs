@@ -46,7 +46,7 @@ pub(crate) const RERAISE_AFTER_MS: i64 = 6 * 3_600_000;
 const SENDER: &str = "fno/pr-idle";
 /// A 2 hour threshold needs no finer beat, and a slower beat spends less of
 /// the shared status cache.
-const INTERVAL: Duration = Duration::from_secs(15 * 60);
+pub(crate) const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -387,13 +387,91 @@ fn warning_holds(code: &str) -> bool {
 }
 
 /// The status door's verdict for one PR, or None when the door did not answer.
-fn status_read(root: &Path, pr: u64) -> Option<Read> {
+/// One door read, and whether its CI verdict had settled.
+fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
+    #[derive(Deserialize)]
+    struct Settled {
+        #[serde(default)]
+        settled: bool,
+    }
     let payload = json!({"cwd": root.display().to_string(), "pr": pr});
     let (code, stdout, _) = crate::pr_status::cache::run_door("status-read", &payload);
     if code > 3 {
         return None;
     }
-    read_answer(pr, &stdout)
+    let settled = serde_json::from_str::<Settled>(stdout.trim()).is_ok_and(|s| s.settled);
+    Some((read_answer(pr, &stdout)?, settled))
+}
+
+/// The longest a settled read is reused. A CI rerun, or a hold recorded only
+/// in fno's own journal, can change a verdict without moving the PR; this
+/// bounds how late the alarm sees it, well inside its 2 hour threshold.
+const MEMO_MAX: Duration = Duration::from_secs(3_600);
+
+/// The listing facts a memoized read is keyed on.
+#[derive(Deserialize)]
+struct Listed {
+    number: u64,
+    head: ListedHead,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct ListedHead {
+    sha: String,
+}
+
+/// The last settled read of one PR, and the listing facts it was taken at.
+struct Memo {
+    head: String,
+    updated_at: String,
+    at: Instant,
+    read: Read,
+}
+
+static MEMO: std::sync::OnceLock<Mutex<HashMap<(String, u64), Memo>>> = std::sync::OnceLock::new();
+
+/// The status read the alarm clocks, reused while the PR is unchanged. Each
+/// door read walks the whole merge decision, and every pass re-read every open
+/// PR whose cache row had long expired: most of the daemon's idle CPU. A push,
+/// review, comment, label or body edit moves `updated_at` in the listing the
+/// pass already holds, so only an unsettled or changed PR reads again.
+fn memo_read(slug: &str, root: &Path, pr: u64, listed: Option<&(String, String)>) -> Option<Read> {
+    let key = (slug.to_string(), pr);
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some((head, updated_at)) = listed.filter(|(_, updated_at)| !updated_at.is_empty()) {
+        if let Ok(map) = memo.lock() {
+            if let Some(hit) = map.get(&key) {
+                if hit.head == *head && hit.updated_at == *updated_at && hit.at.elapsed() < MEMO_MAX
+                {
+                    return Some(hit.read.clone());
+                }
+            }
+        }
+    }
+    let (read, settled) = status_read(root, pr)?;
+    if let Ok(mut map) = memo.lock() {
+        match listed {
+            Some((head, updated_at)) if settled && read.head == *head => {
+                if map.len() >= 1_000 {
+                    map.clear();
+                }
+                map.insert(
+                    key,
+                    Memo {
+                        head: head.clone(),
+                        updated_at: updated_at.clone(),
+                        at: Instant::now(),
+                        read: read.clone(),
+                    },
+                );
+            }
+            _ => {
+                map.remove(&key);
+            }
+        }
+    }
+    Some(read)
 }
 
 /// One door answer as the alarm reads it. `held` comes from the decision's
@@ -731,6 +809,11 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
                 continue;
             }
         };
+        let listed: HashMap<u64, (String, String)> = pulls
+            .iter()
+            .filter_map(|row| Listed::deserialize(row).ok())
+            .map(|l| (l.number, (l.head.sha, l.updated_at)))
+            .collect();
         // A draft is not open for merging, and neither is a PR whose body
         // names a merge hold: leaving either out of the set drops its clock,
         // so it starts a fresh one when the PR returns.
@@ -752,7 +835,7 @@ pub(crate) fn run_pass(home: &AgentsHome, now: i64) -> Result<(), String> {
         );
         let reads: Vec<Read> = open
             .iter()
-            .filter_map(|pr| status_read(root, *pr))
+            .filter_map(|pr| memo_read(&slug, root, *pr, listed.get(pr)))
             .collect();
         // The comment sight, gathered only for the reads the alarm would
         // clock: the newest order-bearing comment id through the etag door

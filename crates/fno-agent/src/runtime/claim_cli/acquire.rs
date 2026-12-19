@@ -221,6 +221,12 @@ fn run_parsed(mut a: LeafArgs) -> i32 {
         eprintln!("validation error: KEY is required (or use --lane <id>)");
         return 2;
     };
+    // test:priority and build:repro lift D3323 for one checkout: a lead's
+    // grant, never a worker's own.
+    if let Some(refusal) = super::grant_role::caller_refusal(&key, &a.holder) {
+        eprintln!("{refusal}");
+        return 2;
+    }
     // The caller's own ambient session id is the honest default: a claim
     // holder should name who holds it, and inside a harness session
     // resolve_identity proves exactly that. Ambiguous or absent identity

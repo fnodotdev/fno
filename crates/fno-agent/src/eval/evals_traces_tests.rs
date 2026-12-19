@@ -224,4 +224,8 @@ fn evals_traces_machine_signals_require_evidence_and_retry_an_unfinished_refusal
         pass(tmp.path(), &journal, tmp.path(), &prs).unwrap()["new"],
         0
     );
+
+    let secs = |n| retry_delay(n).as_secs();
+    assert_eq!((secs(0), secs(1), secs(2)), (300, 600, 1200));
+    assert_eq!((secs(6), secs(7), secs(40)), (19_200, 6 * 3600, 6 * 3600));
 }

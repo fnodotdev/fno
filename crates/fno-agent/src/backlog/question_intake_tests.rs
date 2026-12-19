@@ -860,6 +860,13 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "{:?}",
         answer.lines
     );
+
+    // A worker waits on a permission ask, whatever PR its command or its own
+    // name carries.
+    r.question = pin("asks to run bash on \"gh pr view PR 3377\". Allow it once?");
+    r.subject = Some("pr-3377-fix permission ask per_1".to_string());
+    let answer = run_intake(&r, &tmp_home("ask-resolved-pr-live"));
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
 }
 
 #[test]
@@ -881,4 +888,46 @@ fn a_live_subject_files_exactly_as_before_the_check() {
     assert_ne!(answer.refusal.as_deref(), Some("resolved"));
     let raw = crate::event_store::journal_text(&journal, &["operator_question"]);
     assert!(raw.contains("lane order"), "filed: {raw}");
+}
+
+#[test]
+fn demo_host_overrides_the_real_host_in_a_question_origin() {
+    assert_eq!(
+        demo_or_real_host(Some("demo-host".into()), "studio-a".into()),
+        "demo-host"
+    );
+    assert_eq!(
+        demo_or_real_host(Some(String::new()), "studio-a".into()),
+        "studio-a"
+    );
+    assert_eq!(demo_or_real_host(None, "studio-a".into()), "studio-a");
+}
+
+/// An in-process asker's generated file passes the same door a person's does:
+/// its options and sections parse, so it files instead of reading as a pin.
+#[test]
+fn a_generated_question_file_is_admitted() {
+    let home = tmp_home("generated");
+    let root = tmp_root("generated");
+    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: "Allow the command once or deny it?",
+        options: &[("allow_once", "the command runs"), ("deny", "it does not")],
+        blocked_because: "the session holds",
+        rationale: "a person allows it",
+        downside: "the session waits",
+        recommend: 1,
+        recommend_why: "the narrowest grant",
+        not_thought_through: "a longer grant",
+        tried: "nothing",
+        evidence: "the door filed it",
+        reversible: "no",
+        meanwhile: "other work moves",
+    });
+    let mut r = req(&text, &root);
+    r.node = Some("x-1".into());
+    r.ask = Some("the user answers it".into());
+    r.index_path = Some(root.join("questions.jsonl"));
+    let answer = run_intake(&r, &home);
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+    assert!(answer.qid.is_some());
 }

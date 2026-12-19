@@ -19,6 +19,7 @@
 //!   (a successful discovery that no longer lists the thread is definitive).
 //!   Other harnesses have no roster read; their lane's durable floor and the
 //!   claim/liveness expiry reap them.
+//! - claude watches: never polled. The session's own watcher reads the PR.
 //! - every other blocker: no early wake; the expiry arm owns the timeout
 //!   wake (already harness-neutral).
 //!
@@ -101,35 +102,8 @@ pub(crate) fn settle_watches(evidence: &[Evidence]) -> Vec<SettleWatch> {
         } else {
             None
         };
-        let Some(expires_at_ms) = data.get("expires_at_ms").and_then(Value::as_i64) else {
+        let Some(watch) = watch_expiry::watch_of(row) else {
             continue;
-        };
-        let watch = Watch {
-            event_id: row.event_id.clone(),
-            seq: row.seq,
-            session_id: session_id.clone(),
-            pr: data.get("pr").and_then(Value::as_i64),
-            node: data
-                .get("node")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            blocker: data
-                .get("blocker")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string(),
-            task_id: data
-                .get("task_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            reason: data
-                .get("reason")
-                .and_then(Value::as_str)
-                .filter(|r| !r.trim().is_empty())
-                .map(str::to_string),
-            expires_at_ms,
-            ts_ms: row.ts_ms,
         };
         let entry = SettleWatch {
             watch,
@@ -157,16 +131,7 @@ pub(crate) fn settle_watches(evidence: &[Evidence]) -> Vec<SettleWatch> {
 pub(crate) fn should_act(watch: &Watch, now_ms: i64, evidence: &[Evidence]) -> bool {
     now_ms < watch.expires_at_ms
         && watch_expiry::is_current_watch(watch, evidence)
-        && !woken_already(watch, evidence)
-}
-
-fn woken_already(watch: &Watch, evidence: &[Evidence]) -> bool {
-    evidence.iter().any(|row| {
-        row.session_id.as_deref() == Some(watch.session_id.as_str())
-            && row.kind == watch_expiry::WAKE_EVENT
-            && row.data.get("watch_event_id").and_then(Value::as_str)
-                == Some(watch.event_id.as_str())
-    })
+        && watch.wakes(evidence).next().is_none()
 }
 
 /// One coalesced status answer, degraded to not-settled on a refused read.
@@ -230,7 +195,9 @@ pub(crate) fn run_pass_with(
             }
         }
         // Only a ci watch has an early wake; the expiry arm owns the rest.
-        if w.blocker != "ci" {
+        // A claude session runs its own watcher on the same PR, so a poll
+        // here would pay for one answer twice.
+        if w.blocker != "ci" || watch.harness.as_harness() == Harness::Claude {
             continue;
         }
         // Grace before expiry belongs to the timeout wake: inside it the two

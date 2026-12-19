@@ -31,8 +31,8 @@
 #
 # Locked decisions honored:
 #   4. provider = explicit -> DISPATCH_PROVIDER_RESOLVER -> claude
-#   8. the message is one unit; the SKILL builds `fno agent spawn <name> "<msg>"`
-#      with name POSITIONAL.
+#   8. the message is one unit; the SKILL builds `fno agent spawn --name <name> "<msg>"`
+#      with the message as the one positional.
 
 set -uo pipefail
 

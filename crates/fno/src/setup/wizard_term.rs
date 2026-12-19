@@ -28,7 +28,7 @@ use crossterm::cursor::MoveUp;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::style::{Attribute, Print, SetAttribute};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, Clear, ClearType};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size, Clear, ClearType};
 use serde_json::json;
 
 use crate::model_catalog;
@@ -186,9 +186,34 @@ enum Key {
     Space,
 }
 
+/// The first terminal read failure this run hit. Every prompt maps a `None`
+/// read to its cancel arm, so the host checks this before it calls the end a
+/// cancel: a person who pressed nothing must never read "You cancelled".
+static READ_ERROR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn note_read_error(e: &io::Error) {
+    READ_ERROR.get_or_init(|| e.to_string());
+}
+
+/// Drop keys typed before the first screen: under `curl | sh` the person
+/// waited through the install and harness wiring, and a stray Esc or Enter
+/// in the tty buffer would answer the first question for them.
+fn flush_typeahead() {
+    // SAFETY: tcflush on fd 0 only discards pending input; no memory is touched.
+    unsafe {
+        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+}
+
 fn read_key_press() -> Option<Key> {
     loop {
-        let Ok(ev) = event::read() else { return None };
+        let ev = match event::read() {
+            Ok(ev) => ev,
+            Err(e) => {
+                note_read_error(&e);
+                return None;
+            }
+        };
         let Event::Key(key) = ev else { continue };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -213,9 +238,16 @@ fn read_key_press() -> Option<Key> {
     }
 }
 
-/// One draw of a list screen. `drawn` tracks the previous draw's line count
-/// so a key press repaints in place: move up over the old block, clear down,
-/// print the new one. Raw mode needs `\r\n`, not `\n`.
+/// One draw of a list screen. `drawn` tracks the previous draw's physical
+/// row count so a key press repaints in place: move up over the old block,
+/// clear down, print the new one. Raw mode needs `\r\n`, not `\n`.
+///
+/// The count is physical terminal rows, not logical lines. A long line
+/// wraps, and the cursor rests one row below the block after every draw,
+/// so the move-up must cover every row the block occupies; the old
+/// `saturating_sub(1)` left the prompt line alive above every repaint
+/// (the question reprinted once per key press). Escape
+/// sequences around a line print nothing and add no rows.
 fn draw_list(
     rows: &[(bool, bool, &str)],
     prompt: &str,
@@ -223,14 +255,19 @@ fn draw_list(
     search: Option<&str>,
     drawn: &mut usize,
 ) {
-    let total = 1 + rows.len() + 1 + usize::from(search.is_some());
+    let width = size().map(|(w, _)| w as usize).unwrap_or(80);
+    let mut total = physical_rows(prompt, width);
+    for (_, tick, text) in rows {
+        let ticked = if *tick { "[x] " } else { "[ ] " };
+        total += physical_rows(&format!("  {ticked}{text}"), width);
+    }
+    if let Some(q) = search {
+        total += physical_rows(&format!("search: {q}"), width);
+    }
+    total += physical_rows(hint, width);
     let mut out = io::stdout();
     if *drawn > 0 {
-        let _ = queue!(
-            out,
-            MoveUp((*drawn as u16).saturating_sub(1)),
-            Clear(ClearType::FromCursorDown)
-        );
+        let _ = queue!(out, MoveUp(*drawn as u16), Clear(ClearType::FromCursorDown));
     }
     let _ = queue!(out, Print(format!("{prompt}\r\n")));
     for (cursor, tick, text) in rows {
@@ -255,6 +292,16 @@ fn draw_list(
     *drawn = total;
 }
 
+/// Physical terminal rows one logical line occupies at `width`: its
+/// character count rounded up, never zero (an empty line still takes a
+/// row). Escape sequences are never passed here. Wide (double-column)
+/// characters are counted as one column, which undercounts rows for
+/// lines with wide characters; the wizard prints no wide text.
+fn physical_rows(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    text.chars().count().div_ceil(width).max(1)
+}
+
 /// The real prompter. Raw mode gets single-key answers with an in-place
 /// redrawn cursor; line mode gets the numbered-list transcript any pane can
 /// read. Back is offered only while `back_live`, which the host refreshes
@@ -273,6 +320,14 @@ impl Prompter for TermPrompter {
             self.confirm_raw(prompt, default)
         } else {
             self.confirm_line(prompt, default)
+        }
+    }
+
+    fn confirm_explicit(&mut self, _screen: &'static str, prompt: &str) -> Conf {
+        if self.raw {
+            self.confirm_explicit_raw(prompt)
+        } else {
+            self.confirm_explicit_line(prompt)
         }
     }
 
@@ -385,6 +440,56 @@ impl TermPrompter {
                     };
                     self.say(&format!("  answer {words}."));
                 }
+            }
+        }
+    }
+
+    /// The explicit door: no Enter default exists, so raw Enter says so on
+    /// one line and the prompt waits again. The prompt lines
+    /// print once before the loop, so Enter never repaints them.
+    fn confirm_explicit_raw(&mut self, prompt: &str) -> Conf {
+        let mut hint = String::from("y = yes, n = no, esc = cancel, ctrl-x = skip setup");
+        if self.back_live {
+            hint.push_str(", b or left = back");
+        }
+        term_line(true, &format!("{prompt} (y/n)"));
+        term_line(true, &format!("  [{hint}]"));
+        loop {
+            match read_key_press() {
+                Some(Key::Skip) => {
+                    self.skip = true;
+                    return Conf::Cancel;
+                }
+                None | Some(Key::Esc) | Some(Key::CtrlC) => return Conf::Cancel,
+                Some(Key::Char('y' | 'Y')) => return Conf::Yes,
+                Some(Key::Char('n' | 'N')) => return Conf::No,
+                Some(Key::Enter) => {
+                    term_line(true, "  enter does not answer; press y or n.");
+                }
+                Some(Key::Left) | Some(Key::Char('b')) if self.back_live => return Conf::Back,
+                _ => {}
+            }
+        }
+    }
+
+    fn confirm_explicit_line(&mut self, prompt: &str) -> Conf {
+        loop {
+            self.say(&format!("{prompt} (y/n)"));
+            let answer = match read_line() {
+                Some(a) => a,
+                None => return Conf::Cancel,
+            };
+            match answer.as_str() {
+                "y" | "Y" | "yes" => return Conf::Yes,
+                "n" | "N" | "no" => return Conf::No,
+                "b" | "back" if self.back_live => return Conf::Back,
+                "skip" => {
+                    self.skip = true;
+                    return Conf::Cancel;
+                }
+                "cancel" | "q" | "quit" => return Conf::Cancel,
+                // Line mode has no default either: an empty line asks again.
+                _ => self.say("  answer y or n."),
             }
         }
     }
@@ -510,8 +615,9 @@ impl TermPrompter {
         let mut query = String::new();
         let mut drawn = 0usize;
         let mut sel = 0usize;
-        let mut hint =
-            String::from("space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup");
+        let mut hint = String::from(
+            "up/down = move, space = toggle, enter = confirm, esc = cancel, ctrl-x = skip setup",
+        );
         if self.back_live {
             hint.push_str(", b or left = back");
         }
@@ -545,6 +651,12 @@ impl TermPrompter {
                     return Ticks::Cancel;
                 }
                 None | Some(Key::Esc) | Some(Key::CtrlC) => return Ticks::Cancel,
+                Some(Key::Up) => sel = sel.saturating_sub(1),
+                Some(Key::Down) => {
+                    if sel + 1 < view.len() {
+                        sel += 1;
+                    }
+                }
                 Some(Key::Space) => {
                     if let Some(oi) = view.get(sel) {
                         ticks[*oi] = !ticks[*oi];
@@ -693,7 +805,10 @@ fn read_line() -> Option<String> {
     match io::stdin().read_line(&mut buf) {
         Ok(0) => None,
         Ok(_) => Some(buf.trim().to_string()),
-        Err(_) => None,
+        Err(e) => {
+            note_read_error(&e);
+            None
+        }
     }
 }
 
@@ -780,17 +895,28 @@ fn detect_harnesses() -> Vec<Found> {
         .and_then(|h| h.as_array())
         .cloned()
         .unwrap_or_default();
+    found_harnesses(&rows)
+}
+
+/// The wizard's harness vec models found machines (`Found`'s contract), so
+/// the look screen's count, the checklist's default ticks and the harness
+/// gate's installed grace all read it as "found". Detection looks at every
+/// known harness; a row whose binary is not on PATH is left out here.
+fn found_harnesses(rows: &[serde_json::Value]) -> Vec<Found> {
     let mut found = Vec::new();
     for row in rows {
-        let name = row.get("name").and_then(|n| n.as_str()).unwrap_or("");
         let on_path = row
             .get("on_path")
             .and_then(|p| p.as_bool())
             .unwrap_or(false);
+        if !on_path {
+            continue;
+        }
+        let name = row.get("name").and_then(|n| n.as_str()).unwrap_or("");
         if let Some(h) = HARNESS_LIST.iter().find(|h| h.name == name) {
             found.push(Found {
                 name: h.name,
-                by: if on_path { "on PATH" } else { "not on PATH" },
+                by: "on PATH",
             });
         }
     }
@@ -891,37 +1017,58 @@ impl Probes for RealProbes {
     }
 }
 
-/// Sorts a probe failure into the four words the report and the flow
-/// understand. Matched on the bounded runner's own error text, so the
-/// mapping lives in one place.
+/// Sorts the bounded runner's probe error into a class word
+/// plus its own error tail. Anything the keywords miss
+/// answers "unknown: <the harness's real complaint>"
+/// instead of a bare "unknown". Box::leak
+/// keeps Probe::Fail(&'static str) unchanged; probe_tail
+/// bounds the leak.
 fn probe_reason(message: &str) -> &'static str {
-    if message.contains("timed out") {
-        return "timeout";
+    let class = if message.contains("timed out") {
+        "timeout"
+    } else {
+        let low = message.to_lowercase();
+        const AUTH: [&str; 6] = [
+            "unauthorized",
+            "login",
+            "auth",
+            "token",
+            "api key",
+            "apikey",
+        ];
+        if AUTH.iter().any(|k| low.contains(k)) {
+            "auth"
+        } else {
+            const MISSING: [&str; 6] = [
+                "not found",
+                "no such",
+                "not on path",
+                "enoent",
+                "not installed",
+                "command not found",
+            ];
+            if MISSING.iter().any(|k| low.contains(k)) {
+                "not_installed"
+            } else {
+                "unknown"
+            }
+        }
+    };
+    let tail = probe_tail(message);
+    Box::leak(format!("{class}: {tail}").into_boxed_str())
+}
+
+/// Collapses whitespace runs and keeps the last 180 chars,
+/// char-safe. The bounded runner's message carries the
+/// harness's own stderr, which has no length bound.
+fn probe_tail(text_in: &str) -> String {
+    let collapsed = text_in.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = collapsed.chars().count();
+    if count > 180 {
+        collapsed.chars().skip(count - 180).collect()
+    } else {
+        collapsed
     }
-    let low = message.to_lowercase();
-    const AUTH: [&str; 6] = [
-        "unauthorized",
-        "login",
-        "auth",
-        "token",
-        "api key",
-        "apikey",
-    ];
-    if AUTH.iter().any(|k| low.contains(k)) {
-        return "auth";
-    }
-    const MISSING: [&str; 6] = [
-        "not found",
-        "no such",
-        "not on path",
-        "enoent",
-        "not installed",
-        "command not found",
-    ];
-    if MISSING.iter().any(|k| low.contains(k)) {
-        return "not_installed";
-    }
-    "unknown"
 }
 
 fn screens_json(state: &State) -> serde_json::Value {
@@ -984,11 +1131,35 @@ fn refuse_word(message: &str) -> i32 {
     2
 }
 
-/// The skip door: the person pressed the skip key on some screen. Write the
-/// safe defaults the config does not already set, stamp the done marker,
-/// and name the command that reopens the wizard. Always exit 0, so the
-/// front door goes on to the mux.
-fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool) -> i32 {
+/// Wire the fno plugin into every agent CLI on PATH. The installer leaves
+/// wiring to the wizard for a person on a terminal, so every way the wizard
+/// finishes runs this. Cooked mode, so the per-harness lines print as they
+/// happen; under `--json` the lines ride stderr and stdout stays one report.
+/// Returns the raw flag the caller's later output must honor.
+fn wire_found(exe: &std::path::Path, raw: bool, json: bool) -> bool {
+    if raw {
+        if let Err(e) = disable_raw_mode() {
+            eprintln!("fno do wizard: cannot leave raw mode: {e}");
+        }
+    }
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["config", "setup", "auto-wire"]);
+    if json {
+        cmd.stdout(std::process::Stdio::from(io::stderr()));
+    }
+    if let Err(e) = cmd.status() {
+        eprintln!("Wiring did not run: {e}. Run fno config setup auto-wire.");
+    }
+    false
+}
+
+/// The skip door: the person pressed the skip key on some screen, or took
+/// the first screen's recommended setup (`recommended`). Wire the found
+/// CLIs, write the safe defaults the config does not already set, stamp the
+/// done marker, and name the command that reopens the wizard. Always exit
+/// 0, so the front door goes on to the mux.
+fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommended: bool) -> i32 {
+    let raw = wire_found(exe, raw, json);
     let rows = wizard::skip_defaults(&global_config_value);
     if !rows.is_empty() {
         let global = crate::config_defaults::global_config_path();
@@ -1007,21 +1178,84 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool) -> i32 {
     }
     write_done_marker();
     write_report(&json!({
-        "status": "skipped",
+        "status": if recommended { "recommended" } else { "skipped" },
         "run_id": rid,
         "host": "wizard",
         "files_written": rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
     }));
     if !json {
-        println!("You skipped setup. To go through it later, run: fno do wizard");
+        if recommended {
+            println!(
+                "Setup done with the recommended settings. To change them, run: fno do wizard"
+            );
+        } else {
+            println!("You skipped setup. To go through it later, run: fno do wizard");
+        }
+        println!("wizard-report: {}", report_path().display());
     }
     0
 }
 
-/// The entry point behind `fno do wizard`. Exit codes: 0 finished, 130 the
-/// person cancelled, 2 refused (bad flag, no terminal, stale lock, bad
-/// profile). Plain mode ends with the `wizard-report: ` sentinel so a pane
-/// host can wait for one pattern; `--json` ends with one JSON report.
+/// The first screen: every agent CLI on PATH, and one keypress to wire them
+/// all with the recommended settings. `None` means nothing is on PATH, so
+/// the walkthrough starts directly.
+fn found_labels() -> Option<String> {
+    let found: Vec<&str> = HARNESS_LIST
+        .iter()
+        .filter(|h| crate::setup_autowire::on_path(h.name))
+        .map(|h| h.label)
+        .collect();
+    (!found.is_empty()).then(|| found.join(", "))
+}
+
+/// A prompt ended because the terminal read failed, not because the person
+/// left: report `status: error` with the cause and the rerun command. Setup
+/// changed nothing, as on a cancel.
+fn read_failed(
+    err: &str,
+    rid: &str,
+    preset_text: &Option<String>,
+    join: bool,
+    state: &State,
+    json: bool,
+) -> i32 {
+    let report = json!({
+        "status": "error",
+        "run_id": rid,
+        "host": "wizard",
+        "preset": preset_text,
+        "join": join,
+        "skip_all": state.skip_all,
+        "screens": screens_json(state),
+        "checks": checks_json(state),
+        "next_action": "fno do wizard",
+        "files_written": [],
+        "apply": serde_json::Value::Null,
+        "error": format!("terminal read failed: {err}"),
+    });
+    write_report(&report);
+    setup_run::append_setup_event(
+        "wizard",
+        json!({"run_id": rid, "status": "error", "error": err}),
+    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!();
+        println!("Setup stopped: it could not read a key from this terminal ({err}). Setup changed no config. Run fno do wizard to finish setup.");
+        println!("wizard-report: {}", report_path().display());
+    }
+    1
+}
+
+/// The entry point behind `fno do wizard`. Exit codes: 0 finished, 1 the
+/// terminal read failed, 130 the person cancelled, 2 refused (bad flag, no
+/// terminal, stale lock, bad profile). Plain mode ends with the
+/// `wizard-report: ` sentinel so a pane host can wait for one pattern;
+/// `--json` ends with one JSON report.
 pub fn run(tail: &[OsString]) -> i32 {
     run_inner(tail, false)
 }
@@ -1171,20 +1405,43 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
         raw,
         quiet: json,
     };
-    let cancelled = loop {
-        pr.back_live = state.back_allowed();
-        match wizard::step(&mut state, &mut pr, &mut pb) {
-            Next::Forward | Next::Back => continue,
-            Next::Cancel => break true,
-            Next::SkipToDone | Next::Done => break false,
-        }
+    flush_typeahead();
+    // A preset or a join profile already chose the walkthrough.
+    let first = match found_labels() {
+        Some(found) if preset_text.is_none() && join_file.is_none() && !json => Some(pr.select(
+            "recommended",
+            &format!("fno found: {found}"),
+            &[
+                "Wire them all with the recommended settings",
+                "Walk me through the setup",
+            ],
+            0,
+        )),
+        _ => None,
+    };
+    if let Some(Pick::Ok(0)) = first {
+        return skip_setup(&exe, &rid, raw, json, true);
+    }
+    let cancelled = match first {
+        Some(Pick::Cancel) => true,
+        _ => loop {
+            pr.back_live = state.back_allowed();
+            match wizard::step(&mut state, &mut pr, &mut pb) {
+                Next::Forward | Next::Back => continue,
+                Next::Cancel => break true,
+                Next::SkipToDone | Next::Done => break false,
+            }
+        },
     };
 
     if cancelled && pr.skip {
-        return skip_setup(&exe, &rid, raw, json);
+        return skip_setup(&exe, &rid, raw, json, false);
     }
 
     if cancelled {
+        if let Some(err) = READ_ERROR.get() {
+            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
+        }
         let cancelled_report = json!({
             "status": "cancelled",
             "run_id": rid,
@@ -1262,6 +1519,11 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
             apply_join = setup_run::apply_wizard_join(&exe, profile, diff_rows, &rid);
         }
         let rows = wizard::confirm_overwrites(&mut pr, rows, &global_config_value);
+        // A failed read at the overwrite prompt lands as a decline; report
+        // the error instead of a finished run that silently dropped rows.
+        if let Some(err) = READ_ERROR.get() {
+            return read_failed(err, &rid, &preset_text, join_file.is_some(), &state, json);
+        }
         if !rows.is_empty() {
             let global = crate::config_defaults::global_config_path();
             match setup_profile::backup(&global) {
@@ -1279,6 +1541,7 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
                 setup_run::apply_wizard_pending(&exe, &setup_run::repo_root(), &rid, &rows);
         }
     }
+    wire_found(&exe, raw, json);
 
     let next_action = apply_wizard
         .get("next_action")
@@ -1399,5 +1662,47 @@ mod done_marker_tests {
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(&marker, "fno 1.2.3 stamp").unwrap();
         assert!(!first_run_needed_in(dir.path()));
+    }
+}
+
+#[cfg(test)]
+mod physical_rows_tests {
+    use super::physical_rows;
+
+    /// A drawn block's height is physical terminal
+    /// rows, not logical lines.
+    #[test]
+    fn counts_terminal_rows_not_logical_lines() {
+        // A short line occupies one row.
+        assert_eq!(physical_rows("fno found: claude code", 80), 1);
+        // A 105-char preset option wraps into two rows at width 80.
+        assert_eq!(physical_rows(&"a".repeat(105), 80), 2);
+        // Exactly full width is one row: the trailing \r\n ends the
+        // line before the cursor wraps.
+        assert_eq!(physical_rows(&"b".repeat(80), 80), 1);
+        // Degenerate width answers 1.
+        assert_eq!(physical_rows("c", 0), 1);
+    }
+}
+
+#[cfg(test)]
+mod found_harnesses_tests {
+    use super::found_harnesses;
+
+    /// The wizard's harness vec models found machines: a row whose binary
+    /// is not on PATH never enters it, and neither does an unknown name.
+    #[test]
+    fn keeps_only_rows_with_the_binary_on_path() {
+        let rows = vec![
+            serde_json::json!({"name": "claude", "on_path": true}),
+            serde_json::json!({"name": "gemini", "on_path": false}),
+            serde_json::json!({"name": "not-a-harness", "on_path": true}),
+        ];
+        let found = found_harnesses(&rows);
+        let [only] = found.as_slice() else {
+            panic!("expected one found harness, got {:?}", found);
+        };
+        assert_eq!(only.name, "claude");
+        assert_eq!(only.by, "on PATH");
     }
 }

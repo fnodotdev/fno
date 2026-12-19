@@ -483,29 +483,6 @@ row_fno_sh_head() {
   shared_smoke "$HOME/.local/bin"
 }
 
-# A pinned rollback to the last pre-rename release: 0.0.15 is the boundary
-# tag, so the row pins it forever. The script must fall back to the
-# fno-agents asset spelling and verify against the binaries it carries.
-row_fno_sh_legacy_pin() {
-  assert_clean_machine
-  run_capture env FNO_VERSION=0.0.15 sh "$REPO_ROOT/scripts/install/fno.sh"
-  if [ "$RC" -ne 0 ]; then
-    miss "install" "fno.sh rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
-    return 0
-  fi
-  run_capture "$HOME/.local/bin/fno-agents" --version
-  if [ "$RC" -ne 0 ]; then
-    miss "agents-version" "fno-agents --version rc=$RC: $(printf '%s' "$OUT" | tail -1)"
-    return 0
-  fi
-  pass "agents-version" "fno-agents --version answers (pre-rename release)"
-  if [ -L "$HOME/.local/bin/fno-agents" ]; then
-    pass "link" "$HOME/.local/bin/fno-agents is a link"
-  else
-    miss "link" "$HOME/.local/bin/fno-agents is not a link."
-  fi
-}
-
 # The Worker pins a release tag, so the served bytes lag a release whenever
 # the pin is not bumped. Compare against the newest stable tag; bytes-only,
 # the served rows above already prove installability.
@@ -553,8 +530,8 @@ row_brew() {
   export PATH="/opt/homebrew/bin:$PATH"
   echo "row brew: install starting under the 900s bound"
   # 900s: a cold brew install (auto-update + bottles) fits well under
-  # it, and it stays 600s clear of the 1500s row watchdog, so a stalled fetch
-  # scores as an honest fail here instead of a row hang.
+  # it, so a stalled fetch scores as an honest fail here instead of a row
+  # hang against the 2400s watchdog.
   run_capture_bounded 900 brew install fnodotdev/fno/fno
   if [ "$RC" -ne 0 ]; then
     miss "brew-install" "rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
@@ -720,7 +697,13 @@ row_setup_scratch_home() {
   # scratch instead of the image's own store.
   export CARGO_HOME="$BASE/cargo-home"
   mkdir -p "$CARGO_HOME"
-  run_capture_bounded 1200 cargo install --path "$tree/crates/fno"
+  # The row proves the wizard's behavior, not build speed. A cold macOS
+  # release build of the full runtime outgrew even the 1800s bound, so this
+  # installs the debug profile; on 2026-12-17 the debug install itself
+  # outgrew 1800s on slow runners (two runs on this repo, one on another
+  # PR, all killed mid-compile at exactly the bound), so the bound is 2700s
+  # and the 75m job ceiling holds the proofs.
+  run_capture_bounded 2700 cargo install --debug --path "$tree/crates/fno"
   if [ "$RC" -ne 0 ] || [ ! -x "$CARGO_HOME/bin/fno" ]; then
     miss "cargo-install" "rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
     return 0
@@ -842,7 +825,6 @@ run_row() {
     codex-plugin-session)  row_codex_plugin_session ;;
     fno-sh-served)         row_fno_sh_served ;;
     fno-sh-head)           row_fno_sh_head ;;
-    fno-sh-legacy-pin)     row_fno_sh_legacy_pin ;;
     fno-update-released)   row_fno_update_released ;;
     fno-sh-nightly)        row_fno_sh_nightly ;;
     fno-sh-fresh)          row_fno_sh_fresh ;;
@@ -864,14 +846,16 @@ run_row() {
 
 # The row runs under a watchdog: an install that blocks forever must score as
 # a hang (exit 43, which the workflow refuses to read as an expected fail),
-# never as an honest channel failure.
+# never as an honest channel failure. 60m: above the cargo install's 2700s
+# bound with room for the post-install proofs, and under the job's 75m
+# ceiling so the script still scores the hang itself.
 run_row &
 row_pid=$!
 watched=0
 while kill -0 "$row_pid" 2>/dev/null; do
-  if [ "$watched" -ge 1500 ]; then
+  if [ "$watched" -ge 3600 ]; then
     kill "$row_pid" 2>/dev/null
-    printf 'FAIL[row] row exceeded the 1500s bound; scoring as a hang, not an honest fail\n'
+    printf 'FAIL[row] row exceeded the 2400s bound; scoring as a hang, not an honest fail\n'
     exit 43
   fi
   sleep 5

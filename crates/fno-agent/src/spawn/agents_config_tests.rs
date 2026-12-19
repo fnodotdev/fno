@@ -458,6 +458,44 @@ fn merge_gh_read_secs_reads_config_over_the_default() {
     clear_config_env();
 }
 
+/// The per-territory cap map binds a scope named in agents.territory_caps;
+/// every other territory, a value below one, and a missing map all read None
+/// so the caller falls back to the single default cap.
+#[test]
+fn territory_cap_override_reads_the_map_and_falls_back() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let dir = write_project_settings(
+        "territory-caps",
+        "schema_version = 1\n[agents.territory_caps]\nfnh = 6\n\"fno-books\" = 2\n",
+    );
+    assert_eq!(territory_cap_override(&dir, "fnh"), Some(6));
+    assert_eq!(territory_cap_override(&dir, "fno-books"), Some(2));
+    assert_eq!(
+        territory_cap_override(&dir, "absent"),
+        None,
+        "a scope not in the map reads None"
+    );
+
+    let below_one = write_project_settings(
+        "territory-caps-below",
+        "schema_version = 1\n[agents.territory_caps]\nfnh = 0\n",
+    );
+    assert_eq!(
+        territory_cap_override(&below_one, "fnh"),
+        None,
+        "a cap below one is ignored so the territory keeps the default"
+    );
+
+    let bare = write_project_settings("territory-caps-bare", "schema_version = 1\n");
+    assert_eq!(
+        territory_cap_override(&bare, "fnh"),
+        None,
+        "no map at all reads None"
+    );
+    clear_config_env();
+}
+
 /// The env outranks the config, and a zero reads as unset in both
 /// tiers - a zero bound would refuse every read.
 #[test]
@@ -496,6 +534,70 @@ fn merge_gh_read_secs_env_outranks_config_and_zero_reads_unset() {
         merge_gh_read_secs(&project),
         5,
         "a cleared flag reads as unset"
+    );
+    clear_config_env();
+}
+
+/// The merge-flow ceiling reads `bounds.merge_flow_ceiling_secs` and
+/// falls back to the 120s default when nothing is set.
+#[test]
+fn merge_flow_ceiling_secs_reads_config_over_the_default() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let bare = write_project_settings("flow-ceiling-bare", "schema_version = 1\n");
+    assert_eq!(
+        merge_flow_ceiling_secs(&bare),
+        DEFAULT_MERGE_FLOW_CEILING_SECS,
+        "no key anywhere reads the default"
+    );
+    let project = write_project_settings(
+        "flow-ceiling-config",
+        "[bounds]\nmerge_flow_ceiling_secs = 90\n",
+    );
+    assert_eq!(merge_flow_ceiling_secs(&project), 90);
+    clear_config_env();
+}
+
+/// The ceiling's flag and env outrank the config. Env 0 is a genuine value:
+/// a zero ceiling walls the flow at its first boundary. The flag reads 0 as
+/// unset because the parse refuses a zero flag before the read ever runs.
+#[test]
+fn merge_flow_ceiling_secs_flag_env_rank_over_config_and_zero_env_is_genuine() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let project = write_project_settings(
+        "flow-ceiling-env",
+        "[bounds]\nmerge_flow_ceiling_secs = 90\n",
+    );
+    std::env::set_var("FNO_MERGE_FLOW_CEILING_SECS", "5");
+    assert_eq!(
+        merge_flow_ceiling_secs(&project),
+        5,
+        "the env outranks the config"
+    );
+    std::env::set_var("FNO_MERGE_FLOW_CEILING_SECS", "0");
+    assert_eq!(
+        merge_flow_ceiling_secs(&project),
+        0,
+        "a zero env is a genuine zero ceiling"
+    );
+    set_merge_flow_ceiling_flag(120);
+    assert_eq!(
+        merge_flow_ceiling_secs(&project),
+        120,
+        "the --flow-ceiling-secs flag outranks a genuine zero env"
+    );
+    set_merge_flow_ceiling_flag(0);
+    assert_eq!(
+        merge_flow_ceiling_secs(&project),
+        0,
+        "a cleared flag falls back to the env"
+    );
+    std::env::remove_var("FNO_MERGE_FLOW_CEILING_SECS");
+    assert_eq!(
+        merge_flow_ceiling_secs(&project),
+        90,
+        "a cleared flag and no env read the config"
     );
     clear_config_env();
 }

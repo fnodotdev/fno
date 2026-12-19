@@ -117,6 +117,28 @@ fn claude_auto_mode_setup_requires_explicit_approval() {
 }
 
 #[test]
+fn backlog_prefix_proposes_the_global_default_and_never_overrides() {
+    // A machine default: global layer, the built-in `x` (never `fn`, the
+    // footnote harness's prefix). Writing into the repo around the cwd once
+    // overrode a user's prefix and landed in ~/.claude, which is a git repo.
+    let step = STEPS.iter().find(|s| s.id == "backlog-prefix").unwrap();
+    assert_eq!(step.layer, Layer::Global);
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global.toml");
+    let project = dir.path().join("project.toml");
+    let mut skips = Vec::new();
+    let p = propose_backlog_prefix(&global, &project, &mut skips).unwrap();
+    assert_eq!((p.value.as_str(), p.scope), ("x", "global"));
+    // A prefix in either file is the user's choice: no proposal.
+    for (path, other) in [(&global, &project), (&project, &global)] {
+        std::fs::write(path, "[backlog]\nid_prefix = \"x-\"\n").unwrap();
+        let _ = std::fs::remove_file(other);
+        assert!(propose_backlog_prefix(&global, &project, &mut skips).is_none());
+    }
+    assert!(skips.iter().all(|s| s.contains("never overwrites")));
+}
+
+#[test]
 fn step_selection_offers_both_layers_and_filters() {
     // The table is askable: unique ids, real question text, both layers
     // always offered (the plan forbids a choose-one).
@@ -228,7 +250,9 @@ fn the_report_shape_and_wire_fold_hold() {
     // restart ask, already-installed is done without one, and a manual
     // finish or failure blocks on a human.
     let mut rep = Report::default();
-    fold_wire_line("wired the fno plugin into your agent CLIs:", &mut rep);
+    fold_wire_line("found: Claude Code, Codex CLI, pi, agy", &mut rep);
+    fold_wire_line("  Claude Code: wiring...", &mut rep);
+    fold_wire_line("  full failure output: /x/auto-wire-failures.log", &mut rep);
     fold_wire_line("  Claude Code: installed", &mut rep);
     fold_wire_line("  Codex CLI: already installed", &mut rep);
     fold_wire_line(
@@ -575,4 +599,108 @@ fn the_permission_rules_step_reports_each_outcome_and_only_writes_what_it_is_giv
         .skipped
         .iter()
         .any(|s| s.contains("no Claude Code, codex or opencode config home")));
+}
+
+/// x-216a bug 4: every code the run step emits must sit in [`CODES`]. On
+/// main the usage-report row code was missing and the wizard's apply path
+/// panicked with exit 101 in the person's terminal. The scan reads the
+/// literal `row(` sites out of the source and holds the table as its own
+/// denominator; the five variable-code sites (`fold_wire_line`'s two
+/// branches and `fold_prereq`'s three callers) are pinned by hand, because
+/// a source scan cannot see through their parameters.
+#[test]
+fn every_emitted_row_code_is_in_codes() {
+    // The scan can match its own target: the anchor code is in the table,
+    // and the scan below must find the literal site that emits it.
+    assert!(CODES.iter().any(|(c, _)| *c == "config_set_refused"));
+    assert!(
+        CODES.iter().any(|(c, _)| *c == "usage_report_consent"),
+        "the usage-report row code joins the table (x-216a bug 4)"
+    );
+    for (code, fix) in CODES {
+        assert!(!fix.trim().is_empty(), "code {code} carries no fix");
+    }
+
+    let src = include_str!("setup_run.rs");
+    let bytes = src.as_bytes();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut at = 0usize;
+    while let Some(found) = src[at..].find("row(") {
+        let mut cursor = at + found + 4;
+        at = cursor;
+        // Skip whitespace (multi-line calls), then require a quote: the
+        // `fn row(` definition and the variable-text call sites open with
+        // something else and are skipped; the variable-code sites (a
+        // literal text, then an identifier) stop at the guard below.
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'"' {
+            continue;
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        while parts.len() < 2 {
+            // A variable-code site (`row("needs_human", code, ...)`) breaks
+            // here: the next byte is an identifier, and searching on would
+            // steal a quote from a later line and pin a code the call
+            // never emits. Those codes are pinned explicitly below.
+            if cursor >= bytes.len() || bytes[cursor] != b'"' {
+                break;
+            }
+            let Some(open) = src[cursor..].find('"') else {
+                break;
+            };
+            let open = cursor + open + 1;
+            let Some(close) = src[open..].find('"') else {
+                break;
+            };
+            parts.push(&src[open..open + close]);
+            cursor = open + close + 1;
+            while cursor < bytes.len()
+                && (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b',')
+            {
+                cursor += 1;
+            }
+        }
+        if parts.len() == 2 {
+            seen.push(parts[1]);
+        }
+    }
+    assert!(
+        seen.iter().any(|c| *c == "config_set_refused"),
+        "the scan must find the anchor's literal site"
+    );
+    assert!(
+        seen.iter().any(|c| *c == "usage_report_consent"),
+        "the scan must find the site that panicked on main (x-216a bug 4)"
+    );
+    for code in &seen {
+        assert!(
+            CODES.iter().any(|(c, _)| c == code),
+            "row code {code:?} is emitted but has no CODES entry; the apply path would panic"
+        );
+    }
+
+    for code in [
+        "wiring_failed",
+        "wiring_manual",
+        "cargo_bin_off_path",
+        "uv_missing",
+        "skills_channel_missing",
+    ] {
+        assert!(
+            CODES.iter().any(|(c, _)| *c == code),
+            "variable-code site emits {code} with no CODES entry"
+        );
+    }
+
+    // Both arms of the row() guard: a known code carries its table fix; an
+    // unknown code builds a row whose fix names the miss, never a panic.
+    let known = row("needs_human", "usage_report_consent", "m".into());
+    assert!(known.fix.contains("fno doctor telemetry on"));
+    let unknown = row("needs_human", "not_a_real_code", "m".into());
+    assert!(
+        unknown.fix.contains("no fix entry"),
+        "an unknown code must fall back, not panic"
+    );
 }

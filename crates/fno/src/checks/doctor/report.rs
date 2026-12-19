@@ -106,6 +106,38 @@ pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
     }
 }
 
+/// The telemetry keys a `ps eww` env dump lacks. One key alone is not proof:
+/// a daemon born with a partial env still reports nothing usable.
+pub(crate) fn missing_otel_keys(env: &str) -> Vec<&'static str> {
+    // An endpoint that is not fno's loopback receiver is the operator's own
+    // collector: the settings writer leaves it alone, so the probe only asks
+    // that telemetry is on.
+    let operator_owned = env
+        .split_whitespace()
+        .find_map(|token| {
+            token
+                .strip_prefix(crate::claude_otel_env::LOGS_ENDPOINT)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .is_some_and(|url| !url.starts_with("http://127.0.0.1:"));
+    let required = if operator_owned {
+        &crate::claude_otel_env::KEYS[..1]
+    } else {
+        &crate::claude_otel_env::KEYS[..]
+    };
+    required
+        .iter()
+        .copied()
+        .filter(|key| {
+            !env.split_whitespace().any(|token| {
+                token
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('='))
+            })
+        })
+        .collect()
+}
+
 /// The running claude daemon's own env: a daemon keeps the env it was born
 /// with, so a settings fix does not reach it until it restarts.
 /// The pid is `Some` only when a running daemon lacks the keys.
@@ -132,13 +164,13 @@ pub(crate) fn claude_daemon_otel() -> (Option<String>, Value) {
     };
     match run("ps", &["eww", "-o", "command=", "-p", &pid]) {
         Some(env) if env.contains("HOME=") => {
-            let status = if env.contains("CLAUDE_CODE_ENABLE_TELEMETRY=") {
-                "present"
+            let absent = missing_otel_keys(&env);
+            if absent.is_empty() {
+                (None, json!({"status": "present", "pid": pid}))
             } else {
-                "missing"
-            };
-            let missing = (status == "missing").then(|| pid.clone());
-            (missing, json!({"status": status, "pid": pid}))
+                let finding = json!({"status": "missing", "pid": pid, "missing_keys": absent});
+                (Some(pid), finding)
+            }
         }
         _ => (None, json!({"status": "unknown", "pid": pid})),
     }
@@ -217,7 +249,7 @@ pub(crate) fn resolve_binary() -> Option<String> {
             }
         }
     }
-    // sibling of the running binary (the co-installed cargo triad).
+    // sibling of the running binary (the co-installed cargo pair).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("fno-agent");
@@ -435,9 +467,24 @@ pub(crate) fn read_json_object(path: &Path) -> Option<Map<String, Value>> {
 pub(crate) struct Probes(Value);
 
 impl Probes {
+    /// One readiness read per source argument per process: each read spawns
+    /// source-pin, census, mux ls and version probes, and a report asks
+    /// for it from a dozen collectors.
     pub(crate) fn compute(source: Option<&str>) -> Probes {
-        let source = source.map(PathBuf::from);
-        Probes(crate::doctor_update::update_readiness(source.as_deref()))
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<Option<String>, Value>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        let key = source.map(str::to_string);
+        if let Some(hit) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return Probes(hit);
+        }
+        let path = source.map(PathBuf::from);
+        let value = crate::doctor_update::update_readiness(path.as_deref());
+        if let Ok(mut c) = cache.lock() {
+            c.insert(key, value.clone());
+        }
+        Probes(value)
     }
     pub(crate) fn get(&self, key: &str) -> Value {
         self.0
@@ -568,7 +615,7 @@ pub(crate) fn plugin_file_report(active_raw: &str) -> Value {
             map.insert(
                 "detail".into(),
                 Value::String(format!(
-                    "active Claude plugin bytes are stale; run `claude plugin update {plugin_id}`, then restart the session; `fno doctor update` does NOT refresh this artifact"
+                    "active Claude plugin bytes are stale; review can continue; run `claude plugin update {plugin_id}`, then restart the session; `fno doctor update` does NOT refresh this artifact"
                 )),
             );
         }

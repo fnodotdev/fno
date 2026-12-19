@@ -96,8 +96,9 @@ impl Proposal {
 }
 
 /// Every row code and its fix line - the `next_action` the report names.
-/// Append-only: a code lands here when its step lands, and [`row`] refuses
-/// to build a code this table does not carry.
+/// Append-only: a code lands here when its step lands. [`row`] falls back
+/// for a code this table does not carry, and the scan test keeps every
+/// emitted code on the table so the fallback stays a last resort.
 const CODES: &[(&str, &str)] = &[
     ("gh_not_signed_in", "gh auth login"),
     ("gh_scope_missing", "gh auth refresh -s repo -s workflow"),
@@ -159,6 +160,10 @@ const CODES: &[(&str, &str)] = &[
         "read the messaging line above, then rerun `fno config setup run --only messaging`",
     ),
     (
+        "attention_remote_unfinished",
+        "read the attention line above, then rerun `fno config setup run --only attention-remote`",
+    ),
+    (
         "daemon_start_failed",
         "run `fno-agent restart --if-down`, read its cause, then rerun `fno config setup run`",
     ),
@@ -173,6 +178,10 @@ const CODES: &[(&str, &str)] = &[
     (
         "skills_channel_missing",
         "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+    ),
+    (
+        "usage_report_consent",
+        "run `fno doctor telemetry on` to see the exact report and answer at the terminal",
     ),
 ];
 
@@ -198,13 +207,15 @@ impl Row {
 }
 
 /// Build a row, pulling its fix from [`CODES`]. A code missing from the
-/// table is a programming error, not a runtime state.
+/// table still builds a row: the apply path runs in the person's terminal,
+/// so the fix names the miss instead of panicking under them. The scan test in `setup_run_tests.rs` holds the table as the
+/// denominator for every emitted code.
 fn row(list: &'static str, code: &'static str, message: String) -> Row {
     let fix = CODES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, f)| *f)
-        .expect("row code missing from CODES");
+        .unwrap_or("report this to the fno team: a setup row code had no fix entry");
     Row {
         list,
         code,
@@ -423,6 +434,13 @@ pub const STEPS: &[Step] = &[
         effect: "writes backlog.render_path = ~/.fno/render/{project}/backlog.html when the vault is on and the key is unset",
     },
     Step {
+        id: "backlog-prefix",
+        layer: Layer::Global,
+        kind: Kind::Act,
+        question: "Mint backlog node IDs as x-<4 hex> on this machine?",
+        effect: "writes backlog.id_prefix = x and backlog.id_hex_width = 4 together into the global config when no config file sets a prefix",
+    },
+    Step {
         id: "review-merge",
         layer: Layer::Global,
         kind: Kind::Approve,
@@ -491,13 +509,6 @@ pub const STEPS: &[Step] = &[
         kind: Kind::Approve,
         question: "Queue this repo's merged PRs through a merge queue?",
         effect: "writes the gate workflow fno's own queue dispatches when the repo runs it, and names the ruleset command that turns GitHub's queue on where auto or provider=github picks it",
-    },
-    Step {
-        id: "backlog-prefix",
-        layer: Layer::Project,
-        kind: Kind::Act,
-        question: "Mint backlog node IDs as fn-<4 hex> for this repo?",
-        effect: "writes backlog.id_prefix = fn and backlog.id_hex_width = 4 together when no prefix is configured",
     },
     Step {
         id: "cargo-toolchain",
@@ -823,10 +834,16 @@ const TOOL_PROBE_TIMEOUT_SECS: u64 = 30;
 
 /// Fold one auto-wire outcome line into the report. The command's lines are
 /// stable human text pinned by its own tests: `Label: installed`,
-/// `Label: already installed`, `needs a manual finish`, `FAILED`.
+/// `Label: already installed`, `needs a manual finish`, `FAILED`. The
+/// progress lines (`found:`, `Label: wiring...`, the failure-log pointer)
+/// carry no outcome.
 fn fold_wire_line(line: &str, rep: &mut Report) {
     let t = line.trim();
-    if t.is_empty() || t.starts_with("wired the fno plugin") {
+    if t.is_empty()
+        || t.starts_with("found:")
+        || t.ends_with(": wiring...")
+        || t.starts_with("full failure output:")
+    {
         return;
     }
     if t.contains("FAILED") || t.contains("needs a manual finish") {
@@ -851,8 +868,12 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
 }
 
 /// The gh login probe: authenticated is skipped, otherwise the step is the
-/// report's one needs-human row, because login opens a browser.
+/// report's one needs-human row, because login opens a browser. A gh shim an
+/// older install left on PATH goes first, so the probe asks the real gh.
 fn step_gh_auth(rep: &mut Report) {
+    for line in crate::gh_proxy::remove_shims() {
+        rep.done.push(format!("gh-shim: {line}"));
+    }
     let mut cmd = std::process::Command::new("gh");
     cmd.arg("auth").arg("status");
     let read = output_with_timeout(&mut cmd, GH_PROBE_TIMEOUT_SECS);
@@ -1295,14 +1316,25 @@ jobs:
     .to_string()
 }
 
-/// The proposal half of the backlog-prefix step: the fixed scheme (the
-/// ruling: prefix `fn`, 4 hex digits, every repo) when no config file sets
-/// the key yet, else `None` with the skip reason pushed. A configured
-/// prefix is the project's own choice; setup never overwrites one.
-fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Proposal> {
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let project = root.join(".fno").join("config.toml");
-    if crate::config_defaults::key_set(Some(&global), Some(&project), "backlog.id_prefix") {
+/// The global and project config files the backlog-prefix step reads.
+fn backlog_prefix_files(root: &Path) -> (PathBuf, PathBuf) {
+    (
+        crate::model_catalog::state_dir().join("config.toml"),
+        root.join(".fno").join("config.toml"),
+    )
+}
+
+/// The proposal half of the backlog-prefix step: the machine default (the
+/// built-in prefix `x`, 4 hex digits) when no config file sets the key yet,
+/// else `None` with the skip reason pushed. A configured prefix is the
+/// user's own choice; setup never overwrites one. `fn` is never proposed:
+/// it is the footnote harness's prefix.
+fn propose_backlog_prefix(
+    global: &Path,
+    project: &Path,
+    skips: &mut Vec<String>,
+) -> Option<Proposal> {
+    if crate::config_defaults::key_set(Some(global), Some(project), "backlog.id_prefix") {
         skips.push(
             "backlog-prefix: backlog.id_prefix is configured; setup never overwrites it".into(),
         );
@@ -1311,9 +1343,10 @@ fn propose_backlog_prefix(root: &Path, skips: &mut Vec<String>) -> Option<Propos
     Some(Proposal {
         id: "backlog-prefix",
         key: "backlog.id_prefix".into(),
-        value: "fn".into(),
-        scope: "project",
-        reason: "the fixed scheme: nodes mint as fn-<4 hex>; the width rides the same write".into(),
+        value: "x".into(),
+        scope: "global",
+        reason: "the machine default: nodes mint as x-<4 hex>; the width rides the same write"
+            .into(),
         source: "default",
     })
 }
@@ -1329,49 +1362,45 @@ fn backlog_table_exists(path: &Path) -> bool {
     }
 }
 
-/// The backlog-prefix step: the pair written so it is never half set, one
-/// `config set` call per layer, each carrying both keys as `key=value`
-/// tokens. Project-scoped always; the global file too when it has no
-/// `[backlog]` table, so a session in a fresh worktree (its project file
-/// is untracked and absent there) still mints the scheme. A configured
-/// prefix in either file is the project's own choice; setup never
-/// overwrites it.
+/// The backlog-prefix step: the pair written in one `config set` call so it
+/// is never half set, into the global file only. Never the project file:
+/// that is the repo around the working directory, which may be any git
+/// repo (a plugin install runs from wherever the session sits), and a
+/// sandboxed `HOME` reads an empty global, so a project write there lands
+/// in a real repo. A global file that already has a `[backlog]` table is
+/// left alone, so the pair never overwrites a width the user set.
 fn step_backlog_prefix(exe: &Path, root: &Path, rep: &mut Report) {
+    let (global, project) = backlog_prefix_files(root);
     let mut skips = Vec::new();
-    let Some(p) = propose_backlog_prefix(root, &mut skips) else {
+    let Some(p) = propose_backlog_prefix(&global, &project, &mut skips) else {
         rep.skipped.extend(skips);
         return;
     };
+    if backlog_table_exists(&global) {
+        rep.skipped.push(format!(
+            "backlog-prefix: {} has a [backlog] table; setup never half-sets it",
+            global.display()
+        ));
+        return;
+    }
     let pairs = [
         ("backlog.id_prefix", p.value.as_str()),
         ("backlog.id_hex_width", "4"),
     ];
-    let global = crate::model_catalog::state_dir().join("config.toml");
-    let mut targets: Vec<(bool, &str)> = vec![(true, "project")];
-    if !backlog_table_exists(&global) {
-        targets.push((false, "global"));
-    }
-    let mut paths = Vec::new();
-    let mut errors = Vec::new();
-    for (local, label) in targets {
-        match config_set(exe, &pairs, local) {
-            Ok(path) => paths.push(path),
-            Err(e) => errors.push(format!("{label}: {e}")),
+    match config_set(exe, &pairs, false) {
+        Ok(path) => {
+            rep.done.push(format!(
+                "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
+                p.value
+            ));
+            rep.paths.push(path.display().to_string());
         }
-    }
-    if !paths.is_empty() {
-        rep.done.push(format!(
-            "backlog-prefix: backlog.id_prefix = {}, backlog.id_hex_width = 4",
-            p.value
-        ));
-        rep.paths
-            .extend(paths.into_iter().map(|p| p.display().to_string()));
-    }
-    for e in errors {
-        let message = format!("backlog-prefix: {e}");
-        rep.rows
-            .push(row("needs_human", "config_set_refused", message.clone()));
-        rep.needs_human.push(message);
+        Err(e) => {
+            let message = format!("backlog-prefix: global: {e}");
+            rep.rows
+                .push(row("needs_human", "config_set_refused", message.clone()));
+            rep.needs_human.push(message);
+        }
     }
 }
 
@@ -2221,7 +2250,8 @@ fn compute_proposals(
                 }
             }
             "backlog-prefix" => {
-                if let Some(p) = propose_backlog_prefix(root, skips) {
+                let (global, project) = backlog_prefix_files(root);
+                if let Some(p) = propose_backlog_prefix(&global, &project, skips) {
                     proposed.push(p);
                 }
             }
@@ -2572,19 +2602,8 @@ fn prerequisite_lines() -> Vec<String> {
                 .into(),
         );
     }
-    match crate::digest_overlay::fno_agent_bin_auto() {
-        None => rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into()),
-        Some(agents) => {
-            let dir = agents.parent().unwrap_or(Path::new("."));
-            for stem in ["fno-agent-daemon", "fno-agent-worker"] {
-                if !dir.join(stem).is_file() {
-                    rows.push(format!(
-                        "missing: {stem} beside {} - fix: `curl -fsSL fno.sh | sh`",
-                        agents.display()
-                    ));
-                }
-            }
-        }
+    if crate::digest_overlay::fno_agent_bin_auto().is_none() {
+        rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
     }
     rows
 }
@@ -3327,6 +3346,7 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Global, "groom-agent") => step_groom_agent(&exe, &mut rep, &mut loaded),
             (Layer::Global, "projects") => step_projects(&exe, &root, &mut rep),
             (Layer::Global, "render-path") => step_render_path(&exe, &mut rep),
+            (Layer::Global, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Global, "review-merge") => step_review_merge(&mut rep),
             (Layer::Global, "messaging") => step_messaging(&exe, prompting, None, &mut rep),
             (Layer::Global, "attention-remote") => step_attention_remote(&exe, prompting, &mut rep),
@@ -3347,7 +3367,6 @@ pub fn run(tail: &[OsString]) -> i32 {
             (Layer::Project, "review-bots") => rep.skipped.push(
                 "review-bots: review.github_apps left empty (no bot reviews requested)".into(),
             ),
-            (Layer::Project, "backlog-prefix") => step_backlog_prefix(&exe, &root, &mut rep),
             (Layer::Project, "merge-queue") => step_merge_queue(&exe, &root, &mut rep),
             (Layer::Contributor, "cargo-toolchain") => {
                 let mut cmd = std::process::Command::new("cargo");

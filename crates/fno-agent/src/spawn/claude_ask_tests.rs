@@ -436,6 +436,7 @@ fn argv_rows() {
         route: None,
         settings: None,
         role: None,
+        model_basis: None,
     };
     assert_eq!(
         build_argv("a", "hi", false, None, None, None, flags),
@@ -699,4 +700,50 @@ fn an_agent_caller_is_refused_on_allow_and_nothing_is_typed_or_answered() {
     let human = AnswerCaller::human();
     assert!(answer_thread_prompt(&home, "lead-row", "allow_once", &human).is_none());
     assert!(answer_thread_prompt(&home, "lead-row", "deny", &agent).is_none());
+}
+
+#[test]
+fn a_spawned_claude_worker_is_told_it_may_merge_its_own_pr() {
+    let tokens = merge_authority_tokens(&[]);
+    let [flag, prompt] = tokens.as_slice() else {
+        panic!("expected a flag and a prompt, got {tokens:?}");
+    };
+    assert_eq!(flag, "--append-system-prompt");
+    assert!(prompt.contains("D1089"));
+    assert!(prompt.contains("fno do pr merge"));
+    assert!(prompt.contains("auto_merge_approved"));
+}
+
+#[test]
+fn a_passthrough_system_prompt_keeps_its_own_text() {
+    let pass = vec!["--append-system-prompt".to_string(), "mine".to_string()];
+    assert!(merge_authority_tokens(&pass).is_empty());
+    let eq = vec!["--append-system-prompt=mine".to_string()];
+    assert!(merge_authority_tokens(&eq).is_empty());
+}
+
+#[test]
+fn a_routed_servers_mode_applies_only_when_the_spawn_names_no_posture() {
+    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let declared = Some("dontAsk");
+    assert_eq!(route_default_permission_mode(&[], declared), declared);
+    assert_eq!(route_default_permission_mode(&[], None), None);
+    assert_eq!(route_default_permission_mode(&[], Some("")), None);
+    for named in [
+        words(&["--permission-mode", "plan"]),
+        words(&["--permission-mode=plan"]),
+        words(&["--yolo"]),
+        words(&["-Y"]),
+        words(&["--dangerously-skip-permissions"]),
+    ] {
+        assert_eq!(
+            route_default_permission_mode(&named, declared),
+            None,
+            "{named:?}"
+        );
+    }
+    assert_eq!(
+        route_default_permission_mode(&words(&["--effort", "high"]), declared),
+        declared
+    );
 }

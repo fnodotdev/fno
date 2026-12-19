@@ -33,7 +33,8 @@ pub fn unset_value(key: &str, scope: &str) -> Res<UnsetResult> {
     let retired = model::RETIRED_DISPATCH_KEYS.contains(&bare)
         || model::RENAMED_DISPATCH_KEYS
             .iter()
-            .any(|(old, _)| *old == bare);
+            .any(|(old, _)| *old == bare)
+        || model::is_old_spawn_substrate_key(bare);
     // `mux.keys` is a free-form action table, so its entries are not model
     // fields; an entry must still be removable to clear a bad rebind.
     let rebind_action = bare

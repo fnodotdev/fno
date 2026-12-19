@@ -32,6 +32,22 @@ fn unreadable_config_refuses_the_mint() {
 }
 
 #[test]
+fn a_docs_type_project_reads_its_work_map_type() {
+    let _lock = crate::claims::test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("cfg.toml");
+    std::fs::write(
+        &cfg,
+        "[[work.workspaces.main.projects]]\nname = \"testdocs\"\npath = \"/tmp/testdocs\"\ntype = \"docs\"\n\n[[work.workspaces.main.projects]]\nname = \"testcode\"\npath = \"/tmp/testcode\"\ntype = \"backend\"\n",
+    )
+    .unwrap();
+    let _guard = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
+    assert_eq!(project_type("testdocs").as_deref(), Some("docs"));
+    assert_eq!(project_type("testcode").as_deref(), Some("backend"));
+    assert_eq!(project_type("no-such-project-here"), None);
+}
+
+#[test]
 fn the_receipt_carries_the_number_only_when_minted() {
     let hash_only = Born {
         id: "x-aaaa".into(),
@@ -98,6 +114,14 @@ fn a_per_create_prefix_parses_and_the_mint_gate_refuses_a_bad_word() {
         !node_ref::valid_prefix_word("Bad-Prefix"),
         "the word gate holds the id shape"
     );
+    assert!(node_ref::valid_prefix_word("abcdefg"), "7 chars pass");
+    assert!(!node_ref::valid_prefix_word("abcdefgh"), "8 chars refuse");
+    assert!(
+        node_ref::is_wellformed_node_id("abcdefgh-1a2b"),
+        "an 8-char legacy id still resolves"
+    );
+    let long = mint_node_id_prefixed(&Default::default(), "abcdefgh").unwrap_err();
+    assert!(long.contains("up to 7"), "{long}");
     let mint = mint_node_id_prefixed(&Default::default(), "Bad-Prefix").unwrap_err();
     assert!(mint.contains("invalid prefix"), "{mint}");
 }
@@ -318,7 +342,9 @@ fn concurrent_tombstone_records_keep_every_id() {
 #[test]
 fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     let parse = |extra: &[&str]| {
-        let mut tail: Vec<String> = ["a title", "--why", "w"].map(String::from).to_vec();
+        let mut tail: Vec<String> = ["a title", "--why", "the goal behind it"]
+            .map(String::from)
+            .to_vec();
         tail.extend(extra.iter().map(|s| s.to_string()));
         match parse_idea(&tail) {
             ParsedIdea::Args(a) => a.add,
@@ -333,4 +359,18 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
     assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
     assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+}
+
+#[test]
+fn a_placeholder_why_is_refused_and_a_phrase_is_admitted() {
+    for stub in ["s", "w", "  s  ", "tbd", "todo", "n/a", "", "       "] {
+        let m = why_text_refusal("--why", stub).unwrap_or_else(|| panic!("`{stub}` must refuse"));
+        assert!(m.contains("too short"), "{m}");
+        assert!(m.contains("minimum 8"), "{m}");
+    }
+    assert!(why_text_refusal("why=", "s")
+        .unwrap()
+        .starts_with("Error: why= `s`"));
+    assert_eq!(why_text_refusal("--why", "the goal"), None);
+    assert_eq!(why_text_refusal("--why", "  fix the CI  "), None);
 }

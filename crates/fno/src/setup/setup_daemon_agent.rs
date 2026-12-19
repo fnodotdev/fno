@@ -33,7 +33,7 @@ pub(crate) struct DaemonAgentReceipt {
 
 /// The typed receipt the step folds into report rows.
 pub(crate) fn install() -> DaemonAgentReceipt {
-    let daemon_bin = resolve_daemon_binary();
+    let daemon_bin = resolve_daemon_image();
     let agents_dir = launch_agents_dir();
     let agents_home = fno_agents_home();
     if cfg!(target_os = "macos") && !daemon_bin.is_empty() {
@@ -70,7 +70,7 @@ pub(crate) fn install_into(
     if daemon_bin.is_empty() {
         return DaemonAgentReceipt {
             status: "failed".to_string(),
-            detail: "fno-agent-daemon binary not found next to fno-agent; reinstall (`curl -fsSL fno.sh | sh`)".to_string(),
+            detail: "no fno image found; reinstall (`curl -fsSL fno.sh | sh`)".to_string(),
             plist: None,
             label: None,
         };
@@ -122,19 +122,21 @@ pub(crate) fn install_into(
     }
 }
 
-/// The daemon binary the plist pins. The plist must outlive this process:
+/// The daemon image the plist pins. The plist must outlive this process:
 /// a dev-worktree binary dies with its worktree (the corpse class the
 /// web-bridge resolver names), so the deployed copy on PATH is the first
-/// pick and the `fno-agent-daemon` sibling of the resolved fno-agent is
-/// the fallback. Empty when neither resolves.
-fn resolve_daemon_binary() -> String {
-    if let Some(found) = which("fno-agent-daemon") {
-        return found;
-    }
-    crate::digest_overlay::fno_agent_bin_auto()
-        .and_then(|bin| bin.parent().map(|d| d.join("fno-agent-daemon")))
-        .filter(|bin| bin.is_file())
-        .map(|bin| bin.display().to_string())
+/// pick and the sibling of the resolved fno-agent is the fallback.
+/// Empty when neither resolves.
+fn resolve_daemon_image() -> String {
+    let sibling = |name: &str| {
+        crate::digest_overlay::fno_agent_bin_auto()
+            .and_then(|bin| bin.parent().map(|d| d.join(name)))
+            .filter(|bin| bin.is_file())
+            .map(|bin| bin.display().to_string())
+    };
+    which(fno_proto::lane::IMAGE_NAME)
+        .map(String::from)
+        .or_else(|| sibling(fno_proto::lane::IMAGE_NAME))
         .unwrap_or_default()
 }
 
@@ -244,11 +246,26 @@ fn forwarded_env_xml(lookup: impl Fn(&str) -> Option<String>) -> String {
         .collect()
 }
 
-/// Render the daemon LaunchAgent plist. No filesystem writes.
+/// Render the daemon LaunchAgent plist. No filesystem writes. The nested
+/// daemon spelling (`fno agent internal runtime daemon --home ...`) is what
+/// launchd runs; the fno image resolves to it through the lane table.
 fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
     let home = home();
     let logs = crate::state_layout::home_of(&home.join(".fno"), "logs");
     let esc = xml_escape;
+    let launch = fno_proto::lane::LaneLaunch::for_image(
+        PathBuf::from(daemon_bin),
+        fno_proto::lane::Lane::Daemon,
+    );
+    let mut argv: Vec<String> = std::iter::once(launch.image.display().to_string())
+        .chain(launch.lane_argv.iter().map(|s| s.to_string()))
+        .collect();
+    argv.push("--home".into());
+    argv.push(agents_home.to_string());
+    let daemon_args: String = argv
+        .iter()
+        .map(|a| format!("    <string>{}</string>\n", esc(a)))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -268,10 +285,7 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
 
   <key>ProgramArguments</key>
   <array>
-    <string>{daemon_bin}</string>
-    <string>--home</string>
-    <string>{agents_home}</string>
-  </array>
+{daemon_args}  </array>
 
   <!-- launchd launches with a minimal PATH; capture install-time PATH so
        the daemon's children resolve without a login shell. -->
@@ -311,7 +325,7 @@ fn render_plist(daemon_bin: &str, agents_home: &str, label: &str) -> String {
 "#,
         label = esc(label),
         file = DAEMON_PLIST_FILENAME,
-        daemon_bin = esc(daemon_bin),
+        daemon_args = daemon_args,
         agents_home = esc(agents_home),
         mux_dir = esc(&crate::proto::mux_dir().display().to_string()),
         forwarded = forwarded_env_xml(|k| std::env::var(k).ok()),
@@ -444,11 +458,7 @@ mod tests {
         let _guard = SEAM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("FNO_TEST_DAEMON_AGENT_LOADED", loaded.to_string());
         std::env::set_var("FNO_TEST_DAEMON_AGENT_LAUNCHCTL", script);
-        let receipt = install_into(
-            dir,
-            "/usr/local/bin/fno-agent-daemon",
-            "/Users/u/.fno/agents",
-        );
+        let receipt = install_into(dir, "/usr/local/bin/fno", "/Users/u/.fno/agents");
         std::env::remove_var("FNO_TEST_DAEMON_AGENT_LOADED");
         std::env::remove_var("FNO_TEST_DAEMON_AGENT_LAUNCHCTL");
         receipt.status
@@ -457,7 +467,7 @@ mod tests {
     #[test]
     fn the_plist_starts_at_login_and_restarts_crashes_only() {
         let rendered = render_plist(
-            "/usr/local/bin/fno-agent-daemon",
+            "/usr/local/bin/fno",
             "/Users/u/.fno/agents",
             &daemon_label(),
         );
@@ -496,7 +506,7 @@ mod tests {
         // The unchanged verdict needs the plist bytes already on disk, or
         // the write lands as changed and the flow reaches bounce instead.
         let rendered = render_plist(
-            "/usr/local/bin/fno-agent-daemon",
+            "/usr/local/bin/fno",
             "/Users/u/.fno/agents",
             &daemon_label(),
         );
