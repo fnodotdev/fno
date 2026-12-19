@@ -172,6 +172,11 @@ fn a_help_call_lands_no_refusal_row_even_when_it_errored() {
 fn help_and_clean_exit_helpers_read_the_call_and_the_output() {
     assert!(is_help_call("fno do pr create --help"));
     assert!(!is_help_call("grep -h pattern file"));
+    assert!(is_help_call("fno do pr create --help | head"));
+    assert!(!is_help_call("fno a --help; fno b"));
+    assert!(!is_help_call("fno a --help && fno b"));
+    assert!(!is_help_call("fno a --help || fno b"));
+    assert!(!is_help_call("fno a --help\nfno b"));
     assert!(!is_help_call("fno do pr create --title help"));
     assert!(crate::session_activity::codex_output_exited_clean(
         r#"{"exit_code": 0, "output": "Usage: fno do pr create [flags]"}"#
@@ -182,6 +187,13 @@ fn help_and_clean_exit_helpers_read_the_call_and_the_output() {
     assert!(!crate::session_activity::codex_output_exited_clean(
         "Usage: no exit code at all"
     ));
+    // A clean exit clears only the usage bucket: a piped refusal exits 0.
+    let piped = |out: &str| {
+        let text = format!(r#"{{"exit_code": 0, "output": "{out}"}}"#);
+        crate::session_activity::codex_output_exited_clean(&text)
+            && crate::refusal_rate::buckets_of(&text).any(|b| b == "gate_refusal")
+    };
+    assert!(piped("spawn-gate: refused"));
 }
 
 #[test]

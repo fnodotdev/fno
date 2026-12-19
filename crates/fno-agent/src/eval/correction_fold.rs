@@ -638,9 +638,14 @@ fn pop_codex_call(st: &mut SessionState, call_id: Option<&str>) -> Option<String
     pos.map(|pos| st.codex_calls.remove(pos).1)
 }
 
-/// A `--help` call prints usage on purpose: never a refusal, even
-/// when its exit status or flag is missing from the transcript.
+/// A single `--help` command prints usage on purpose: never a refusal, even
+/// when its exit status or flag is missing from the transcript. A pipe is
+/// still one command. A `;`, `&&`, `||` or newline joins a second command
+/// whose refusal this call must not hide.
 fn is_help_call(cmd: &str) -> bool {
+    if cmd.contains([';', '\n']) || cmd.contains("&&") || cmd.contains("||") {
+        return false;
+    }
     cmd.split_whitespace()
         .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help"))
 }
@@ -747,14 +752,17 @@ fn scan_codex_output(
     }
     let cid = p.get("call_id").and_then(Value::as_str);
     let cmd = pop_codex_call(st, cid);
-    if crate::session_activity::codex_output_exited_clean(&text)
-        || cmd.as_deref().is_some_and(is_help_call)
-    {
+    if cmd.as_deref().is_some_and(is_help_call) {
         return;
     }
     let Some(bucket) = crate::refusal_rate::buckets_of(&text).find(|b| *b != "timeout") else {
         return;
     };
+    // A pipe (`fno x | tail`) exits 0 after a real refusal, so a clean exit
+    // clears only the usage text a successful call prints.
+    if bucket == "usage_error" && crate::session_activity::codex_output_exited_clean(&text) {
+        return;
+    }
     let line = crate::refusal_rate::bucket_line(&text, bucket);
     let mut counts = ScrubCounts::default();
     let (reason, _) = scrub_quote(&line, &mut counts);
