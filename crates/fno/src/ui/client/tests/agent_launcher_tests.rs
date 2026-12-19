@@ -2878,6 +2878,42 @@ mod source_picker_cases {
         }
     }
 
+    /// Enter on a draft with a PR picked: nothing may reach the wire, and the
+    /// refusal names the fix. The PR's head would otherwise be cut fresh from
+    /// origin/main on the remote host or in place.
+    fn refused_pr_launch(
+        configure: impl FnOnce(&mut super::super::agent_launcher::Launcher),
+    ) -> String {
+        let guard = crate::model_catalog::state_env_lock();
+        let (mut v, _fx) = pill_view(&guard);
+        let l = v.launcher.as_mut().unwrap();
+        l.draft.message = "go".into();
+        l.draft.pr = Some(pr(11, "idle", false));
+        l.draft.branch = Some("idle".into());
+        configure(l);
+        let mut sock: Vec<u8> = Vec::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let _ = super::super::agent_launcher::launcher_keys(&mut v, b"\r", &mut sock).await;
+        });
+        assert!(sock.is_empty(), "a refused PR launch sends nothing");
+        match &v.launcher.as_ref().unwrap().phase {
+            Phase::Refused { reason, .. } => reason.clone(),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pr_pick_refuses_a_remote_host_and_an_unticked_worktree_box() {
+        let remote = refused_pr_launch(|l| {
+            l.draft.worktree = Some(true);
+            l.draft.host = Some("box".into());
+        });
+        assert!(remote.contains("this machine only"), "{remote}");
+        let in_place = refused_pr_launch(|l| l.draft.worktree = Some(false));
+        assert!(in_place.contains("needs a worktree"), "{in_place}");
+    }
+
     #[test]
     fn a_stale_lookup_never_fills_another_project() {
         let mut v = fixture();

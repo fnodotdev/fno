@@ -122,13 +122,17 @@ pub(crate) fn land(view: &mut super::super::View, cwd: &str, read: SourceRead) {
 impl SourceRead {
     /// The agent working in the worktree that holds `branch`, if one is live.
     pub(crate) fn branch_user(&self, branch: &str) -> Option<&str> {
-        let wt = self
-            .worktrees
-            .iter()
-            .find(|w| w.branch.as_deref() == Some(branch))?;
+        // The main checkout contains its nested worktrees, so an agent
+        // belongs to the DEEPEST worktree holding its cwd.
         self.agents
             .iter()
-            .find(|(_, cwd)| inside(cwd, &wt.path))
+            .find(|(_, cwd)| {
+                self.worktrees
+                    .iter()
+                    .filter(|w| inside(cwd, &w.path))
+                    .max_by_key(|w| w.path.trim_end_matches('/').len())
+                    .is_some_and(|w| w.branch.as_deref() == Some(branch))
+            })
             .map(|(name, _)| name.as_str())
     }
 
@@ -539,6 +543,11 @@ mod tests {
             unchecked: false,
         };
         assert_eq!(read.branch_user("a"), Some("w1"));
+        assert_eq!(
+            read.branch_user("main"),
+            None,
+            "a nested worktree's agent is not the main checkout's"
+        );
         assert_eq!(read.branch_user("b"), None);
         assert_eq!(read.branch_user("missing"), None);
         assert_eq!(read.node_user("x-1"), Some("t:1"));

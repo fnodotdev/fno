@@ -1094,6 +1094,8 @@ pub(crate) struct View {
     /// A catalog probe is wanted/in flight (the update-probe discipline).
     catalog_want: bool,
     catalog_inflight: bool,
+    /// Where an armed source-picked launch reports its off-loop check.
+    admit_tx: Option<tokio::sync::mpsc::UnboundedSender<agent_launcher::AdmitDone>>,
     /// A sweep command is in flight; one at a time, so a second tap queues
     /// nothing and is told so.
     sweep_inflight: bool,
@@ -1620,6 +1622,7 @@ impl View {
             // Prefetch at attach: the whole session serves the first list.
             catalog_want: true,
             catalog_inflight: false,
+            admit_tx: None,
         }
     }
 
@@ -3513,6 +3516,9 @@ async fn attach_and_run(
     let (flags_tx, mut flags_rx) = harness_flags::channel();
     let (catalog_tx, mut catalog_rx) =
         tokio::sync::mpsc::unbounded_channel::<agent_launcher::CatalogOutcome>();
+    let (admit_tx, mut admit_rx) =
+        tokio::sync::mpsc::unbounded_channel::<agent_launcher::AdmitDone>();
+    view.admit_tx = Some(admit_tx);
     // The composer source picker's PR and occupancy lookup, tagged with the
     // project it read so a landing after a project change is dropped.
     let (source_tx, mut source_rx) = tokio::sync::mpsc::unbounded_channel::<(
@@ -4314,6 +4320,12 @@ async fn attach_and_run(
                 // The tab bodies derive from the catalog at paint time, so a
                 // read landing mid-session re-renders them with no refresh
                 // step; the redraw above is the whole contract.
+                if let Err(e) = compositor.draw(&view.compose()) {
+                    break Err(format!("draw: {e}"));
+                }
+            }
+            Some(done) = admit_rx.recv() => {
+                let _ = agent_launcher::finish_admit(&mut view, &mut sock_w, done).await;
                 if let Err(e) = compositor.draw(&view.compose()) {
                     break Err(format!("draw: {e}"));
                 }

@@ -389,6 +389,9 @@ pub(crate) struct Launcher {
 
     /// The Branch chip's PR / Branch / Node source picker.
     pub source: source_picker::SourceState,
+
+    /// The source check of an armed PR or node launch is in flight.
+    pub checking: bool,
 }
 
 /// What committing the highlighted row does.
@@ -1008,6 +1011,7 @@ pub(crate) fn open_in(view: &mut View, squad: u64) {
             picker: None,
             sets: sets::Sets::load(),
             source: Default::default(),
+            checking: false,
         },
     };
     // An in-flight owned attempt re-arms its posture (AC2-EDGE): the dock
@@ -1488,7 +1492,7 @@ async fn submit(
     let request_id = l.next_request_id;
     l.next_request_id += 1;
     let selected = l.draft.harness();
-    let mut request = match prepare(view, request_id) {
+    let request = match prepare(view, request_id) {
         Ok(request) => request,
         Err(reason) => {
             if let Some(l) = view.launcher.as_mut() {
@@ -1497,26 +1501,30 @@ async fn submit(
             return Ok(());
         }
     };
-    // A source-picked launch re-reads occupancy and makes a PR head local
-    // before anything is sent; a refusal here never reaches the server.
+    // A PR launch runs on a branch made local on THIS machine and checked
+    // out in a worktree; a remote host or an unticked box would cut the
+    // branch fresh from origin/main instead. Refuse before any git runs.
     let picked = view
         .launcher
         .as_ref()
-        .map(|l| (l.draft.pr.clone(), l.draft.source_node.clone()));
-    if let Some((pr, node)) = picked.filter(|(pr, node)| pr.is_some() || node.is_some()) {
-        match source_picker::admit(&request.cwd, pr.as_ref(), node.as_deref()).await {
-            Ok(branch) => {
-                if let Some(branch) = branch {
-                    request.worktree = true;
-                    request.branch = Some(branch);
-                }
+        .map(|l| (l.draft.pr.clone(), l.draft.source_node.clone()))
+        .filter(|(pr, node)| pr.is_some() || node.is_some());
+    if picked.as_ref().is_some_and(|(pr, _)| pr.is_some()) {
+        let refusal = if request.host.is_some() {
+            Some("a PR launches on this machine only; set Run on to Local")
+        } else if !request.worktree {
+            Some("a PR launch needs a worktree; tick the worktree box")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            if let Some(l) = view.launcher.as_mut() {
+                l.phase = Phase::Refused {
+                    request_id,
+                    reason: reason.to_string(),
+                };
             }
-            Err(reason) => {
-                if let Some(l) = view.launcher.as_mut() {
-                    l.phase = Phase::Refused { request_id, reason };
-                }
-                return Ok(());
-            }
+            return Ok(());
         }
     }
     let Some(l) = view.launcher.as_mut() else {
@@ -1562,6 +1570,92 @@ async fn submit(
     l.show_detail = false;
     remember_harness(&selected);
     grammar::remember_launch(&l.draft);
+    if let Some((pr, node)) = picked {
+        // The occupancy re-read and the PR fetch can take a minute: they run
+        // off the UI loop and the result lands through `finish_admit`.
+        l.checking = true;
+        let (squad, tx) = (l.squad, view.admit_tx.clone());
+        let work = async move {
+            let result = source_picker::admit(&request.cwd, pr.as_ref(), node.as_deref()).await;
+            AdmitDone {
+                squad,
+                request,
+                result,
+            }
+        };
+        return match tx {
+            Some(tx) => {
+                tokio::spawn(async move {
+                    let _ = tx.send(work.await);
+                });
+                Ok(())
+            }
+            None => finish_admit(view, sock_w, work.await).await,
+        };
+    }
+    send_launch(view, sock_w, request).await
+}
+
+/// What the off-loop source check returns for one armed launch.
+pub(crate) struct AdmitDone {
+    squad: u64,
+    request: AgentLaunchRequest,
+    result: Result<Option<String>, String>,
+}
+
+/// The source check landed. Drop it when the attempt was cancelled, the
+/// draft changed since, or the card closed; otherwise refuse or send.
+pub(crate) async fn finish_admit(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    done: AdmitDone,
+) -> Result<(), String> {
+    let AdmitDone {
+        squad,
+        mut request,
+        result,
+    } = done;
+    let request_id = request.request_id;
+    let live = view.launcher.as_ref().is_some_and(|l| l.squad == squad);
+    let l = if live {
+        view.launcher.as_mut()
+    } else {
+        view.launcher_closed.get_mut(&squad)
+    };
+    let Some(l) = l else {
+        return Ok(());
+    };
+    if l.armed != Some(request_id) {
+        return Ok(());
+    }
+    l.checking = false;
+    if l.draft.revision != request.revision || !live {
+        l.armed = None;
+        l.phase = Phase::Editing;
+        return Ok(());
+    }
+    match result {
+        Err(reason) => {
+            l.armed = None;
+            l.phase = Phase::Refused { request_id, reason };
+            Ok(())
+        }
+        Ok(branch) => {
+            if let Some(branch) = branch {
+                request.worktree = true;
+                request.branch = Some(branch);
+            }
+            send_launch(view, sock_w, request).await
+        }
+    }
+}
+
+async fn send_launch(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    request: AgentLaunchRequest,
+) -> Result<(), String> {
+    let request_id = request.request_id;
     write_msg(sock_w, &ClientMsg::AgentLaunch(request))
         .await
         .map_err(|e| {
@@ -2226,6 +2320,7 @@ pub(crate) async fn launcher_keys(
                     if let Some(l) = view.launcher.as_mut() {
                         l.phase = Phase::Editing;
                         l.armed = None;
+                        l.checking = false;
                     }
                 } else {
                     if view.sideline_full {
@@ -4681,6 +4776,7 @@ impl Launcher {
     pub(crate) fn footer(&self) -> String {
         match &self.phase {
             Phase::Editing => String::new(),
+            Phase::Submitting { .. } if self.checking => "checking what is in use...".to_string(),
             Phase::Submitting { .. } => "starting...".to_string(),
             Phase::Refused { reason, .. } => format!("refused: {}", self.detail_text(reason)),
             Phase::Unknown { reason, .. } => {
