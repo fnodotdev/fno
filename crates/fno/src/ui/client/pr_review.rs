@@ -686,12 +686,32 @@ pub(crate) fn gutter_digits(rows: &[DiffRow]) -> usize {
     widest.ilog10() as usize + 1
 }
 
-/// One diff row's styled line. The gutter holds the old and the new line number
-/// at every width, so a number never reads as the other side's.
-pub(crate) fn row_line(row: &DiffRow, marked: bool, digits: usize) -> TLine {
+/// `text` in pieces of at most `w` columns. It breaks mid-word, as a pager
+/// does, so every column of the source line stays in view.
+fn pieces(text: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut piece = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let cols = crate::chrome::char_cols(ch);
+        if used > 0 && used + cols > w {
+            out.push(std::mem::take(&mut piece));
+            used = 0;
+        }
+        used += cols;
+        piece.push(ch);
+    }
+    out.push(piece);
+    out
+}
+
+/// One diff row in lines of at most `w` columns. The gutter holds the old and
+/// the new line number at every width, so a number never reads as the other
+/// side's. A long row goes on under an empty gutter: a cut can hide the change.
+pub(crate) fn row_lines(row: &DiffRow, marked: bool, digits: usize, w: usize) -> Vec<TLine> {
     let mark = if marked { "\u{25cf}" } else { " " };
     if row.kind == RowKind::Hunk {
-        return TLine::line(TextStyle::Help, clean(&row.text));
+        return TLine::line(TextStyle::Help, clean(&row.text)).wrap(w);
     }
     let gutter = format!("{} {}", num(row.old, digits), num(row.new, digits));
     let (sign, role) = match row.kind {
@@ -699,20 +719,22 @@ pub(crate) fn row_line(row: &DiffRow, marked: bool, digits: usize) -> TLine {
         RowKind::Removed => ("-", TextStyle::Removed),
         _ => (" ", TextStyle::Item),
     };
-    TLine::of(&[
-        TSeg {
-            text: mark.to_string(),
-            role: TextStyle::Badge,
-        },
-        TSeg {
-            text: format!("{gutter} "),
-            role: TextStyle::Meta,
-        },
-        TSeg {
-            text: format!("{sign}{}", clean(&row.text)),
-            role,
-        },
-    ])
+    let seg = |text: String, role| TSeg { text, role };
+    // The mark, the gutter with its space, and the sign.
+    let taken = gutter.len() + 3;
+    let code = pieces(&clean(&row.text), w.saturating_sub(taken));
+    let first = |code: String| {
+        TLine::of(&[
+            seg(mark.to_string(), TextStyle::Badge),
+            seg(format!("{gutter} "), TextStyle::Meta),
+            seg(format!("{sign}{code}"), role),
+        ])
+    };
+    let rest = |code: String| TLine::of(&[seg(" ".repeat(taken), role), seg(code, role)]);
+    code.into_iter()
+        .enumerate()
+        .map(|(i, code)| if i == 0 { first(code) } else { rest(code) })
+        .collect()
 }
 
 /// The header's two lines: what the diff is, and who a send reaches.
@@ -750,8 +772,11 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
     let Phase::Loaded { diff, .. } = &review.phase else {
         return (Vec::new(), None);
     };
-    let line_at = |at: usize, flat: &Flat| -> Vec<TLine> {
+    let text_w = cols - 2 * crate::chrome::side_pad(cols);
+    // The lines of one flat row, and how many of them the cursor covers.
+    let line_at = |at: usize, flat: &Flat| -> (Vec<TLine>, usize) {
         let mut out = Vec::new();
+        let mut own = 1;
         match flat {
             Flat::File(f) => {
                 let file = &diff.files[*f];
@@ -766,8 +791,10 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
                 let file = diff.files.get(*f);
                 let rows = file.map(|file| file.rows.as_slice()).unwrap_or_default();
                 let digits = gutter_digits(rows);
-                let row = rows.get(*r);
-                out.extend(row.map(|row| row_line(row, draft.is_some(), digits)));
+                if let Some(row) = rows.get(*r) {
+                    out = row_lines(row, draft.is_some(), digits, text_w);
+                    own = out.len();
+                }
                 if let Some(text) = draft {
                     out.push(TLine::of(&[TSeg {
                         text: format!("  \u{25cf} {}", text.lines().next().unwrap_or("")),
@@ -776,14 +803,20 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
                 }
             }
         }
-        out
+        (out, own)
     };
     // Walk back from the cursor for a screen of lines, then fill forward.
     let mut start = review.cursor;
     let mut used = 0;
     while start > 0 && used < h / 2 {
+        let above = review.flat.get(start - 1);
+        let tall = above.map_or(0, |flat| line_at(start - 1, flat).0.len());
+        // A long row above wraps to many lines: it may not push the cursor out.
+        if used + tall >= h {
+            break;
+        }
         start -= 1;
-        used += line_at(start, &review.flat[start]).len();
+        used += tall;
     }
     let mut lines = Vec::with_capacity(h + 1);
     let mut cursor_line = None;
@@ -791,12 +824,13 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
         if lines.len() >= h {
             break;
         }
-        if at == review.cursor {
-            cursor_line = Some(lines.len());
-        }
         let band = at == review.cursor;
-        for (i, mut line) in line_at(at, flat).into_iter().enumerate() {
-            line.band = band && i == 0;
+        let (at_row, own) = line_at(at, flat);
+        if band {
+            cursor_line = Some(lines.len() + own - 1);
+        }
+        for (i, mut line) in at_row.into_iter().enumerate() {
+            line.band = band && i < own;
             lines.push(line.inset(cols));
         }
     }

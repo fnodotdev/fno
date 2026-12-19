@@ -2,7 +2,7 @@
 //! the cursor, its file tree, and a commit of the marked files. It takes the
 //! file viewer's panel. See docs/architecture/mux-changes.md.
 
-use super::backlog_board::pr_review::{divide, gutter_digits, row_line, status_word};
+use super::backlog_board::pr_review::{divide, gutter_digits, row_lines, status_word};
 use super::backlog_board::{BoardMsg, BoardTx};
 use super::file_viewer::clean;
 use super::input_field::{FieldEvent, InputField};
@@ -853,7 +853,8 @@ fn preview(changes: &ChangesView, h: usize, w: usize) -> Vec<TLine> {
     let rows = file.diff.rows.iter().skip(from.saturating_sub(heads));
     let room = h.saturating_sub(shown.len());
     let digits = gutter_digits(&file.diff.rows);
-    shown.extend(rows.take(room).map(|r| row_line(r, false, digits)));
+    let lines = rows.flat_map(|r| row_lines(r, false, digits, w));
+    shown.extend(lines.take(room));
     shown
 }
 
@@ -1002,6 +1003,8 @@ pub enum Shot {
     Empty,
     Branch,
     Files,
+    /// The keyboard is inside the diff.
+    Diff,
 }
 
 /// The view over a fixture diff, with no git and no server. `None` when the
@@ -1051,6 +1054,7 @@ pub(super) fn fixture(shot: Shot) -> Option<ChangesView> {
         }
         Shot::Branch => changes.show_tab(Tab::Branch),
         Shot::Files => changes.show_tab(Tab::Files),
+        Shot::Diff => changes.in_preview = true,
     }
     if shot == Shot::Failed {
         changes.failed = Some(
@@ -1135,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_line_up_a_cut_line_says_so_and_the_pane_drops_its_focus_mark() {
+    fn rows_line_up_a_long_line_wraps_and_the_pane_drops_its_focus_mark() {
         let mut view = opened(Shot::List);
         view.term = (24, 80);
         let text = screen(&mut view);
@@ -1151,11 +1155,33 @@ mod tests {
         }
         view.term = (24, 70);
         let text = screen(&mut view);
-        let cut = text.lines().find(|l| l.contains("or for a week")).unwrap();
-        assert!(cut.trim_end().ends_with('\u{2026}'), "{cut}");
+        let wrapped = format!("\n{}is kept.", " ".repeat(10));
+        assert!(text.contains(&wrapped), "under an empty gutter: {text}");
         assert!(!view.pane_has_keys(), "the panel has the keyboard");
         view.viewer.changes.as_mut().unwrap().refocus(false);
         assert!(view.pane_has_keys());
+    }
+
+    #[test]
+    fn inside_the_diff_the_keys_scroll_it_and_the_file_row_only_rests() {
+        let mut view = opened(Shot::List);
+        view.term = (24, 80);
+        let row_style = |view: &mut View| {
+            let frame = view.compose();
+            let text = crate::vt::frame_text(&frame);
+            let row = text.lines().position(|l| l.contains("M src/link.rs"));
+            let first = row.unwrap() * frame.cols as usize;
+            let cell = frame.cells.get(first).unwrap();
+            (cell.fg, cell.bg, cell.flags)
+        };
+        assert_eq!(row_style(&mut view), cursor_style(&view.theme));
+        keys(&mut view, b"\rj");
+        assert_eq!(row_style(&mut view), resting_band_style(&view.theme));
+        let text = screen(&mut view);
+        assert!(!text.contains("(modified)"), "j scrolled: {text}");
+        assert!(text.contains("esc back to the list"), "{text}");
+        keys(&mut view, b"\x1b");
+        assert_eq!(row_style(&mut view), cursor_style(&view.theme));
     }
 
     #[test]
