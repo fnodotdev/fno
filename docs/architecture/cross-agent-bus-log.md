@@ -1,6 +1,6 @@
 # Cross-agent bus log
 
-> **Superseded.** This document records the Group 3/4 bus substrate, when the markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno agent mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
+> **Superseded.** This document records the Group 3/4 bus substrate. Its markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno agent mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
 
 The wire contract (envelope, versions, threads, addresses, delivery states, the log and the lanes) is `crates/fno-mail/SPEC.md`. Where this page and that spec differ, the spec wins.
 
