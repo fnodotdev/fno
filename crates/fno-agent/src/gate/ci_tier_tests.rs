@@ -143,6 +143,9 @@ fn a_push_waits_only_below_a_full_fresh_tier() {
     }
     assert_eq!(hold_reason(&row(5, 3, &[1, 3]), "b4", now), None);
     assert_eq!(hold_reason(&row(20, 2, &[1, 3]), "b4", now), None);
+    let held = json!({"ts": "2026-10-27T12:00:00Z", "data": {"branch": "b4", "session_id": "s", "pr": 4, "head": "old"}});
+    assert!(session_waits_for_wake(&[held.clone()], &[], "s", 4, "old"));
+    assert!(!session_waits_for_wake(&[held], &[], "s", 4, "new"));
 }
 
 #[test]

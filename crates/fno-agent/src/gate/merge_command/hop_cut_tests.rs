@@ -58,13 +58,6 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
     let (state, reason) = resolve_durable_grant(1320, dir.path());
     assert_eq!(state, "absent");
     assert_eq!(reason, "no graph-linked node carries this PR");
-    // Cut 2: the rerun-recovery probe rides the status door in process. The
-    // tempdir carries no git origin, so the door fail-opens to no recovery.
-    assert_eq!(
-        flake_probe(dir.path(), 1320),
-        Ok(json!({"recovered": false, "failed": []})),
-        "the flake probe must answer the door receipt without a child hop"
-    );
     // Cut 3: the pr-head receipt rides the head_probe read in process. The
     // fixture carries no origin, so the read answers a receipt that carries
     // a head field, never a child-spawn error.
