@@ -297,4 +297,40 @@ fn auto_wire_pure_contracts_hold() {
         PI_EXTENSION_EMBEDDED,
         include_str!("../../../../cli/src/fno/setup/assets/pi/footnote.ts")
     );
+
+    // A codex run that outlives its cap names the command that finishes it.
+    let wedged = |_: &[&str]| Err("timed out after 600s: /a/fno-agent plugin-install".to_string());
+    assert_eq!(
+        codex_wire(std::path::Path::new("fno-agent"), &wedged),
+        Outcome::Failed(
+            "timed out after 600s; finish it with `fno config plugin install codex --release`"
+                .into()
+        )
+    );
+
+    // The pi install carries the Claude leg's tree as the plugin-root hint,
+    // and takes none when there is no tree.
+    let pi_seen = std::cell::RefCell::new(Vec::<String>::new());
+    let pi_record = |argv: &[&str]| {
+        pi_seen.borrow_mut().push(argv.join(" "));
+        Err("recorded".to_string())
+    };
+    let agents = std::path::Path::new("fno-agent");
+    pi_wire(
+        "pi",
+        agents,
+        Some("/e.ts"),
+        Some(std::path::Path::new("/t")),
+        &pi_record,
+    );
+    pi_wire("omp", agents, Some("/e.ts"), None, &pi_record);
+    let pi_seen = pi_seen.into_inner();
+    assert_eq!(
+        pi_seen[1],
+        "env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install pi --extension-src /e.ts --json"
+    );
+    assert_eq!(
+        pi_seen[3],
+        "fno-agent plugin-install omp --extension-src /e.ts --json"
+    );
 }

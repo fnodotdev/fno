@@ -128,16 +128,21 @@ type Run<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
 /// call dies as that harness's FAILED line instead of holding the run.
 const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
 
-fn real_run(argv: &[&str]) -> Result<String, String> {
+/// The codex door runs several codex commands in a row, first in a throwaway
+/// CODEX_HOME and then in the real one, each allowed 120s, so its one outer
+/// call needs more than a single command's cap.
+const CODEX_TIMEOUT_SECS: u64 = 600;
+
+fn run_capped(argv: &[&str], timeout_secs: u64) -> Result<String, String> {
     let mut cmd = std_command(argv[0]);
     if let Some(rest) = argv.get(1..) {
         cmd.args(rest);
     }
-    let bounded = output_with_timeout(&mut cmd, SUBPROCESS_TIMEOUT_SECS)
-        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    let bounded =
+        output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{}: {e}", argv[0]))?;
     if bounded.timed_out {
         return Err(format!(
-            "timed out after {SUBPROCESS_TIMEOUT_SECS}s: {}",
+            "timed out after {timeout_secs}s: {}",
             argv.join(" ")
         ));
     }
@@ -381,9 +386,11 @@ pub fn parse_codex_receipt(out: &str) -> Outcome {
     }
 }
 
+const CODEX_FINISH: &str = "fno config plugin install codex --release";
+
 /// A fresh install and any dev-channel install stay; anything else converges
 /// onto release, through a candidate proven in a throwaway CODEX_HOME.
-fn codex_wire(agents: &Path, run: Run) -> Outcome {
+pub fn codex_wire(agents: &Path, run: Run) -> Outcome {
     match run(&[
         agents_str(agents),
         "plugin-install",
@@ -392,6 +399,9 @@ fn codex_wire(agents: &Path, run: Run) -> Outcome {
         "codex",
     ]) {
         Ok(out) => parse_codex_receipt(&out),
+        Err(e) if e.starts_with("timed out after") => Outcome::Failed(format!(
+            "timed out after {CODEX_TIMEOUT_SECS}s; finish it with `{CODEX_FINISH}`"
+        )),
         Err(e) => Outcome::Failed(e),
     }
 }
@@ -512,8 +522,14 @@ fn pi_asset_path() -> PathBuf {
 }
 
 /// Wire the pi extension into `harness` (pi, or omp, which loads the same
-/// file from its own agent dir).
-fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome {
+/// file from its own agent dir). `tree` is the Claude leg's plugin copy.
+pub fn pi_wire(
+    harness: &str,
+    agents: &Path,
+    src: Option<&str>,
+    tree: Option<&Path>,
+    run: Run,
+) -> Outcome {
     let Some(src) = src else {
         return Outcome::Failed(format!(
             "no plugin tree carries {PI_EXTENSION_REL}; cannot locate the pi extension source"
@@ -534,14 +550,22 @@ fn pi_wire(harness: &str, agents: &Path, src: Option<&str>, run: Run) -> Outcome
             }
         }
     }
-    match run(&[
+    // The door persists the hinted tree as the plugin-root pointer when none
+    // is set, so a later pi session finds its skills too.
+    let hint = tree.map(|t| format!("CLAUDE_PLUGIN_ROOT={}", t.display()));
+    let mut argv: Vec<&str> = Vec::new();
+    if let Some(h) = hint.as_deref() {
+        argv.extend(["env", h]);
+    }
+    argv.extend([
         agents_str(agents),
         "plugin-install",
         harness,
         "--extension-src",
         src,
         "--json",
-    ]) {
+    ]);
+    match run(&argv) {
         Ok(out) => match serde_json::from_str::<Value>(out.trim()) {
             Ok(v) => {
                 let note = v
@@ -735,6 +759,8 @@ pub fn run() -> i32 {
     let home_missing = home.as_os_str().is_empty();
     let no_home =
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
+    let real_run = |argv: &[&str]| run_capped(argv, SUBPROCESS_TIMEOUT_SECS);
+    let codex_run = |argv: &[&str]| run_capped(argv, CODEX_TIMEOUT_SECS);
     for h in found {
         println!("  {}: wiring...", h.label);
         let outcome = match h.name {
@@ -744,7 +770,7 @@ pub fn run() -> i32 {
             "codex" if !agents_ok => {
                 Outcome::Failed("the fno-agent binary is missing; run `fno doctor update`".into())
             }
-            "codex" => codex_wire(&agents, &real_run),
+            "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
                     opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
@@ -761,7 +787,13 @@ pub fn run() -> i32 {
                     )
                 } else {
                     let src = pi_extension_src();
-                    pi_wire(h.name, &agents, src.as_deref(), &real_run)
+                    pi_wire(
+                        h.name,
+                        &agents,
+                        src.as_deref(),
+                        claude_tree(&home).as_deref(),
+                        &real_run,
+                    )
                 }
             }
             "footnote" if home_missing => no_home(),
