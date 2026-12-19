@@ -1112,7 +1112,7 @@ fn plan_frontmatter_ids() -> std::collections::BTreeSet<String> {
     out
 }
 
-/// The id a plan file name ends with: `<date>-<slug>-x-ccfa.md` names x-ccfa.
+/// The id a plan file name ends with: `<date>-<slug>-ab-12f3.md` names `ab-12f3`.
 fn id_from_plan_file_name(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
     let mut tail = stem.rsplitn(3, '-');
