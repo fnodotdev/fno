@@ -151,7 +151,7 @@ Measured shares of one core, for one command that uses all the time it can get f
 | Date and load | Plain | `-c utility`, the pane wrapper | In the band |
 |---|---|---|---|
 | 2026-12-19 15:30Z, load 190 to 208 | 36% | 64% | 0.4% |
-| NORMAL_ROW |
+| 2026-12-19 15:50Z, load 50 at the start and 109 at the end | 61% | 77% | 0.2% |
 
 The stated minimum is 50 percent of a core at normal load and 20 percent at overload. Overload is more than 4 waiting jobs per core. The tiers (`taskpolicy -t` and `-l`) gave 33 to 36 percent in the same overload reading. So they are no use as a softer brake.
 
