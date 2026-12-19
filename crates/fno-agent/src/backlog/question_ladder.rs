@@ -498,7 +498,12 @@ fn due_rows<'a>(
 /// user's board when only the user rules it. One holder gets one wake that
 /// carries all of its rows. An unreadable world moves nothing.
 pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Path, now: i64) {
-    climb_unanswered_with(home, now, &|| world(home, config_cwd), &mut wake_session);
+    let read = || {
+        world(home, config_cwd)
+            .map_err(|e| eprintln!("question ladder: nothing climbs: {e}"))
+            .ok()
+    };
+    climb_unanswered_with(home, now, &read, &mut wake_session);
 }
 
 /// The world and `wake` are injected so a test stages the leads and records
@@ -506,7 +511,7 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
 fn climb_unanswered_with(
     home: &crate::paths::AgentsHome,
     now: i64,
-    world: &dyn Fn() -> Result<World, String>,
+    world: &dyn Fn() -> Option<World>,
     wake: &mut dyn FnMut(&str, &str),
 ) {
     let index = crate::provider_cap::questions_path(home);
@@ -515,12 +520,8 @@ fn climb_unanswered_with(
     if due.is_empty() {
         return;
     }
-    let w = match world() {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("question ladder: nothing climbs: {e}");
-            return;
-        }
+    let Some(w) = world() else {
+        return;
     };
     let ts = crate::loopcheck::now_rfc3339_utc();
     let mut notes: BTreeMap<String, Vec<String>> = BTreeMap::new();

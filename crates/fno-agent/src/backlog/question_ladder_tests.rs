@@ -190,7 +190,7 @@ fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
         climb_unanswered_with(
             &home,
             now.timestamp(),
-            &|| Ok(three_levels(&[("proj-a", 1, "s-1")])),
+            &|| Some(three_levels(&[("proj-a", 1, "s-1")])),
             &mut |session, note| wakes.push((session.to_string(), note.to_string())),
         );
     }

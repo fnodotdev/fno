@@ -121,7 +121,7 @@ A titled lead answers the open questions in its scope, and escalates only what t
 
 - **Rule the question that sits with you.** Give the why: `fno inbox outstanding clear <qid> --answer "<ruling>" --authority role`. If only the user can rule it, climb it: `fno inbox outstanding climb <qid> --evidence "<what you checked>"`. A confident guess is a defect.
 - **File your own user-only decision** with `fno inbox outstanding ask`, carrying `## Tried` and `## Evidence`. Only a lead files to the user's board. One push per question. Workers never push.
-- **Answer the blockers on your rung each beat.** A row you leave past your next beat moves one lead up, and your own lead sees it.
+- **Answer the blockers on your rung each beat.** A row you leave past your next beat moves one lead up.
 - **Withdraw a moot question** with the same clear. A copy closes with `--duplicate-of <id>`. A dead one closes with `--expired --evidence "<what you checked>"`. Neither writes an answer, so you can close a question that only the user can answer.
 - **The user's word in chat closes any question**, one from another machine too: `--authority chat_attested --quote "<their words>"`.
 - **Escalate the deny classes only:** `irreversible`, `money-security`, `outside-reach`, `taste` and `law-change`. Decide and log everything else.
