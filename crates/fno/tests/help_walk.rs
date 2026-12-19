@@ -1,12 +1,21 @@
-use std::process::Command;
+use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Bound help requests that might accidentally execute the command.
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
     let state = tempfile::tempdir().expect("temporary help state");
+    let mut stdout = tempfile::tempfile().expect("temporary stdout");
+    let mut stderr = tempfile::tempfile().expect("temporary stderr");
     let mut command = Command::new(bin);
     command
         .args(args)
         .current_dir(state.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout.try_clone().expect("clone stdout")))
+        .stderr(Stdio::from(stderr.try_clone().expect("clone stderr")))
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
@@ -17,21 +26,46 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .env_remove("FNO_SESSION")
         .env_remove("OPENROUTER_API_KEY");
     #[cfg(unix)]
-    {
-        fno::process_admission::output_with_timeout(&mut command, 10)
-            .expect("run the binary")
-            .output
-    }
-    #[cfg(not(unix))]
-    {
-        command
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn the binary")
-            .wait_with_output()
-            .expect("wait for the binary")
+    command.process_group(0);
+    let mut child = command.spawn().expect("spawn the binary");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll the binary") {
+            break status;
+        }
+        if Instant::now() >= deadline
+            || stdout.metadata().expect("stdout metadata").len() > 16 * 1024 * 1024
+            || stderr.metadata().expect("stderr metadata").len() > 16 * 1024 * 1024
+        {
+            #[cfg(unix)]
+            // SAFETY: process_group(0) made this child the leader of its own group.
+            unsafe {
+                if libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) != 0 {
+                    let _ = child.kill();
+                }
+            }
+            #[cfg(not(unix))]
+            child.kill().expect("kill timed-out help request");
+            break child.wait().expect("reap timed-out help request");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    stdout.seek(SeekFrom::Start(0)).expect("rewind stdout");
+    stderr.seek(SeekFrom::Start(0)).expect("rewind stderr");
+    stdout
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut out)
+        .expect("read stdout");
+    stderr
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut err)
+        .expect("read stderr");
+    std::process::Output {
+        status,
+        stdout: out,
+        stderr: err,
     }
 }
 
