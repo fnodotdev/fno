@@ -413,6 +413,13 @@ run_foreign "$TMP_L" fail "$CLAIM_MINE" && fail "(l): failed registry read was n
 grep -q 'REFUSED: foreign session manifest' "$TMP_L/init-out.txt" || fail "(l): no refusal text"
 pass "(l): failed registry read refused"
 
+log "(m): exited owner but claim held by another session => refused"
+make_repo TMP_M; _ALL_TMPS+=("$TMP_M")
+run_foreign "$TMP_M" '{"agents":[{"harness_session_id":"old-sess","status":"exited"}]}' '{"state":"live","session_id":"someone-else"}' \
+  && fail "(m): claim held by another session was not refused"
+grep -q 'REFUSED: foreign session manifest' "$TMP_M/init-out.txt" || fail "(m): no refusal text"
+pass "(m): foreign-held claim refused"
+
 # AC1-HP (claude wins over an inherited foreign codex id) and AC3-ERR (the id a
 # live row owns is refused) are proven at the command level in Python
 # (test_target_cli.py::test_resolve_owned_identity_command_refuses_collision):
