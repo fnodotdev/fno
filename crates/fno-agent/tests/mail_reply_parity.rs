@@ -701,8 +701,10 @@ fn reply_to_help_router_reaches_asker() {
         .filter(|r| r["id"] != "msg-help")
         .collect();
     assert_eq!(replies.len(), 1, "{}{}", leg.stdout, leg.stderr);
-    assert!(replies[0]["to"]
-        .as_str()
+    assert!(replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .contains("help-router"));
     let _ = std::fs::remove_dir_all(&root);
