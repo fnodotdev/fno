@@ -323,7 +323,7 @@ pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
             "ci_tier_wake" => {
                 is_later
                     && watch.blocker == "ci_tier"
-                    && row.data.pointer("/via").and_then(Value::as_str) != Some("durable")
+                    && crate::backlog::row_facts::str_field(&row.data, "via") != Some("durable")
             }
             _ => false,
         }
