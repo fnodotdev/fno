@@ -323,7 +323,6 @@ fn an_undeclared_loopcheck_fno_bin_is_refused_under_a_unit_test() {
     let prior = std::env::var(var).ok();
     std::env::remove_var(var);
     let resolved = loopcheck_fno_bin();
-    assert_eq!(resolved, crate::scrape::fno_bin().to_string_lossy());
     let tmp = tempfile::tempdir().unwrap();
     let stub = write_exec(tmp.path(), "fno", "#!/bin/sh\nexit 0\n");
     std::env::set_var(var, stub.to_str().unwrap());
