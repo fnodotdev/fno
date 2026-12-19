@@ -1044,6 +1044,12 @@ impl crate::window::Root {
             // phase scrolls the pane back through a real frame.
             crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
             crate::UiShot::PrSheet => self.open_demo_pr_sheet(cx),
+            crate::UiShot::KeySheet => {
+                self.sheet = true;
+                self.sheet_to
+                    .set(Some(crate::sheet::group_child("mux prefix")));
+                cx.notify();
+            }
         }
     }
 

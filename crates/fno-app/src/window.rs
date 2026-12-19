@@ -352,6 +352,9 @@ pub struct Root {
     pub(super) picking: bool,
     /// The key sheet (cmd-/) covers the window.
     pub(super) sheet: bool,
+    /// The key sheet's scroll, and the child it jumps to on the next paint.
+    pub(super) sheet_scroll: gpui::ScrollHandle,
+    pub(super) sheet_to: Cell<Option<usize>>,
     /// The read-only PR sheet an alt-click on a PR row opens.
     pub(super) pr_sheet: Option<pr_sheet::PrSheet>,
     /// The answer sheet: the one question it holds, the choice the user
@@ -615,6 +618,8 @@ impl Root {
             pinned,
             picking: false,
             sheet: false,
+            sheet_scroll: gpui::ScrollHandle::new(),
+            sheet_to: Cell::new(None),
             pr_sheet: None,
             answer: None,
             question_toast: None,

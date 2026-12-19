@@ -152,6 +152,8 @@ pub enum UiShot {
     Scrolled,
     /// The demo row's read-only PR sheet, as an alt-click opens it.
     PrSheet,
+    /// The cmd-/ key sheet, scrolled to its mux prefix group.
+    KeySheet,
 }
 
 /// The --shot-first-run values.
