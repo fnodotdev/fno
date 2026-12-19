@@ -165,7 +165,7 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 "bundle" => "<build|check|lint> [args]",
                 "builds" => "[--json]",
                 "disk" | "lanes" => "[--json]",
-                "evals" => "<command> [args]",
+                "evals" => "<run|trend|report|macro|export|qualify|graduate|grade|candidates|drafts|gate-retry|gate-run|connector-gate|events> [args]",
                 "harness-matrix" => "[--write]",
                 "migrate" => "ids [--check|--dry-run|--apply|--rollback DIR] [--json]\n       fno doctor migrate checkout <new-path> [--from <old-path>] [--apply]",
                 "observer" => "<sweep|judge|replay> [args]",
@@ -199,14 +199,9 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 "Usage: fno config paths <emit-shell|shell-stub|verify|handoff> [args]\n".into(),
             );
         }
-        ["config", "accounts", "--help" | "-h"] => {
-            return Some(format!(
-                "Usage: fno config accounts <command> [args]\n\nCommands: {}\n",
-                crate::cli::accounts_route::NATIVE_ACCOUNTS_COMMANDS.join(", ")
-            ));
-        }
-        ["config", command @ ("plugins" | "project" | "route"), "--help" | "-h"] => {
+        ["config", command @ ("project" | "route"), "--help" | "-h"] => {
             let usage = match *command {
+                "project" => "<init|resolve|map|sandbox> [args]",
                 "route" => "<ls|set|unset|env|inventory|init|settings> [args]",
                 _ => "<command> [args]",
             };

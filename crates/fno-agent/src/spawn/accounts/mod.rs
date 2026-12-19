@@ -74,7 +74,10 @@ pub fn run(args: &[String]) -> i32 {
         Some("error-class") => error_class_door(),
         Some("claude-dirs") => claude_dirs_door(),
         Some("-h" | "--help") => {
-            println!("{USAGE}");
+            println!(
+                "{}",
+                USAGE.replace("fno-agent spawn-overlay accounts", "fno config accounts")
+            );
             0
         }
         Some(other) => {

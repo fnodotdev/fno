@@ -1,17 +1,55 @@
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-/// `Command::output` is disallowed (spawn seams); this reproduces it
-/// through spawn + wait_with_output: stdin nulled, stdout/stderr piped.
+/// Drain both pipes while bounding a help request that might execute a command.
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
-    Command::new(bin)
+    let mut command = Command::new(bin);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the binary")
-        .wait_with_output()
-        .expect("wait for the binary")
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().expect("spawn the binary");
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let out = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).expect("read stdout");
+        bytes
+    });
+    let err = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).expect("read stderr");
+        bytes
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll the binary") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            unsafe {
+                if libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) != 0 {
+                    let _ = child.kill();
+                }
+            }
+            #[cfg(not(unix))]
+            child.kill().expect("kill timed-out help request");
+            break child.wait().expect("reap timed-out help request");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::process::Output {
+        status,
+        stdout: out.join().expect("stdout reader"),
+        stderr: err.join().expect("stderr reader"),
+    }
 }
 
 /// The tail carriers, one per line: a `--help` after a selector is the
@@ -101,6 +139,9 @@ fn fno_agents_table_leaves_answer_help() {
     let nested = run(bin, &["config", "accounts", "show", "--help"]);
     assert_eq!(nested.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
+    let plugins = run(bin, &["config", "plugins", "-h"]);
+    assert_eq!(plugins.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
 }
 
 /// Every live command-names row answers --help: the generic arm prints the
