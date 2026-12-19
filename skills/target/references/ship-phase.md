@@ -114,11 +114,7 @@ flight. Without this, a `no-merge` worker opens the PR, exits, its PID-based
 `node:<id>` claim goes stale, and the node reads as fresh `ready` work again -
 a duplicate dispatch then rebuilds the already-shipped work into a conflicting PR.
 
-This link is the linchpin of the promise-to-merge window: `pr-watch` discovery,
-`fno backlog reconcile`, and merge-triggered auto-continue all find the PR via
-`node.pr_number`. A dropped link blinds the whole chain for exactly that window,
-so the step is **verified, not fire-and-forget**: write, read back, retry once,
-and **refuse to promise** if it still did not stick. Do this BEFORE the optional merge step below:
+This link lets `pr-watch`, `fno backlog reconcile`, and merge-triggered auto-continue find the PR via `node.pr_number`. Write it, read it back, and retry once. If the link still does not stick, refuse to promise. Do this before the optional merge step below:
 
 ```bash
 # graph_node_id lives in the target-state.md manifest BODY (below the closing
