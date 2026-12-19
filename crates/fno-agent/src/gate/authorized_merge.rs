@@ -4021,7 +4021,12 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
                 "warnings": authorized.warnings,
                 "observed_head": authorized.head,
             }),
-            Err(outcome) => outcome.with_warnings(warnings).to_json(),
+            Err(outcome) => {
+                if !outcome.keeps_slot() {
+                    release_self_slot_on_err(&RealProbes, &request);
+                }
+                outcome.with_warnings(warnings).to_json()
+            }
         };
         return (0, format!("{receipt}\n"), String::new());
     }
@@ -4038,15 +4043,18 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
                 "merge-judgment: PR head or state changed".into(),
             );
         }
-        let blocker = RealProbes.architect_evidence(
-            &request.cwd,
-            &facts,
-            true,
-            &judgment_op.warnings.unwrap_or_default(),
-        );
+        let warnings: Vec<Warning> = judgment_op
+            .warnings
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|warning| warning.code != "architect_not_run")
+            .collect();
+        let blocker = RealProbes.architect_evidence(&request.cwd, &facts, true, &warnings);
         let receipt = match blocker {
-            Some(blocker) => json!({"outcome": "held", "reason": blocker.detail}),
-            None => json!({"outcome": "judged"}),
+            Some(blocker) if crate::merge_architect::holds(&blocker) => {
+                json!({"outcome": "held", "detail": blocker.detail})
+            }
+            _ => json!({"outcome": "judged"}),
         };
         return (0, format!("{receipt}\n"), String::new());
     }
