@@ -2644,6 +2644,7 @@ enum GateRunError {
     Busy,
     FilesUnread,
     NoSha,
+    MainRunning(String),
 }
 
 impl std::fmt::Display for GateRunError {
@@ -2654,6 +2655,7 @@ impl std::fmt::Display for GateRunError {
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
             Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
             Self::FilesUnread => f.write_str("PR files unread"),
+            Self::MainRunning(cohort) => write!(f, "main {cohort} is still running"),
             Self::NoSha => {
                 f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
             }
@@ -2808,11 +2810,73 @@ fn zero_match_line(record_here: bool, prefix: &str, found: usize) -> String {
     }
 }
 
+/// Forgets a seat's main failure so the next tick launches today's cohort
+/// again. A run still in flight for the seat keeps its slot.
+fn clear_main(state: &mut State, seat: &Seat) -> Result<String, GateRunError> {
+    if let Some(run) = state.main_run.as_ref().filter(|r| match r.seat.as_str() {
+        "" => seat.name == WORKER.name,
+        name => name == seat.name,
+    }) {
+        return Err(GateRunError::MainRunning(run.cohort.clone()));
+    }
+    let s = state.seat(seat);
+    let note = match &s.main_failure {
+        Some(f) => format!("cleared main {} after {} tries", f.cohort, f.tries),
+        None => format!("no {} main failure to clear", seat.name),
+    };
+    s.main_failure = None;
+    s.main_tried = None;
+    s.fallback_tried = None;
+    s.admission_retry = None;
+    Ok(note)
+}
+
+/// `fno-agent evals gate-retry main [--seat worker|lead]`.
+fn retry_main(rest: &[String]) -> i32 {
+    let seat = match rest {
+        [] => &WORKER,
+        [flag, name] if flag == "--seat" => match SEATS.iter().find(|s| s.name == name) {
+            Some(seat) => seat,
+            None => {
+                eprintln!("gate-retry: --seat takes worker or lead, not {name}");
+                return 2;
+            }
+        },
+        _ => {
+            eprintln!("usage: fno-agent evals gate-retry main [--seat worker|lead]");
+            return 2;
+        }
+    };
+    let dir = state_dir(&crate::evals::history_path());
+    let Some(_gate) = GateLock::try_acquire(&dir) else {
+        eprintln!("gate-retry: {}", GateRunError::Busy);
+        return 1;
+    };
+    let mut state = load_state(&dir);
+    match clear_main(&mut state, seat) {
+        Ok(note) => {
+            save_state(&dir, &state);
+            println!("{note}; the next tick relaunches it");
+            0
+        }
+        Err(e) => {
+            eprintln!("gate-retry: {e}");
+            1
+        }
+    }
+}
+
 /// `fno-agent evals gate-retry <sha>`: forget a head, so the next tick runs it
-/// again and posts a fresh status.
+/// again and posts a fresh status. `gate-retry main` does the same for a main
+/// baseline run that gave up.
 pub(crate) fn retry(rest: &[String]) -> i32 {
+    if let Some((head, tail)) = rest.split_first() {
+        if head == "main" {
+            return retry_main(tail);
+        }
+    }
     let Some(prefix) = rest.first().filter(|s| s.len() >= 7) else {
-        eprintln!("usage: fno-agent evals gate-retry <sha, 7 characters or more>");
+        eprintln!("usage: fno-agent evals gate-retry <sha, 7 characters or more> | main [--seat worker|lead]");
         return 2;
     };
     let dir = state_dir(&crate::evals::history_path());
