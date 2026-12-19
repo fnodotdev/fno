@@ -65,7 +65,7 @@ Every node-birth path states its difficulty. `add`, `idea`, `new`, `intake`, `de
 
 ### Filing refuses a duplicate
 
-An agent filing a feature or bug names its epic with `--parent <epic-id>` or explains why it stands alone with `--no-epic "<reason>"` (at least eight characters). These flags cannot be combined. With neither answer and no automatic link, filing refuses before minting an id, lists up to three candidate epics, and offers a new small epic as another answer. A person or a graph with no live epic can still file without either flag. An epic's finish line stays small; create a new epic when the finding would expand it.
+An agent filing a feature or bug names its epic with `--parent <epic-id>` or explains why it stands alone with `--no-epic "<reason>"` (at least eight characters). These flags cannot be combined. With neither answer and no automatic link, filing refuses before minting an id. It lists three candidate epics and offers a new small epic. A person or a graph with no live epic can still file without either flag. An epic's finish line stays small. When the finding expands it, create a new epic.
 
 `fno backlog idea` checks the new title and details against every live node and every node done in the last 30 days. A match at the refusal floor (score 0.45) mints no id. The refusal prints the top three matches with their status and score, then two ways out.
 
