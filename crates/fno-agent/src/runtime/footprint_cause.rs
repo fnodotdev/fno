@@ -1119,7 +1119,7 @@ fn terminal_row_changed_after_snapshot(row: &Row, snapshot_at: f64) -> bool {
 
 /// The shared codex app-server's live root and its verdict: `live`,
 /// `absent` (every oracle cleanly names no live process) or `unreadable`.
-fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
+pub(crate) fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
     let daemons = codex_home().join("app-server-daemon");
     let oracles: Vec<(PathBuf, Vec<&str>)> = vec![
         (
@@ -1185,7 +1185,7 @@ fn codex_home() -> PathBuf {
 }
 
 /// The confirmed pid of the detached shared opencode serve, or a named gap.
-fn live_shared_serve_root_pids(
+pub(crate) fn live_shared_serve_root_pids(
     snapshot_pids: &BTreeSet<u32>,
 ) -> Result<(BTreeSet<u32>, Option<String>), String> {
     let home = AgentsHome::from_env();

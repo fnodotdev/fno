@@ -229,6 +229,7 @@ pub mod pi_transcript;
 #[path = "pi_transcript_tests.rs"]
 pub(crate) mod pi_transcript_tests;
 pub mod pid;
+pub mod priority_band;
 pub mod process_owner;
 pub mod process_probe;
 pub mod project;

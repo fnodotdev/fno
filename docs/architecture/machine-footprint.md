@@ -140,6 +140,30 @@ The daemon tick arms the same preset while an app on `agents.reserve_apps` runs.
 
 The mux shows a standing hold without a command. The status row reads `fleet-stop.json` and names what holds, the reason, and the end time, for example `⏸ held: spawns,tests · OBS is running · until 23:40`. prefix+U and a `lift hold` row in the sideline menu clear a hold whose origin is `reserve`, `reserve_auto` or `machine_watch`, through `fno-agent fleet-incident clear --by mux`. A stop a person armed shows the clear command instead, because lifting it is that person's call. The settings modal toggles `agents.reserve_auto` in the config fno-agent reads. If a project config already sets the key, the toggle refuses and names that file.
 
+## The macOS background band
+
+macOS can put a process in the background band (`taskpolicy -b`). The process then runs at priority 4 and gets almost no processor time on a busy machine. fno never puts a fleet process there. Only the user's own "lower priority of X" answer lowers a process, and that answer skips fleet processes and shared servers.
+
+The machine tick used to lower every live worker on a runaway. The Codex rows carry the pid of the shared Codex app server. So on 2026-12-19 the tick lowered that server, and every Codex command inherited the band. Now the tick only lifts. On every verdict it lifts a shared server that it finds in the band, and any worker that an older build lowered. The shared servers are the Codex app server, the opencode server, the mux server, the fno daemon and the Claude daemon. Any pid that two live rows share counts too. A lift that fails stays in `state/machine-runaway-priorities.json` for the next tick.
+
+Measured shares of one core, for one command that uses all the time it can get for 60 seconds. The machine has 16 cores.
+
+| Date and load | Plain | `-c utility`, the pane wrapper | In the band |
+|---|---|---|---|
+| 2026-12-19 15:30Z, load 190 to 208 | 36% | 64% | 0.4% |
+| 2026-12-19 15:50Z, load 50 at the start and 109 at the end | 61% | 77% | 0.2% |
+
+The stated minimum is 50 percent of a core at normal load and 20 percent at overload. Overload is more than 4 waiting jobs per core. The tiers (`taskpolicy -t` and `-l`) gave 33 to 36 percent in the same overload reading. So they are no use as a softer brake.
+
+Four facts to know before you touch a priority:
+
+- A lift does not reach children. Lift each pid.
+- Read `pbi_flags` from `proc_bsdinfo`. `0x10000` means that another process set the band. `0x8000` means that the process set it, or inherited it from a parent that did. `getpriority(PRIO_DARWIN_PROCESS)` answers 0 for a process in the band, so it misleads.
+- `taskpolicy -B -p` can exit 0 and change nothing. It cannot clear `0x8000`. Read the flags again to prove a lift.
+- A process cannot clear `0x10000` on itself with `setpriority`.
+
+Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno agent status --json`.
+
 ## The machine band never gates
 
 The `machine` object is computed on every spawn's own footprint reading and rides that payload to every consumer, but it never decides a spawn. The fleet's attributed CPU share is the only CPU axis that gates. It reads the machine only through the attribution gap: a gap widens the share interval. With no gap, the machine's own cores reach no verdict at all.
