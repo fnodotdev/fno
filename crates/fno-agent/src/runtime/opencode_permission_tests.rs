@@ -56,6 +56,7 @@ fn pending(sid: &str) -> Pending {
         session_id: sid.into(),
         action: "shell".into(),
         resources: vec!["touch /tmp/x".into()],
+        details: Map::new(),
     }
 }
 

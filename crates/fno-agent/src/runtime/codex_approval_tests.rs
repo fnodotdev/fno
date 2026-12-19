@@ -19,7 +19,7 @@ fn command_params() -> Value {
 
 fn approval(method: &str, params: Value) -> Approval {
     let frame = json!({"id": 0, "method": method, "params": params});
-    Approval::from_frame(frame, &Changes::new()).unwrap()
+    Approval::from_frame(&frame, &Changes::new()).unwrap()
 }
 
 fn answer(choice: Choice, approval: Option<&str>) -> PersonAnswer {
@@ -331,6 +331,18 @@ async fn a_file_change_needs_its_files_and_a_viewer_answer_wins() {
         1,
         "only the blind one waits"
     );
+
+    // A request fno cannot read still shows, has a deadline and takes a denial.
+    desk.receive(json!({
+        "id": 2, "method": "item/tool/requestUserInput", "params": {"turnId": "u"}
+    }));
+    let unread = desk.find(&json!(2)).unwrap();
+    assert_eq!(unread.answers(), "deny");
+    assert_eq!(unread.item_id, "item/tool/requestUserInput");
+    assert!(desk.next_deadline().is_some());
+    let denial = desk.response(&json!(2), Choice::Deny).unwrap();
+    assert!(denial.contains(r#""error""#), "{denial}");
+    assert_eq!(desk.waiting_turn().as_deref(), Some("u"));
 }
 
 #[test]

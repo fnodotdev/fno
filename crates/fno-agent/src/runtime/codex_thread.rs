@@ -2598,9 +2598,13 @@ impl ActorCtx {
                     .await
                     .ok();
             }
-            if self.desk.find(id).is_none() {
-                return Err(ApprovalError::AnsweredElsewhere);
-            }
+        }
+        // A viewer's answer may already wait unread behind this command.
+        while let Ok(frame) = frames.try_recv() {
+            self.route_frame(frame);
+        }
+        if self.desk.find(id).is_none() {
+            return Err(ApprovalError::AnsweredElsewhere);
         }
         self.driver
             .write_frame(&response)
@@ -2760,7 +2764,8 @@ impl ActorCtx {
             self.fail_waiters("codex turn retry interrupted");
             return InterruptOutcome::NoTurnInFlight;
         }
-        let Some(turn_id) = self.driving.as_ref().map(|driving| driving.turn_id.clone()) else {
+        let driving = self.driving.as_ref().map(|driving| driving.turn_id.clone());
+        let Some(turn_id) = driving.or_else(|| self.desk.waiting_turn()) else {
             return InterruptOutcome::NoTurnInFlight;
         };
         // See the pinned drive_turn invariant: `turn_id` here IS the surviving

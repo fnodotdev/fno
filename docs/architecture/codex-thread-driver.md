@@ -220,11 +220,13 @@ A held request shows in three places. The lead check-in prints a `WAITING ON APP
 
 Each of those lines prints the command that answers that one request: `fno agent ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
 
-The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
+The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. So does every mark the question pages drop, such as a backtick, `**` or a second space. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
 
-If a request does not say what it allows, fno refuses a grant. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text.
+If a request does not say what it allows, fno refuses a grant. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text. A request of another type, or one that does not parse, shows in the check-in the same way. Its denial is a JSON-RPC error, which was not measured live.
 
-When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it.
+When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it. After a daemon restart fno reattaches a thread with a pending request however old it is, so its window still ends in a denial.
+
+The receipt says what fno sent and that codex resolved the request. Codex does not say whose answer it took, so the receipt does not claim a grant.
 
 
 | Word | Response | Refused when |

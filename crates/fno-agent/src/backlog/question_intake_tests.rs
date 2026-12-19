@@ -860,6 +860,13 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "{:?}",
         answer.lines
     );
+
+    // A worker waits on a permission ask, whatever PR its command or its own
+    // name carries.
+    r.question = pin("asks to run bash on \"gh pr view PR 3377\". Allow it once?");
+    r.subject = Some("pr-3377-fix permission ask per_1".to_string());
+    let answer = run_intake(&r, &tmp_home("ask-resolved-pr-live"));
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
 }
 
 #[test]

@@ -1640,12 +1640,20 @@ fn closed_node<'a>(
 /// open and asks the node's lead whether it still stands. A row with no class
 /// is a legacy ask and keeps the old reading.
 fn user_owed(data: &Value) -> bool {
-    if user_only(data) {
+    if user_only(data) || live_request(data) {
         return true;
     }
     let rules = crate::question_ladder::Rules::default();
     crate::question_judge::row_class(data).is_some_and(|class| !rules.asker_decides(class))
         && crate::question_ladder::rung_is_user(Some(&data["rung"]).filter(|r| !r.is_null()))
+}
+
+/// A worker's call waits on this row. Its text quotes a command, which can name
+/// any PR, and its subject names the worker, which can too. Neither answers it.
+fn live_request(data: &Value) -> bool {
+    data.pointer("/subject")
+        .and_then(Value::as_str)
+        .is_some_and(|subject| subject.contains(crate::thread_permission::SUBJECT_MARK))
 }
 
 /// Only the user answers this row: the stored `class` names a deny-class

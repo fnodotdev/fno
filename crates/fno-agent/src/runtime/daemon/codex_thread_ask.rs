@@ -115,12 +115,13 @@ async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &
             ("answer", json!(choice.as_str())),
             ("short_id", json!(entry.short_id)),
             ("approval", json!(receipt.approval)),
+            ("resolved", json!(receipt.resolved)),
             ("caller", json!(caller)),
             ("via", json!("codex-app-server")),
         ],
     );
     let outcome = if receipt.resolved {
-        "codex resolved the request"
+        "codex reads the request as resolved, and does not say whose answer it took"
     } else {
         "sent, but codex has not confirmed it yet"
     };
@@ -128,7 +129,7 @@ async fn answer_approval(ctx: &Ctx, req: &Request, entry: &RegistryEntry, raw: &
         req.id,
         json!({
             "reply": format!(
-                "answered: {} for approval {} (item {} of turn {}): {}; {outcome}",
+                "sent: {} for approval {} (item {} of turn {}): {}; {outcome}",
                 receipt.answer, receipt.approval, receipt.item_id, receipt.turn_id, receipt.scope
             ),
             "backend": "codex-thread",

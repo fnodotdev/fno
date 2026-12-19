@@ -284,4 +284,62 @@ fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
         closed.contains("q-1") && closed.contains("nobody answered in time"),
         "{closed}"
     );
+
+    // A killed driver leaves its file. The next one takes over what the serve
+    // still lists, and an exit with an ask held closes its question.
+    let file = home.join("ses_a.held");
+    std::fs::write(&file, "per_7\tq-7\nper_8\tq-8").unwrap();
+    let mut held = HeldAsks::load(&s.events, Some(file.clone()));
+    held.keep_pending(&HashSet::from(["per_8"]));
+    held.publish();
+    assert_eq!(held_ids(&home, "ses_a"), ["per_8"]);
+    drop(held);
+    assert!(held_ids(&home, "ses_a").is_empty());
+    let closed = crate::event_store::journal_text(
+        &dir.path().join("questions.jsonl"),
+        &["operator_question_closed"],
+    );
+    assert!(
+        closed.contains("q-7") && closed.contains("q-8") && closed.contains("driver ended"),
+        "{closed}"
+    );
+}
+
+#[test]
+fn an_edit_shows_its_diff_or_takes_deny_only() {
+    let ask = |details: Value| -> Pending {
+        let mut row = json!({"id": "per_1", "sessionID": "ses_a", "permission": "edit", "patterns": ["a.rs"]});
+        row.as_object_mut()
+            .unwrap()
+            .extend(details.as_object().unwrap().clone());
+        let fake = Fake::start(vec![(
+            "GET /permission?directory=/w",
+            "200 OK",
+            json!([row]).to_string(),
+        )]);
+        let serve = Serve {
+            base_url: &fake.url,
+            token: "t",
+            contract: Contract::V1,
+        };
+        perm::list_pending(&serve, Path::new("/w"), "ses_a")
+            .unwrap()
+            .remove(0)
+    };
+    let shown = ask(json!({"metadata": {"filepath": "a.rs", "diff": "-x\n+evil"}}));
+    let question = perm::thread_ask(&shown, Path::new("/w"), Some("w1"), true);
+    assert!(
+        question.evidence.contains(r"-x\n+evil"),
+        "{}",
+        question.evidence
+    );
+    assert!(question.evidence.contains("--answer allow_once|deny"));
+    let long = "y".repeat(9000);
+    for hidden in [json!({}), json!({"metadata": {"diff": long}})] {
+        let question = perm::thread_ask(&ask(hidden), Path::new("/w"), Some("w1"), true);
+        assert!(!question.grantable);
+        assert!(question
+            .evidence
+            .ends_with("--answer deny --approval per_1"));
+    }
 }

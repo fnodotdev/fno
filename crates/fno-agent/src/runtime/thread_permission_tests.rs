@@ -20,6 +20,7 @@ fn ask(user_rule: bool) -> ThreadAsk {
         user_rule,
         shown: "\"touch /tmp/x\"".into(),
         evidence: "ask per_a".into(),
+        grantable: true,
         listed: false,
     }
 }

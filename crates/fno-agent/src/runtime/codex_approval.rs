@@ -55,6 +55,10 @@ pub enum ApprovalKind {
     Command,
     FileChange,
     Permissions,
+    /// A server request fno cannot read or answer: a tool input form, an MCP
+    /// elicitation, or a frame that did not parse. A person sees it wait, and
+    /// it takes only a denial.
+    Other,
 }
 
 impl ApprovalKind {
@@ -72,6 +76,7 @@ impl ApprovalKind {
             Self::Command => "command",
             Self::FileChange => "file change",
             Self::Permissions => "permissions",
+            Self::Other => "request",
         }
     }
 }
@@ -148,7 +153,8 @@ pub struct AnswerReceipt {
     pub approval: String,
     pub scope: String,
     pub answer: &'static str,
-    /// The server emitted `serverRequest/resolved` for this id.
+    /// The server emitted `serverRequest/resolved` for this id. It does not say
+    /// whose answer it took: a viewer can answer in the same instant.
     pub resolved: bool,
 }
 
@@ -298,6 +304,7 @@ impl Params {
                 );
             }
             ApprovalKind::Permissions => {}
+            ApprovalKind::Other => return None,
         }
         let asked = self.asked_permissions();
         if !asked.is_empty() {
@@ -345,17 +352,39 @@ fn granted(asked: &Map<String, Value>) -> Map<String, Value> {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FrameError {
     #[error("{method} is not an approval request")]
-    NotAnApproval { id: Value, method: String },
+    NotAnApproval { method: String },
     #[error("approval request did not parse: {0}")]
     Parse(#[from] serde_json::Error),
 }
 
 impl Approval {
-    fn from_frame(frame: Value, changes: &Changes) -> Result<Self, FrameError> {
-        let frame: Frame = serde_json::from_value(frame)?;
+    /// The stand-in for a request [`Approval::from_frame`] refused. Its id
+    /// keeps two of them apart, since nothing else in it is known.
+    fn unread(frame: &Value, thread_id: &str) -> Self {
+        let text = |at: &str| frame.pointer(at).and_then(Value::as_str).unwrap_or("");
+        let request_id = frame.pointer("/id").cloned().unwrap_or(Value::Null);
+        Self {
+            kind: ApprovalKind::Other,
+            thread_id: thread_id.to_string(),
+            turn_id: text("/params/turnId").to_string(),
+            item_id: text("/method").to_string(),
+            approval_id: Some(request_id.to_string()),
+            request_id,
+            command: None,
+            scope: None,
+            token: String::new(),
+            available_decisions: Vec::new(),
+            permissions: None,
+            since_ms: crate::claims::now_ms(),
+            question_id: None,
+        }
+        .sign()
+    }
+
+    fn from_frame(frame: &Value, changes: &Changes) -> Result<Self, FrameError> {
+        let frame = Frame::deserialize(frame)?;
         let Some(kind) = ApprovalKind::from_method(&frame.method) else {
             return Err(FrameError::NotAnApproval {
-                id: frame.id,
                 method: frame.method,
             });
         };
@@ -457,6 +486,19 @@ impl Approval {
         answer_command(worker, self.answers(), &self.token)
     }
 
+    /// The JSON-RPC response for `choice`, or the refusal. fno does not know
+    /// the result shape of an unread request, so its denial is an error.
+    fn response(&self, choice: Choice) -> Result<Value, ApprovalError> {
+        let result = self.reply(choice)?;
+        Ok(if self.kind == ApprovalKind::Other {
+            json!({"id": self.request_id, "error": {
+                "code": -32000, "message": "fno cannot answer this request, and nobody allowed it"
+            }})
+        } else {
+            json!({"id": self.request_id, "result": result})
+        })
+    }
+
     /// The JSON-RPC `result` for `choice`, or the refusal.
     fn reply(&self, choice: Choice) -> Result<Value, ApprovalError> {
         let wanted = match choice {
@@ -482,7 +524,9 @@ impl Approval {
                 };
                 json!({"permissions": granted, "scope": "turn"})
             }
-            ApprovalKind::Command | ApprovalKind::FileChange => json!({"decision": wanted}),
+            ApprovalKind::Command | ApprovalKind::FileChange | ApprovalKind::Other => {
+                json!({"decision": wanted})
+            }
         })
     }
 }
@@ -516,6 +560,7 @@ impl ApprovalLane {
                 .or_else(|| approval.scope.clone())
                 .unwrap_or_else(|| approval.item_id.clone())],
             shown: approval.headline(&self.home),
+            grantable: approval.scope.is_some(),
             cwd: self.cwd.clone(),
             worker: Some(self.worker.clone()),
             user_rule: self.user_rule,
@@ -548,6 +593,11 @@ fn record_dir(home: &AgentsHome) -> PathBuf {
 
 fn record_path(home: &AgentsHome, thread_id: &str) -> PathBuf {
     record_dir(home).join(format!("{thread_id}.json"))
+}
+
+/// `worker`'s thread has an approval on record.
+pub(crate) fn is_waiting(home: &AgentsHome, worker: &str) -> bool {
+    pending(home).iter().any(|r| r.worker == worker)
 }
 
 /// Drop what `worker`'s thread still waits on: the thread is being ended, and
@@ -653,15 +703,12 @@ impl Desk {
 
     /// Take one server request frame off the wire and start deciding it.
     pub(crate) fn receive(&mut self, frame: Value) {
-        let mut approval = match Approval::from_frame(frame, &self.changes) {
+        let mut approval = match Approval::from_frame(&frame, &self.changes) {
             Ok(approval) => approval,
             Err(error) => {
-                let id = match &error {
-                    FrameError::NotAnApproval { id, .. } => id.clone(),
-                    FrameError::Parse(_) => Value::Null,
-                };
-                self.journal_failure(&id, &error.to_string());
-                return;
+                let unread = Approval::unread(&frame, &self.thread_id);
+                self.journal_failure(&unread.request_id, &error.to_string());
+                unread
             }
         };
         if self.held.iter().any(|h| h.approval.same_ask(&approval)) {
@@ -687,7 +734,9 @@ impl Desk {
             let waited = Duration::from_millis(waited.try_into().unwrap_or(0));
             Instant::now() + lane.hold.saturating_sub(waited)
         });
-        if approval.question_id.is_none() {
+        // The ladder judges an act, and an unread request names none. It waits
+        // in the check-in for a viewer or a denial.
+        if approval.question_id.is_none() && approval.kind != ApprovalKind::Other {
             self.start_deciding(&approval);
         }
         self.held.push(Held { approval, deadline });
@@ -779,8 +828,7 @@ impl Desk {
 
     pub(crate) fn response(&self, id: &Value, choice: Choice) -> Result<String, ApprovalError> {
         let approval = self.find(id).ok_or(ApprovalError::NothingPending)?;
-        let result = approval.reply(choice)?;
-        Ok(json!({"id": id, "result": result}).to_string())
+        Ok(approval.response(choice)?.to_string())
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -849,6 +897,17 @@ impl Desk {
         self.settle("answered in the codex viewer", |approval| {
             approval.request_id == *id
         });
+    }
+
+    /// The turn of an approval this thread waits on. After a reattach it is the
+    /// only sign of the turn codex still runs.
+    pub(crate) fn waiting_turn(&self) -> Option<String> {
+        self.held
+            .iter()
+            .map(|h| &h.approval)
+            .chain(&self.prior)
+            .map(|a| a.turn_id.clone())
+            .find(|turn| !turn.is_empty())
     }
 
     pub(crate) fn turn_ended(&mut self, turn_id: &str) {

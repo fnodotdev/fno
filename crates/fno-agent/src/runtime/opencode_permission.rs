@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::opencode_serve::http_json;
 use crate::thread_permission::{answer_command, clipped, quoted, visible, Answer, ThreadAsk};
@@ -72,8 +72,8 @@ pub(crate) enum LaneError {
     /// The named ask was answered, lapsed, or belongs to another session.
     #[error("ask {token} is not pending, so nothing was sent. Pending now: {pending}")]
     TokenNotPending { token: String, pending: String },
-    /// The ask names nothing it touches, so nobody can read what a grant allows.
-    #[error("ask {0} names nothing it touches, so a grant is refused; deny it")]
+    /// Part of the ask is not shown, so nobody can read what a grant allows.
+    #[error("ask {0} does not show all that a grant would allow, so a grant is refused; deny it")]
     ScopeHidden(String),
     /// The turn driver binary is not installed.
     #[error(
@@ -128,13 +128,65 @@ pub(crate) struct Pending {
     pub session_id: String,
     pub action: String,
     pub resources: Vec<String>,
+    /// Every other field of the row, such as an edit's `metadata.diff`.
+    pub details: Map<String, Value>,
 }
 
+/// Row fields that widen nothing: the rule an `always` reply would save, which
+/// fno never sends, and the ids of the tool call.
+const NO_SCOPE: [&str; 2] = ["always", "tool"];
+/// A request longer than this does not fit its question, and no other page
+/// shows it.
+const SCOPE_CHARS: usize = 8000;
+
 impl Pending {
-    /// Everything the ask names, escaped and on one line.
-    pub(crate) fn scope(&self) -> String {
+    fn named(&self) -> String {
         let resources: Vec<String> = self.resources.iter().map(|r| quoted(r)).collect();
-        format!("{} {}", visible(&self.action), resources.join(", "))
+        resources.join(", ")
+    }
+
+    /// Everything the ask carries, escaped and on one line.
+    pub(crate) fn scope(&self) -> String {
+        let mut scope = format!("{} {}", visible(&self.action), self.named());
+        for (key, value) in &self.details {
+            if NO_SCOPE.contains(&key.as_str()) || is_empty(value) {
+                continue;
+            }
+            scope.push_str(&format!(
+                "; {} {}",
+                visible(key),
+                visible(&value.to_string())
+            ));
+        }
+        scope
+    }
+
+    /// A person can read all that a grant would allow. An edit that names only
+    /// its file does not say what it writes.
+    pub(crate) fn grantable(&self) -> bool {
+        let names = self.resources.iter().any(|r| !r.trim().is_empty());
+        let diff = || self.details.values().any(|v| v.pointer("/diff").is_some());
+        names && (self.action != "edit" || diff()) && self.scope().chars().count() <= SCOPE_CHARS
+    }
+
+    /// The scope, or its head when the question cannot hold it.
+    pub(crate) fn scope_for_question(&self) -> String {
+        if self.scope().chars().count() <= SCOPE_CHARS {
+            return self.scope();
+        }
+        clipped(
+            &self.scope(),
+            "too long to show here, so it takes deny only",
+        )
+    }
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(list) => list.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
     }
 }
 
@@ -146,6 +198,8 @@ struct V1Request {
     permission: String,
     #[serde(default)]
     patterns: Vec<String>,
+    #[serde(flatten)]
+    details: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +210,8 @@ struct V2Request {
     action: String,
     #[serde(default)]
     resources: Vec<String>,
+    #[serde(flatten)]
+    details: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +275,7 @@ pub(crate) fn list_pending(
                 session_id: r.session_id,
                 action: r.permission,
                 resources: r.patterns,
+                details: r.details,
             })
             .collect(),
         Contract::V2 => serde_json::from_str::<V2List>(&body)
@@ -230,6 +287,7 @@ pub(crate) fn list_pending(
                 session_id: r.session_id,
                 action: r.action,
                 resources: r.resources,
+                details: r.details,
             })
             .collect(),
     };
@@ -424,7 +482,7 @@ pub(crate) fn thread_ask(
     worker: Option<&str>,
     user_rule: bool,
 ) -> ThreadAsk {
-    let shown: Vec<String> = p.resources.iter().map(|r| quoted(r)).collect();
+    let grantable = p.grantable();
     ThreadAsk {
         harness: "opencode".to_string(),
         session_id: p.session_id.clone(),
@@ -434,15 +492,23 @@ pub(crate) fn thread_ask(
         cwd: cwd.to_path_buf(),
         worker: worker.map(str::to_string),
         user_rule,
-        shown: clipped(&shown.join(", "), "the Evidence section has all of it"),
+        shown: clipped(
+            &p.named(),
+            if grantable {
+                "the Evidence section has all of it"
+            } else {
+                "fno refuses a grant for this ask"
+            },
+        ),
+        grantable,
         evidence: format!(
             "opencode session {}, ask {}; the whole request: {}; a person answers it with: {}",
             p.session_id,
             p.request_id,
-            p.scope(),
+            p.scope_for_question(),
             answer_command(
                 worker.unwrap_or(&p.session_id),
-                "allow_once|deny",
+                if grantable { "allow_once|deny" } else { "deny" },
                 &p.request_id
             )
         ),

@@ -285,7 +285,13 @@ pub(super) async fn recover_codex_threads(ctx: &Ctx) {
             }
         };
         for entry in registry.entries {
-            if !codex_thread_recovery_candidate(&entry, crate::claude_ask::now_epoch_secs()) {
+            // An approval on record outlives the freshness gate: only a live
+            // actor can answer it, or deny it once its window is over.
+            let waits = crate::state::is_non_terminal(entry.status)
+                && crate::codex_approval::is_waiting(&ctx.home, &entry.name);
+            if !waits
+                && !codex_thread_recovery_candidate(&entry, crate::claude_ask::now_epoch_secs())
+            {
                 // Only a row this pass WOULD have attempted - a full codex
                 // thread identity that failed the freshness gate - settles
                 // here, taking the same Orphaned a failed resume takes
@@ -336,6 +342,7 @@ pub(super) async fn recover_codex_threads(ctx: &Ctx) {
                     // resume (or a human) can pick up. Only a row that is
                     // still non-terminal is stamped - never overwrite a
                     // terminal status a concurrent stop just wrote.
+                    crate::codex_approval::abandon(&ctx.home, &entry.name);
                     let recover_name = entry.name.clone();
                     let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
                         if let Some(entry) = registry.find_mut(&recover_name) {

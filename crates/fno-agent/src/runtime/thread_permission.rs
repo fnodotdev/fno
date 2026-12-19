@@ -43,6 +43,8 @@ pub(crate) struct ThreadAsk {
     /// What the transport knows about the ask and the command that answers
     /// it, on one line, for the person who answers.
     pub evidence: String,
+    /// The person can read all a grant would allow, so one may be given.
+    pub grantable: bool,
     /// The transport lists its pending asks in the lead check-in, so a person
     /// finds a held one even when no question could be filed.
     pub listed: bool,
@@ -62,11 +64,29 @@ fn hides(c: char) -> bool {
             | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// `text` on one line, with every hidden character spelled as its JSON escape.
+/// True for a character the question pages read as Markdown and drop, with its
+/// neighbors: a backtick, a doubled `*` or `_`, the `](` of a link, and a
+/// second space, which a wrapped line folds into the first.
+fn marks(before: Option<char>, c: char, after: Option<char>) -> bool {
+    match c {
+        '`' => true,
+        '*' | '_' => before == Some(c) || after == Some(c),
+        ']' => after == Some('('),
+        ' ' => before == Some(' '),
+        _ => false,
+    }
+}
+
+/// `text` on one line, with every character a page would hide or drop spelled
+/// as its JSON escape.
 pub(crate) fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if hides(c) {
+    let mut before = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escape = hides(c) || marks(before, c, chars.peek().copied());
+        before = Some(c);
+        if escape {
             for unit in c.encode_utf16(&mut [0; 2]) {
                 out.push_str(&format!("\\u{unit:04x}"));
             }
@@ -79,7 +99,7 @@ pub(crate) fn visible(text: &str) -> String {
 
 /// `text` as a JSON string a person can read: a newline shows as `\n`, so a
 /// second line never looks like the tail of the first.
-pub(crate) fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     visible(&Value::from(text).to_string())
 }
 
@@ -148,6 +168,10 @@ impl Answer {
         }
     }
 }
+
+/// Every permission question's subject carries this. The transport that filed
+/// the question closes it, so no node or PR it happens to name answers it.
+pub(crate) const SUBJECT_MARK: &str = " permission ask ";
 
 /// The question fnod reads. No corpus head is trained on it yet, so it
 /// reads untrained and fnod's answer always goes to the model: the ruling
@@ -325,8 +349,12 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         blocked_because: "the session holds until a person answers",
         rationale: "the worker cannot run the action before a person allows it once",
         downside: "the session waits on a person while it holds",
-        recommend: 1,
-        recommend_why: "allow_once, the narrowest grant that lets the session keep working",
+        recommend: if ask.grantable { 1 } else { 2 },
+        recommend_why: if ask.grantable {
+            "allow_once, the narrowest grant that lets the session keep working"
+        } else {
+            "deny, because part of this request cannot be shown and fno refuses a grant for it"
+        },
         not_thought_through: "whether a longer-lived grant is wanted; nothing auto-renews",
         tried: "the worker cannot self-approve its own permission ask",
         evidence: &ask.evidence,
@@ -342,7 +370,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         node: worker_node(ask),
         // One question per request: the intake amends an open question that
         // carries the same subject and node.
-        subject: Some(format!("{who} permission ask {}", ask.request_id)),
+        subject: Some(format!("{who}{SUBJECT_MARK}{}", ask.request_id)),
         // A machine permission ask serves this project's own operation.
         audience: Some("internal".to_string()),
         why: Some(format!(
