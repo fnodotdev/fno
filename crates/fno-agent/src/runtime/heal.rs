@@ -2254,7 +2254,13 @@ fn file_flake_node(a: &Args, key: &str) -> Option<String> {
     ];
     args.extend(crate::backlog::create_cli::machine_filing_args(&msg));
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (ok, out, err) = run(&bin, &argv, &a.cwd, READ_TIMEOUT).ok()?;
+    let (ok, out, err) = match run(&bin, &argv, &a.cwd, READ_TIMEOUT) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("flake filing failed: {error}");
+            return None;
+        }
+    };
     if !ok {
         eprintln!("flake filing refused: {err} {out}");
         return None;
