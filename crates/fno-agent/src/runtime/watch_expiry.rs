@@ -27,6 +27,7 @@ const ACTIVITY_AND_TERMINAL: &[&str] = &[
     "agent_stopped",
     "agent_exited",
     "inside_leg_completed",
+    "ci_tier_wake",
 ];
 
 #[derive(Default)]
@@ -129,6 +130,7 @@ pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
             | "agent_stopped"
             | "agent_exited"
             | "inside_leg_completed" => is_later,
+            "ci_tier_wake" => is_later && watch.blocker == "ci_tier",
             _ => false,
         }
     })
@@ -147,7 +149,14 @@ pub(crate) fn millis_now() -> i64 {
 /// review, the merge slot, a recorded merge freeze, an outside hold freed
 /// by an external deploy), so the seat sits idle until the settle arm's or
 /// expiry arm's wake resumes the session.
-const SEAT_WAIT_BLOCKERS: &[&str] = &["ci", "review", "merge_slot", "merge_hold", "outside_hold"];
+const SEAT_WAIT_BLOCKERS: &[&str] = &[
+    "ci",
+    "review",
+    "merge_slot",
+    "merge_hold",
+    "outside_hold",
+    "ci_tier",
+];
 
 /// Registry-row identity -> the blocker of the session's CURRENT watch, for
 /// the seat-wait blockers. Two identities per watch: the manifest session id
@@ -555,6 +564,9 @@ pub(crate) fn message(watch: &Watch) -> String {
             "Automatic wake from the fno daemon for node {}. The stop gate's GitHub read failed and parked this session; it re-reads on this wake. Continue your work, or end the turn the way you meant to.",
             watch.node
         );
+    }
+    if watch.blocker == "ci_tier" {
+        return format!("Automatic wake from the fno daemon for node {}. The CI tier wait reached its deadline. Retry the push or wait for the keeper.", watch.node);
     }
     let task = watch.task_id.as_deref().unwrap_or("missing; do not guess");
     let blocker = match watch.reason.as_deref() {

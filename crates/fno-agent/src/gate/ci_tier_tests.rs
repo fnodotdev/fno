@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn held_push_wait_ends_only_after_its_wake() {
+    let held =
+        json!({"ts":"2026-12-19T00:00:00Z", "data":{"branch":"work", "session_id":"s1", "pr":4}});
+    let other = json!({"data":{"branch":"work", "held_ms":1}});
+    let wake = json!({"data":{"branch":"work", "held_ms":1797638400000_i64}});
+    assert!(session_waits_for_wake(&[held.clone()], &[], "s1", 4));
+    assert!(!session_waits_for_wake(&[held.clone()], &[], "s2", 4));
+    assert!(!session_waits_for_wake(&[held.clone()], &[], "s1", 5));
+    assert!(session_waits_for_wake(&[held.clone()], &[other], "s1", 4));
+    assert!(!session_waits_for_wake(&[held], &[wake], "s1", 4));
+}
+
 fn pr(number: u64, priority: u8) -> Rank {
     (true, false, priority, number)
 }

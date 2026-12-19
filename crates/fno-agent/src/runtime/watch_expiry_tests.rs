@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn tier_wake_releases_the_parked_seat() {
+    let watch = Evidence {
+        event_id: "watch".into(),
+        seq: 1,
+        ts_ms: 100,
+        kind: WATCH_IDLE.into(),
+        session_id: Some("session".into()),
+        data: serde_json::json!({"blocker":"ci_tier", "expires_at_ms":1000}),
+    };
+    let wake = Evidence {
+        event_id: "wake".into(),
+        seq: 2,
+        ts_ms: 200,
+        kind: "ci_tier_wake".into(),
+        session_id: Some("session".into()),
+        data: serde_json::json!({}),
+    };
+    assert_eq!(
+        watch_blockers(&[watch.clone()])
+            .get("session")
+            .map(String::as_str),
+        Some("ci_tier")
+    );
+    assert!(!watch_blockers(&[watch, wake]).contains_key("session"));
+}
+
 fn stage(path: &std::path::Path, row: Value) {
     use std::io::Write;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

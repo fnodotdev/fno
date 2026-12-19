@@ -304,6 +304,56 @@ fn rows_of(path: &Path, kind: &str, slug: &str, since_ms: i64) -> Result<Vec<Val
         .collect())
 }
 
+fn session_waits_for_wake(holds: &[Value], wakes: &[Value], session: &str, pr: u64) -> bool {
+    holds.iter().any(|held| {
+        if word(held, "/data/session_id") != session
+            || held.pointer("/data/pr").and_then(Value::as_u64) != Some(pr)
+        {
+            return false;
+        }
+        let Some(held_ms) = crate::ci_cadence::ts_ms(held) else {
+            return false;
+        };
+        let branch = word(held, "/data/branch");
+        !branch.is_empty()
+            && !wakes.iter().any(|wake| {
+                word(wake, "/data/branch") == branch
+                    && wake
+                        .pointer("/data/held_ms")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|ms| ms >= held_ms)
+            })
+    })
+}
+
+pub(crate) fn session_push_wait(
+    path: &Path,
+    root: &Path,
+    slug: &str,
+    session: &str,
+    pr: u64,
+    now: i64,
+) -> bool {
+    if session.is_empty() || session == "unknown" || !tier_on(root) {
+        return false;
+    }
+    if newest_pass_row(path, slug, FRESH_MS)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        return false;
+    }
+    let since = now - 7 * DAY_MS;
+    match (
+        rows_of(path, HELD_EVENT, slug, since),
+        rows_of(path, WAKE_EVENT, slug, since),
+    ) {
+        (Ok(holds), Ok(wakes)) => session_waits_for_wake(&holds, &wakes, session, pr),
+        _ => false,
+    }
+}
+
 /// The runs this tier cancelled, from its own rows. No longer the rerun
 /// gate: it attributes each rerun the pass row carries.
 fn ours(passes: &[Value]) -> HashSet<u64> {

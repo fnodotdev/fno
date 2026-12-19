@@ -2235,6 +2235,34 @@ pub(crate) fn decide_with_payload(
                         .missing_bots
                         .iter()
                         .any(|b| b == SAME_MODEL_PEER_SENTINEL);
+                let push_wait = pr_open
+                    && !head_shipped
+                    && crate::ci_tier::session_push_wait(
+                        &global_events,
+                        &cwd,
+                        &repo_slug,
+                        &session_id,
+                        pr_info.number.unsigned_abs(),
+                        now.timestamp_millis(),
+                    );
+                if push_wait
+                    && watch_lease::park_ci_tier(
+                        &manifest_content,
+                        &session_id,
+                        author_harness.as_deref(),
+                        &cwd,
+                        &project_events,
+                        &global_events,
+                        now.timestamp_millis(),
+                    )
+                {
+                    fire_row("allow", "watching", false, serde_json::json!({}));
+                    return terminal(
+                        "allow",
+                        None,
+                        "CI tier is full; the keeper will wake this session when its slot opens.",
+                    );
+                }
 
                 // ── The undispatched-node hold ──────────────────────────────
                 // A run whose every dispatch is refused on a cap (lead share,
@@ -2335,6 +2363,7 @@ pub(crate) fn decide_with_payload(
                     && (!pr_open || !ci_ok || !pr_info.reviewed || probe_block.is_some())
                     && !sole_blocker_is_awaiting
                     && !sole_blocker_is_observed_wait
+                    && !push_wait
                 {
                     // Backstop tripped + done() false -> NoProgress. AC13:
                     // when a nudged bot never answered, the operator's question is
