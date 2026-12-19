@@ -237,10 +237,17 @@ fn unscoped_node_is_skipped_and_never_offered_for_pick() {
     )
     .unwrap();
     assert!(
-        reading["target_ready"].as_array().unwrap().is_empty(),
+        reading
+            .pointer("/target_ready")
+            .and_then(Value::as_array)
+            .unwrap()
+            .is_empty(),
         "{reading}"
     );
-    let reason = reading["skips"][0]["reason"].as_str().unwrap();
+    let reason = reading
+        .pointer("/skips/0/reason")
+        .and_then(Value::as_str)
+        .unwrap();
     assert!(reason.contains("done_means=<text>"), "{reason}");
     assert!(
         reason.contains("audience=internal|customer:<persona>"),
