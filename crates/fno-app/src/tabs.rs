@@ -324,7 +324,7 @@ fn mail_button(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(p.hover)))
         .on_click(cx.listener(move |root, _, _, cx| root.act(Action::OpenMail, cx)))
-        .child(ui::role(div(), Role::Item, &p).child("✉"))
+        .child(ui::role(div(), Role::Body, &p).child("✉"))
         .when_some(unread, |d, n| {
             d.child(ui::role(div(), Role::Meta, &p).child(format!("{n}")))
         })

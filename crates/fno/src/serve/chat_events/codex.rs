@@ -364,7 +364,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         std::fs::write(&path, rows.join("\n") + "\n").unwrap();
-        let events = SessionReader::lines(path.clone(), Box::new(CodexMapper::new(&path)), 0)
+        let events = SessionReader::lines(path.clone(), Box::new(CodexMapper), 0)
             .poll()
             .unwrap();
         let origins: Vec<UserOrigin> = events

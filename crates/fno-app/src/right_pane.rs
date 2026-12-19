@@ -92,8 +92,6 @@ pub struct Diffstat {
     pub files: Vec<(String, u64, u64)>,
 }
 
-/// The panel's live state: the saved part plus the last diff read.
-#[derive(Debug, Default)]
 /// Which pane the right side shows: the focused session's facts, or the
 /// mail threads. The mode is runtime state; the session facts stay saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,6 +101,8 @@ pub enum Mode {
     Mail,
 }
 
+/// The panel's live state: the saved part plus the last diff read.
+#[derive(Debug, Default)]
 pub struct Panel {
     pub saved: Saved,
     /// Which pane the right side shows; the mail icon's click lands here.
@@ -171,11 +171,12 @@ fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
                 groups.entry(key).or_default().push(r);
             }
             for to in order {
-                col = col.child(ui::role(div(), Role::Section, &p).child(format!("to {to}")));
+                col = col.child(ui::role(div(), Role::Label, &p).child(format!("to {to}")));
                 let mut threads: Vec<&UnreadRow> =
                     groups.get(to.as_str()).cloned().unwrap_or_default();
                 threads.sort_by(|a, b| b.ts.cmp(&a.ts));
                 for r in threads {
+                    let from = r.from.trim_start_matches('@').to_string();
                     col = col.child(
                         div()
                             .id(ElementId::NamedInteger("mail-row".into(), hash_id(&r.id)))
@@ -208,7 +209,7 @@ fn mail_panel(root: &Root, cx: &mut Context<Root>) -> Stateful<Div> {
                                     div().text_color(rgb(p.fg)).child(format!(
                                         "{} · {}",
                                         r.from,
-                                        super::chat::model::first_words(&r.body)
+                                        super::chat::first_words(&r.body)
                                     )),
                                 ),
                             )),

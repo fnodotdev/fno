@@ -25,6 +25,7 @@ use super::window::{MainView, Root};
 use fno::chat_events::{tail_sync, ChatReadError, ChatTail};
 use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::{AgentRow, ProtoError};
+pub(crate) use model::first_words;
 pub use model::Conversation;
 pub(super) use view::render;
 

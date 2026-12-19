@@ -522,7 +522,7 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
                             .child(
                                 div()
                                     .text_color(rgb(p.fg))
-                                    .child(body_without_header(&t.content.text)),
+                                    .child(super::model::body_without_header(&t.content.text)),
                             )
                             .child(
                                 clickable(
