@@ -136,11 +136,20 @@ pub fn door_argv(args: &[&str]) -> Vec<String> {
 }
 
 pub fn fno_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_with_timeout(args, 15)
+}
+
+fn fno_json_with_timeout(args: &[&str], timeout_secs: u64) -> Result<Vec<u8>, ReadFailed> {
     let shown = format!("fno {}", args.join(" "));
     let mut cmd = crate::process_admission::std_command(fno_door());
     cmd.args(args).stdin(std::process::Stdio::null());
-    let out = crate::process_admission::std_output(&mut cmd)
-        .map_err(|e| ReadFailed(format!("{shown} did not start: {e}")))?;
+    let out = crate::process_admission::output_bounded(&mut cmd, timeout_secs).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            ReadFailed(format!("{shown} gave no answer in {timeout_secs}s"))
+        } else {
+            ReadFailed(format!("{shown} did not start: {e}"))
+        }
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
