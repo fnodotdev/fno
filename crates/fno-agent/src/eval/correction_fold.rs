@@ -547,6 +547,8 @@ fn command_key(tool: &str, input: &Value) -> Option<String> {
         .collect();
     if words.is_empty() {
         None
+    } else if is_help_call(raw) {
+        Some(format!("{} --help", words.join(" ")))
     } else {
         Some(words.join(" "))
     }
@@ -634,6 +636,13 @@ fn pop_codex_call(st: &mut SessionState, call_id: Option<&str>) -> Option<String
         None => st.codex_calls.len().checked_sub(1),
     };
     pos.map(|pos| st.codex_calls.remove(pos).1)
+}
+
+/// A `--help` or `-h` call prints usage on purpose: never a refusal, even
+/// when its exit status or flag is missing from the transcript.
+fn is_help_call(cmd: &str) -> bool {
+    cmd.split_whitespace()
+        .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help" | "-h"))
 }
 
 /// `fno agent spawn` inside a codex shell call names a child session.
@@ -736,14 +745,19 @@ fn scan_codex_output(
     if !crate::refusal_rate::is_refused(&text, None) {
         return;
     }
+    let cid = p.get("call_id").and_then(Value::as_str);
+    let cmd = pop_codex_call(st, cid);
+    if crate::session_activity::codex_output_exited_clean(&text)
+        || cmd.as_deref().is_some_and(is_help_call)
+    {
+        return;
+    }
     let Some(bucket) = crate::refusal_rate::buckets_of(&text).find(|b| *b != "timeout") else {
         return;
     };
     let line = crate::refusal_rate::bucket_line(&text, bucket);
     let mut counts = ScrubCounts::default();
     let (reason, _) = scrub_quote(&line, &mut counts);
-    let cid = p.get("call_id").and_then(Value::as_str);
-    let cmd = pop_codex_call(st, cid);
     let turn = cid
         .map(str::to_string)
         .unwrap_or_else(|| format!("L{}", st.line));
@@ -859,7 +873,9 @@ fn scan_tool_results(
                 ));
             }
             class @ ("command_failed" | "tool_use_error") => {
-                let bucket = crate::refusal_rate::buckets_of(&output).find(|b| *b != "timeout");
+                let bucket = crate::refusal_rate::buckets_of(&output)
+                    .find(|b| *b != "timeout")
+                    .filter(|_| !cmd.as_deref().is_some_and(is_help_call));
                 if let Some(bucket) = bucket {
                     let line = crate::refusal_rate::bucket_line(&output, bucket);
                     let mut counts = ScrubCounts::default();
