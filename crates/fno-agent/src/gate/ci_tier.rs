@@ -208,12 +208,7 @@ fn node_rank(pull: &Value, entries: &[Value]) -> (bool, u8) {
     )
 }
 
-type Repo = (
-    Vec<(Rank, Head)>,
-    std::sync::Arc<Vec<Value>>,
-    usize,
-    Vec<(u64, String)>,
-);
+type Repo = (Vec<(Rank, Head)>, Vec<Value>, usize, Vec<(u64, String)>);
 
 /// The open PRs, ranked, each with its head's runs; the same order as
 /// `{pr, branch}` rows; and the gate runs in flight.

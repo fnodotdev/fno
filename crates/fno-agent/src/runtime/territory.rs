@@ -927,10 +927,10 @@ const TERRITORY_FIELDS: [&str; 9] = [
 ];
 
 pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Weak};
     static CLI: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
         crate::gc_sweep::graph_snapshot::Snapshot::new();
-    type Projection = (Arc<Vec<Value>>, Arc<Vec<Value>>);
+    type Projection = (Weak<Vec<Value>>, Arc<Vec<Value>>);
     static PROJECTED: Mutex<Option<Projection>> = Mutex::new(None);
     let path = graph_json_path(config_cwd);
     if crate::runtime::arm_pass::current_lane().is_none() {
@@ -947,12 +947,12 @@ pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUn
     })?;
     let mut held = PROJECTED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((previous, projected)) = held.as_ref() {
-        if Arc::ptr_eq(previous, &source) {
+        if Weak::ptr_eq(previous, &Arc::downgrade(&source)) {
             return Ok(projected.as_ref().clone());
         }
     }
     let projected = Arc::new(project_rows(&source));
-    *held = Some((source, projected.clone()));
+    *held = Some((Arc::downgrade(&source), projected.clone()));
     Ok(projected.as_ref().clone())
 }
 
