@@ -126,3 +126,59 @@ fn dead_flow_holder_is_taken_over() {
         LockOutcome::Acquired(_)
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn judgment_releases_lock_and_rechecks_afterward() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let _claims = SandboxClaimRoot::at(dir.path());
+    let _restore_bin = MissingBin::poison();
+    let script = dir.path().join("agent-stub");
+    let marker = dir.path().join("calls");
+    let claim = crate::claims::claim_path(&merge_lock_key(dir.path()), Some(dir.path())).unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json,sys,pathlib
+request=json.load(sys.stdin)
+op=request.get('op','decide')
+claim=pathlib.Path({claim})
+with open({marker},'a') as f: f.write(op+'\n')
+if op=='merge-preflight':
+    assert claim.exists()
+    print(json.dumps({{'outcome':'judgment_needed','warnings':[],'facts':{{}}}}))
+elif op=='merge-judgment':
+    assert not claim.exists(), 'judgment still holds merge lock'
+    print(json.dumps({{'outcome':'judged'}}))
+else:
+    assert claim.exists(), 'decision did not reacquire merge lock'
+    print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
+"#,
+            claim = json!(claim.to_string_lossy()),
+            marker = json!(marker.to_string_lossy())
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("FNO_AGENT_BIN", &script);
+    let mut lock = acquire_merge_lock(dir.path(), 7);
+    let mut ceiling = FlowCeiling::start(120);
+    let ask = Ask {
+        approved: Some(true),
+        source: "config",
+        require_checks: true,
+        authority: "manifest",
+        accept_flake: false,
+    };
+    let result = flow_decision(7, dir.path(), &ask, 30, &mut ceiling, &mut lock);
+    assert_eq!(result["outcome"], "refused");
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        "merge-preflight\nmerge-judgment\ndecide\n"
+    );
+    assert!(ceiling.stages.iter().any(|(name, _)| *name == "judgment"));
+    assert!(!ceiling.excluded.is_zero());
+    drop(lock);
+}
