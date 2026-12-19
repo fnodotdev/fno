@@ -309,9 +309,7 @@ pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
                     )
                     .await
                 }
-                _ => Err(crate::agents_view::DaemonReadError::Fallback(
-                    "needs window request has no usable cwd or timestamp".to_string(),
-                )),
+                _ => Err("needs window request has no usable cwd or timestamp".to_string()),
             }
         },
         |remaining| async move {
@@ -386,9 +384,7 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
                     )
                     .await
                 }
-                None => Err(crate::agents_view::DaemonReadError::Fallback(
-                    "needs --items request has no cwd".to_string(),
-                )),
+                None => Err("needs --items request has no cwd".to_string()),
             }
         },
         |remaining| async move {
@@ -404,11 +400,14 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
                 crate::process_admission::tokio_output(&mut command),
             )
             .await
-            .map_err(|_| "needs --items timed out".to_string())?
+            .map_err(|_| format!("timed out after {}ms", QUESTIONS_TIMEOUT.as_millis()))?
             .map_err(|e| e.to_string())?;
             if !output.status.success() {
                 return Err(questions_reason(&output.stdout).unwrap_or_else(|| {
-                    format!("needs --items exited {:?}", output.status.code())
+                    match output.status.code() {
+                        Some(code) => format!("needs --items exited {code}"),
+                        None => "needs --items was killed by a signal".to_string(),
+                    }
                 }));
             }
             let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
@@ -518,12 +517,6 @@ pub async fn mine_mutate(mutation: MineMutation) -> Result<(), String> {
             stderr
         })
     }
-}
-
-/// Parse the command's JSON array. Fails quiet (returns `None`) on unparseable
-/// output so a torn stdout degrades the overlay rather than crashing it.
-fn parse(stdout: &[u8]) -> Option<Vec<FoldItem>> {
-    serde_json::from_slice(stdout).ok()
 }
 
 fn parse_mine(stdout: &[u8]) -> Option<Vec<MineItem>> {
@@ -782,7 +775,8 @@ mod tests {
     #[test]
     fn parses_a_fold_array() {
         let json = br#"[{"kind":"review_wedged","session_id":"s","node":"x-1","name":"x-1","title":"t","ts":"2026-07-03T02:00:00Z","evidence":"green PR wedged","live":true}]"#;
-        let items = parse(json).expect("valid array parses");
+        let value: serde_json::Value = serde_json::from_slice(json).expect("valid JSON parses");
+        let items: Vec<FoldItem> = serde_json::from_value(value).expect("fold array parses");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, "review_wedged");
         assert_eq!(items[0].node.as_deref(), Some("x-1"));
@@ -790,7 +784,7 @@ mod tests {
     }
     #[test]
     fn torn_json_fails_quiet() {
-        assert!(parse(b"[{not json").is_none());
+        assert!(serde_json::from_slice::<serde_json::Value>(b"[{not json").is_err());
     }
 
     #[test]

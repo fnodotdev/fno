@@ -1052,9 +1052,7 @@ pub async fn fold_now() -> Option<Org> {
                     crate::agents_view::lanes_rpc(&crate::agents_view::supervisor_sock_path(), cwd)
                         .await
                 }
-                None => Err(crate::agents_view::DaemonReadError::Fallback(
-                    "agent.lanes request has no cwd".to_string(),
-                )),
+                None => Err("agent.lanes request has no cwd".to_string()),
             }
         },
         |remaining| async move {
@@ -1071,8 +1069,7 @@ pub async fn fold_now() -> Option<Org> {
             .await
             .map_err(|_| "doctor lanes fallback timed out".to_string())?
             .map_err(|e| e.to_string())?;
-            Ok(serde_json::from_slice::<serde_json::Value>(&output.stdout)
-                .map_err(|e| e.to_string())?)
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).map_err(|e| e.to_string())
         },
     )
     .await

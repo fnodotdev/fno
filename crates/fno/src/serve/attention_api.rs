@@ -553,9 +553,7 @@ impl ApiIo for RealIo {
                         )
                         .await
                     }
-                    None => Err(crate::agents_view::DaemonReadError::Fallback(
-                        "needs --items request has no cwd".to_string(),
-                    )),
+                    None => Err("needs --items request has no cwd".to_string()),
                 }
             },
             |remaining| async move {
