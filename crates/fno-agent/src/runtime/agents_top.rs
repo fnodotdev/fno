@@ -585,10 +585,10 @@ fn attach_receipts(workers: &mut [Value], read: &(dyn Fn(&str, &str) -> Value + 
             .map(|r| {
                 let sid = r["session_id"].as_str().map(str::to_string);
                 let harness = r["harness"].as_str().unwrap_or("").to_string();
-                scope.spawn(move || match sid {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(move || match sid {
                     Some(sid) => read(&harness, &sid),
                     None => json!({"basis": "unmeasured: no session id on the row"}),
-                })
+                }))
             })
             .collect();
         handles

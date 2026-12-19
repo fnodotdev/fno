@@ -48,6 +48,14 @@ pub(crate) fn current_lane() -> Option<Lane> {
     })
 }
 
+pub(crate) fn inherit_work<F: FnOnce() -> R, R>(work: F) -> impl FnOnce() -> R {
+    let context = Pass::capture();
+    move || {
+        let _pass = context.map(Pass::inherit);
+        work()
+    }
+}
+
 /// Water filling preserves small demands and divides the remainder equally.
 pub(crate) fn shares(demand: &[f64], budget: f64) -> Vec<f64> {
     let mut result = vec![0.0; demand.len()];

@@ -1031,14 +1031,14 @@ fn prefetch_open_pr_reads(
         std::sync::Mutex::new(Vec::with_capacity(keys.len()));
     std::thread::scope(|scope| {
         for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(|| loop {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((cwd, pr)) = keys.get(i) else { break };
                 let answer = gh_pr_is_open(*pr, cwd);
                 if let Ok(mut out) = answers.lock() {
                     out.push(((cwd.clone(), *pr), answer));
                 }
-            });
+            }));
         }
     });
     if let Ok(done) = answers.into_inner() {
@@ -1418,13 +1418,13 @@ pub(crate) fn stop_row_process_with(
     }
     let home = home.clone();
     let entry = e.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map(|rt| rt.block_on(crate::daemon::stop_worker_confirmed_for_home(&home, &entry)))
             .unwrap_or(false)
-    })
+    }))
     .join()
     .unwrap_or(false)
 }
