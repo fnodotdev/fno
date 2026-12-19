@@ -110,7 +110,7 @@ The 2026-09-27 sweep found 71 undocumented top-level entries on one real root. T
 | `config.toml.pre-x6062` | the operator, by hand, before an October config edit | permanent, same rule as the `config.toml.bak*` row |
 | `ruleset-21074865-before-smoke-hold.json` | the operator, by hand, before a smoke-hold change | permanent, same rule as the `config.toml.bak*` row |
 | `ntfy/` | an operator-run ntfy server (its `cache.db`) plus `ntfy.out.log` / `ntfy.err.log` | server-managed; not written by this repo |
-| `intel/` | the intel fold behind `fno intel` | regenerated per run; safe to delete |
+| `intel/` | the intel fold behind `fno doctor intel` | regenerated per run; safe to delete |
 | `sidecar/` | `cli/src/fno/paths.py::sidecar_dir()`; `crates/fno/src/setup/setup_run.rs` writes `sidecar/setup-done` (the run-once setup's global marker) | per-item sidecar files owned by their writers; the setup marker lives until `fno uninstall` or a hand delete |
 | `blueprinters/` | the blueprinter sessions (one hash dir per session) | session-keyed; a dead session's dir is inert |
 | `term-watch/` | the lead-watch tool deploy (its `bin/`, `src/`, and `fno-mux` copy) | operator-managed |
@@ -134,7 +134,7 @@ The migration moves every movable file into a named subfolder (`docs/state-root-
 | `.env`, `.gitignore` | Operator-owned, edited by hand at that path. |
 | `.DS_Store`, `.metadata_never_index` | macOS Finder and Spotlight; Spotlight reads the opt-out marker only at the folder root. |
 | `events.jsonl` | The retired journal family's anchor and stray-hunt root (`global_events_json`): writers committed to the routed store, so it is read-only, and the doctor's stall fold reads it for the retained rotations beside it. |
-| `posture.json` | The removed `fno posture` command's advisory stamp; the doctor reads it until the file ages out of every machine it landed on. |
+| `posture.json` | The removed `fno posture` command's advisory stamp; the doctor reads it until the file ages out of every machine it landed on. | <!-- docs-drift-ok -->
 
 ## Owned subfolders and remaining root state
 
@@ -262,7 +262,7 @@ One file per session, per day, or per throttle window.
 | `state/locks/github-request-budget.json` (+ `.lock`, `.fleet-hold`, `github-login.json`) | `crates/fno-agent/src/gate/gh_budget.rs` via the `fno-agent fleet-incident gh-budget` door; `gh_login.rs` writes `github-login.json` and `gh_budget.rs` writes `.fleet-hold` beside the ledger | rewritten per admitted request; stamps pruned past 60 s; the login cache lives 1 h (60 s on a failed read) |
 | `state/locks/github-request-spend.jsonl` (+ `.1`) | `crates/fno-agent/src/gate/gh_spend.rs` | one line per admitted or refused request: caller, shape, bucket, points, verdict; rotated at 8 MiB to one previous generation |
 | `state/locks/plan-<sha1>.lock` | `crates/fno-agent/src/backlog/plan_doc/lock.rs` (`PlanDocLock`), keyed on the plan doc's resolved path | advisory flock sidecar, one per plan doc the two writers rewrite; a held lock keeps the daemon's locks fold pending, and the takers re-resolve after the flock so the fold cannot split one; stale locks are reaped past `locks_retain_days` by the gc sweep |
-| `install/bin/github-cli/gh`, `gh.pre-fno` | `crates/fno/src/setup/gh_proxy.rs` via `proxy_dir()` | retired: older installs wrote a gh shim here; `fno setup` and `fno doctor update` remove it and move a `gh.pre-fno` backup back to `gh` |
+| `install/bin/github-cli/gh`, `gh.pre-fno` | `crates/fno/src/setup/gh_proxy.rs` via `proxy_dir()` | retired: older installs wrote a gh shim here; `fno config setup run` and `fno doctor update` remove it and move a `gh.pre-fno` backup back to `gh` |
 
 `.preflight-receipt-locks/` is the shape to copy. It derives from `dirname "$GLOBAL_EVENTS_PATH"`, so it already follows the resolver, and it sits at the root because the events file does.
 
