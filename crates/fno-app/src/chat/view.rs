@@ -12,7 +12,7 @@ use gpui::{
 
 use super::field::Field;
 use super::markdown::{Block, Inline, Runs};
-use super::model::{Ask, Choice, Content, Item, Picture};
+use super::model::{Ask, Choice, Content, Item, MailTurn, Picture};
 use super::{Closed, EMPTY_AFTER};
 use crate::find;
 use crate::palette::Palette;
@@ -460,6 +460,84 @@ fn notice_fold(
     d.into_any_element()
 }
 
+/// One mail band: the count line when the run holds several turns, then each
+/// turn as a folded card that opens into the body and a Reply action.
+fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>) -> AnyElement {
+    let p = root.palette;
+    let conv = &root.chat.conv;
+    let open = conv.band_open.contains(&ix);
+    let mut d = div().flex().flex_col().gap_1();
+    // A run of one renders as the card alone; a longer run shows the count
+    // line first, expandable.
+    if turns.len() > 1 {
+        let marker = if open { "▾" } else { "▸" };
+        d = d.child(
+            clickable(
+                ElementId::NamedInteger("mailband".into(), ix as u64),
+                Action::ToggleMailBand(ix),
+                p,
+                cx,
+            )
+            .text_color(rgb(p.muted))
+            .child(format!("{marker} {}", super::model::band_line(turns))),
+        );
+    }
+    for (mi, t) in turns.iter().enumerate() {
+        // One id per (band row, mail position): a band of several
+        // mails must never carry duplicate element ids.
+        let mail_id = ((ix as u64) << 32) | mi as u64;
+        let body_open = conv.mail_open.contains(&(ix, mi));
+        let summary = super::model::first_words(super::model::body_without_header(&t.content.text));
+        let folded = clickable(
+            ElementId::NamedInteger("mail".into(), mail_id),
+            Action::ToggleMailBody(ix, mi),
+            p,
+            cx,
+        )
+        .child(format!("MAIL {} · {}", t.sender, summary));
+        let mut card = div().flex().flex_col();
+        if body_open {
+            let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
+            // A flat tinted block, no accent stripe.
+            card = card.child(
+                div()
+                    .mt_1()
+                    .bg(rgb(p.row_fill))
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .child(format!("{} · {} · {}", t.sender, when, t.id)),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.fg))
+                            .child(super::model::body_without_header(&t.content.text).to_string()),
+                    )
+                    .child(
+                        clickable(
+                            ElementId::NamedInteger("mail-reply".into(), mail_id),
+                            Action::ReplyMail {
+                                sender: t.sender.clone(),
+                                id: t.id.clone(),
+                            },
+                            p,
+                            cx,
+                        )
+                        .text_color(rgb(p.accent))
+                        .child("Reply"),
+                    ),
+            );
+        }
+        d = d.child(folded.child(card));
+    }
+    d.into_any_element()
+}
+
 /// One list row, inside the centred column.
 fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>) -> AnyElement {
     let p = root.palette;
@@ -473,74 +551,7 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
             let hl = find::chat_ranges(root.find.as_ref(), ix, 0, content.text.len());
             bubble(content, false, p, &hl).into_any_element()
         }
-        Item::MailBand { turns } => {
-            let conv = &root.chat.conv;
-            let open = conv.band_open.contains(&ix);
-            let mut d = div().flex().flex_col().gap_1();
-            // A run of one renders as the card alone; a longer run shows the
-            // The count line first, expandable.
-            if turns.len() > 1 {
-                let marker = if open { "▾" } else { "▸" };
-                d = d.child(
-                    clickable(id("mailband"), Action::ToggleMailBand(ix), p, cx)
-                        .text_color(rgb(p.muted))
-                        .child(format!("{marker} {}", super::model::band_line(turns))),
-                );
-            }
-            for (mi, t) in turns.iter().enumerate() {
-                // One id per (band row, mail position): a band of several
-                // mails must never carry duplicate element ids.
-                let mail_id = ((ix as u64) << 32) | mi as u64;
-                let body_open = conv.mail_open.contains(&(ix, mi));
-                let summary =
-                    super::model::first_words(super::model::body_without_header(&t.content.text));
-                let folded = clickable(
-                    ElementId::NamedInteger("mail".into(), mail_id),
-                    Action::ToggleMailBody(ix, mi),
-                    p,
-                    cx,
-                )
-                .child(format!("MAIL {} · {}", t.sender, summary));
-                let mut card = div().flex().flex_col();
-                if body_open {
-                    let when = t.at_ms.and_then(clock).unwrap_or_else(|| "·".to_string());
-                    // A flat tinted block, no accent stripe.
-                    card = card.child(
-                        div()
-                            .mt_1()
-                            .bg(rgb(p.row_fill))
-                            .px_3()
-                            .py_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("{} · {} · {}", t.sender, when, t.id)),
-                            )
-                            .child(div().text_color(rgb(p.fg)).child(
-                                super::model::body_without_header(&t.content.text).to_string(),
-                            ))
-                            .child(
-                                clickable(
-                                    ElementId::NamedInteger("mail-reply".into(), mail_id),
-                                    Action::ReplyMail {
-                                        sender: t.sender.clone(),
-                                        id: t.id.clone(),
-                                    },
-                                    p,
-                                    cx,
-                                )
-                                .text_color(rgb(p.accent))
-                                .child("Reply"),
-                            ),
-                    );
-                }
-                d = d.child(folded.child(card));
-            }
-            d.into_any_element()
-        }
+        Item::MailBand { turns } => mail_band(root, ix, turns, cx),
         Item::Text { .. } => {
             markdown(ix, item.blocks().unwrap_or_default(), p.fg, root).into_any_element()
         }
@@ -1089,6 +1100,34 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+/// The reply banner: the composer answers this message until sent or
+/// cancelled.
+fn reply_banner(sender: &str, id: &str, p: Palette, cx: &mut Context<Root>) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .bg(rgb(p.row_fill))
+        .px_2()
+        .child(
+            div()
+                .flex_1()
+                .text_color(rgb(p.muted))
+                .child(format!("replying to {sender} · {id}")),
+        )
+        .child(
+            button(
+                "mail-reply-cancel",
+                "Cancel",
+                Action::MailReplyCancel,
+                p,
+                cx,
+            )
+            .text_color(rgb(p.muted)),
+        )
+}
+
 fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
     let p = root.palette;
     root.chat.key.as_ref()?;
@@ -1158,34 +1197,8 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
                 .child(format!("[img {} KB]", att.bytes.len() / 1024)),
         );
     }
-    // The reply banner: the composer answers this message until sent or
-    // cancelled.
     if let Some((sender, id)) = root.mail_reply.as_ref() {
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .bg(rgb(p.row_fill))
-                .px_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(rgb(p.muted))
-                        .child(format!("replying to {sender} · {id}")),
-                )
-                .child(
-                    button(
-                        "mail-reply-cancel",
-                        "Cancel",
-                        Action::MailReplyCancel,
-                        p,
-                        cx,
-                    )
-                    .text_color(rgb(p.muted)),
-                ),
-        );
+        bar = bar.child(reply_banner(sender, id, p, cx));
     }
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(

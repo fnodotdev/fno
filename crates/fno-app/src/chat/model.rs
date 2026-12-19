@@ -458,29 +458,40 @@ impl Conversation {
         Some(i)
     }
 
+    /// The row a user turn adds. A mail turn folds into the trailing band
+    /// instead and answers `Err` with that band's index.
+    fn user_item(
+        &mut self,
+        origin: UserOrigin,
+        content: Content,
+        at_ms: Option<i64>,
+    ) -> Result<Item, usize> {
+        match origin {
+            UserOrigin::Mail { sender, id } => Err(self.mail_band_push(MailTurn {
+                sender,
+                id,
+                content,
+                at_ms,
+            })),
+            UserOrigin::Meta => Ok(Item::User {
+                content,
+                meta: true,
+            }),
+            UserOrigin::Typed => Ok(Item::User {
+                content,
+                meta: false,
+            }),
+        }
+    }
+
     fn fold(&mut self, event: ChatEvent) -> Option<usize> {
         self.events = event.seq + 1;
         let at_ms = event.at_ms;
         let item = match event.body {
             ChatBody::UserMessage { origin, parts, .. } => {
-                let content = Content::of(&parts);
-                match origin {
-                    UserOrigin::Mail { sender, id } => {
-                        return Some(self.mail_band_push(MailTurn {
-                            sender,
-                            id,
-                            content,
-                            at_ms,
-                        }));
-                    }
-                    UserOrigin::Meta => Item::User {
-                        content,
-                        meta: true,
-                    },
-                    UserOrigin::Typed => Item::User {
-                        content,
-                        meta: false,
-                    },
+                match self.user_item(origin, Content::of(&parts), at_ms) {
+                    Ok(item) => item,
+                    Err(row) => return Some(row),
                 }
             }
             ChatBody::TextStarted { part } => text_item(part, String::new(), false, false),

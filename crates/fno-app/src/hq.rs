@@ -77,6 +77,14 @@ pub async fn read(
     backlog
 }
 
+/// A mail door's verdict as the reply the window shows.
+fn mailed(verdict: fno::app_api::mail_door::MailVerdict) -> Reply {
+    match verdict {
+        fno::app_api::mail_door::MailVerdict::Sent(text) => Reply::Mailed { ok: true, text },
+        fno::app_api::mail_door::MailVerdict::Refused(text) => Reply::Mailed { ok: false, text },
+    }
+}
+
 /// The poll thread's handle. Dropping it stops the thread at its next wake.
 pub struct Poller {
     asks: UnboundedSender<Ask>,
@@ -146,28 +154,14 @@ impl Poller {
                                         ok: false,
                                         text: "no lead on this machine".into(),
                                     },
-                                    Some(lead) => {
-                                        let sent = fno::app_api::mail_door::send(
+                                    Some(lead) => mailed(
+                                        fno::app_api::mail_door::send(
                                             &lead,
                                             fno::app_api::mail_door::FROM,
                                             &text,
                                         )
-                                        .await;
-                                        match sent {
-                                            fno::app_api::mail_door::MailVerdict::Sent(receipt) => {
-                                                Reply::Mailed {
-                                                    ok: true,
-                                                    text: receipt,
-                                                }
-                                            }
-                                            fno::app_api::mail_door::MailVerdict::Refused(
-                                                reason,
-                                            ) => Reply::Mailed {
-                                                ok: false,
-                                                text: reason,
-                                            },
-                                        }
-                                    }
+                                        .await,
+                                    ),
                                 };
                                 if out.send(reply).is_err() {
                                     return;
@@ -175,20 +169,8 @@ impl Poller {
                                 true
                             }
                             Ok(Some(Ask::MailReply { id, text })) => {
-                                let reply = match fno::app_api::mail_door::reply(&id, &text).await {
-                                    fno::app_api::mail_door::MailVerdict::Sent(receipt) => {
-                                        Reply::Mailed {
-                                            ok: true,
-                                            text: receipt,
-                                        }
-                                    }
-                                    fno::app_api::mail_door::MailVerdict::Refused(reason) => {
-                                        Reply::Mailed {
-                                            ok: false,
-                                            text: reason,
-                                        }
-                                    }
-                                };
+                                let reply =
+                                    mailed(fno::app_api::mail_door::reply(&id, &text).await);
                                 if out.send(reply).is_err() {
                                     return;
                                 }
