@@ -255,6 +255,7 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     );
     assert!(logged.contains("--origin-evidence evals-regression:real-fail"));
     assert!(logged.contains("--audience internal"), "{logged}");
+    assert!(logged.contains("--machine-filing"), "{logged}");
     assert!(
         logged.contains("--why Repair failed evaluation coverage"),
         "{logged}"
