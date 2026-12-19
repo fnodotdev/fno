@@ -1771,15 +1771,9 @@ fn manifest_row_reason(
                 message.push_str(" This regen runs a compiled binary, which renders from the data baked into its own build: an installed one writes the previous revision's bytes over this file. Build this head, then run the regen from that build.");
             }
             if let Some(workflow) = ci_regen_workflow(regen) {
-                if workflow == "wire-regen" {
-                    message.push_str(&format!(
-                        " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow fails and prints a command to apply a patch. Run it, then commit and push."
-                    ));
-                } else {
-                    message.push_str(&format!(
-                        " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow rebuilds that head and commits this file to the PR branch."
-                    ));
-                }
+                message.push_str(&format!(
+                    " A worker that may not run cargo edits {source} and pushes: the {workflow} workflow fails and prints a command to apply a patch. Run it, then commit and push."
+                ));
             }
             if script_regen_runs_fno(root, regen) {
                 message.push_str(
@@ -1793,7 +1787,7 @@ fn manifest_row_reason(
 }
 
 /// The CI workflow that regenerates a compiled-binary row for a PR. docs-regen
-/// commits doc rows; wire-regen supplies a patch for the TypeScript bindings.
+/// and wire-regen supply patches for their generated files.
 fn ci_regen_workflow(regen: &str) -> Option<&'static str> {
     const DOCS: [&str; 4] = [
         "HELP_ROUTING_BLESS",
