@@ -1441,6 +1441,21 @@ mod tests {
     }
 
     #[test]
+    fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
+        let (mut page, _rx) = page();
+        page.reading = true;
+        page.apply(Reply::Installed(Err(ReadFailed(
+            "fno config plugins ls --json gave no answer in 1s".into(),
+        ))));
+        assert!(!page.reading);
+        assert!(page.read);
+        assert_eq!(
+            page.error.as_ref().map(|error| error.0.as_str()),
+            Some("fno config plugins ls --json gave no answer in 1s")
+        );
+    }
+
+    #[test]
     fn a_recipe_reply_for_a_row_the_user_left_is_dropped() {
         let (mut page, rx) = page();
         page.select("fno-panels/review-ledger".into());
