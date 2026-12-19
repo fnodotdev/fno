@@ -2923,6 +2923,35 @@ mod source_picker_cases {
         assert!(in_place.contains("needs a worktree"), "{in_place}");
     }
 
+    /// Enter on a launch with a plainly picked branch, with the client's
+    /// admit channel wired: returns whether the card is checking and whether
+    /// any bytes reached the wire.
+    fn branch_launch(host: Option<&str>) -> (bool, bool) {
+        let guard = crate::model_catalog::state_env_lock();
+        let (mut v, _fx) = pill_view(&guard);
+        let (session, _wire) = wire_fixture_at(200);
+        v.session = session;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        v.admit_tx = Some(tx);
+        let l = v.launcher.as_mut().unwrap();
+        l.draft.message = "go".into();
+        l.draft.branch = Some("idle".into());
+        l.draft.worktree = Some(true);
+        l.draft.host = host.map(str::to_string);
+        let mut sock: Vec<u8> = Vec::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let _ = super::super::agent_launcher::launcher_keys(&mut v, b"\r", &mut sock).await;
+        });
+        (v.launcher.as_ref().unwrap().checking, !sock.is_empty())
+    }
+
+    #[test]
+    fn a_local_branch_pick_checks_before_sending_and_a_remote_one_sends_at_once() {
+        assert_eq!(branch_launch(None), (true, false));
+        assert_eq!(branch_launch(Some("box")), (false, true));
+    }
+
     #[test]
     fn a_stale_lookup_never_fills_another_project() {
         let mut v = fixture();

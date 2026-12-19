@@ -557,6 +557,29 @@ pub(crate) async fn materialize(
     })
 }
 
+/// Who already holds what this launch would use: the node, the PR's head
+/// branch, or a plainly picked branch.
+fn occupied(
+    read: &SourceRead,
+    pr: Option<&PullRequest>,
+    node: Option<&str>,
+    branch: Option<&str>,
+) -> Option<SourceError> {
+    let in_use = |what: String, who: &str| SourceError::InUse {
+        what,
+        agent: who.to_string(),
+    };
+    if let Some(who) = node.and_then(|id| read.node_user(id)) {
+        return Some(in_use(node.unwrap_or_default().to_string(), who));
+    }
+    if let Some(pr) = pr {
+        return read
+            .branch_user(&pr.local_name())
+            .map(|who| in_use(format!("#{}", pr.number), who));
+    }
+    branch.and_then(|b| read.branch_user(b).map(|who| in_use(b.to_string(), who)))
+}
+
 /// Last check before a source-picked launch is sent: re-read occupancy so a
 /// result taken since the lookup cannot dispatch a duplicate, then make a PR
 /// head local. Returns the branch a PR launch checks out.
@@ -564,27 +587,17 @@ pub(crate) async fn admit(
     cwd: &str,
     pr: Option<&PullRequest>,
     node: Option<&str>,
+    branch: Option<&str>,
 ) -> Result<Option<String>, SourceError> {
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let read = read_occupancy(cwd, deadline).await;
-    if let Some(id) = node {
-        if let Some(who) = read.node_user(id) {
-            return Err(SourceError::InUse {
-                what: id.to_string(),
-                agent: who.to_string(),
-            });
-        }
+    if let Some(err) = occupied(&read, pr, node, branch) {
+        return Err(err);
     }
-    let Some(pr) = pr else {
-        return Ok(None);
-    };
-    if let Some(who) = read.branch_user(&pr.local_name()) {
-        return Err(SourceError::InUse {
-            what: format!("#{}", pr.number),
-            agent: who.to_string(),
-        });
+    match pr {
+        Some(pr) => materialize(cwd, pr, &read.worktrees).await.map(Some),
+        None => Ok(None),
     }
-    materialize(cwd, pr, &read.worktrees).await.map(Some)
 }
 
 /// The PR or node the draft's source picker chose, if either.
@@ -634,7 +647,15 @@ pub(crate) async fn begin_admit(
     l.checking = true;
     let squad = l.squad;
     let work = async move {
-        let result = admit(&request.cwd, pr.as_ref(), node.as_deref()).await;
+        // Occupancy reads this machine's worktrees: a remote launch has none.
+        let branch = request.branch.clone().filter(|_| request.host.is_none());
+        let result = admit(
+            &request.cwd,
+            pr.as_ref(),
+            node.as_deref(),
+            branch.as_deref(),
+        )
+        .await;
         AdmitDone::new(squad, request, result)
     };
     match tx {
@@ -861,6 +882,23 @@ mod tests {
         assert_eq!(read.node_user("x-1"), Some("t:1"));
         assert_eq!(read.node_user("x-2"), None);
         assert!(!inside("/r/wt/ab", "/r/wt/a"));
+    }
+
+    #[test]
+    fn a_plain_branch_pick_is_rechecked_for_occupancy_at_submit() {
+        let read = SourceRead {
+            prs: Ok(Vec::new()),
+            worktrees: parse_worktrees("worktree /r/wt/a\nHEAD aa\nbranch refs/heads/a\n"),
+            agents: vec![("w1".into(), "/r/wt/a".into())],
+            claims: Vec::new(),
+            unchecked: false,
+        };
+        assert_eq!(
+            occupied(&read, None, None, Some("a")).map(|e| e.to_string()),
+            Some("a is in use by w1".to_string())
+        );
+        assert!(occupied(&read, None, None, Some("b")).is_none());
+        assert!(occupied(&read, None, None, None).is_none());
     }
 
     #[test]

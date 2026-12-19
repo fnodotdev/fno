@@ -1548,7 +1548,8 @@ async fn submit(
     l.show_detail = false;
     remember_harness(&selected);
     grammar::remember_launch(&l.draft);
-    if let Some((pr, node)) = picked {
+    if picked.is_some() || (request.branch.is_some() && request.host.is_none()) {
+        let (pr, node) = picked.unwrap_or_default();
         return source_picker::begin_admit(view, sock_w, request, pr, node)
             .await
             .map_err(|e| e.to_string());
