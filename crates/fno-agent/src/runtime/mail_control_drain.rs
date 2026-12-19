@@ -405,6 +405,7 @@ pub(crate) fn recoverable_hosted<'a>(
     let Some(since) = evidence.since else {
         return empty;
     };
+    let old_enough = chrono::Utc::now() - chrono::Duration::minutes(10);
     let withdrawn = withdrawn_ids(msgs);
     let mut seen = std::collections::HashSet::new();
     msgs.iter()
@@ -416,7 +417,7 @@ pub(crate) fn recoverable_hosted<'a>(
                 && hosted.contains(id)
                 && !withdrawn.contains(id)
                 && !evidence.ids.contains(id)
-                && ts.is_some_and(|t| t >= start && t >= since)
+                && ts.is_some_and(|t| t >= start && t >= since && t <= old_enough)
                 && seen.insert(id)
         })
         .collect()

@@ -26,7 +26,7 @@ It renders the complete `UserPromptSubmit` JSON envelope in Rust, writes and flu
 The shell hook relays the already-valid JSON directly, so no command substitution or second serializer can acknowledge mail before the final hook payload exists.
 A live hold (idle or wall) short-circuits before any render or ack, so a busy turn's mail stays pending for the next boundary.
 
-Hosted recovery does not change this cursor. A lost inject returns at the recipient’s next prompt. It does not wake a sleeping recipient. A session records its first recovery cutoff in the bus cursor directory. Older hosted messages keep their receipts. Recovery requires a readable transcript that covers the message timestamp and lacks its ID.
+Hosted recovery does not change this cursor. A lost inject returns at the recipient’s next prompt. It does not wake a sleeping recipient. A session records its first recovery cutoff in the bus cursor directory. Older hosted messages keep their receipts. Recovery requires a readable transcript that covers the message timestamp and lacks its ID. The message must also be at least ten minutes old.
 
 There is no notify cursor: `SessionStart` and `UserPromptSubmit` race on the one canonical cursor, and whichever successfully drains first makes the other silent.
 

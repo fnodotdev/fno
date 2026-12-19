@@ -278,6 +278,9 @@ fn hosted_recovery_requires_covered_absence() {
     rows.push(
         json!({"id":"by-name", "to":"worker", "delivery":"hosted", "meta":{"to_session":session}}),
     );
+    let recent = (chrono::Utc::now() - chrono::Duration::minutes(9)).to_rfc3339();
+    rows.push(json!({"id":"msg-recent", "to":session, "from":"lead", "kind":"send", "ts":recent}));
+    rows.push(json!({"id":"msg-recent", "to":session, "delivery":"hosted"}));
     let recovered = recoverable_hosted(&bus, &rows, session, &projects);
     assert_eq!(
         recovered
