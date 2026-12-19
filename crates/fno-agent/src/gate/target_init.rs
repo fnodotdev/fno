@@ -307,7 +307,7 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     if let Some(node) = &dispatch_node {
         if let Some(msg) = crate::backlog::audience::scoping_refusal(node, "target start") {
             return Err(refuse(&format!(
-                "fno do target init: {msg} Nothing was claimed."
+                "fno do target init: Nothing was claimed. {msg}"
             )));
         }
     }

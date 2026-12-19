@@ -249,10 +249,7 @@ fn unscoped_node_is_skipped_and_never_offered_for_pick() {
         .and_then(Value::as_str)
         .unwrap();
     assert!(reason.contains("done_means=<text>"), "{reason}");
-    assert!(
-        reason.contains("audience=internal|customer:<persona>"),
-        "{reason}"
-    );
+    assert!(reason.contains("audience=internal 'why="), "{reason}");
     let mut data = serde_json::Map::new();
     crate::lead_checkin_pick::annotate(&mut data, Some(&reading), None, None, None, &[]);
     assert!(
