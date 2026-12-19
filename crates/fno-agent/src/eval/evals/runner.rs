@@ -36,18 +36,23 @@ const UNKNOWN_RESET_HOLD_SECS: f64 = 900.0;
 /// The gate's quota refusal from a failed spawn's stdout, None for any other
 /// failure. The receipt is one JSON object; a line scan covers a noisy stream.
 fn seat_refusal(code: i32, stdout: &str) -> Option<SeatRefusal> {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        reason: String,
+        resets_at: Option<f64>,
+    }
     if code != crate::spawn::spawn_gate::EXIT_PROVIDER_CAP {
         return None;
     }
-    let receipt = |t: &str| serde_json::from_str::<serde_json::Value>(t.trim()).ok();
-    let v = receipt(stdout).or_else(|| stdout.lines().find_map(receipt))?;
-    let reason = v.get("reason")?.as_str()?;
-    if !matches!(reason, "provider_meter_low" | "provider_quota_lock") {
-        return None;
-    }
-    Some(SeatRefusal {
-        reason: reason.to_string(),
-        resets_at: v.get("resets_at").and_then(serde_json::Value::as_f64),
+    let receipt = |t: &str| serde_json::from_str::<Receipt>(t.trim()).ok();
+    let r = receipt(stdout).or_else(|| stdout.lines().find_map(receipt))?;
+    matches!(
+        r.reason.as_str(),
+        "provider_meter_low" | "provider_quota_lock"
+    )
+    .then_some(SeatRefusal {
+        reason: r.reason,
+        resets_at: r.resets_at,
     })
 }
 
