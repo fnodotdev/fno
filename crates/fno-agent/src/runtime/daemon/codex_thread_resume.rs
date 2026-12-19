@@ -67,7 +67,10 @@ pub(super) async fn ensure_codex_thread_handle(
     ctx: &Ctx,
     entry: &RegistryEntry,
 ) -> Result<CodexThreadHandle, String> {
-    if let Some(handle) = live_handle(&ctx.codex_threads.lock().await, &entry.name) {
+    let threads = ctx.codex_threads.lock().await;
+    let hosted = live_handle(&threads, &entry.name);
+    drop(threads);
+    if let Some(handle) = hosted {
         return Ok(handle);
     }
     let Some((session_id, cwd)) = codex_thread_resume_identity(entry)? else {
