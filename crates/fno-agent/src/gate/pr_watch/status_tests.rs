@@ -10,7 +10,7 @@ fn end(cut: &[&str], ran: &[&str]) -> EndRec {
 }
 
 #[test]
-fn a_fleet_tail_streak_counts_only_runs_that_ended_cut() {
+fn a_fleet_tail_streak_counts_runs_and_a_lane_cut_stays_named_beside_it() {
     let ends = vec![
         end(&["watchdog"], &[]),
         end(&[], &[]),
@@ -33,10 +33,7 @@ fn a_fleet_tail_streak_counts_only_runs_that_ended_cut() {
         "a run that finished resets the count"
     );
     assert_eq!(cut_streak(&ends, "stranded"), 0);
-}
 
-#[test]
-fn a_lane_cut_stays_named_beside_a_fleet_tail_streak() {
     let lane = vec!["pr_watch_merge cut: slice spent".to_string()];
     let streak = vec![("watchdog cut: 30s".to_string(), FLEET_TAIL_CUT_STREAK)];
     let CutReport::Unhealthy { detail, pr_lane } = cut_report(lane, streak) else {
