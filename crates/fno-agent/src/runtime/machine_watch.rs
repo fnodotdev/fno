@@ -974,13 +974,26 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                                     crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
                                 crate::orphan_reap::emit_reap_events(&reaped, &emitter);
                             }
-                            let mut warnings = Vec::new();
-                            for row in
-                                crate::spawn_gate::live_rows(&home.registry_json(), &mut warnings)
+                            if let Ok(registry) = crate::state::load_registry(&home.registry_json())
                             {
-                                if let Some(pid) = row.pid {
-                                    crate::spawn_gate::qos_demote_pid(&cwd, pid);
-                                }
+                                let pids: Vec<u32> =
+                                    registry.entries.iter().filter_map(|row| row.pid).collect();
+                                let eligible: Vec<u32> =
+                                    crate::machine_load::runaway_candidates(&pids, &sample.procs)
+                                        .into_iter()
+                                        .filter(|pid| {
+                                            registry.entries.iter().any(|row| {
+                                                row.pid == Some(*pid)
+                                                    && crate::spawn_gate::status_is_liveish(
+                                                        &row.status,
+                                                    )
+                                                    && row.pid_start_time.is_some()
+                                                    && row.pid_start_time
+                                                        == crate::daemon::process_start_time(*pid)
+                                            })
+                                        })
+                                        .collect();
+                                crate::machine_load::demote_runaway(&cwd, &eligible, &sample.procs);
                             }
                             // Tests yield first: with no stop armed, a
                             // runaway holds tests and brakes nothing else
@@ -1078,6 +1091,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             tracing::info!(applied = %applied, "machine-load answer applied");
         }
         if outcome.verdict == "calm" {
+            crate::machine_load::restore_runaway();
             if let Some(resumed) = crate::machine_load::resume_paused() {
                 tracing::info!(resumed = %resumed, "paused pids resumed");
             }
