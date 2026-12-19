@@ -163,7 +163,10 @@ pub(crate) enum Due {
 /// The blockers whose wait the session watches itself. The stop gate parks
 /// the others (`build`, `quota`, `gh_read`) with no watcher to lose.
 fn session_watches(watch: &Watch) -> bool {
-    !matches!(watch.blocker.as_str(), "build" | "quota" | "gh_read")
+    !matches!(
+        watch.blocker.as_str(),
+        "build" | "quota" | "gh_read" | "ci_tier"
+    )
 }
 
 /// `host` is `None` for a session that runs no watcher of its own; such a
@@ -335,19 +338,12 @@ pub(crate) fn millis_now() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-/// The wait blockers whose watch parks a provider seat: the session has
-/// pushed and the remaining blocker is external (CI pending, an outstanding
+/// The wait blockers whose watch parks a provider seat: the remaining
+/// blocker is external (CI pending, an outstanding
 /// review, the merge slot, a recorded merge freeze, an outside hold freed
 /// by an external deploy), so the seat sits idle until the settle arm's or
 /// expiry arm's wake resumes the session.
-const SEAT_WAIT_BLOCKERS: &[&str] = &[
-    "ci",
-    "review",
-    "merge_slot",
-    "merge_hold",
-    "outside_hold",
-    "ci_tier",
-];
+const SEAT_WAIT_BLOCKERS: &[&str] = &["ci", "review", "merge_slot", "merge_hold", "outside_hold"];
 
 /// Registry-row identity -> the blocker of the session's CURRENT watch, for
 /// the seat-wait blockers. Two identities per watch: the watch's address
@@ -363,7 +359,7 @@ pub(crate) fn watch_blockers(
     let worked = |sid: &str, at: i64| hosts.get(sid).is_some_and(|host| host.worked_since(at));
     let mut out = BTreeMap::new();
     for watch in watches(evidence) {
-        if !SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str())
+        if (!SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str()) && watch.blocker != "ci_tier")
             || !is_current_watch(&watch, evidence)
             // A delivered wake ends the park even before the session's next
             // loop_check row: the seat is about to work again, and a wake
@@ -853,16 +849,6 @@ pub(crate) fn run_pass_with(
                 continue;
             }
         };
-        if watch.blocker == "ci_tier" && !delivered && why != Due::Unanswered {
-            failures.delivery += 1;
-            failures.first.get_or_insert_with(|| {
-                format!(
-                    "wake delivery failed for watch {} via {via}",
-                    watch.event_id
-                )
-            });
-            continue;
-        }
         if let Err(error) = emitter.emit(
             WAKE_EVENT,
             &serde_json::json!({
@@ -911,7 +897,8 @@ fn act(
     let text = message_for(watch, why);
     let (delivered, via) =
         crate::burn_watch::wake_with_text(&watch.session_id, false, &text, "burn-watch", runner);
-    if crate::burn_watch::wake_reached(delivered, via) {
+    if crate::burn_watch::wake_reached(delivered, via) && (watch.blocker != "ci_tier" || delivered)
+    {
         Ok((delivered, via))
     } else {
         Err(crate::park_sweep::SweepError::Wake {

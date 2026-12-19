@@ -19,15 +19,15 @@ fn tier_wake_releases_the_parked_seat() {
         data: serde_json::json!({}),
     };
     assert_eq!(
-        watch_blockers(&[watch.clone()])
+        watch_blockers(&[watch.clone()], &BTreeMap::new())
             .get("session")
             .map(String::as_str),
         Some("ci_tier")
     );
     let mut queued = wake.clone();
     queued.data = serde_json::json!({"via": "durable"});
-    assert!(watch_blockers(&[watch.clone(), queued]).contains_key("session"));
-    assert!(!watch_blockers(&[watch, wake]).contains_key("session"));
+    assert!(watch_blockers(&[watch.clone(), queued], &BTreeMap::new()).contains_key("session"));
+    assert!(!watch_blockers(&[watch, wake], &BTreeMap::new()).contains_key("session"));
 }
 
 fn stage(path: &std::path::Path, row: Value) {
