@@ -171,10 +171,11 @@ fn undriven_pr_excludes_owner_held_pr_but_keeps_unheld_driverless_pr() {
             {"number": 1710, "title": "another gate blocker"},
         ]),
         json!([
-            {"id": "x-held", "pr_number": 1709},
+            {"id": "x-in", "pr_number": 1709},
             {"id": "x-free", "pr_number": 1710},
         ]),
     );
+    inputs.scope_ids = Some(HashSet::from(["x-in".to_string(), "x-free".to_string()]));
     inputs.pr_gates = SourceRead::ok(json!([
         {"number": 1709, "ready": false, "ready_blockers": ["pr_hold"]},
         {"number": 1710, "ready": false, "ready_blockers": ["review_in_flight"]},
@@ -186,7 +187,7 @@ fn undriven_pr_excludes_owner_held_pr_but_keeps_unheld_driverless_pr() {
     assert_eq!(mergeable.len(), 2, "held PRs remain visible: {mergeable:?}");
     let undriven = queue_rows(&board, "undriven_pr");
     assert!(
-        undriven.iter().all(|row| row["id"] != "x-held"),
+        undriven.iter().all(|row| row["id"] != "x-in"),
         "owner-held PR was named for dispatch: {undriven:?}"
     );
     assert!(
