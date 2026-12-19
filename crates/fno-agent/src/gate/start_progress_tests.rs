@@ -180,3 +180,17 @@ fn a_redirected_session_row_rebinds_to_the_started_node() {
     assert!(!rebind_row(&mut reg, "sid-1", "x-second"));
     assert!(!rebind_row(&mut reg, "sid-absent", "x-second"));
 }
+
+#[test]
+fn resume_receipt_distinguishes_run_from_harness_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("target-state.md");
+    std::fs::write(&path, "harness_session_id: thread\nsession_id: run\n").unwrap();
+    assert_eq!(
+        manifest_identity(&path),
+        format!(
+            "manifest={}  session_id=run  harness_session_id=thread",
+            path.display()
+        )
+    );
+}
