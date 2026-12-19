@@ -949,3 +949,28 @@ async fn codex_thread_lane_refuses_a_live_holder_before_the_driver_starts() {
     worker.wait().unwrap();
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn forced_codex_stop_preserves_a_recent_typed_turn() {
+    let _guard = crate::path_test_guard();
+    let _daemon = crate::codex_fake_daemon::FakeDaemon::start(
+        crate::codex_fake_daemon::Behavior::quick(),
+    );
+    let home = tmp_home("attended-codex-stop");
+    let entry = thread_entry("attended", AgentStatus::Live, None);
+    let sid = entry.harness_session_id.as_deref().unwrap();
+    let sessions = crate::client_commands::codex_home().unwrap().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join(format!("rollout-{sid}.jsonl")), format!("{}\n",
+        json!({"type":"response_item","timestamp":chrono::Utc::now().to_rfc3339(),
+            "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"keep working here"}]}})
+    )).unwrap();
+    state::update_registry(&home.registry_json(), |registry| registry.entries.push(entry)).unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    let response = handle_stop(&ctx, &Request::new(2, "agent.stop", json!({"name":"attended","force":true}))).await;
+    let words = serde_json::to_string(&response).unwrap();
+    assert!(words.contains("typed user turn"), "{words}");
+    assert!(words.contains("--force does not bypass"), "{words}");
+    assert_eq!(state::load_registry(&home.registry_json()).unwrap().find("attended").unwrap().status, AgentStatus::Live);
+    std::fs::remove_dir_all(home.root()).ok();
+}
