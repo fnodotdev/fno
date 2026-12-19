@@ -2603,6 +2603,10 @@ fn composer_complete_sigils_commit_through_chip_actions() {
     assert!(l.picker.is_none());
     assert_eq!(l.draft.model_row.as_deref(), Some("opus"));
     assert!(l.draft.message.is_empty(), "the sigil never lands");
+    assert!(
+        !l.draft.placement_explicit,
+        "a saved default is not a placement pick"
+    );
     // AC2: `:wor` Enter runs the worktree box's own toggle.
     let before = v.launcher.as_ref().unwrap().draft.worktree;
     press(&mut v, b":wor\r");

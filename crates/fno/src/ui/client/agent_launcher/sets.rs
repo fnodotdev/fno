@@ -161,7 +161,7 @@ pub(crate) fn apply(l: &mut Launcher, catalog: &Option<CatalogOutcome>, i: usize
     l.draft.permission = set.permission;
     l.draft.host = set.host;
     l.draft.placement = placement::from_set_word(&set.placement);
-    l.draft.placement_explicit = true;
+    l.draft.placement_explicit = l.draft.placement != Placement::LastPortal;
     l.draft.worktree = set.worktree;
     l.draft.bump();
     clear_unoffered_pins(&mut l.draft, catalog);

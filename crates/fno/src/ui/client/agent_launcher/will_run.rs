@@ -210,7 +210,8 @@ pub(crate) fn apply(
     }
     let placement = l.places.from_flags(&placed).map_err(|e| e.to_string())?;
     // The line spells no pick as the portal it takes now. That is still no pick.
-    let unpicked = l.draft.placement == Placement::LastPortal && l.places.is_default(placement);
+    let unpicked = !l.draft.placement_explicit
+        && (l.places.is_default(placement) || placement == l.draft.effective_placement());
     d.placement = if unpicked {
         Placement::LastPortal
     } else {
