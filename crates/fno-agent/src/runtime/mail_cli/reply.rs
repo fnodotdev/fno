@@ -420,17 +420,21 @@ pub fn run(args: &[String]) -> i32 {
     // not on the bus. Before erroring, recover the sender off THIS session's
     // transcript, where the injected <fno_mail id=...> envelope already
     // carries `from`, and reply to that handle by identity.
-    match resolve_live_sender(&to_msg) {
+    live_reply(&parsed, &body_text, &to_msg, mail_origin)
+}
+
+fn live_reply(parsed: &ReplyArgs, body_text: &str, to_msg: &str, mail_origin: Option<&str>) -> i32 {
+    match resolve_live_sender(to_msg) {
         Some(live_sender) => {
             let target = if live_sender == crate::help_router::SENDER {
-                match stored_help_asker(&to_msg) {
+                match stored_help_asker(to_msg) {
                     Some(asker) => asker,
                     None => {
                         return floor_to(
                             &live_sender,
-                            &body_text,
+                            body_text,
                             parsed.from_project.as_deref(),
-                            &to_msg,
+                            to_msg,
                             mail_origin,
                         )
                     }
@@ -442,9 +446,9 @@ pub fn run(args: &[String]) -> i32 {
                 &target,
                 false,
                 parsed.sender_session.as_deref(),
-                &body_text,
+                body_text,
                 parsed.from_project.as_deref(),
-                &to_msg,
+                to_msg,
                 mail_origin,
             )
         }
