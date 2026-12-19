@@ -1427,7 +1427,7 @@ fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal>
         }
         if args.parent.is_some() {
             return Err(refused(
-                "Error: --no-epic cannot be combined with --parent".into(),
+                "Error: --no-epic cannot be combined with --parent",
                 2,
             ));
         }
