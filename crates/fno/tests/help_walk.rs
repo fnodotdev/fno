@@ -100,16 +100,15 @@ fn fno_agents_table_leaves_answer_help() {
         args.push("--help");
         let out = run(bin, &args);
         let expected = format!("fno agent {}", path.join(" "));
-        if out.status.code() != Some(0) || !String::from_utf8_lossy(&out.stdout).contains(&expected)
-        {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let header_only = stdout.starts_with(&format!("Usage: {expected} [args]\n\n"))
+            && stdout.lines().skip(3).all(|line| line.trim().is_empty());
+        if out.status.code() != Some(0) || !stdout.contains(&expected) || header_only {
             failures.push(format!(
                 "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
                 path.join(" "),
                 out.status.code(),
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or(""),
+                stdout.lines().next().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
                     .lines()
                     .next()
@@ -211,7 +210,9 @@ fn fno_tsv_rows_answer_help() {
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
-            if out.status.code() != Some(0) || !stdout.contains(&expected) {
+            let header_only = stdout.starts_with(&format!("Usage: {expected} [args]\n\n"))
+                && stdout.lines().skip(2).all(|line| line.trim().is_empty());
+            if out.status.code() != Some(0) || !stdout.contains(&expected) || header_only {
                 failures.push(format!(
                     "{expected}: exit {:?}, stdout: {}, stderr: {}",
                     out.status.code(),
