@@ -8,6 +8,7 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .args(args)
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
+        .env("FNO_MUX_DIR", state.path().join("mux"))
         .env("GH_CONFIG_DIR", state.path().join("gh"))
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
@@ -160,6 +161,7 @@ fn fno_tsv_rows_answer_help() {
     }
     let seeds: &[&[&str]] = &[
         &[],
+        &["mail"],
         &["config", "accounts", "combos"],
         &["config", "accounts", "benchmarks"],
         &["mux", "pane"],
@@ -185,9 +187,8 @@ fn fno_tsv_rows_answer_help() {
         let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
         let rows = menu
             .split_once("Commands:")
-            .expect("group help has command rows")
-            .1;
-        for line in rows.lines().skip_while(|line| line.trim().is_empty()) {
+            .map_or(menu.as_str(), |(_, rows)| rows);
+        for line in rows.lines().skip_while(|line| !line.starts_with("  ")) {
             let Some(row) = line.strip_prefix("  ") else {
                 break;
             };
