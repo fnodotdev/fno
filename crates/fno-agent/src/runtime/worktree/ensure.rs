@@ -426,8 +426,9 @@ fn ensure_reuse_arm(
 /// and a later `git add -A` ships a nuked tree. The repair rebuilds the index
 /// from HEAD and writes back only the files the tree lacks, so an edit made
 /// under the empty index survives. A failed index read skips the repair, and
-/// a live `index.lock` or a repair that leaves files missing refuses.
-fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
+/// a live `index.lock` or a repair that leaves files missing returns the
+/// refusal text.
+fn heal_half_checkout(wt: &Path, err: &mut String) -> Option<String> {
     let stdout_of = |args: &[&str]| {
         git_out(wt, args)
             .filter(|o| o.status.success())
@@ -436,7 +437,7 @@ fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
     if !stdout_of(&["ls-files"]).is_some_and(|s| s.is_empty())
         || !stdout_of(&["ls-tree", "HEAD"]).is_some_and(|s| !s.is_empty())
     {
-        return Ok(());
+        return None;
     }
     let wt_s = wt.to_string_lossy();
     let lock = stdout_of(&["rev-parse", "--git-path", "index.lock"])
@@ -451,7 +452,7 @@ fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
             }
         });
     if let Some(lock) = lock.filter(|l| l.exists()) {
-        return Err(format!(
+        return Some(format!(
             "worktree ensure: {wt_s} has an empty index under HEAD and {} exists; \
              remove it once no git process holds it, then rerun\n",
             lock.to_string_lossy()
@@ -464,7 +465,7 @@ fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
     let _ = git_out(wt, &["checkout-index", "-q", "-a"]);
     let complete = rebuilt && stdout_of(&["ls-files", "--deleted"]).is_some_and(|s| s.is_empty());
     if !complete {
-        return Err(format!(
+        return Some(format!(
             "worktree ensure: {wt_s} has an empty index under HEAD and the repair did not finish; \
              inspect it with git status\n"
         ));
@@ -484,11 +485,11 @@ fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
          rebuilt it from HEAD and restored the missing files; differing from HEAD: {}\n",
         if differ.is_empty() { "none" } else { &differ }
     ));
-    Ok(())
+    None
 }
 
 fn reuse_receipt(wt: &Path, pol: &Resolved, out: &mut String, err: &mut String) -> i32 {
-    if let Err(msg) = heal_half_checkout(wt, err) {
+    if let Some(msg) = heal_half_checkout(wt, err) {
         err.push_str(&msg);
         return 1;
     }
@@ -560,7 +561,7 @@ fn ensure_create_arm(
         let wt_r = resolve_lenient(wt);
         let top_r = resolve_lenient(top);
         if existing_r != wt_r && existing_r != top_r && existing.exists() {
-            if let Err(msg) = heal_half_checkout(&existing, err) {
+            if let Some(msg) = heal_half_checkout(&existing, err) {
                 err.push_str(&msg);
                 return 1;
             }
