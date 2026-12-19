@@ -9,10 +9,8 @@
 #   crates/fno-proto/schema/ts/*                   gen-ts
 #   crates/{fno,fno-agent,fno-app,fno-proto}/Cargo.lock   the fno-proto version line
 #
-# Run by .github/workflows/wire-regen.yml on a PR branch, which commits the
-# result. A person never has to run it: scripts/ci/resolve-wire-derived-conflict.sh
-# settles the conflicts a wire bump on main leaves behind, and this job puts the
-# right values back. Safe to run anywhere cargo works; it only writes the files
+# Run by .github/workflows/wire-regen.yml, which uploads a patch for the PR
+# author to apply. Safe to run anywhere cargo works; it only writes the files
 # above.
 set -euo pipefail
 
