@@ -411,7 +411,7 @@ Hooks intercept CLI lifecycle events to enforce behavior. The footnote plugin us
 
 | Script | Event | Purpose |
 |--------|-------|---------|
-| `target-stop-hook.sh` | Stop | Passes the stop event to `fno agent internal harness hook stop`, which decides from the PR, CI and review |
+| `target-stop-hook.sh` | Stop | Passes the stop event to `fno agent hook stop`, which decides from the PR, CI and review |
 | `session-start.sh` | SessionStart | Cross-platform wrapper that injects vision |
 | `inject-project-vision.sh` | SessionStart | Loads project context into session |
 | `spend-drift-monitor.sh` (front leg) | PostToolUse | Interactive spend cap + model-drift check (Claude Code only) |
@@ -421,7 +421,7 @@ Hooks intercept CLI lifecycle events to enforce behavior. The footnote plugin us
 
 The stop hook keeps an autonomous run going until the facts prove that it is done:
 
-1. `hooks/target-stop-hook.sh` passes the event to `fno agent internal harness hook stop`. The script holds no policy.
+1. `hooks/target-stop-hook.sh` passes the event to `fno agent hook stop`. The script holds no policy.
 2. The handler finds the manifest of this session. A session with no manifest of its own can stop.
 3. If a cancel signal exists, the run ends as `Interrupted`.
 4. If the last message carries a `<promise>` tag, the handler reads the PR, CI, the review and the plan's `done_probes`.
