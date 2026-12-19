@@ -19,6 +19,14 @@ pub const DOOR: &str = "pr-push-detached";
 const RESULT_GRACE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(100);
 
+/// What the caller learns from a detached push.
+pub(crate) enum Detach {
+    /// Git ran and exited; `ok` is whether it exited 0.
+    Ran { ok: bool, stderr: String },
+    /// No verdict came back; the remote tip decides whether it landed.
+    Lost(String),
+}
+
 /// What the detached child needs to run, report and notify.
 pub(crate) struct Detached<'a> {
     pub git_bin: &'a str,
@@ -30,14 +38,10 @@ pub(crate) struct Detached<'a> {
     pub sha: &'a str,
 }
 
-/// Run `git <args>` in a detached child under `timeout` and answer the same
-/// triple `run_labeled` does. `None` means no child could start (a test
-/// binary, a spawn failure), so the caller runs the push inline.
-pub(crate) fn run(
-    d: &Detached<'_>,
-    args: &[&str],
-    timeout: Duration,
-) -> Option<Result<(bool, String, String), String>> {
+/// Run `git <args>` in a detached child under `timeout`. `None` means no
+/// child could start (a test binary, a spawn failure), so the caller runs the
+/// push inline.
+pub(crate) fn run(d: &Detached<'_>, args: &[&str], timeout: Duration) -> Option<Detach> {
     if !can_detach() {
         return None;
     }
@@ -45,8 +49,11 @@ pub(crate) fn run(
     let result = d
         .stamps_dir
         .join(format!("push-result-{}.json", std::process::id()));
-    let _ = std::fs::create_dir_all(d.stamps_dir);
-    let _ = std::fs::remove_file(&result);
+    if std::fs::create_dir_all(d.stamps_dir).is_err() {
+        return None;
+    }
+    // A leftover file from a dead run of this pid would read as a verdict.
+    std::fs::remove_file(&result).ok();
     let mut argv: Vec<String> = vec![
         DOOR.into(),
         result.display().to_string(),
@@ -96,25 +103,24 @@ fn spawn(exe: &Path, argv: &[String]) -> bool {
     cmd.spawn().is_ok()
 }
 
-fn wait_for(result: &Path, bound: Duration) -> Result<(bool, String, String), String> {
+fn wait_for(result: &Path, bound: Duration) -> Detach {
     let start = Instant::now();
     loop {
         if let Ok(text) = std::fs::read_to_string(result) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                let _ = std::fs::remove_file(result);
+                std::fs::remove_file(result).ok();
                 let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 return match v.get("error").and_then(Value::as_str) {
-                    Some(e) => Err(e.to_string()),
-                    None => Ok((
-                        v.get("ok").and_then(Value::as_bool).unwrap_or(false),
-                        String::new(),
-                        field("stderr"),
-                    )),
+                    Some(e) => Detach::Lost(e.to_string()),
+                    None => Detach::Ran {
+                        ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                        stderr: field("stderr"),
+                    },
                 };
             }
         }
         if start.elapsed() >= bound {
-            return Err("the detached push gave no result in time".into());
+            return Detach::Lost("the detached push gave no result in time".into());
         }
         std::thread::sleep(POLL);
     }
@@ -126,13 +132,14 @@ pub fn run_child(argv: &[String]) -> i32 {
     let Some(sep) = argv.iter().position(|a| a == "--") else {
         return 4;
     };
-    let [result, parent, git, fno, cwd, secs, branch, sha] = &argv[..sep] else {
+    let (head, tail) = argv.split_at(sep);
+    let [result, parent, git, fno, cwd, secs, branch, sha] = head else {
         return 4;
     };
     let cwd = PathBuf::from(cwd);
     let parent: i32 = parent.parse().unwrap_or(0);
     let timeout = Duration::from_secs(secs.parse().unwrap_or(300));
-    let git_args: Vec<&str> = argv[sep + 1..].iter().map(String::as_str).collect();
+    let git_args: Vec<&str> = tail.iter().skip(1).map(String::as_str).collect();
     let outcome = crate::pr_push::run_labeled("pr-push", git, &git_args, &cwd, timeout);
     // Read the parent before the result file lands: a live parent reads it
     // and exits, which would make this child look orphaned.
@@ -146,7 +153,9 @@ pub fn run_child(argv: &[String]) -> i32 {
         Ok((ok, _, err)) => json!({"ok": ok, "stderr": err}),
         Err(e) => json!({"error": e}),
     };
-    let _ = std::fs::write(result, row.to_string());
+    if let Err(e) = std::fs::write(result, row.to_string()) {
+        eprintln!("pr-push: the result file did not land ({e})");
+    }
     let sha = if sha.is_empty() {
         crate::pr_push::run_labeled(
             "pr-push",
@@ -184,8 +193,12 @@ fn emit_result(cwd: &Path, branch: &str, sha: &str, ok: bool, err: &str, session
         "error": err,
         "session_id": session,
     });
-    let _ = crate::events::EventEmitter::new(crate::daemon::global_events_path(&home), "rust")
-        .emit("pr_push_result", &row);
+    if let Err(e) =
+        crate::events::EventEmitter::new(crate::daemon::global_events_path(&home), "rust")
+            .emit("pr_push_result", &row)
+    {
+        eprintln!("pr-push: the pr_push_result row did not land ({e})");
+    }
 }
 
 fn mail(fno: &str, cwd: &Path, session: &str, branch: &str, sha: &str, ok: bool, err: &str) {
@@ -204,7 +217,7 @@ fn mail(fno: &str, cwd: &Path, session: &str, branch: &str, sha: &str, ok: bool,
             }
         )
     };
-    let _ = crate::loopcheck::bounded_read(
+    let sent = crate::loopcheck::bounded_read(
         fno.as_ref(),
         &[
             "agents",
@@ -221,4 +234,7 @@ fn mail(fno: &str, cwd: &Path, session: &str, branch: &str, sha: &str, ok: bool,
         "pr-push-mail",
         Duration::from_secs(30),
     );
+    if sent.is_err() {
+        eprintln!("pr-push: the mail to {session} did not send");
+    }
 }

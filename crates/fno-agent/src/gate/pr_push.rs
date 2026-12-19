@@ -876,17 +876,23 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         branch: target,
         sha,
     };
-    let pushed = if timeout.is_zero() {
+    let detached_run = if timeout.is_zero() {
         None
     } else {
         crate::pr_push_detached::run(&detached, &push_args, timeout)
     };
-    if pushed.is_some() {
+    if detached_run.is_some() {
         mark_push_started();
     }
-    let pushed = pushed.unwrap_or_else(|| {
-        crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT)
-    });
+    let pushed = match detached_run {
+        Some(crate::pr_push_detached::Detach::Ran { ok, stderr }) => {
+            Ok((ok, String::new(), stderr))
+        }
+        Some(crate::pr_push_detached::Detach::Lost(error)) => Err(error),
+        None => {
+            crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT)
+        }
+    };
     match pushed {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
