@@ -914,17 +914,79 @@ pub(crate) fn normalize_path(raw: &str) -> String {
 /// under sqlite the file is a frozen mirror, and a boundary answered from
 /// it asserts territory the store does not recognize. Strict, because an
 /// unreadable graph is unknown, never an empty list.
+const TERRITORY_FIELDS: [&str; 9] = [
+    "id",
+    "type",
+    "parent",
+    "project",
+    "cwd",
+    "status",
+    "completed_at",
+    "superseded_by",
+    "deferred_at",
+];
+
 pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
+    use std::sync::{Arc, Mutex};
+    static CLI: crate::gc_sweep::graph_snapshot::Snapshot<Vec<Value>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
+    type Projection = (Arc<Vec<Value>>, Arc<Vec<Value>>);
+    static PROJECTED: Mutex<Option<Projection>> = Mutex::new(None);
     let path = graph_json_path(config_cwd);
-    crate::gc_sweep::graph_snapshot::working_rows(&path)
-        .map(|rows| rows.as_ref().clone())
-        .map_err(|e| {
-            TerritoryUnknown(format!(
-                "territory: graph unreadable ({}): {}",
-                path.display(),
-                e.0
-            ))
+    if crate::runtime::arm_pass::current_lane().is_none() {
+        return CLI.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
+            read_territory_rows(&path)
+        });
+    }
+    let source = crate::gc_sweep::graph_snapshot::working_rows(&path).map_err(|e| {
+        TerritoryUnknown(format!(
+            "territory: graph unreadable ({}): {}",
+            path.display(),
+            e.0
+        ))
+    })?;
+    let mut held = PROJECTED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((previous, projected)) = held.as_ref() {
+        if Arc::ptr_eq(previous, &source) {
+            return Ok(projected.as_ref().clone());
+        }
+    }
+    let projected = Arc::new(project_rows(&source));
+    *held = Some((source, projected.clone()));
+    Ok(projected.as_ref().clone())
+}
+
+fn project_rows(rows: &[Value]) -> Vec<Value> {
+    rows.iter()
+        .map(|row| {
+            Value::Object(
+                TERRITORY_FIELDS
+                    .iter()
+                    .filter_map(|field| {
+                        row.get(*field)
+                            .map(|value| ((*field).to_string(), value.clone()))
+                    })
+                    .collect(),
+            )
         })
+        .collect()
+}
+
+fn read_territory_rows(path: &Path) -> Result<Vec<Value>, TerritoryUnknown> {
+    crate::graph_store::read_rows_where_strict(
+        &path,
+        &crate::backlog::RowQuery {
+            fields: Some(TERRITORY_FIELDS.map(str::to_string).to_vec()),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| {
+        TerritoryUnknown(format!(
+            "territory: graph unreadable ({}): {e}",
+            path.display()
+        ))
+    })
 }
 
 /// One territory per live team scope, plus one leadless rung-1 territory per
