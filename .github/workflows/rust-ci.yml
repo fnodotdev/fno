@@ -623,6 +623,8 @@ jobs:
     # any exec of python or uv anywhere in the process tree fails the job.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@v5
