@@ -4915,6 +4915,15 @@ mod tests {
 
     #[test]
     fn kill_server_refusal_rows() {
+        let sock = Path::new("/tmp/a '$(echo unsafe).sock");
+        let note = refusal("context", "reason", sock).note;
+        let rm = note.split("rm -f ").nth(1).unwrap().lines().next().unwrap();
+        let expected: Vec<String> = proto::session_files(sock)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(shlex::split(rm), Some(expected));
+
         // No env manipulation (unit tests share the process): a name no real
         // session uses resolves to a socket that does not exist -> exit 1.
         // The full live/stale matrix runs e2e against FNO_MUX_DIR-scoped
