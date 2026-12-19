@@ -130,7 +130,8 @@ fn unreadable_store_is_skipped_for_the_next_candidate() {
     let asker = "9a063cd3-69d4-415a-ada5-649b0164189c";
     let text = format!("`@fno/help-router · fmail-123abc456def`\nhelp\nasker: {asker}");
     let record = serde_json::json!({"type": "user", "message": {"content": text}});
-    std::fs::write(&rollout, format!("{record}\n")).unwrap();
+    let later = serde_json::json!({"type": "assistant", "message": {"content": "later turn"}});
+    std::fs::write(&rollout, format!("{record}\n{later}\n")).unwrap();
     assert_eq!(
         resolve_live_sender("fmail-123abc456def").as_deref(),
         Some(asker)
