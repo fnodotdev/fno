@@ -186,3 +186,26 @@ else:
     assert!(!ceiling.excluded.is_zero());
     drop(lock);
 }
+
+#[cfg(unix)]
+#[test]
+fn effect_transport_pins_authorized_head() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let _restore_bin = MissingBin::poison();
+    let script = dir.path().join("agent-stub");
+    std::fs::write(&script, "#!/bin/sh\ncat\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("FNO_AGENT_BIN", script);
+    let ask = Ask {
+        approved: Some(true),
+        source: "config",
+        require_checks: true,
+        authority: "manifest",
+        accept_flake: false,
+    };
+    let payload = authorized_merge(7, dir.path(), &ask, "authorized-head", 10);
+    assert_eq!(payload["covered_head"], "authorized-head");
+    assert_eq!(payload["decide_only"], false);
+    assert_eq!(payload["effect"], "merge");
+}

@@ -729,7 +729,7 @@ pub fn run_flow(
     // time. The authorized-merge gate reads CI freshness under the lock, so
     // a peer merge cannot land between that read and this merge.
     let stage_start = Instant::now();
-    let lock = acquire_merge_lock(&repo, pr);
+    let mut lock = acquire_merge_lock(&repo, pr);
     let waited = stage_start.elapsed();
     ceiling.record("merge lock wait", waited);
     ceiling.excluded += waited;
@@ -758,6 +758,7 @@ pub fn run_flow(
         posture_approved,
         &posture_source,
         require_checks,
+        &mut lock,
     );
     // After the lock drops: the close leg can take minutes under load, and
     // every other merge waits on this lock.
@@ -777,6 +778,7 @@ pub fn run_flow(
 
 #[derive(Default, serde::Deserialize)]
 struct DecisionTiming {
+    observed_head: Option<String>,
     #[serde(default)]
     step_seconds: Vec<crate::authorized_merge::step_timer::FinishedStep>,
 }
@@ -803,6 +805,7 @@ fn do_merge(
     posture_approved: Option<bool>,
     posture_source: &str,
     require_checks: bool,
+    lock: &mut LockOutcome,
 ) -> i32 {
     let strategy = crate::agents_config::auto_merge_strategy(repo);
     let ask = Ask {
@@ -826,7 +829,7 @@ fn do_merge(
     // hanging past the ceiling while holding the merge lock.
     let decide_budget = ceiling.clamp(Duration::from_secs(timeout_s)).as_secs();
     let stage_start = Instant::now();
-    let decision = authorized_merge(pr, repo, &ask, true, decide_budget);
+    let decision = flow_decision(pr, repo, &ask, decide_budget, ceiling, lock);
     ceiling.record("decide", stage_start.elapsed());
     let timing: DecisionTiming = serde_json::from_value(decision.clone()).unwrap_or_default();
     flow.timing
@@ -838,6 +841,21 @@ fn do_merge(
         }
         return emit_authorized_outcome(flow, pr, &decision, &strategy);
     }
+
+    let Some(head) = timing
+        .observed_head
+        .as_deref()
+        .filter(|head| !head.is_empty())
+    else {
+        return emit_authorized_outcome(
+            flow,
+            pr,
+            &json!({
+                "outcome": "unknown", "detail": "authorization did not name an observed head"
+            }),
+            &strategy,
+        );
+    };
 
     // Server-visible receipt of the verdict the gate acted on, posted to the
     // head GitHub names for the PR. The head resolution answers in process
@@ -866,7 +884,7 @@ fn do_merge(
         return emit_ceiling_trip(flow, pr, &reason);
     }
     let effect_start = Instant::now();
-    let receipt = authorized_merge(pr, repo, &ask, false, timeout_s);
+    let receipt = authorized_merge(pr, repo, &ask, head, timeout_s);
     ceiling.record("effect", effect_start.elapsed());
     record_stage_times(flow, ceiling);
     if let Some(note) = ceiling.honesty_note() {
@@ -1040,7 +1058,26 @@ fn close_merged_nodes(flow: &mut FlowResult, pr: i64, repo: &Path) {
 /// `authorized_merge.rs`; this module is the transport and the renderer. An
 /// unavailable binary is reported as `unknown`, never as a clear answer: a
 /// merge whose authorization could not be read has not been authorized.
-fn authorized_merge(pr: i64, repo: &Path, ask: &Ask, decide_only: bool, timeout_s: u64) -> Value {
+fn authorized_merge(pr: i64, repo: &Path, ask: &Ask, head: &str, timeout_s: u64) -> Value {
+    let mut payload = merge_payload(pr, repo, ask, false);
+    payload.insert("covered_head".into(), json!(head));
+    match command_call(
+        "authorized-merge",
+        &Value::Object(payload),
+        Duration::from_secs(timeout_s),
+    ) {
+        Ok(v) => v,
+        Err(e) => json!({
+            "outcome": "unknown",
+            "detail": format!(
+                "the authorized-merge owner could not be reached ({}); refusing to merge on an unread authorization",
+                e.message
+            ),
+        }),
+    }
+}
+
+fn merge_payload(pr: i64, repo: &Path, ask: &Ask, decide_only: bool) -> Map<String, Value> {
     let mut payload = Map::new();
     payload.insert("cwd".into(), json!(repo.to_string_lossy()));
     payload.insert("pr".into(), json!(pr));
@@ -1053,19 +1090,77 @@ fn authorized_merge(pr: i64, repo: &Path, ask: &Ask, decide_only: bool, timeout_
     if let Some(approved) = ask.approved {
         payload.insert("approved".into(), json!(approved));
     }
+    payload
+}
+
+#[derive(serde::Deserialize)]
+struct JudgmentReply {
+    outcome: String,
+}
+
+fn flow_decision(
+    pr: i64,
+    repo: &Path,
+    ask: &Ask,
+    budget: u64,
+    ceiling: &mut FlowCeiling,
+    lock: &mut LockOutcome,
+) -> Value {
+    let mut payload = merge_payload(pr, repo, ask, true);
+    payload.insert("op".into(), json!("merge-preflight"));
+    let preflight = match command_call(
+        "authorized-merge",
+        &Value::Object(payload),
+        Duration::from_secs(budget),
+    ) {
+        Ok(answer) => answer,
+        Err(error) => return json!({"outcome":"unknown", "detail":error.message}),
+    };
+    let reply = serde_json::from_value::<JudgmentReply>(preflight.clone());
+    if !matches!(reply, Ok(JudgmentReply { outcome }) if outcome == "judgment_needed") {
+        return preflight;
+    }
+    drop(std::mem::replace(lock, LockOutcome::Held(String::new())));
+    let mut judgment = preflight;
+    judgment["op"] = json!("merge-judgment");
+    judgment["cwd"] = json!(repo.to_string_lossy());
+    let started = Instant::now();
+    let result = command_call(
+        "authorized-merge",
+        &judgment,
+        crate::merge_architect::operation_budget(repo, 0),
+    );
+    let elapsed = started.elapsed();
+    ceiling.record("judgment", elapsed);
+    ceiling.excluded += elapsed;
+    let answer = match result {
+        Ok(answer) => answer,
+        Err(error) => return json!({"outcome":"unknown", "detail":error.message}),
+    };
+    let reply = serde_json::from_value::<JudgmentReply>(answer.clone());
+    if !matches!(reply, Ok(JudgmentReply { outcome }) if outcome == "judged") {
+        return answer;
+    }
+    let started = Instant::now();
+    *lock = acquire_merge_lock(repo, pr);
+    let waited = started.elapsed();
+    ceiling.record("merge lock reacquire", waited);
+    ceiling.excluded += waited;
+    if let LockOutcome::Held(reason) = lock {
+        return json!({"outcome":"held", "detail":reason});
+    }
+    if let Some(reason) = ceiling.tripped("the authorized-merge decide hop") {
+        return json!({"outcome":"held", "detail":reason});
+    }
+    let mut payload = merge_payload(pr, repo, ask, true);
+    payload.insert("op".into(), json!("merge-preflight"));
     match command_call(
         "authorized-merge",
         &Value::Object(payload),
-        crate::merge_architect::operation_budget(repo, timeout_s),
+        ceiling.clamp(Duration::from_secs(budget)),
     ) {
-        Ok(v) => v,
-        Err(e) => json!({
-            "outcome": "unknown",
-            "detail": format!(
-                "the authorized-merge owner could not be reached ({}); refusing to merge on an unread authorization",
-                e.message
-            ),
-        }),
+        Ok(answer) => answer,
+        Err(error) => json!({"outcome":"unknown", "detail":error.message}),
     }
 }
 
