@@ -427,11 +427,11 @@ fn daemon_command(
     cmd
 }
 
-/// The daemon is a machine-level host. Started from a sealed eval worker it
+/// The daemon is a machine-level host. Started from an eval worker it
 /// would otherwise serve the whole machine from the eval sandbox: its Claude
 /// config root hides every real transcript, its spaces root is a temp dir, and
 /// its cwd is the eval's throwaway repo. Drop every pin the eval runner sets
-/// and start in the agents home. An unsealed caller is left untouched.
+/// and start in the agents home. A caller that is no eval worker is left untouched.
 fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, eval: bool) {
     if !eval {
         return;
@@ -439,7 +439,7 @@ fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, 
     for key in crate::evals::runner::pinned_env_keys() {
         cmd.env_remove(key);
     }
-    // The eval's throwaway repo is deleted when the trial ends; an unsealed
+    // The eval's throwaway repo is deleted when the trial ends; a non-eval
     // start keeps its launcher's cwd, which daemon arms read for the repo.
     if home.is_dir() {
         cmd.current_dir(home);
