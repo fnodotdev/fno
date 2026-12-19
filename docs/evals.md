@@ -79,6 +79,7 @@ Tagged `review-score`, the set scores the review lane against stored incidents. 
 | `fno doctor evals trend` | Score the recent window against the prior one, per task (exit 4 when a regression-tier task dropped). See Trend. |
 | `fno doctor evals macro [--since 30d] [--topic TYPE:LABEL] [--window 20] [--all] [--json] [--events PATH]` | Fold existing event journals into a recurring failure-pattern leaderboard, or drill into one pattern. |
 | `fno internal evals evals gate-retry <sha>` | Queue a head again for the change gate. See The change gate. |
+| `fno internal evals evals gate-retry main [--seat worker\|lead]` | Clear a main baseline run's give-up so the next tick relaunches today's cohort. |
 | `fno internal evals evals gate-run [<sha>]` | Start the change gate's head run for an open PR head now (default: the checkout HEAD). A busy head slot or a held spawn gate queues the head for the daemon. See The change gate. |
 | `fno doctor evals graduate <id> [--demote]` | Retag a capability task's YAML to regression. `--demote` adds the `demoted` tag instead. See Do scores predict outcomes. |
 | `fno doctor evals report --predict [--json]` Prints the smallest detectable week change and a halves comparison that states its power. | Join each sealed golden's score per tree to the user corrections, reverts and failed reviews that follow it, and print one verdict per task. Read-only. See Do scores predict outcomes. Prints the smallest detectable week change and a halves comparison that states its power. |
