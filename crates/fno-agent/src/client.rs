@@ -320,7 +320,14 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
         )
     }
     // Detached, own process group: the daemon must outlive this client.
-    let mut cmd = daemon_command(lane, home, &|key| std::env::var_os(key));
+    let eval_worker =
+        std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1");
+    let mut cmd = daemon_command(
+        lane,
+        home,
+        eval_worker,
+        std::env::var_os("FNO_AGENT_WORKER_BIN"),
+    );
     // The daemon outlives this client. Inheriting a caller's captured stdout or
     // stderr keeps `Command::output()` open after the client exits, so a
     // captured spawn/restart waits forever on a pipe the daemon owns. stderr
@@ -382,13 +389,14 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     Err(ClientError::DaemonStartTimeout(budget))
 }
 
-/// The daemon's launch command before stdio: argv, env scrubs and cwd. `getenv`
-/// reads the launcher's env, so a test drives the same builder `ensure_daemon`
-/// spawns from.
+/// The daemon's launch command before stdio: argv, env scrubs and cwd. The
+/// launcher's env arrives as arguments, so a test drives the same builder
+/// `ensure_daemon` spawns from.
 fn daemon_command(
     lane: &LaneLaunch,
     home: &AgentsHome,
-    getenv: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    eval_worker: bool,
+    worker_bin: Option<std::ffi::OsString>,
 ) -> tokio::process::Command {
     // Detached, own process group: the daemon must outlive this client.
     let mut cmd = tokio::process::Command::new(&lane.image);
@@ -415,13 +423,9 @@ fn daemon_command(
     // bin/daemon.rs refuses that start (exit 3) and `fno restart` fails
     // with it.
     crate::process_owner::strip_owner_lease(cmd.as_std_mut());
-    scrub_daemon_launch(
-        cmd.as_std_mut(),
-        home.root(),
-        getenv(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1"),
-    );
+    scrub_daemon_launch(cmd.as_std_mut(), home.root(), eval_worker);
     // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
-    if let Some(v) = getenv("FNO_AGENT_WORKER_BIN") {
+    if let Some(v) = worker_bin {
         cmd.env("FNO_AGENT_WORKER_BIN", v);
     }
     cmd
@@ -457,10 +461,7 @@ mod sealed_env_tests {
             image: "fno".into(),
             lane_argv: &["agent", "internal", "runtime", "daemon"],
         };
-        let getenv = move |key: &str| -> Option<std::ffi::OsString> {
-            (marked && key == crate::evals::runner::EVAL_WORKER_MARKER).then(|| "1".into())
-        };
-        daemon_command(&lane, &AgentsHome::at(home.to_path_buf()), &getenv)
+        daemon_command(&lane, &AgentsHome::at(home.to_path_buf()), marked, None)
     }
 
     fn removed(cmd: &tokio::process::Command, key: &str) -> bool {
