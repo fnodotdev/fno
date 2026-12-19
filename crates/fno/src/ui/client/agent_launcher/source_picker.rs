@@ -1,58 +1,603 @@
-//! Source choices for the agent launcher composer.
+//! The composer's source picker: one search box with PR, Branch and Node
+//! tabs. A PR launches on its head branch (made local before the request is
+//! sent), a branch on itself, a node binds the launch. Rows already in use
+//! stay visible, greyed, with the agent's name.
 
-/// The source selected in the composer's unified source picker.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Source {
-    PullRequest(PullRequest),
-    Branch(String),
-    Node { id: String, title: String },
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use super::{push_entry, Launcher, PickerAction};
+use crate::popup::PopupRow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SourceTab {
+    Pr,
+    #[default]
+    Branch,
+    Node,
 }
 
-/// A pull request candidate, retaining its repository identity so fork heads
-/// with the same branch name remain distinct.
+impl SourceTab {
+    const ALL: [Self; 3] = [Self::Pr, Self::Branch, Self::Node];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pr => "PR",
+            Self::Branch => "Branch",
+            Self::Node => "Node",
+        }
+    }
+
+    pub(crate) fn step(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|t| *t == self).unwrap_or(1) as i32;
+        Self::ALL[(at + delta).rem_euclid(3) as usize]
+    }
+}
+
+/// A pull request candidate. `number` is the identity: two heads sharing a
+/// short branch name (a fork) stay distinct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRequest {
     pub number: u64,
     pub title: String,
     pub head_ref: String,
     pub head_oid: String,
-    pub head_repository: String,
     pub cross_repository: bool,
 }
 
-/// A result row's occupancy. Occupied choices remain visible but cannot be
-/// activated; the label identifies the live launch using the resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Occupancy {
-    Available,
-    InUse { agent: String },
-}
-
-impl Occupancy {
-    pub(crate) fn selectable(&self) -> bool {
-        matches!(self, Self::Available)
+impl PullRequest {
+    /// The local branch the PR's head lives on: the head ref for a same-repo
+    /// PR, `pr-<number>` for a fork so a colliding short name never clobbers
+    /// another ref.
+    pub(crate) fn local_name(&self) -> String {
+        if self.cross_repository {
+            format!("pr-{}", self.number)
+        } else {
+            self.head_ref.clone()
+        }
     }
 }
 
-/// Loading and failure are distinct so an empty result is never mistaken for
-/// a failed lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Lookup<T> {
-    Loading,
-    Ready(Vec<T>),
-    Failed(String),
+pub(crate) struct Worktree {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+/// One project's lookup: PRs plus everything occupancy reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceRead {
+    pub prs: Result<Vec<PullRequest>, String>,
+    pub worktrees: Vec<Worktree>,
+    /// (agent name, cwd) of every live roster agent.
+    pub agents: Vec<(String, String)>,
+    /// (node id, holder) of every live node claim.
+    pub claims: Vec<(String, String)>,
+}
+
+/// The picker's state on the launcher. `read` belongs to `cwd`; a read for a
+/// project other than the draft's is never shown.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SourceState {
+    pub tab: SourceTab,
+    pub cwd: String,
+    pub read: Option<SourceRead>,
+    pub want: bool,
+}
+
+impl SourceState {
+    pub(crate) fn read_for(&self, cwd: &str) -> Option<&SourceRead> {
+        (self.cwd == cwd).then_some(self.read.as_ref()).flatten()
+    }
+}
+
+/// Point the state at the draft's project and ask for a fresh lookup.
+pub(crate) fn want_read(l: &mut Launcher) {
+    l.source.cwd = l.draft.cwd();
+    l.source.read = None;
+    l.source.want = !l.source.cwd.is_empty() && l.draft.host.is_none();
+}
+
+/// Take the pending lookup request, if any.
+pub(crate) fn take_want(view: &mut super::super::View) -> Option<String> {
+    let l = view.launcher.as_mut()?;
+    std::mem::take(&mut l.source.want).then(|| l.source.cwd.clone())
+}
+
+/// A lookup landed. A read for a project the draft has left is dropped.
+pub(crate) fn land(view: &mut super::super::View, cwd: &str, read: SourceRead) {
+    if let Some(l) = view.launcher.as_mut() {
+        if l.source.cwd == cwd && l.draft.cwd() == cwd {
+            l.source.read = Some(read);
+        }
+    }
+}
+
+// -- occupancy ---------------------------------------------------------------
+
+impl SourceRead {
+    /// The agent working in the worktree that holds `branch`, if one is live.
+    pub(crate) fn branch_user(&self, branch: &str) -> Option<&str> {
+        let wt = self
+            .worktrees
+            .iter()
+            .find(|w| w.branch.as_deref() == Some(branch))?;
+        self.agents
+            .iter()
+            .find(|(_, cwd)| inside(cwd, &wt.path))
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(crate) fn node_user(&self, id: &str) -> Option<&str> {
+        self.claims
+            .iter()
+            .find(|(n, _)| n == id)
+            .map(|(_, holder)| holder.as_str())
+    }
+}
+
+fn inside(cwd: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    cwd == root || cwd.strip_prefix(root).is_some_and(|r| r.starts_with('/'))
+}
+
+// -- rows --------------------------------------------------------------------
+
+fn tab_strip(tab: SourceTab) -> String {
+    SourceTab::ALL
+        .iter()
+        .map(|t| {
+            if *t == tab {
+                format!("[{}]", t.label())
+            } else {
+                t.label().to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// The picker's first row: the tab strip. The popup lifts it into the title.
+pub(crate) fn tab_header(tab: SourceTab) -> PopupRow {
+    PopupRow::Header(tab_strip(tab))
+}
+
+fn note(rows: &mut Vec<PopupRow>, actions: &mut Vec<Option<PickerAction>>, text: &str) {
+    push_entry(rows, actions, "\u{2022}", text, "", false, None);
+}
+
+fn in_use(agent: &str) -> String {
+    format!("in use by {agent}")
+}
+
+pub(crate) fn pr_rows(
+    l: &Launcher,
+    rows: &mut Vec<PopupRow>,
+    actions: &mut Vec<Option<PickerAction>>,
+) {
+    if l.draft.host.is_some() {
+        note(
+            rows,
+            actions,
+            "PRs are listed for projects on this machine only",
+        );
+        return;
+    }
+    let Some(read) = l.source.read_for(&l.draft.cwd()) else {
+        note(rows, actions, "loading pull requests...");
+        return;
+    };
+    match &read.prs {
+        Err(why) => note(rows, actions, &format!("could not read PRs: {why}")),
+        Ok(prs) if prs.is_empty() => note(rows, actions, "no open pull requests"),
+        Ok(prs) => {
+            for pr in prs {
+                let user = read.branch_user(&pr.local_name());
+                let picked = l.draft.pr.as_ref().is_some_and(|p| p.number == pr.number);
+                let hint = match user {
+                    Some(agent) => in_use(agent),
+                    None if pr.cross_repository => format!("fork {}", pr.head_ref),
+                    None => pr.head_ref.clone(),
+                };
+                push_entry(
+                    rows,
+                    actions,
+                    if picked { "\u{2713}" } else { "\u{2022}" },
+                    &format!("#{} {}", pr.number, pr.title),
+                    &hint,
+                    user.is_none(),
+                    user.is_none().then(|| PickerAction::PickPr(pr.clone())),
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn node_rows(
+    l: &Launcher,
+    backlog: &[crate::proto::BacklogCard],
+    rows: &mut Vec<PopupRow>,
+    actions: &mut Vec<Option<PickerAction>>,
+) {
+    if backlog.is_empty() {
+        note(rows, actions, "no backlog cards");
+        return;
+    }
+    let read = l.source.read_for(&l.draft.cwd());
+    for card in backlog {
+        let user = read.and_then(|r| r.node_user(&card.id));
+        let picked = l.draft.source_node.as_deref() == Some(card.id.as_str());
+        let hint = user.map(in_use).unwrap_or_else(|| card.priority.clone());
+        push_entry(
+            rows,
+            actions,
+            if picked { "\u{2713}" } else { "\u{2022}" },
+            &format!("{} {}", card.id, card.slug),
+            &hint,
+            user.is_none(),
+            user.is_none()
+                .then(|| PickerAction::PickNode(card.id.clone())),
+        );
+    }
+}
+
+// -- reads -------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct GhPr {
+    number: u64,
+    title: String,
+    #[serde(rename = "headRefName")]
+    head_ref: String,
+    #[serde(rename = "headRefOid")]
+    head_oid: String,
+    #[serde(rename = "isCrossRepository", default)]
+    cross: bool,
+}
+
+pub(crate) fn parse_prs(json: &str) -> Result<Vec<PullRequest>, String> {
+    let rows: Vec<GhPr> =
+        serde_json::from_str(json).map_err(|e| format!("unreadable gh output: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|p| PullRequest {
+            number: p.number,
+            title: p.title,
+            head_ref: p.head_ref,
+            head_oid: p.head_oid,
+            cross_repository: p.cross,
+        })
+        .collect())
+}
+
+pub(crate) fn parse_worktrees(porcelain: &str) -> Vec<Worktree> {
+    let mut out: Vec<Worktree> = Vec::new();
+    for line in porcelain.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            out.push(Worktree {
+                path: path.to_string(),
+                branch: None,
+            });
+        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+            if let Some(w) = out.last_mut() {
+                w.branch = Some(b.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn parse_agents(json: &str) -> Vec<(String, String)> {
+    #[derive(Deserialize)]
+    struct Row {
+        name: String,
+        #[serde(default)]
+        cwd: String,
+        #[serde(default)]
+        liveness: String,
+    }
+    #[derive(Deserialize)]
+    struct Doc {
+        agents: Vec<Row>,
+    }
+    serde_json::from_str::<Doc>(json)
+        .map(|d| {
+            d.agents
+                .into_iter()
+                .filter(|a| a.liveness == "alive" && !a.cwd.is_empty())
+                .map(|a| (a.name, a.cwd))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_claims(json: &str) -> Vec<(String, String)> {
+    #[derive(Deserialize)]
+    struct Row {
+        key: String,
+        #[serde(default)]
+        state: String,
+        #[serde(default)]
+        holder: String,
+    }
+    serde_json::from_str::<Vec<Row>>(json)
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|r| r.state == "live")
+                .filter_map(|r| Some((r.key.strip_prefix("node:")?.to_string(), r.holder)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+async fn run(argv: &[&str], deadline: tokio::time::Instant) -> Option<(bool, String, String)> {
+    crate::dispatch_launch::run_fno_captured(argv, READ_TIMEOUT, deadline).await
+}
+
+/// Occupancy facts only: worktrees, live agents, live node claims.
+async fn read_occupancy(cwd: &str, fno: &str, deadline: tokio::time::Instant) -> SourceRead {
+    let wt = ["git", "-C", cwd, "worktree", "list", "--porcelain"];
+    let ag = [fno, "agent", "session", "list", "--json"];
+    let cl = [fno, "agent", "claim", "list", "--prefix", "node:", "--json"];
+    let (wt, ag, cl) = tokio::join!(run(&wt, deadline), run(&ag, deadline), run(&cl, deadline));
+    let ok = |r: Option<(bool, String, String)>| r.filter(|r| r.0).map(|r| r.1);
+    SourceRead {
+        prs: Ok(Vec::new()),
+        worktrees: ok(wt).map(|s| parse_worktrees(&s)).unwrap_or_default(),
+        agents: ok(ag).map(|s| parse_agents(&s)).unwrap_or_default(),
+        claims: ok(cl).map(|s| parse_claims(&s)).unwrap_or_default(),
+    }
+}
+
+/// The full lookup the picker shows: open PRs from `gh` in the project
+/// checkout, plus occupancy.
+pub(crate) async fn read(cwd: String) -> SourceRead {
+    let fno = crate::server::fno_bin().to_string_lossy().into_owned();
+    let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+    let gh = [
+        "gh",
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--limit",
+        "100",
+        "--json",
+        "number,title,headRefName,headRefOid,isCrossRepository",
+    ];
+    let gh_argv: Vec<&str> = gh.to_vec();
+    let (prs, mut read) = tokio::join!(
+        run_in(&cwd, &gh_argv, deadline),
+        read_occupancy(&cwd, &fno, deadline)
+    );
+    read.prs = match prs {
+        Some((true, out, _)) => parse_prs(&out),
+        Some((false, _, err)) => Err(err.lines().next().unwrap_or("gh failed").trim().to_string()),
+        None => Err("gh timed out".to_string()),
+    };
+    read
+}
+
+/// `gh` has no `-C`: run it with the project checkout as its cwd.
+async fn run_in(
+    cwd: &str,
+    argv: &[&str],
+    deadline: tokio::time::Instant,
+) -> Option<(bool, String, String)> {
+    let (bin, args) = argv.split_first()?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args).current_dir(cwd).kill_on_drop(true);
+    let out = tokio::time::timeout_at(deadline, cmd.output()).await.ok()?;
+    let out = out.ok()?;
+    Some((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+// -- launch gate -------------------------------------------------------------
+
+fn short(oid: &str) -> &str {
+    oid.get(..8).unwrap_or(oid)
+}
+
+async fn git(cwd: &str, args: &[&str]) -> Result<String, String> {
+    let mut argv = vec!["git", "-C", cwd];
+    argv.extend_from_slice(args);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    match crate::dispatch_launch::run_fno_captured(&argv, Duration::from_secs(60), deadline).await {
+        Some((true, out, _)) => Ok(out.trim().to_string()),
+        Some((false, _, err)) => Err(err.trim().to_string()),
+        None => Err("git timed out".to_string()),
+    }
+}
+
+/// Make the PR's head a local branch before the launch request goes out.
+/// Without a local ref, `ensure` would cut a NEW branch of that name from
+/// origin/main and the agent would start on the wrong code with no error.
+/// The fetch never forces; the ref must equal the PR head afterwards.
+pub(crate) async fn materialize(
+    cwd: &str,
+    pr: &PullRequest,
+    worktrees: &[Worktree],
+) -> Result<String, String> {
+    let local = pr.local_name();
+    let checked_out = worktrees
+        .iter()
+        .any(|w| w.branch.as_deref() == Some(local.as_str()));
+    let mut fetch_err = String::new();
+    if !checked_out {
+        let spec = format!("refs/pull/{}/head:refs/heads/{local}", pr.number);
+        if let Err(e) = git(cwd, &["fetch", "origin", &spec]).await {
+            fetch_err = e;
+        }
+    }
+    let have = git(
+        cwd,
+        &["rev-parse", "--verify", &format!("refs/heads/{local}")],
+    )
+    .await
+    .unwrap_or_default();
+    if have == pr.head_oid {
+        return Ok(local);
+    }
+    Err(format!(
+        "{local}: local {} is not the PR head {}{}",
+        if have.is_empty() {
+            "(missing)"
+        } else {
+            short(&have)
+        },
+        short(&pr.head_oid),
+        if fetch_err.is_empty() {
+            String::new()
+        } else {
+            format!("; git: {fetch_err}")
+        }
+    ))
+}
+
+/// Last check before a source-picked launch is sent: re-read occupancy so a
+/// result taken since the lookup cannot dispatch a duplicate, then make a PR
+/// head local. Returns the branch a PR launch checks out.
+pub(crate) async fn admit(
+    cwd: &str,
+    pr: Option<&PullRequest>,
+    node: Option<&str>,
+) -> Result<Option<String>, String> {
+    let fno = crate::server::fno_bin().to_string_lossy().into_owned();
+    let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+    let read = read_occupancy(cwd, &fno, deadline).await;
+    if let Some(id) = node {
+        if let Some(who) = read.node_user(id) {
+            return Err(format!("{id} is {}", in_use(who)));
+        }
+    }
+    let Some(pr) = pr else {
+        return Ok(None);
+    };
+    if let Some(who) = read.branch_user(&pr.local_name()) {
+        return Err(format!("#{} is {}", pr.number, in_use(who)));
+    }
+    materialize(cwd, pr, &read.worktrees).await.map(Some)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Occupancy;
+    use super::*;
+
+    fn pr(number: u64, head: &str, cross: bool) -> PullRequest {
+        PullRequest {
+            number,
+            title: "t".into(),
+            head_ref: head.into(),
+            head_oid: "0".repeat(40),
+            cross_repository: cross,
+        }
+    }
 
     #[test]
-    fn occupied_result_cannot_be_selected() {
-        assert!(!Occupancy::InUse {
-            agent: "worker".into()
-        }
-        .selectable());
-        assert!(Occupancy::Available.selectable());
+    fn fork_head_gets_its_own_local_name() {
+        assert_eq!(pr(7, "fix", false).local_name(), "fix");
+        assert_eq!(pr(8, "fix", true).local_name(), "pr-8");
+    }
+
+    #[test]
+    fn a_branch_is_in_use_only_while_a_live_agent_sits_in_its_worktree() {
+        let read = SourceRead {
+            prs: Ok(Vec::new()),
+            worktrees: parse_worktrees(
+                "worktree /r\nHEAD aa\nbranch refs/heads/main\n\nworktree /r/wt/a\nHEAD bb\nbranch refs/heads/a\n\nworktree /r/wt/b\nHEAD cc\nbranch refs/heads/b\n",
+            ),
+            agents: vec![("w1".into(), "/r/wt/a/crates".into())],
+            claims: vec![("x-1".into(), "t:1".into())],
+        };
+        assert_eq!(read.branch_user("a"), Some("w1"));
+        assert_eq!(read.branch_user("b"), None);
+        assert_eq!(read.branch_user("missing"), None);
+        assert_eq!(read.node_user("x-1"), Some("t:1"));
+        assert_eq!(read.node_user("x-2"), None);
+        assert!(!inside("/r/wt/ab", "/r/wt/a"));
+    }
+
+    #[test]
+    fn gh_and_claim_json_parse() {
+        let prs = parse_prs(
+            r#"[{"number":3,"title":"a","headRefName":"f","headRefOid":"abc","isCrossRepository":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(prs[0].local_name(), "pr-3");
+        assert!(parse_prs("nope").is_err());
+        let claims = parse_claims(
+            r#"[{"key":"node:x-1","state":"live","holder":"h"},{"key":"node:x-2","state":"suspect","holder":"h"}]"#,
+        );
+        assert_eq!(claims, vec![("x-1".to_string(), "h".to_string())]);
+    }
+
+    fn sh(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_pr_head_with_no_local_ref_never_launches_on_a_fresh_branch() {
+        let root = std::env::temp_dir().join(format!("fno-source-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (origin, work) = (root.join("origin"), root.join("work"));
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, &["init", "-q", "-b", "main"]);
+        sh(&origin, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        sh(&origin, &["checkout", "-q", "-b", "feat"]);
+        sh(&origin, &["commit", "-q", "--allow-empty", "-m", "pr head"]);
+        let head = sh(&origin, &["rev-parse", "HEAD"]);
+        sh(&origin, &["update-ref", "refs/pull/5/head", &head]);
+        sh(&origin, &["checkout", "-q", "main"]);
+        let cloned = std::process::Command::new("git")
+            .args(["clone", "-q"])
+            .arg(&origin)
+            .arg(&work)
+            .status()
+            .unwrap();
+        assert!(cloned.success());
+        let cwd = work.to_string_lossy().into_owned();
+        let mut p = pr(5, "feat", false);
+        p.head_oid = head.clone();
+
+        // The clone has no local `feat`: materialize makes it from the PR ref.
+        assert_eq!(materialize(&cwd, &p, &[]).await, Ok("feat".to_string()));
+        assert_eq!(sh(&work, &["rev-parse", "refs/heads/feat"]), head);
+
+        // A PR whose ref cannot be fetched and has no local ref is refused,
+        // never answered with a branch cut from main.
+        let mut gone = pr(99, "ghost", false);
+        gone.head_oid = head;
+        let refused = materialize(&cwd, &gone, &[]).await.unwrap_err();
+        assert!(refused.contains("(missing)"), "{refused}");
+        let local = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(["rev-parse", "--verify", "refs/heads/ghost"])
+            .status()
+            .unwrap();
+        assert!(!local.success());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
