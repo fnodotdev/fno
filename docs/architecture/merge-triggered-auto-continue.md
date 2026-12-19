@@ -32,7 +32,7 @@ The terminal path (`/fno:ship pr merged <pr>`) is the same minus the SessionStar
 
 ## The command: `fno backlog advance`
 
-`cli/src/fno/backlog/advance.py`. Decision matrix, in order, emitting **exactly one** event per run (Locked Decision 12, AC1-UI):
+`crates/fno-agent/src/backlog/advance.rs`. Decision matrix, in order, emitting **exactly one** event per run (Locked Decision 12, AC1-UI):
 
 | Step | Condition | Outcome | Event |
 |------|-----------|---------|-------|
@@ -74,7 +74,7 @@ Opt-in, default off (Locked Decision 3). `auto_continue_enabled()` resolves, hig
 
 A malformed `config.auto_continue` block (a non-boolean `enabled`, or a scalar where the block should be a mapping) degrades to disabled rather than raising out of the settings load (AC2-ERR), and any settings-read failure in the resolver is swallowed to `False`.
 
-**The campaign-arm marker file is gone (removed 2026-08).** A prior rank read `.fno/.auto-continue-armed`, written by `/megawalk auto-continue`. Its writer, `skills/megawalk`, is deleted. The marker had no writer and no expiry, and it silently outranked the live config key - the motivating incident for `fno agent admit autonomy status`. The env var above stays the highest-precedence explicit override. A persistent campaign arm has no replacement mechanism today.
+**The campaign-arm marker file is gone (removed 2026-08).** A prior rank read `.fno/.auto-continue-armed`, written by `/megawalk auto-continue`. Its writer, the retired megawalk skill, is deleted. The marker had no writer and no expiry, and it silently outranked the live config key - the motivating incident for `fno agent admit autonomy status`. The env var above stays the highest-precedence explicit override. A persistent campaign arm has no replacement mechanism today.
 
 ## Triggers
 
@@ -157,22 +157,21 @@ Deferred (Phase 2, gated on Phase 1 dogfooding): a per-repo launchd watcher that
 
 ## Events
 
-Four kinds, registered in `cli/src/fno/events/schema.yaml`, source `backlog`:
+Four kinds, registered in `crates/fno-agent/src/runtime/event_store/schema.yaml`, source `backlog`:
 
-- `advance_dispatched{node_id, short_id, agent_name, closed_node_id?, cross_project?}` - surfaced loudly in the next SessionStart reconcile reminder. `cross_project: true` marks a G1 edge-following dispatch into a different project.
-- `advance_skipped{reason, node_id?, closed_node_id?, detail?}` - `dispatched`/`failed` are surfaced; pure skips stay quiet. G1 adds the reasons `unmapped-project` / `no-project` / `dependents-error`; `quota-deferred` is the `on_exhaustion=defer` floor.
-- `advance_failed{node_id, error, closed_node_id?}` - surfaced loudly (a failed chain must be visible); the next reconcile retries.
-- `dispatch_failover{node_id, from, to, harness_to?, window?, reason?}` - the receipt of an `on_exhaustion=failover` switch, emitted after the spawn succeeds and just before the paired `advance_dispatched` (not a competing decision). `harness_to` is set on a cross-harness failover (e.g. `codex`); `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
+- [`advance_dispatched`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6395) `{node_id, short_id, agent_name, closed_node_id?, cross_project?}` - surfaced loudly in the next SessionStart reconcile reminder. `cross_project: true` marks a G1 edge-following dispatch into a different project.
+- [`advance_skipped`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6438) `{reason, node_id?, closed_node_id?, detail?}` - `dispatched`/`failed` are surfaced. Pure skips stay quiet. G1 adds the reasons `unmapped-project` / `no-project` / `dependents-error`. `quota-deferred` is the `on_exhaustion=defer` floor.
+- [`advance_failed`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6491) `{node_id, error, closed_node_id?}` - surfaced loudly (a failed chain must be visible). The next reconcile retries.
+- [`dispatch_failover`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6548) `{node_id, from, to, harness_to?, window?, reason?}` - records an `on_exhaustion=failover` switch after the spawn succeeds. The advance command pairs it with `advance_dispatched`. `harness_to` is set on a cross-harness failover (e.g. `codex`). `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
 
 ## Files
 
-- `cli/src/fno/backlog/advance.py` - the command (resolver + decision matrix + seams) + `advance_dependents()` (G1 cross-project edge dispatch).
-- `cli/src/fno/config/__init__.py` - `AutoContinueBlock`.
-- `cli/src/fno/graph/cli.py` - `fno backlog advance` command + the reconcile trigger (both also call `advance_dependents`); `fno backlog project-root` (the unmapped-project detector G2 uses).
+- `crates/fno-agent/src/backlog/advance.rs` - the command (resolver + decision matrix + seams) + `advance_dependents()` (G1 cross-project edge dispatch).
+- `crates/fno-agent/src/backlog/advance_settings.rs` - auto-continue settings.
 - `skills/execute/references/waves.md`, `skills/execute/references/flat.md`, `skills/execute/references/session-project-invariant.md` - the G2 session-project invariant (spawn/defer/refuse foreign waves).
-- `skills/ship/references/merged.md` - trigger (`skills/megawalk` and its campaign-arm modifier are gone, see "Enable resolution" above).
-- `cli/src/fno/events/schema.yaml` - the three event kinds (+ G1 `cross_project` field and reasons).
-- Tests: `cli/tests/unit/test_auto_continue.py`, `cli/tests/unit/test_advance.py`, `cli/tests/unit/test_project_root_cmd.py`, `cli/tests/integration/test_backlog_reconcile.py`.
+- `skills/ship/references/merged.md` - trigger (the retired megawalk skill and its campaign-arm modifier are gone, see "Enable resolution" above).
+- `crates/fno-agent/src/runtime/event_store/schema.yaml` - the four event kinds (+ G1 `cross_project` field and reasons).
+- Tests accompany the Rust backlog implementation.
 
 ## Design doc
 
