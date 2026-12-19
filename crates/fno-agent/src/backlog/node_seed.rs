@@ -185,6 +185,11 @@ fn derive_from_seed(payload: &Value, seed: Option<String>, rows: &[Value]) -> Va
             let named = rows
                 .iter()
                 .any(|r| r.get("id").and_then(Value::as_str) == Some(id));
+            if named {
+                if let Some(refusal) = target_scope_refusal(Some(&text), id, rows) {
+                    return refusal;
+                }
+            }
             if !named {
                 // A derived name with no row proceeds exactly as before the
                 // derivation existed; the flag carries the receipt.
@@ -216,6 +221,22 @@ fn argv_of(payload: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn target_scope_refusal(seed: Option<&str>, node: &str, rows: &[Value]) -> Option<Value> {
+    let verb = seed?
+        .split_whitespace()
+        .next()
+        .and_then(parse_command_token)
+        .map(|(verb, _)| verb)?;
+    if verb != "target" {
+        return None;
+    }
+    let row = rows
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(node))?;
+    crate::backlog::audience::scoping_refusal(row, "target start")
+        .map(|message| json!({"action": "refuse", "message": message}))
 }
 
 /// Whether the argv pins the one-shot headless lane: the long spelling, the
@@ -321,6 +342,10 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
     }
 
     let seed = seed_text(payload);
+
+    if let Some(refusal) = target_scope_refusal(seed.as_deref(), &node, rows) {
+        return refusal;
+    }
 
     // 1b. The nodeless arm: the seed names the node, so derive it; the row
     //     check rides the store rows, and a name with no row answers the
