@@ -812,6 +812,13 @@ pub(crate) fn node_seed_command(
     let lifecycle =
         crate::backlog_ready::effective_command_with_floor(row, floor).map_err(|e| (e, 2))?;
     if let Some(named) = named {
+        if named == "/target" && lifecycle.0.as_deref() == Some("/blueprint") {
+            let node = row.get("id").and_then(Value::as_str).unwrap_or("this node");
+            return Err((
+                crate::backlog::node_seed::owes_plan_message(node, &lifecycle.1),
+                2,
+            ));
+        }
         let note = format!("command=named({named}; {})", lifecycle.1);
         return Ok((named.to_string(), (Some(named.to_string()), note)));
     }

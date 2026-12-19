@@ -415,6 +415,15 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
                 if format!("/{first}") == node_command {
                     return json!({"action": "pass"});
                 }
+                // A build worker never starts on a node that owes a plan: the
+                // table answered /blueprint, so the plan comes first.
+                if first == "target" && node_command == "/blueprint" {
+                    let note = payload
+                        .get("effective_note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    return json!({"action": "refuse", "message": owes_plan_message(&node, note)});
+                }
                 let notice = if from_payload {
                     format!("{node} derives {node_command}; running /{first} as named")
                 } else {
@@ -452,6 +461,22 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
         }
         _ => json!({"action": "profile", "verb": word}),
     }
+}
+
+/// The refusal for a build worker named on a node whose table answer is
+/// /blueprint: the plan step comes first, with the recorded override named.
+pub(crate) fn owes_plan_message(node: &str, note: &str) -> String {
+    let why = if note.is_empty() {
+        String::new()
+    } else {
+        format!(" ({note})")
+    };
+    format!(
+        "{node} owes a plan{why}; a build worker does not start on it. \
+         From a lead session run `/fno:blueprint subagent {node}`, then \
+         `fno agent spawn \"/fno:target {node}\"`. To build it unplanned on purpose: \
+         fno backlog update {node} dispatch_command=/fno:target"
+    )
 }
 
 /// The notice for a payload whose family command differs from the command its
