@@ -1649,6 +1649,19 @@ fn the_main_red_gate_refuses_red_and_exempts_only_the_declared_repair() {
             "{hold:?}"
         );
     }
+    {
+        let rows = [
+            json!({"id":"repair-own","cwd":"/repo","project":"own","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-foreign","cwd":"/other","project":"foreign","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-old","project":"own","status":"superseded","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-later","project":"own","status":"deferred","tags":[MAIN_REPAIR_TAG]}),
+        ];
+        let hold = main_repair_hold_from_entries(Path::new("/repo"), &rows, &open_facts()).unwrap();
+        assert_eq!(hold, "the declared repair lane is repair-own");
+        let unknown =
+            main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
+        assert!(unknown.starts_with("no node is declared"));
+    }
 }
 
 /// The refused word of a decide on `fake`, for a failure message.
@@ -2677,19 +2690,4 @@ fn the_merge_path_keeps_its_total_deadline() {
         }),
         "the status read must carry the flow's gh-read bound, not run unbounded"
     );
-}
-
-#[test]
-fn unbound_pr_names_only_live_repairs_in_its_repository() {
-    let rows = [
-        json!({"id":"repair-own","cwd":"/repo","project":"own","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
-        json!({"id":"repair-foreign","cwd":"/other","project":"foreign","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
-        json!({"id":"repair-old","project":"own","status":"superseded","tags":[MAIN_REPAIR_TAG]}),
-        json!({"id":"repair-later","project":"own","status":"deferred","tags":[MAIN_REPAIR_TAG]}),
-    ];
-    let hold = main_repair_hold_from_entries(Path::new("/repo"), &rows, &open_facts()).unwrap();
-    assert_eq!(hold, "the declared repair lane is repair-own");
-    let unknown =
-        main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
-    assert!(unknown.starts_with("no node is declared"));
 }
