@@ -246,6 +246,7 @@ fn flake_ledger_requires_an_earlier_failed_job() {
 case "$*" in
   *attempts/1/jobs*) cat "$PWD/jobs.json" ;;
   *attempts/1*) cat "$PWD/attempt.json" ;;
+  *actions/runs/1*) echo '{"run_attempt":2,"status":"completed","conclusion":"success"}' ;;
   *check-runs*) echo '{"check_runs":[{"name":"unit","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/11"},{"name":"fmt","status":"completed","conclusion":"success","html_url":"https://github.com/o/r/actions/runs/1/job/12"}]}' ;;
   *actions/runs?*) echo '{"workflow_runs":[]}' ;;
   *status*) echo '{"statuses":[]}' ;;

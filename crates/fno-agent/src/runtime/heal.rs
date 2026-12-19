@@ -2151,9 +2151,24 @@ fn detect_flakes(
     };
     let slug_key = origin_slug_key(a).unwrap_or_default();
     for run in run_ids {
+        let Ok(current) =
+            gh_api_pages_conditional(a, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}"))
+        else {
+            continue;
+        };
+        let Some(previous) = current
+            .into_iter()
+            .next()
+            .and_then(|v| serde_json::from_value::<FlakeRun>(v).ok())
+            .filter(|r| r.status == "completed" && r.conclusion.as_deref() == Some("success"))
+            .and_then(|r| r.run_attempt.checked_sub(1))
+            .filter(|attempt| *attempt > 0)
+        else {
+            continue;
+        };
         let Ok(attempts) = gh_api_pages_conditional(
             a,
-            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/1"),
+            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}"),
         ) else {
             continue;
         };
@@ -2169,7 +2184,9 @@ fn detect_flakes(
         }
         let Ok(pages) = gh_api_pages_conditional(
             a,
-            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/1/jobs?per_page=100"),
+            &format!(
+                "repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}/jobs?per_page=100"
+            ),
         ) else {
             continue;
         };
@@ -2229,6 +2246,13 @@ fn detect_flakes(
             emit_flake_row(a, &key_guard, &key, head, &run, &check, node.as_deref());
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeRun {
+    run_attempt: u64,
+    status: String,
+    conclusion: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
