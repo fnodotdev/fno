@@ -147,6 +147,34 @@ fn a_missing_stamped_transcript_falls_back_to_the_store() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A worker born after the store was listed has no stamped transcript until
+/// its first status push; the next beat's relist must still read it working.
+#[test]
+fn a_new_worker_with_no_stamp_reads_working_once_its_transcript_appears() {
+    let dir = tmp("new-worker");
+    let sid = "feed1234-0000-0000-0000-000000000000";
+    let mut fresh = row("n1", "claude", &dir.join("unused.jsonl"));
+    fresh.harness_session_id = Some(sid.to_string());
+    fresh.transcript_path = None;
+    let stores = stores(&dir);
+    let project = stores.projects_root.join("-repo");
+    std::fs::create_dir_all(&project).unwrap();
+    let rows = vec![fresh];
+    let mut cursors = TruthCursors::new();
+    let before = resolve_payload(Some(&rows), "n1", NOW, &stores, &mut cursors);
+    assert_eq!(before["state"], "unknown", "{before}");
+
+    std::fs::write(
+        project.join(format!("{sid}.jsonl")),
+        r#"{"type":"assistant","timestamp":"2026-10-08T11:59:30Z","message":{"role":"assistant","model":"claude-opus-5-5","content":"reading"}}"#.to_string() + "\n",
+    )
+    .unwrap();
+    cursors.expire_beat_for_test();
+    let after = resolve_payload(Some(&rows), "n1", NOW, &stores, &mut cursors);
+    assert_eq!(after["state"], "working", "{after}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn compact_case(agent: &str, before: &str, boundary: &str, after: &str) -> Value {
     let dir = tmp(&format!("compact-{agent}"));
     let path = dir.join("t.jsonl");
