@@ -389,6 +389,30 @@ fn run_case(case_dir: &Path, stubbin: &Path) {
 
     let masked_out = mask_text(&String::from_utf8_lossy(&output.stdout), case_dir);
     let masked_err = mask_text(&String::from_utf8_lossy(&output.stderr), case_dir);
+    let receipt_text = common::strip_merge_door_build_line(&masked_out).unwrap_or(&masked_out);
+    if let Ok(receipt) = serde_json::from_str::<Value>(receipt_text) {
+        if let Some(stages) = receipt.get("stage_seconds") {
+            let stages = stages.as_object().expect("stage_seconds is an object");
+            for seconds in stages.values() {
+                assert!(seconds.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0));
+            }
+        }
+        for field in ["decide_steps", "step_seconds"] {
+            if let Some(steps) = receipt.get(field) {
+                for step in steps.as_array().expect("step timings are an array") {
+                    assert!(step
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| !name.is_empty()));
+                    assert!(step
+                        .get("seconds")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|n| n.is_finite() && n >= 0.0));
+                }
+            }
+        }
+    }
+
     if label == "merge lock held" {
         assert_eq!(output.status.code(), Some(2));
         assert!(
