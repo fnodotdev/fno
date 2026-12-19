@@ -31,3 +31,5 @@ pub mod review_read;
 #[cfg(feature = "app")]
 pub mod search_query;
 pub mod store_client;
+#[cfg(feature = "app")]
+pub mod worktree_changes;
