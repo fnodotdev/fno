@@ -66,15 +66,15 @@ fn walk_with_git_lane(request: &Request, facts: &PrFacts) -> PreviewVerdict {
             if !wanted {
                 continue;
             }
-            scope.spawn(move || {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
                 let args = crate::gate::gh_files_cache::pr_view_args(facts.number, field);
                 RealProbes.run_gh(cwd, &args).ok();
-            });
+            }));
         }
-        let lane = scope.spawn(|| GitReads {
+        let lane = scope.spawn(crate::runtime::arm_pass::inherit_work(|| GitReads {
             lineage: RealProbes.base_lineage(cwd, facts),
             merge_result: RealProbes.merge_result(cwd, facts),
-        });
+        }));
         let join: GitLane<'_> = Box::new(move || {
             lane.join().unwrap_or_else(|_| GitReads {
                 lineage: ProbeOutcome::Inconclusive("the lineage read panicked".into()),

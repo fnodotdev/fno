@@ -544,7 +544,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "ci_cadence", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("ci-cadence: {error}");
         }

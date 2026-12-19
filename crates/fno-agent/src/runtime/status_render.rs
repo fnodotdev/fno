@@ -114,6 +114,17 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
             .map(|u| format!(" uptime={}s", u))
             .unwrap_or_default(),
     );
+    #[derive(serde::Deserialize)]
+    struct CpuEnvelope {
+        cpu: Option<CpuStatus>,
+    }
+    if let Some(cpu) = result
+        .pointer("/daemon")
+        .and_then(|value| serde_json::from_value::<CpuEnvelope>(value.clone()).ok())
+        .and_then(|value| value.cpu)
+    {
+        println!("{}", cpu_line(&cpu));
+    }
     if let Some(agents) = result.get("agents").and_then(Value::as_object) {
         println!(
             "agents: total={} by_status={}",
@@ -133,5 +144,62 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
     }
     if let Some(note) = keeper_note {
         println!("{note}");
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct CpuStatus {
+    pub cores: f64,
+    pub lifetime: f64,
+    pub graph_read_cpu_ns: Option<u64>,
+    pub children: f64,
+    pub wake: f64,
+    pub background: f64,
+    #[serde(default)]
+    pub exact_background: f64,
+    pub other: f64,
+    pub top: Vec<(String, f64)>,
+    pub slowed: Vec<(String, f64, f64)>,
+}
+
+pub(crate) fn cpu_line(cpu: &CpuStatus) -> String {
+    let top = cpu
+        .top
+        .iter()
+        .map(|(name, rate)| format!("{name} {rate:.2}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let slowed = cpu
+        .slowed
+        .iter()
+        .map(|(name, interval, gap)| format!("{name} {interval:.0}s->{gap:.0}s"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("cpu: {:.2} cores (target 0.40) wake {:.2} background {:.2} exact {:.2} other {:.2} children {:.2} top {top} slowed {slowed}", cpu.cores, cpu.wake, cpu.background, cpu.exact_background, cpu.other, cpu.children)
+}
+
+#[cfg(test)]
+mod cpu_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_line_reports_lanes_children_and_delayed_arms() {
+        let cpu = CpuStatus {
+            cores: 0.38,
+            lifetime: 0.39,
+            graph_read_cpu_ns: Some(1_500_000),
+            children: 0.90,
+            wake: 0.21,
+            background: 0.10,
+            exact_background: 0.03,
+            other: 0.04,
+            top: vec![("codex_watch".into(), 0.08)],
+            slowed: vec![("retirement_sweep".into(), 300.0, 1140.0)],
+        };
+        let line = cpu_line(&cpu);
+        assert!(line.contains("0.38 cores (target 0.40)"));
+        assert!(line.contains("wake 0.21 background 0.10 exact 0.03 other 0.04 children 0.90"));
+        assert!(line.contains("top codex_watch 0.08"));
+        assert!(line.contains("slowed retirement_sweep 300s->1140s"));
     }
 }

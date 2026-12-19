@@ -576,13 +576,16 @@ fn snapshot_inputs(home: &AgentsHome) -> (PathBuf, Vec<PathBuf>) {
 
 fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
     let (graph, extra) = snapshot_inputs(home);
-    graph_snapshot::token(&graph, &extra)
+    let rows = graph_snapshot::working_rows(&graph).ok()?;
+    graph_snapshot::token(&graph, &extra).map(|token| token.with_source(rows))
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
-    let store = crate::backlog::api::Store::new(&graph_path(home));
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = crate::backlog::api::rows(&store).map_err(|_| ())?;
+    let mut entries = graph_snapshot::working_rows(&graph_path(home))
+        .map_err(|_| ())?
+        .as_ref()
+        .clone();
     entries.extend(crate::graph_store::archive_rows(state_root));
     Ok(entries)
 }
@@ -1028,14 +1031,14 @@ fn prefetch_open_pr_reads(
         std::sync::Mutex::new(Vec::with_capacity(keys.len()));
     std::thread::scope(|scope| {
         for _ in 0..PR_PREFETCH_WORKERS.min(keys.len()) {
-            scope.spawn(|| loop {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some((cwd, pr)) = keys.get(i) else { break };
                 let answer = gh_pr_is_open(*pr, cwd);
                 if let Ok(mut out) = answers.lock() {
                     out.push(((cwd.clone(), *pr), answer));
                 }
-            });
+            }));
         }
     });
     if let Ok(done) = answers.into_inner() {
@@ -1415,13 +1418,13 @@ pub(crate) fn stop_row_process_with(
     }
     let home = home.clone();
     let entry = e.clone();
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map(|rt| rt.block_on(crate::daemon::stop_worker_confirmed_for_home(&home, &entry)))
             .unwrap_or(false)
-    })
+    }))
     .join()
     .unwrap_or(false)
 }

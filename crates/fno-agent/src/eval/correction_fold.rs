@@ -1721,7 +1721,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let last_outcome = Arc::clone(&arm.last_outcome);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "correction_fold",
+            Duration::from_secs(TICK_INTERVAL_S),
+        );
         if let Some(receipt) = run_pass(&home) {
             if let Some(error) = receipt.append_error {
                 eprintln!("correction fold: append failed: {error}");

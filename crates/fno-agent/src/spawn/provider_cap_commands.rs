@@ -284,6 +284,8 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     std::thread::spawn(move || {
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag.clone(), "provider_cap_commands", interval);
         let cfg = provider_cap_config(&config_cwd);
         let now = now_epoch_secs();
         let (skip, detail) = match snapshot(&home, &config_cwd, now, &cfg) {
@@ -328,7 +330,6 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             Some(&detail),
             PROVIDER_CAP_INTERVAL_S,
         );
-        flag.store(false, Ordering::SeqCst);
     });
 }
 

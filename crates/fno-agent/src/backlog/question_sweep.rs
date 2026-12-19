@@ -36,6 +36,10 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
         let home = home.clone();
         let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
         tokio::task::spawn_blocking(move || {
+            let _pass = crate::runtime::arm_pass::Pass::enter(
+                "question_sweep",
+                std::time::Duration::from_secs(QUESTION_SWEEP_INTERVAL_SECS as u64),
+            );
             let _gate = Gate(&QUESTION_SWEEP_IN_FLIGHT);
             question_sweep(&home, &emitter, now);
         });

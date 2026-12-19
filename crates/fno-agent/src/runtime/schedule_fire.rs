@@ -228,7 +228,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let pending = Arc::clone(&arm.pending);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "schedule_fire", INTERVAL);
         run_pass(&home, &pending);
     });
 }

@@ -1162,6 +1162,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let rings = Arc::clone(&arm.rings);
     std::thread::spawn(move || {
+        let _gate = crate::runtime::arm_pass::Gate::new(flag.clone(), "fleet_beacon", INTERVAL);
         let (machine, mut sessions) =
             with_top(local_machine(&home, chrono::Utc::now().timestamp()));
         {
@@ -1179,7 +1180,6 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                 eprintln!("fleet-beacon: {error}");
             }
         }
-        flag.store(false, Ordering::SeqCst);
     });
 }
 

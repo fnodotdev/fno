@@ -1109,7 +1109,7 @@ pub fn maybe_state_sweep(
     *last_sweep = Instant::now();
     let flag = Arc::clone(in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "state_sweep", STATE_SWEEP_INTERVAL);
         let emitter = EventEmitter::new(events, "daemon");
         let _ = state_file_sweep(&home, &emitter, &cwd);
     });
@@ -1140,7 +1140,7 @@ pub fn maybe_retirement_sweep(
     let flag = Arc::clone(in_flight);
     let next_interval = Arc::clone(next_interval);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "retirement_sweep", interval);
         let emitter = EventEmitter::new(events, "daemon");
         // Revival precedes destruction on the first sweeps after a boot:
         // a reboot empties the roster and ages every transcript past every

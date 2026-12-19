@@ -574,7 +574,7 @@ pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
     roots.insert(crate::paths::resolve_loose(&src.root));
     let mut dirs: Vec<String> = Vec::new();
     if src.backend == "graph" {
-        if src.graph.exists() {
+        if crate::backlog::database_path(&src.graph).exists() {
             dirs = crate::graph_store::read_node_dirs(&src.graph).unwrap_or_default();
         }
     } else if let Ok(dir) = std::fs::read_dir(&src.sidecar_dir) {

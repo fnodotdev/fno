@@ -74,7 +74,7 @@ pub fn maybe_tick(arm: &Arm) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "mail_arm", interval);
         match beat(&remote) {
             Ok(outcome) => {
                 if outcome.delivered + outcome.flushed + outcome.expired as usize > 0 {

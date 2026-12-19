@@ -1829,7 +1829,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "burn_watch", interval);
         let cwd = std::env::current_dir().unwrap_or_default();
         if crate::agents_config::config_lookup(&cwd, &["burn_watch", "enabled"])
             .and_then(|v| v.as_bool())

@@ -1353,8 +1353,12 @@ pub(crate) fn status_payload<P: GhProbe>(
         // lane, coverage, hold and activity reads take the cwd alone, so they
         // run beside it: a cold read is a chain of one-second spawns, and the
         // chain is the cost.
+        let inherited = crate::runtime::arm_pass::Pass::capture();
         let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
             let local = scope.spawn(|| {
+                let _pass = inherited
+                    .clone()
+                    .map(crate::runtime::arm_pass::Pass::inherit);
                 let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
                 let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
                 // The cache layer passes the probe it already ran for the key
