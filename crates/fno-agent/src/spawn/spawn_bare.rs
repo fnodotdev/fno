@@ -464,7 +464,10 @@ pub fn settle_substrate(params: &mut Map<String, Value>) {
     let substrate = params.get("substrate").and_then(Value::as_str);
     let settled = match substrate {
         None if once => "headless",
-        None => "thread",
+        None => {
+            params.insert("implicit_substrate".into(), Value::Bool(true));
+            "thread"
+        }
         Some("pane") if once => "headless",
         Some(_) => return,
     };
@@ -583,7 +586,11 @@ pub fn admit(params: &mut Map<String, Value>) -> Result<(), (String, i32)> {
             .unwrap_or_default();
         let contract =
             HarnessContract::packaged().map_err(|e| (format!("fno agent spawn: {e}"), 2))?;
-        if let Some(line) = thread_refusal(&contract, &harness, &fenced) {
+        let explicit_muse = harness == "muse"
+            && params.get("implicit_substrate").and_then(Value::as_bool) != Some(true)
+            && fence_uncarried(&contract, &harness, &fenced).is_none();
+        if let Some(line) = thread_refusal(&contract, &harness, &fenced).filter(|_| !explicit_muse)
+        {
             return Err((line, 2));
         }
     }
