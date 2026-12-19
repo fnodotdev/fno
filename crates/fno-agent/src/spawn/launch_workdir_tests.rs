@@ -194,3 +194,27 @@ fn a_picked_branch_rides_the_ensure_argv() {
         Some("feature/x")
     );
 }
+
+#[test]
+fn timed_out_ensure_is_retried_once() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    let marker = dir.path().join("attempted");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; sleep 10; fi\necho /wt/x-eeee\n",
+        marker.display(),
+        marker.display()
+    );
+    let bin = crate::write_exec_stub(dir.path(), "fno", &script);
+    let _fno_bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.to_str().unwrap());
+    let payload = json!({"recorded_cwd": dir.path(), "node": "x-eeee", "harness": "codex"});
+    let (answer, _) = decide_with_timeout(&payload, Duration::from_millis(500));
+    assert_eq!(answer["workdir"], "/wt/x-eeee");
+}

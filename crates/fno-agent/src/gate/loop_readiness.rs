@@ -174,7 +174,7 @@ const CODEX_PLUGIN_ID: &str = "fno@fno";
 // An install made before the marketplace rename still loads fno.
 const CODEX_LEGACY_PLUGIN_ID: &str = "fno@footnote";
 const CODEX_PLUGIN_REPAIR: &str = "fno config plugin install codex";
-const CODEX_PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+const CODEX_PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn codex_machine_leg_from_plugin_list(raw: &str) -> ReadinessLeg {
     let value: Value = match serde_json::from_str(raw) {
@@ -236,7 +236,7 @@ fn codex_machine_leg() -> ReadinessLeg {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return ReadinessLeg::unreadable("codex plugin list timed out after 5s");
+                return ReadinessLeg::unreadable("codex plugin list timed out after 30s");
             }
             Err(error) => {
                 let _ = child.kill();
