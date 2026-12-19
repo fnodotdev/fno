@@ -1673,7 +1673,7 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
         let mut missing = Map::new();
         let mut samples = Vec::new();
         for skip in skips.into_iter().flatten() {
-            let reason = skip["reason"].as_str().unwrap_or("");
+            let reason = s_str(skip, "reason").unwrap_or("");
             let mut codes = Vec::new();
             for (needle, field) in [
                 ("--done-means is required", "done_means"),
@@ -1687,8 +1687,7 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
                 }
             }
             if samples.len() < 10 {
-                let id = skip["id"]
-                    .as_str()
+                let id = s_str(skip, "id")
                     .unwrap_or("")
                     .chars()
                     .take(128)
