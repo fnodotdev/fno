@@ -117,18 +117,17 @@ pub fn surface_files_with_diff(files: &[String], specs: &[String], cwd: &Path) -
         return touched;
     }
     for spec in specs {
-        let Ok(out) = std::process::Command::new("git")
-            .args(["diff", "--no-ext-diff", "-U0", spec])
-            .current_dir(cwd)
-            .stderr(std::process::Stdio::null())
-            .output()
-        else {
+        let args = ["diff", "--no-ext-diff", "-U0", spec.as_str()];
+        let Ok((true, diff, _)) = crate::pr_push::run_labeled(
+            "docs-gate",
+            "git",
+            &args,
+            cwd,
+            crate::pr_push::READ_TIMEOUT,
+        ) else {
             continue;
         };
-        if !out.status.success() {
-            continue;
-        }
-        for f in diff_declares_cli_surface(&String::from_utf8_lossy(&out.stdout)) {
+        for f in diff_declares_cli_surface(&diff) {
             if !touched.contains(&f) {
                 touched.push(f);
             }
