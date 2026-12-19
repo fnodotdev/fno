@@ -115,6 +115,17 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> Response {
             json!({"already_exited": true, "short_id": entry.short_id}),
         );
     }
+    if let Some(why) = crate::attended::stop_refusal(&ctx.home, &entry) {
+        let _ = ctx.emitter.emit(
+            "agent_stop_refused",
+            &json!({"name": name, "attended": why}),
+        );
+        return Response::err(
+            req.id,
+            ErrorCode::InvalidStatus,
+            format!("agent {name} is attended ({why}); stop refused - a session the user typed into is not stopped"),
+        );
+    }
     // A pane-hosted row's ONE live ref is the mux pane (refusal text in
     // stop_refusal_detail). Above the claude branch on purpose: stop_claude's
     // fallback signals the recorded pid and leaves the pane.

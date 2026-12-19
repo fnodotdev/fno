@@ -3416,7 +3416,10 @@ fn main_repair_hold_from_entries(entries: &[Value], facts: &PrFacts) -> Option<S
         // A done node cannot be the repair lane: its repair landed, so a
         // pointer that still names one is stale; the sentence names a live
         // node or none.
-        .filter(|e| e.get("status").and_then(Value::as_str) != Some("done"))
+        .filter(|e| !matches!(
+            e.get("status").and_then(Value::as_str),
+            Some("done" | "superseded" | "deferred")
+        ))
         .filter_map(|e| RowFacts::id_of(e))
         .collect();
     Some(if lanes.is_empty() {
