@@ -1095,7 +1095,7 @@ pub(crate) struct View {
     catalog_want: bool,
     catalog_inflight: bool,
     /// Where an armed source-picked launch reports its off-loop check.
-    admit_tx: Option<tokio::sync::mpsc::UnboundedSender<agent_launcher::AdmitDone>>,
+    admit_tx: Option<tokio::sync::mpsc::UnboundedSender<agent_launcher::source_picker::AdmitDone>>,
     /// A sweep command is in flight; one at a time, so a second tap queues
     /// nothing and is told so.
     sweep_inflight: bool,
@@ -3517,7 +3517,7 @@ async fn attach_and_run(
     let (catalog_tx, mut catalog_rx) =
         tokio::sync::mpsc::unbounded_channel::<agent_launcher::CatalogOutcome>();
     let (admit_tx, mut admit_rx) =
-        tokio::sync::mpsc::unbounded_channel::<agent_launcher::AdmitDone>();
+        tokio::sync::mpsc::unbounded_channel::<agent_launcher::source_picker::AdmitDone>();
     view.admit_tx = Some(admit_tx);
     // The composer source picker's PR and occupancy lookup, tagged with the
     // project it read so a landing after a project change is dropped.
@@ -4325,7 +4325,7 @@ async fn attach_and_run(
                 }
             }
             Some(done) = admit_rx.recv() => {
-                let _ = agent_launcher::finish_admit(&mut view, &mut sock_w, done).await;
+                let _ = agent_launcher::source_picker::finish_admit(&mut view, &mut sock_w, done).await;
                 if let Err(e) = compositor.draw(&view.compose()) {
                     break Err(format!("draw: {e}"));
                 }

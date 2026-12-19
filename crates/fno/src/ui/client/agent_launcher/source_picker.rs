@@ -7,8 +7,75 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{push_entry, Launcher, PickerAction};
+use super::super::View;
+use super::{push_entry, write_msg, AgentLaunchRequest, ClientMsg, Launcher, Phase, PickerAction};
 use crate::popup::PopupRow;
+
+/// Why a source lookup or a source-picked launch stopped. `Display` is the
+/// reason the composer shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SourceError {
+    /// The PR list could not be read or parsed.
+    Prs(String),
+    GitTimedOut,
+    Git(String),
+    /// The local branch is not the PR head after the fetch.
+    HeadMismatch {
+        local: String,
+        have: String,
+        want: String,
+        git: String,
+    },
+    InUse {
+        what: String,
+        agent: String,
+    },
+    RemoteHost,
+    NeedsWorktree,
+    Send(String),
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Prs(why) | Self::Git(why) => f.write_str(why),
+            Self::GitTimedOut => f.write_str("git timed out"),
+            Self::HeadMismatch {
+                local,
+                have,
+                want,
+                git,
+            } => {
+                write!(f, "{local}: local {have} is not the PR head {want}")?;
+                if git.is_empty() {
+                    Ok(())
+                } else {
+                    write!(f, "; git: {git}")
+                }
+            }
+            Self::InUse { what, agent } => write!(f, "{what} is {}", in_use(agent)),
+            Self::RemoteHost => {
+                f.write_str("a PR launches on this machine only; set Run on to Local")
+            }
+            Self::NeedsWorktree => {
+                f.write_str("a PR launch needs a worktree; tick the worktree box")
+            }
+            Self::Send(why) => write!(f, "launch send failed: {why}"),
+        }
+    }
+}
+
+/// A PR launch needs this machine's checkout and a worktree: a remote host or
+/// an unticked box would cut the branch fresh from origin/main instead.
+pub(crate) fn pr_refusal(remote: bool, worktree: bool) -> Option<SourceError> {
+    if remote {
+        Some(SourceError::RemoteHost)
+    } else if !worktree {
+        Some(SourceError::NeedsWorktree)
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SourceTab {
@@ -68,7 +135,7 @@ pub(crate) struct Worktree {
 /// One project's lookup: PRs plus everything occupancy reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceRead {
-    pub prs: Result<Vec<PullRequest>, String>,
+    pub prs: Result<Vec<PullRequest>, SourceError>,
     pub worktrees: Vec<Worktree>,
     /// (agent name, cwd) of every live roster agent.
     pub agents: Vec<(String, String)>,
@@ -277,9 +344,9 @@ struct GhPr {
     cross: bool,
 }
 
-pub(crate) fn parse_prs(json: &str) -> Result<Vec<PullRequest>, String> {
-    let rows: Vec<GhPr> =
-        serde_json::from_str(json).map_err(|e| format!("unreadable gh output: {e}"))?;
+pub(crate) fn parse_prs(json: &str) -> Result<Vec<PullRequest>, SourceError> {
+    let rows: Vec<GhPr> = serde_json::from_str(json)
+        .map_err(|e| SourceError::Prs(format!("unreadable gh output: {e}")))?;
     Ok(rows
         .into_iter()
         .map(|p| PullRequest {
@@ -400,8 +467,10 @@ pub(crate) async fn read(cwd: String) -> SourceRead {
     );
     read.prs = match prs {
         Some((true, out, _)) => parse_prs(&out),
-        Some((false, _, err)) => Err(err.lines().next().unwrap_or("gh failed").trim().to_string()),
-        None => Err("gh timed out".to_string()),
+        Some((false, _, err)) => Err(SourceError::Prs(
+            err.lines().next().unwrap_or("gh failed").trim().to_string(),
+        )),
+        None => Err(SourceError::Prs("gh timed out".to_string())),
     };
     read
 }
@@ -430,14 +499,14 @@ fn short(oid: &str) -> &str {
     oid.get(..8).unwrap_or(oid)
 }
 
-async fn git(cwd: &str, args: &[&str]) -> Result<String, String> {
+async fn git(cwd: &str, args: &[&str]) -> Result<String, SourceError> {
     let mut argv = vec!["git", "-C", cwd];
     argv.extend_from_slice(args);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     match crate::dispatch_launch::run_fno_captured(&argv, Duration::from_secs(60), deadline).await {
         Some((true, out, _)) => Ok(out.trim().to_string()),
-        Some((false, _, err)) => Err(err.trim().to_string()),
-        None => Err("git timed out".to_string()),
+        Some((false, _, err)) => Err(SourceError::Git(err.trim().to_string())),
+        None => Err(SourceError::GitTimedOut),
     }
 }
 
@@ -449,7 +518,7 @@ pub(crate) async fn materialize(
     cwd: &str,
     pr: &PullRequest,
     worktrees: &[Worktree],
-) -> Result<String, String> {
+) -> Result<String, SourceError> {
     let local = pr.local_name();
     let checked_out = worktrees
         .iter()
@@ -458,7 +527,7 @@ pub(crate) async fn materialize(
     if !checked_out {
         let spec = format!("refs/pull/{}/head:refs/heads/{local}", pr.number);
         if let Err(e) = git(cwd, &["fetch", "origin", &spec]).await {
-            fetch_err = e;
+            fetch_err = e.to_string();
         }
     }
     let have = git(
@@ -470,20 +539,16 @@ pub(crate) async fn materialize(
     if have == pr.head_oid {
         return Ok(local);
     }
-    Err(format!(
-        "{local}: local {} is not the PR head {}{}",
-        if have.is_empty() {
-            "(missing)"
+    Err(SourceError::HeadMismatch {
+        local,
+        have: if have.is_empty() {
+            "(missing)".to_string()
         } else {
-            short(&have)
+            short(&have).to_string()
         },
-        short(&pr.head_oid),
-        if fetch_err.is_empty() {
-            String::new()
-        } else {
-            format!("; git: {fetch_err}")
-        }
-    ))
+        want: short(&pr.head_oid).to_string(),
+        git: fetch_err,
+    })
 }
 
 /// Last check before a source-picked launch is sent: re-read occupancy so a
@@ -493,22 +558,122 @@ pub(crate) async fn admit(
     cwd: &str,
     pr: Option<&PullRequest>,
     node: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, SourceError> {
     let fno = crate::server::fno_bin().to_string_lossy().into_owned();
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let read = read_occupancy(cwd, &fno, deadline).await;
     if let Some(id) = node {
         if let Some(who) = read.node_user(id) {
-            return Err(format!("{id} is {}", in_use(who)));
+            return Err(SourceError::InUse {
+                what: id.to_string(),
+                agent: who.to_string(),
+            });
         }
     }
     let Some(pr) = pr else {
         return Ok(None);
     };
     if let Some(who) = read.branch_user(&pr.local_name()) {
-        return Err(format!("#{} is {}", pr.number, in_use(who)));
+        return Err(SourceError::InUse {
+            what: format!("#{}", pr.number),
+            agent: who.to_string(),
+        });
     }
     materialize(cwd, pr, &read.worktrees).await.map(Some)
+}
+
+/// What the off-loop source check returns for one armed launch.
+pub(crate) struct AdmitDone {
+    squad: u64,
+    request: AgentLaunchRequest,
+    result: Result<Option<String>, SourceError>,
+}
+
+impl AdmitDone {
+    pub(crate) fn new(
+        squad: u64,
+        request: AgentLaunchRequest,
+        result: Result<Option<String>, SourceError>,
+    ) -> Self {
+        Self {
+            squad,
+            request,
+            result,
+        }
+    }
+}
+
+/// The source check landed. Drop it when the attempt was cancelled, the
+/// draft changed since, or the card closed; otherwise refuse or send.
+pub(crate) async fn finish_admit(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    done: AdmitDone,
+) -> Result<(), SourceError> {
+    let AdmitDone {
+        squad,
+        mut request,
+        result,
+    } = done;
+    let request_id = request.request_id;
+    let live = view.launcher.as_ref().is_some_and(|l| l.squad == squad);
+    let l = if live {
+        view.launcher.as_mut()
+    } else {
+        view.launcher_closed.get_mut(&squad)
+    };
+    let Some(l) = l else {
+        return Ok(());
+    };
+    if l.armed != Some(request_id) {
+        return Ok(());
+    }
+    l.checking = false;
+    if l.draft.revision != request.revision || !live {
+        l.armed = None;
+        l.phase = Phase::Editing;
+        return Ok(());
+    }
+    match result {
+        Err(reason) => {
+            l.armed = None;
+            l.phase = Phase::Refused {
+                request_id,
+                reason: reason.to_string(),
+            };
+            Ok(())
+        }
+        Ok(branch) => {
+            if let Some(branch) = branch {
+                request.worktree = true;
+                request.branch = Some(branch);
+            }
+            send_launch(view, sock_w, request).await
+        }
+    }
+}
+
+pub(crate) async fn send_launch(
+    view: &mut View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+    request: AgentLaunchRequest,
+) -> Result<(), SourceError> {
+    let request_id = request.request_id;
+    write_msg(sock_w, &ClientMsg::AgentLaunch(request))
+        .await
+        .map_err(|e| {
+            // The send failed before the server ever saw the request: no
+            // attempt exists, so the dock returns to editing with the
+            // draft intact and the reason visible.
+            if let Some(l) = view.launcher.as_mut() {
+                l.armed = None;
+                l.phase = Phase::Refused {
+                    request_id,
+                    reason: format!("send failed: {e}"),
+                };
+            }
+            SourceError::Send(e.to_string())
+        })
 }
 
 /// The staged picker the `composer-source-*` snapshot views shoot: fixture
@@ -699,7 +864,7 @@ mod tests {
         // never answered with a branch cut from main.
         let mut gone = pr(99, "ghost", false);
         gone.head_oid = head;
-        let refused = materialize(&cwd, &gone, &[]).await.unwrap_err();
+        let refused = materialize(&cwd, &gone, &[]).await.unwrap_err().to_string();
         assert!(refused.contains("(missing)"), "{refused}");
         let local = std::process::Command::new("git")
             .arg("-C")

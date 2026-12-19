@@ -1510,18 +1510,11 @@ async fn submit(
         .map(|l| (l.draft.pr.clone(), l.draft.source_node.clone()))
         .filter(|(pr, node)| pr.is_some() || node.is_some());
     if picked.as_ref().is_some_and(|(pr, _)| pr.is_some()) {
-        let refusal = if request.host.is_some() {
-            Some("a PR launches on this machine only; set Run on to Local")
-        } else if !request.worktree {
-            Some("a PR launch needs a worktree; tick the worktree box")
-        } else {
-            None
-        };
-        if let Some(reason) = refusal {
+        if let Some(refusal) = source_picker::pr_refusal(request.host.is_some(), request.worktree) {
             if let Some(l) = view.launcher.as_mut() {
                 l.phase = Phase::Refused {
                     request_id,
-                    reason: reason.to_string(),
+                    reason: refusal.to_string(),
                 };
             }
             return Ok(());
@@ -1577,11 +1570,7 @@ async fn submit(
         let (squad, tx) = (l.squad, view.admit_tx.clone());
         let work = async move {
             let result = source_picker::admit(&request.cwd, pr.as_ref(), node.as_deref()).await;
-            AdmitDone {
-                squad,
-                request,
-                result,
-            }
+            source_picker::AdmitDone::new(squad, request, result)
         };
         return match tx {
             Some(tx) => {
@@ -1590,87 +1579,14 @@ async fn submit(
                 });
                 Ok(())
             }
-            None => finish_admit(view, sock_w, work.await).await,
+            None => source_picker::finish_admit(view, sock_w, work.await)
+                .await
+                .map_err(|e| e.to_string()),
         };
     }
-    send_launch(view, sock_w, request).await
-}
-
-/// What the off-loop source check returns for one armed launch.
-pub(crate) struct AdmitDone {
-    squad: u64,
-    request: AgentLaunchRequest,
-    result: Result<Option<String>, String>,
-}
-
-/// The source check landed. Drop it when the attempt was cancelled, the
-/// draft changed since, or the card closed; otherwise refuse or send.
-pub(crate) async fn finish_admit(
-    view: &mut View,
-    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
-    done: AdmitDone,
-) -> Result<(), String> {
-    let AdmitDone {
-        squad,
-        mut request,
-        result,
-    } = done;
-    let request_id = request.request_id;
-    let live = view.launcher.as_ref().is_some_and(|l| l.squad == squad);
-    let l = if live {
-        view.launcher.as_mut()
-    } else {
-        view.launcher_closed.get_mut(&squad)
-    };
-    let Some(l) = l else {
-        return Ok(());
-    };
-    if l.armed != Some(request_id) {
-        return Ok(());
-    }
-    l.checking = false;
-    if l.draft.revision != request.revision || !live {
-        l.armed = None;
-        l.phase = Phase::Editing;
-        return Ok(());
-    }
-    match result {
-        Err(reason) => {
-            l.armed = None;
-            l.phase = Phase::Refused { request_id, reason };
-            Ok(())
-        }
-        Ok(branch) => {
-            if let Some(branch) = branch {
-                request.worktree = true;
-                request.branch = Some(branch);
-            }
-            send_launch(view, sock_w, request).await
-        }
-    }
-}
-
-async fn send_launch(
-    view: &mut View,
-    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
-    request: AgentLaunchRequest,
-) -> Result<(), String> {
-    let request_id = request.request_id;
-    write_msg(sock_w, &ClientMsg::AgentLaunch(request))
+    source_picker::send_launch(view, sock_w, request)
         .await
-        .map_err(|e| {
-            // The send failed before the server ever saw the request: no
-            // attempt exists, so the dock returns to editing with the
-            // draft intact and the reason visible.
-            if let Some(l) = view.launcher.as_mut() {
-                l.armed = None;
-                l.phase = Phase::Refused {
-                    request_id,
-                    reason: format!("send failed: {e}"),
-                };
-            }
-            format!("launch send failed: {e}")
-        })
+        .map_err(|e| e.to_string())
 }
 
 fn supports_launch_extra_axes(session: &str) -> bool {
