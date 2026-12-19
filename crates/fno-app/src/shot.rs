@@ -1064,6 +1064,11 @@ impl crate::window::Root {
             let pane = self.layout.focus;
             self.send(fno::proto::ClientMsg::PaneScroll { pane, delta: 30 });
         }
+        // The first frame has no layout to scroll against; ask again.
+        if ui == crate::UiShot::KeySheet {
+            self.sheet_to
+                .set(Some(crate::sheet::group_child("mux prefix")));
+        }
     }
 }
 
