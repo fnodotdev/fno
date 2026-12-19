@@ -295,6 +295,7 @@ fn commits_behind(web: &Path) -> Option<u64> {
             .arg("-C")
             .arg(web)
             .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
             .output()
             .ok()
     };
