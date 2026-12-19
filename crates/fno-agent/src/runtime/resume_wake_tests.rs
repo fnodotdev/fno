@@ -1254,7 +1254,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         "0a1b2c3d",
         uuid,
         wt_str,
-        None,
+        Some("mail wake"),
         (None, None),
         &entry,
         &[],
@@ -1267,6 +1267,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         launch.contains("--bg --name t-recorded --resume"),
         "{launch}"
     );
+    assert!(launch.contains("mail wake"), "{launch}");
 
     // No transcript anywhere: the refusal stands, the child never runs.
     std::fs::remove_file(&transcript).unwrap();
