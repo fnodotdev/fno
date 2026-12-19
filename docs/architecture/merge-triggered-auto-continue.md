@@ -160,9 +160,9 @@ Deferred (Phase 2, gated on Phase 1 dogfooding): a per-repo launchd watcher that
 Four kinds, registered in `crates/fno-agent/src/runtime/event_store/schema.yaml`, source `backlog`:
 
 - [`advance_dispatched`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6395) `{node_id, short_id, agent_name, closed_node_id?, cross_project?}` - surfaced loudly in the next SessionStart reconcile reminder. `cross_project: true` marks a G1 edge-following dispatch into a different project.
-- [`advance_skipped`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6438) `{reason, node_id?, closed_node_id?, detail?}` - `dispatched`/`failed` are surfaced; pure skips stay quiet. G1 adds the reasons `unmapped-project` / `no-project` / `dependents-error`; `quota-deferred` is the `on_exhaustion=defer` floor.
-- [`advance_failed`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6491) `{node_id, error, closed_node_id?}` - surfaced loudly (a failed chain must be visible); the next reconcile retries.
-- [`dispatch_failover`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6548) `{node_id, from, to, harness_to?, window?, reason?}` - the receipt of an `on_exhaustion=failover` switch, emitted after the spawn succeeds and just before the paired `advance_dispatched` (not a competing decision). `harness_to` is set on a cross-harness failover (e.g. `codex`); `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
+- [`advance_skipped`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6438) `{reason, node_id?, closed_node_id?, detail?}` - `dispatched`/`failed` are surfaced. Pure skips stay quiet. G1 adds the reasons `unmapped-project` / `no-project` / `dependents-error`. `quota-deferred` is the `on_exhaustion=defer` floor.
+- [`advance_failed`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6491) `{node_id, error, closed_node_id?}` - surfaced loudly (a failed chain must be visible). The next reconcile retries.
+- [`dispatch_failover`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6548) `{node_id, from, to, harness_to?, window?, reason?}` - records an `on_exhaustion=failover` switch after the spawn succeeds. It precedes the paired `advance_dispatched`. `harness_to` is set on a cross-harness failover (e.g. `codex`). `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
 
 ## Files
 

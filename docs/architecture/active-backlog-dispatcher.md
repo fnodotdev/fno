@@ -61,7 +61,7 @@ config.active_backlog (master switch) + epics with mission_active=true
 
 ## Components
 
-- **Configuration.** `config.active_backlog.enabled` enables the daemon drain. The daemon reads it through `active_backlog_enabled` in `crates/fno-agent/src/spawn/agents_config.rs`. Configuration validation and defaults for `interval`, `failure_limit`, and `max_concurrent` live in `crates/fno/src/config/config_cli/model/validators_blocks.rs`. The `mission` key is ignored: mission state belongs to the epic. `fno config doctor` warns when the key is set.
+- **Configuration.** `config.active_backlog.enabled` enables the daemon drain. The daemon reads it through `active_backlog_enabled` in `crates/fno-agent/src/spawn/agents_config.rs`. Configuration validation and defaults for `interval`, `failure_limit`, and `max_concurrent` live in `crates/fno/src/config/config_cli/model/validators_blocks.rs`. The `mission` key is ignored: mission state belongs to the epic. When the key is set, `fno config doctor` warns.
 
 
 - **Target resolver** (native: `crates/fno-agent/src/runtime/status_sinks.rs`, surfaced as

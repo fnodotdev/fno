@@ -444,7 +444,7 @@ It does not persist a second graph or treat a terminal label as downstream evide
 A context-pruning or graph-widening comparison is labeled an improvement only when its event-carried contract declares the cohort members, observation window, exclusions, budgets, and declaration time before the window starts.
 Every selected trace must also carry a falsifiable CI, review, merge, revert, recovery, latency, or spend observation.
 
-The table below is maintained manually. Compare it with the trace fields in `crates/fno-agent/src/eval/scoreboard/context_trace.rs` when the contract changes.
+The table below is maintained manually. When the contract changes, compare it with the trace fields in `crates/fno-agent/src/eval/scoreboard/context_trace.rs`.
 
 <!-- context-outcome-fields:start -->
 | Field | Derived from | Meaning |
