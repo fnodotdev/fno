@@ -174,7 +174,7 @@ const CODEX_PLUGIN_ID: &str = "fno@fno";
 // An install made before the marketplace rename still loads fno.
 const CODEX_LEGACY_PLUGIN_ID: &str = "fno@footnote";
 const CODEX_PLUGIN_REPAIR: &str = "fno config plugin install codex";
-const CODEX_PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+const CODEX_PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn codex_machine_leg_from_plugin_list(raw: &str) -> ReadinessLeg {
     let value: Value = match serde_json::from_str(raw) {
@@ -217,8 +217,23 @@ fn codex_machine_leg() -> ReadinessLeg {
     let Some(binary) = crate::codex_daemon_readiness::codex_cli_path() else {
         return ReadinessLeg::unreadable("codex CLI is not available for plugin readiness");
     };
+    let primary = codex_marketplace_leg(&binary, "fno");
+    if primary.state.is_ready() {
+        return primary;
+    }
+    let legacy = codex_marketplace_leg(&binary, "footnote");
+    if legacy.state.is_ready() {
+        legacy
+    } else if primary.state == LegState::Unreadable {
+        primary
+    } else {
+        legacy
+    }
+}
+
+fn codex_marketplace_leg(binary: &Path, marketplace: &str) -> ReadinessLeg {
     let mut child = match Command::new(binary)
-        .args(["plugin", "list", "--json"])
+        .args(["plugin", "list", "--json", "-m", marketplace])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -236,7 +251,10 @@ fn codex_machine_leg() -> ReadinessLeg {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return ReadinessLeg::unreadable("codex plugin list timed out after 5s");
+                return ReadinessLeg::unreadable(format!(
+                    "codex plugin list timed out after {}s",
+                    CODEX_PLUGIN_LIST_TIMEOUT.as_secs()
+                ));
             }
             Err(error) => {
                 let _ = child.kill();

@@ -768,10 +768,10 @@ fn render_node_seed(
             .or_else(|| field("cwd"))
             .map(std::path::PathBuf::from);
         let recorded = recorded.unwrap_or_else(|| cfg_root.clone());
-        let workdir = crate::launch_workdir::ensure_node_workdir(&recorded, &id, harness).map_err(|_| {
+        let workdir = crate::launch_workdir::ensure_node_workdir(&recorded, &id, harness).map_err(|reason| {
             (
                 format!(
-                    "fno agent spawn: worktree ensure refused or misconfigured for {id}; holding the node rather than launching on canonical main"
+                    "fno agent spawn: worktree ensure refused or misconfigured for {id}: {reason}; holding the node rather than launching on canonical main"
                 ),
                 2,
             )
