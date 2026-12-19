@@ -9323,7 +9323,7 @@ event_types:
     data: {required: [branch, sha, cwd]}
   - name: pr_push_result
     description: "The detached git push of fno do pr push finished. ok is whether git exited 0; error carries git's stderr on a failure. One row per push, written even when the caller died first."
-    sources: [rust]
+    sources: [daemon, rust]
     data: {required: [branch, sha, cwd, ok]}
   - name: ci_cadence_check
     description: "The ci_cadence arm read a pushed head's CI at one offset. outcome names what it did: pending, green, superseded, flake_wait, flake_rerun, stale_red, woke, red_no_session or unreadable."
