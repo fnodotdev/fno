@@ -151,7 +151,6 @@ pub struct Approval {
 struct Frame {
     id: Value,
     method: String,
-    #[serde(default)]
     params: Value,
 }
 
