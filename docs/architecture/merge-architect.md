@@ -22,7 +22,7 @@ Merge and Arm can run the bounded reader. Status and the raw merge hook read the
 
 `merge.architect.timeout_secs` defaults to 900. The bound includes claim waiting and reader execution. `merge.architect.diff_chars` defaults to 80,000. `merge.architect.routes` selects named routes in order. `merge.architect.vision_paths` adds project-specific vision files, with no shipped project path.
 
-The merge transport adds the reader bound to its existing guard budget. CI and authority are read again after the model wait. A newly recorded stop or code failure prevents authorization.
+The merge flow releases the repository merge lock before running a missing judgment with the decision's warning evidence. It reacquires the lock and decides again after the reader returns. The reader has its own bound; its time does not spend the flow ceiling. CI and authority are read again after the model wait. A newly recorded stop or code failure prevents authorization.
 
 The reader reuses the blueprint judge's bounded subprocess and tool-free Claude arguments. Routes resolve through the native inventory. The default order tries `claude-opus-5-5`, the stock `claude-opus` route and `codex-sol`. A route without a supported tool-free reader warns and is skipped. It never launches an unrestricted reader to judge untrusted PR text.
 
