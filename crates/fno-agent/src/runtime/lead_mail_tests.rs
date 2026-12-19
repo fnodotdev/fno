@@ -181,8 +181,14 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
     );
     assert!(stored);
     let rows = read_bus(tmp.path());
-    assert_eq!(rows[0]["to"], json!("sess-lead-a"));
-    assert_eq!(rows[0]["routine"], json!(true));
+    assert_eq!(
+        rows.first().and_then(|r| r.pointer("/to")),
+        Some(&json!("sess-lead-a"))
+    );
+    assert_eq!(
+        rows.first().and_then(|r| r.pointer("/routine")),
+        Some(&json!(true))
+    );
     // A receiver that holds no role keeps the live path.
     let stored = store_routine_at(
         &registry_path(tmp.path()),

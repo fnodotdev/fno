@@ -27,23 +27,32 @@ fn a_build_worker_on_a_node_that_owes_a_plan_is_refused_with_the_architect_step(
     p["seed_index"] = json!(2);
     p["seed_form"] = json!("positional");
     let out = Value::Object(decide_map(p));
-    assert_eq!(out["action"], "refuse");
-    let msg = out["message"].as_str().unwrap();
+    assert_eq!(
+        out.pointer("/action").and_then(Value::as_str),
+        Some("refuse")
+    );
+    let msg = out.pointer("/message").and_then(Value::as_str).unwrap();
     assert!(msg.contains("/fno:blueprint subagent x-1"), "{msg}");
     assert!(msg.contains("dispatch_command=/fno:target"), "{msg}");
 }
 
 #[test]
 fn a_node_that_derives_target_admits_a_blueprint_payload_with_a_notice() {
-    let mut p = base().clone();
-    p["effective_command"] = json!("/target");
-    p["stored_command"] = json!("/target");
-    p["argv"] = json!(["spawn", "w", "/fno:blueprint x-1", "--node", "x-1"]);
-    p["seed_index"] = json!(2);
-    p["seed_form"] = json!("positional");
+    let mut p = base();
+    p.as_object_mut().unwrap().extend([
+        ("effective_command".to_string(), json!("/target")),
+        ("stored_command".to_string(), json!("/target")),
+        (
+            "argv".to_string(),
+            json!(["spawn", "w", "/fno:blueprint x-1", "--node", "x-1"]),
+        ),
+        ("seed_index".to_string(), json!(2)),
+        ("seed_form".to_string(), json!("positional")),
+    ]);
     let out = Value::Object(decide_map(p));
-    assert_eq!(out["action"], "pass");
-    assert!(out["notice"].as_str().unwrap().contains("/blueprint"));
+    assert_eq!(out.pointer("/action").and_then(Value::as_str), Some("pass"));
+    let notice = out.pointer("/notice").and_then(Value::as_str).unwrap();
+    assert!(notice.contains("/blueprint"));
 }
 
 // --- AC2-EDGE ------------------------------------------------------- //
