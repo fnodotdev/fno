@@ -137,9 +137,8 @@ pub fn root(all: bool) -> String {
 
 /// The group menu for `fno <group> --help` (and a bare `fno config` or
 /// `fno do`), or None when `args` asks for no group menu.
-pub fn classify(args: &[OsString]) -> Option<String> {
-    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
-    match words.as_slice() {
+fn basic_help(words: &[&str]) -> Option<String> {
+    match words {
         [command @ ("version" | "uninstall"), "--help" | "-h"] => {
             return Some(format!(
                 "Usage: fno {command} [options]\n\n{}",
@@ -193,6 +192,16 @@ pub fn classify(args: &[OsString]) -> Option<String> {
             let (_, note) = CONFIG.iter().find(|(name, _)| name == command)?;
             return Some(format!("Usage: fno config {command} {usage}\n\n{note}\n"));
         }
+        _ => None,
+    }
+}
+
+pub fn classify(args: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
+    if let Some(help) = basic_help(&words) {
+        return Some(help);
+    }
+    match words.as_slice() {
         ["do", "delivery", "--help" | "-h"] => {
             return Some("Usage: fno do delivery evaluate [args]\n".into());
         }
@@ -235,18 +244,6 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                     "Usage: fno {} help [command]\n\nPrint help for a command.\n",
                     full.join(" ")
                 ));
-            }
-        }
-        ["mux", path @ .., "--help" | "-h"] => {
-            let mut full = vec!["mux"];
-            full.extend_from_slice(path);
-            let mut command = crate::cli_args::front_command();
-            for word in &full {
-                command = command.find_subcommand(*word)?.clone();
-            }
-            if path.first() == Some(&"pane") || command.get_subcommands().next().is_some() {
-                let body = crate::cli_args::render_path_help(&full);
-                return Some(format!("Usage: fno {} [args]\n\n{body}", full.join(" ")));
             }
         }
         _ => {}

@@ -231,7 +231,7 @@ fn fno_tsv_rows_answer_help() {
     let mut index = 0;
     let mut visited = std::collections::HashSet::new();
     while index < groups.len() {
-        let group = groups[index].clone();
+        let group = groups.get(index).expect("group index").clone();
         index += 1;
         if !visited.insert(group.clone()) {
             continue;
