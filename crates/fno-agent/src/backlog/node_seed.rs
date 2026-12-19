@@ -237,9 +237,9 @@ fn target_scope_refusal(seed: Option<&str>, node: &str, rows: &[Value]) -> Optio
     struct NodeId {
         id: String,
     }
-    let row = rows.iter().find(|row| {
-        serde_json::from_value::<NodeId>(row.clone()).is_ok_and(|entry| entry.id.as_str() == node)
-    })?;
+    let row = rows
+        .iter()
+        .find(|row| NodeId::deserialize(*row).is_ok_and(|entry| entry.id == node))?;
     crate::backlog::audience::scoping_refusal(row, "target start")
         .map(|message| json!({"action": "refuse", "message": message}))
 }
