@@ -480,7 +480,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
                         ))
             })
             || args.get(1).is_some_and(|arg| arg == "plugins"));
-    if !status_leaf && !nested_overlay && is_help_request(&args[1..]) {
+    if !status_leaf && !nested_overlay && args.get(1..).is_some_and(is_help_request) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {
