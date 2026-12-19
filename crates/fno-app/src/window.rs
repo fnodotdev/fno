@@ -2144,6 +2144,9 @@ impl Root {
                     self.peek = Some((name, lines));
                     cx.notify();
                 }
+                Event::ChangesDir { agent, dir, why } => {
+                    right_pane::open_diff_for(self, agent, dir, why, cx);
+                }
                 Event::OpenLink(url) => {
                     if fno::link::is_openable(&url) {
                         cx.open_url(&url);

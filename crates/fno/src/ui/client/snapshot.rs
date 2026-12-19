@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::changes_view::Shot;
 use super::{theme_import_ui, LayoutView, View};
 use crate::client::messages_view::{ChatTab, Col};
 use crate::frame_html::{self, Theme};
@@ -24,7 +25,7 @@ const USAGE: &str =
     "usage: fno mux serve --snapshot --server <name> --out <path> [--squad <name>] \
 [--theme dark|light|macchiato] [--format html|svg|png] [--size <cols>x<rows> [--fit]] [--peer <cols>x<rows>] \
 [--keys-footer] [--font <family>] [--message <fmail-id>] [--edge backlog|messages-tree|messages-part|org|dock=<size>] \
-[--view report|report-preview|bell|bell-wide|bell-full|feed|row-menu|row-menu-node|hover|cursor|tab-menu|sideline-menu|composer|split-menu|settings|settings-config|settings-config-filter|settings-config-toggle|settings-config-cycle|settings-config-page|settings-config-detail|settings-config-error|settings-config-paths|mods|mods-gallery|mods-confirm|keys|keys-tags|org-block|org-table|org-recent|org-overview|org-graph|org-health|org-seat|org-feed|org-system|org-remote|org-peek|org-spawn|org-keys|messages-tree|messages-chats|messages-thread|messages-side|messages-reply|messages-system|messages-archive|backlog-list|backlog-search|backlog-kanban|backlog-graph|review-diff|review-panel|review-panel-drag|navigator-pr|navigator-model|navigator-menu|feed-detail|question-detail|question-detail-notes|question-detail-notes-saved|persona-detail|persona-question|persona-decision|persona-list-before|persona-list|persona-edit-after|persona-note-composer|persona-note-after|persona-editor-pane|persona-drill|bell-personas|connections|connections-use|needs|dock|machines]";
+[--view report|report-preview|bell|bell-wide|bell-full|feed|row-menu|row-menu-node|hover|cursor|tab-menu|sideline-menu|composer|split-menu|settings|settings-config|settings-config-filter|settings-config-toggle|settings-config-cycle|settings-config-page|settings-config-detail|settings-config-error|settings-config-paths|mods|mods-gallery|mods-confirm|keys|keys-tags|org-block|org-table|org-recent|org-overview|org-graph|org-health|org-seat|org-feed|org-system|org-remote|org-peek|org-spawn|org-keys|messages-tree|messages-chats|messages-thread|messages-side|messages-reply|messages-system|messages-archive|backlog-list|backlog-search|backlog-kanban|backlog-graph|review-diff|review-panel|review-panel-drag|changes|changes-commit|changes-failed|changes-empty|changes-branch|changes-files|navigator-pr|navigator-model|navigator-menu|feed-detail|question-detail|question-detail-notes|question-detail-notes-saved|persona-detail|persona-question|persona-decision|persona-list-before|persona-list|persona-edit-after|persona-note-composer|persona-note-after|persona-editor-pane|persona-drill|bell-personas|connections|connections-use|needs|dock|machines]";
 
 #[derive(Debug, PartialEq)]
 pub enum Format {
@@ -194,6 +195,8 @@ pub enum ViewKind {
     ReviewPanel,
     /// The review split mid-drag at 60 percent, its edge in the accent.
     ReviewPanelDrag,
+    /// The Changes view beside the chat panes, in one of its states.
+    Changes(super::changes_view::Shot),
     /// The backlog board full screen in list view, details pane beside it.
     BacklogList,
     BacklogSearch,
@@ -497,6 +500,12 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("review-diff", ViewKind::ReviewDiff),
     ("review-panel", ViewKind::ReviewPanel),
     ("review-panel-drag", ViewKind::ReviewPanelDrag),
+    ("changes", ViewKind::Changes(Shot::List)),
+    ("changes-commit", ViewKind::Changes(Shot::Commit)),
+    ("changes-failed", ViewKind::Changes(Shot::Failed)),
+    ("changes-empty", ViewKind::Changes(Shot::Empty)),
+    ("changes-branch", ViewKind::Changes(Shot::Branch)),
+    ("changes-files", ViewKind::Changes(Shot::Files)),
     ("backlog-list", ViewKind::BacklogList),
     ("backlog-search", ViewKind::BacklogSearch),
     ("backlog-kanban", ViewKind::BacklogKanban),
@@ -643,7 +652,7 @@ pub fn parse(tail: &[OsString]) -> Result<SnapshotArgs, String> {
             "--view" => {
                 let v = value()?;
                 view = Some(parse_view(&v).ok_or_else(|| {
-                    format!("fno mux serve --snapshot: unknown view {v:?}; use bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections")
+                    format!("fno mux serve --snapshot: unknown view {v:?}; use bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, changes, changes-commit, changes-failed, changes-empty, changes-branch, changes-files, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections")
                 })?)
             }
             tok @ ("--server" | "--session") => {
@@ -973,6 +982,9 @@ fn split_fixture(view: &mut View, kind: Option<&ViewKind>) {
         Some(ViewKind::ReviewPanel | ViewKind::ReviewPanelDrag)
     ) {
         view.viewer.review = review_fixture().ok();
+    }
+    if let Some(ViewKind::Changes(shot)) = kind {
+        view.viewer.changes = super::changes_view::fixture(*shot);
     }
     if matches!(kind, Some(ViewKind::ReviewPanelDrag)) {
         view.viewer.dragging_at(60);
@@ -2691,6 +2703,12 @@ fn stage_board(view: &mut View, kind: Option<&ViewKind>) -> Result<(), ShotError
             review_fixture()?;
             split_fixture(view, kind);
         }
+        Some(ViewKind::Changes(_)) => {
+            split_fixture(view, kind);
+            if view.viewer.changes.is_none() {
+                return Err("changes rendered empty: the fixture diff parsed too few files".into());
+            }
+        }
         Some(ViewKind::NavigatorPr) => {
             let pr = view.layout.agents.iter().find_map(|a| a.pr).ok_or(
                 "no agent row carries a PR; shoot a root whose claimed node has a \
@@ -3068,6 +3086,8 @@ mod tests {
             ("review-diff", ViewKind::ReviewDiff),
             ("review-panel", ViewKind::ReviewPanel),
             ("review-panel-drag", ViewKind::ReviewPanelDrag),
+            ("changes", ViewKind::Changes(Shot::List)),
+            ("changes-files", ViewKind::Changes(Shot::Files)),
             ("backlog-list", ViewKind::BacklogList),
             ("backlog-search", ViewKind::BacklogSearch),
             ("backlog-kanban", ViewKind::BacklogKanban),
@@ -3121,7 +3141,7 @@ mod tests {
         let e = parse_extra(&["--view", "nonesuch"]).expect_err("unknown view names the options");
         assert!(
                             e.contains(
-                                        "bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections"
+                                        "bell, bell-wide, bell-full, feed, row-menu, tab-menu, sideline-menu, new-workspace, workspace-menu, composer, composer-ghost, composer-refused, composer-tab-N, composer-picker, composer-mode, composer-approval, composer-open-as, composer-open-as-tab, composer-placed, composer-shell-placement, composer-default, composer-shell-running, composer-shell-failed, split-menu, settings, settings-config, settings-config-filter, settings-config-toggle, settings-config-cycle, settings-config-page, settings-config-detail, settings-config-error, settings-config-paths, keys, org-block, org-table, org-recent, org-overview, org-graph, org-health, org-seat, org-feed, org-system, org-remote, org-peek, org-spawn, org-keys, messages-tree, messages-chats, messages-thread, messages-side, messages-reply, messages-system, messages-archive, messages-you, messages-you-thread, messages-asks, messages-asks-topics, law-book, backlog-list, backlog-search, backlog-kanban, backlog-graph, review-diff, review-panel, review-panel-drag, changes, changes-commit, changes-failed, changes-empty, changes-branch, changes-files, navigator-pr, navigator-menu, navigator-model, feed-detail, question-detail, question-detail-notes, question-detail-notes-saved, connections-use or connections"
                             ),
                             "{e}"
                         );

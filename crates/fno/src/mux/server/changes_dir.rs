@@ -96,7 +96,7 @@ fn resolve(source: Source) -> Result<String, Refused> {
     let dir = match source {
         Source::At(dir) => dir,
         Source::Transcript { name, session } => {
-            crate::transcript_tail::find_transcripts(&[&session])
+            crate::transcript_tail::find_transcripts(&[session.as_str()])
                 .get(&session)
                 .and_then(|path| crate::transcript_tail::read_tail(path, TRANSCRIPT_TAIL))
                 .and_then(|tail| last_cwd(&tail))
