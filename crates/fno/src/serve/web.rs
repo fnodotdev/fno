@@ -1458,7 +1458,7 @@ async fn hq_mine_propose(
     .await;
     match result {
         Ok(Ok(draft)) => json_response(&draft),
-        Ok(Err(refusal)) => plain_status(StatusCode::UNPROCESSABLE_ENTITY, &refusal),
+        Ok(Err(refusal)) => plain_status(StatusCode::UNPROCESSABLE_ENTITY, &refusal.to_string()),
         Err(_) => plain_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the feedback draft could not be prepared",

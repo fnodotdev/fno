@@ -519,15 +519,22 @@ fn render_json(d: &Draft) -> Value {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum DraftError {
+    #[error("{0}")]
+    Refused(String),
+}
+
 /// Prepare the same offline feature draft used by the feedback command.
-pub fn draft_feature_offline(words: &str, cwd: &Path) -> Result<Value, String> {
+pub fn draft_feature_offline(words: &str, cwd: &Path) -> Result<Value, DraftError> {
     let draft = build(
         &Source::Text(words),
         Some("feature"),
         &Ctx::from_machine(cwd),
         &repo_slug(),
         None,
-    )?;
+    )
+    .map_err(DraftError::Refused)?;
     Ok(render_json(&draft))
 }
 
