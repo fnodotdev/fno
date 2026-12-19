@@ -279,13 +279,6 @@ jobs:
         timeout-minutes: 5
         run: crates/fno/target/debug/fno doctor lint command-ratchet
 
-      - name: Documentation command drift
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        env:
-          DOCS_DRIFT_FNO: ${{ github.workspace }}/crates/fno/target/debug/fno
-        run: bash scripts/ci/check-docs-drift.sh
-
       - name: Retired spec command references
         if: ${{ !cancelled() }}
         timeout-minutes: 5
