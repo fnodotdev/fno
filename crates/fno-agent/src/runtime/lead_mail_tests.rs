@@ -153,7 +153,10 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
     let tmp = tempfile::TempDir::new().unwrap();
     let _pin = pin_home(tmp.path());
     let mut sessionless = team_row("lead-b", "x-eeee", 2, "live");
-    sessionless["harness_session_id"] = json!("");
+    sessionless
+        .as_object_mut()
+        .unwrap()
+        .insert("harness_session_id".into(), json!(""));
     write_registry(
         tmp.path(),
         json!([
