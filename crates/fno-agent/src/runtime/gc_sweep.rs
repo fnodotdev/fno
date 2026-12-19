@@ -580,9 +580,11 @@ fn snapshot_token(home: &AgentsHome) -> Option<graph_snapshot::SnapshotToken> {
 }
 
 fn read_graph_rows_uncached(home: &AgentsHome) -> Result<Vec<Value>, ()> {
-    let store = crate::backlog::api::Store::new(&graph_path(home));
     let state_root = home.root().parent().unwrap_or(home.root());
-    let mut entries = crate::backlog::api::rows(&store).map_err(|_| ())?;
+    let mut entries = graph_snapshot::working_rows(&graph_path(home))
+        .map_err(|_| ())?
+        .as_ref()
+        .clone();
     entries.extend(crate::graph_store::archive_rows(state_root));
     Ok(entries)
 }
