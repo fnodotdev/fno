@@ -2151,6 +2151,35 @@ fn detect_flakes(
     };
     let slug_key = origin_slug_key(a).unwrap_or_default();
     for run in run_ids {
+        let Ok(attempts) = gh_api_pages_conditional(
+            a,
+            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/1"),
+        ) else {
+            continue;
+        };
+        let Some(attempt) = attempts
+            .into_iter()
+            .next()
+            .and_then(|v| serde_json::from_value::<FlakeAttempt>(v).ok())
+        else {
+            continue;
+        };
+        if !matches!(attempt.conclusion.as_deref(), Some("failure" | "timed_out")) {
+            continue;
+        }
+        let Ok(pages) = gh_api_pages_conditional(
+            a,
+            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/1/jobs?per_page=100"),
+        ) else {
+            continue;
+        };
+        let failed: std::collections::HashMap<String, String> = pages
+            .into_iter()
+            .filter_map(|page| serde_json::from_value::<FlakeJobs>(page).ok())
+            .flat_map(|page| page.jobs)
+            .filter(|job| matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")))
+            .map(|job| (job.name, job.id.to_string()))
+            .collect();
         let run_rows: Vec<&Value> = rows
             .iter()
             .filter(|r| run_id(r["link"].as_str().unwrap_or("")).as_deref() == Some(&run))
@@ -2158,13 +2187,19 @@ fn detect_flakes(
         if run_rows.is_empty()
             || run_rows
                 .iter()
-                .any(|r| matches!(r["bucket"].as_str(), Some("fail") | Some("cancel")))
+                .any(|r| !matches!(r["bucket"].as_str(), Some("pass" | "skipping")))
         {
             continue;
         }
         for row in run_rows {
+            if row["bucket"].as_str() != Some("pass") {
+                continue;
+            }
             let check = row["name"].as_str().unwrap_or("").to_string();
-            if check.is_empty() {
+            let Some(failed_job) = failed.get(&check) else {
+                continue;
+            };
+            if check.is_empty() || check == "ci-required" {
                 continue;
             }
             let key_guard = format!("{head}:{run}:{check}");
@@ -2174,10 +2209,7 @@ fn detect_flakes(
             // Where the log named a failing test, the key is the test; else
             // the key is the check name. One best-effort log read, once per
             // (sha, run id, check) -- the guard above keeps it rare.
-            let log = match crate::pr_push::job_id(row["link"].as_str().unwrap_or("")) {
-                Some(id) => strip_timestamps(&cached_job_log(a, &slug_key, &id)),
-                None => String::new(),
-            };
+            let log = strip_timestamps(&cached_job_log(a, &slug_key, failed_job));
             let test = [
                 pytest_nodeids(&log).into_iter().next(),
                 cargo_test_names(&log).into_iter().next(),
@@ -2199,6 +2231,23 @@ fn detect_flakes(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct FlakeAttempt {
+    conclusion: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeJobs {
+    jobs: Vec<FlakeJob>,
+}
+
+#[derive(serde::Deserialize)]
+struct FlakeJob {
+    name: String,
+    id: u64,
+    conclusion: Option<String>,
+}
+
 /// Every `(sha, run id, check)` the flake ledger already recorded, read once
 /// per drive-loop run and consulted in memory.
 fn journal_flake_guards(path: &std::path::Path) -> std::collections::HashSet<String> {
@@ -2208,6 +2257,7 @@ fn journal_flake_guards(path: &std::path::Path) -> std::collections::HashSet<Str
         .filter(|row| row.get("type").and_then(Value::as_str) == Some("pr_heal_flake"))
         .filter_map(|row| {
             row.get("data")
+                .filter(|d| d["failure_evidence"].as_bool() == Some(true))
                 .and_then(|d| d.get("key_guard"))
                 .and_then(Value::as_str)
                 .map(|s| s.to_string())
@@ -2223,7 +2273,9 @@ fn journal_flake_rows_for_key(path: &std::path::Path, key: &str) -> Vec<Option<S
         .filter(|row| row.get("type").and_then(Value::as_str) == Some("pr_heal_flake"))
         .filter_map(|row| {
             let data = row.get("data")?;
-            if data.get("key").and_then(Value::as_str) == Some(key) {
+            if data.get("key").and_then(Value::as_str) == Some(key)
+                && data["failure_evidence"].as_bool() == Some(true)
+            {
                 Some(
                     data.get("node_id")
                         .and_then(Value::as_str)
@@ -2284,6 +2336,7 @@ fn emit_flake_row(
     fields.insert("sha".to_string(), serde_json::json!(sha));
     fields.insert("run_id".to_string(), serde_json::json!(run));
     fields.insert("check".to_string(), serde_json::json!(check));
+    fields.insert("failure_evidence".to_string(), serde_json::json!(true));
     // Readers scope flake evidence per repo: a check name like `unit` in one
     // repo says nothing about the same name in another.
     if let Some(repo) = origin_slug_key(a) {
