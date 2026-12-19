@@ -24,6 +24,9 @@ fn tier_wake_releases_the_parked_seat() {
             .map(String::as_str),
         Some("ci_tier")
     );
+    let mut queued = wake.clone();
+    queued.data = serde_json::json!({"via": "durable"});
+    assert!(watch_blockers(&[watch.clone(), queued]).contains_key("session"));
     assert!(!watch_blockers(&[watch, wake]).contains_key("session"));
 }
 

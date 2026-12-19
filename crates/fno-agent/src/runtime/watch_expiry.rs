@@ -130,7 +130,11 @@ pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
             | "agent_stopped"
             | "agent_exited"
             | "inside_leg_completed" => is_later,
-            "ci_tier_wake" => is_later && watch.blocker == "ci_tier",
+            "ci_tier_wake" => {
+                is_later
+                    && watch.blocker == "ci_tier"
+                    && row.data.get("via").and_then(Value::as_str) != Some("durable")
+            }
             _ => false,
         }
     })
@@ -629,7 +633,9 @@ pub(crate) fn run_pass_with(
             "burn-watch",
             &mut runner,
         );
-        if !crate::burn_watch::wake_reached(delivered, via) {
+        if !crate::burn_watch::wake_reached(delivered, via)
+            || (watch.blocker == "ci_tier" && !delivered)
+        {
             delivery_failures += 1;
             first_error.get_or_insert_with(|| {
                 format!(
