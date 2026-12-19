@@ -96,19 +96,6 @@ fn one_live_holder_gets_one_durable_envelope_addressed_to_its_name() {
     .unwrap();
     assert_eq!(mailed, ["lead-a"]);
     let rows = read_bus(tmp.path());
-    // The routine row alone wakes nothing; a plain row beside it does.
-    assert!(!crate::lead_wake_triggers::has_wake_mail(
-        tmp.path(),
-        &rows,
-        "sess-lead-a"
-    ));
-    let mut plain = rows.clone();
-    plain.push(json!({"id": "plain-1", "to": "sess-lead-a", "from": "w", "body": "x"}));
-    assert!(crate::lead_wake_triggers::has_wake_mail(
-        tmp.path(),
-        &plain,
-        "sess-lead-a"
-    ));
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row["from"], json!(SETTLE_SENDER));
@@ -197,6 +184,19 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
     );
     assert!(stored);
     let rows = read_bus(tmp.path());
+    // The routine row alone wakes nothing; a plain row beside it does.
+    assert!(!crate::lead_wake_triggers::has_wake_mail(
+        tmp.path(),
+        &rows,
+        "sess-lead-a"
+    ));
+    let mut plain = rows.clone();
+    plain.push(json!({"id": "plain-1", "to": "sess-lead-a", "from": "w", "body": "x"}));
+    assert!(crate::lead_wake_triggers::has_wake_mail(
+        tmp.path(),
+        &plain,
+        "sess-lead-a"
+    ));
     assert_eq!(
         rows.first().and_then(|r| r.pointer("/to")),
         Some(&json!("sess-lead-a"))
