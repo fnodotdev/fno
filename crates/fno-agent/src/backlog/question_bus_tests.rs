@@ -166,6 +166,7 @@ fn an_applied_peer_answer_keeps_the_notes_its_record_carried() {
 /// The user's chat answer and a lead's withdrawal close the question on the
 /// machine that asked, as what they are. Neither mints a grant there, and a
 /// machine that predates them refuses the row.
+#[allow(clippy::indexing_slicing)]
 fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     let _root = crate::paths::DeclaredRoot::declare("question-bus-relay");
     let primary = test_primary::start();

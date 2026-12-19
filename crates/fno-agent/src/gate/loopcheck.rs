@@ -580,7 +580,9 @@ pub(crate) fn decide_with_payload(
             ),
             harness_session.as_deref(),
         ) {
-            data["harness_session_id"] = serde_json::json!(sid);
+            if let Some(fields) = data.as_object_mut() {
+                fields.insert("harness_session_id".into(), serde_json::json!(sid));
+            }
         }
         emit_to_both(&project_events, &global_events, event_type, data);
     };
@@ -791,6 +793,8 @@ pub(crate) fn decide_with_payload(
     let git_bin = &parsed.git_bin;
     let head_sha = git_head_sha(git_bin, &cwd);
     let question_journals = holds::question_journals(&project_events, &global_events, &cwd);
+    let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
+    let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
     let park_fire = person_park::Fire {
         cwd: &cwd,
         session_id: &session_id,
@@ -798,6 +802,7 @@ pub(crate) fn decide_with_payload(
         manifest: &manifest_content,
         head_sha: &head_sha,
         journals: &question_journals,
+        can_idle,
     };
     if session_id != "unknown" {
         let stop = person_park::person_gate(&intent, &park_fire, &emit).unwrap_or_else(|| {
@@ -1188,27 +1193,16 @@ pub(crate) fn decide_with_payload(
             .as_deref()
             .filter(|_| node_id.is_some())
             .and_then(|key| Some((key, fire_history::repeated_wait(fires.as_ref(), key)?)));
-        if let Some((key, held_since)) = repeated {
-            match person_park::raise_repeat(
+        let raised = repeated.and_then(|(key, held_since)| {
+            person_park::raise_repeat(
                 blocker,
                 pr_number,
                 key,
                 &held_since,
                 &park_fire,
                 &mut crate::burn_watch::run_command,
-                &emit,
-            ) {
-                Some(holds::QuestionGateStop::Terminate { reason, message }) => {
-                    return terminal("allow", Some(reason), &message);
-                }
-                Some(holds::QuestionGateStop::Block { reason }) => {
-                    return terminal("block", None, &reason);
-                }
-                Some(holds::QuestionGateStop::None) | None => {}
-            }
-        }
-        let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
-        let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+            )
+        });
         // US6a: a codex session parks only when its thread is inject-routable
         // (the daemon's waker must be able to reach it); the thread id rides
         // the idle event so the daemon's consumer never re-resolves it. A
@@ -1298,10 +1292,13 @@ pub(crate) fn decide_with_payload(
                         "dur_ms": fire_started.elapsed().as_millis() as u64
                     }),
                 );
+                let raised = raised.map(|note| format!(". {note}")).unwrap_or_default();
                 return terminal(
                     "allow",
                     None,
-                    "watching: idling until the watcher fires; this fire read no PR state",
+                    &format!(
+                        "watching: idling until the watcher fires; this fire read no PR state{raised}"
+                    ),
                 );
             }
             watching_codex_refusal = Some((EMIT_FAILED_REFUSAL, "emit_failed"));

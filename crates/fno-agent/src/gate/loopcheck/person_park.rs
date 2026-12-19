@@ -4,7 +4,8 @@
 //! itself, so it keeps a watcher. A question, a lead's order and a merge
 //! freeze end only when somebody acts, so the park has no timer: the answer,
 //! a mail or a new head wakes the session. The worst failure is a park that
-//! nothing can wake, so every name is checked against the records first.
+//! nothing can wake, so every name is checked against the records first, and a
+//! session the daemon cannot wake never parks.
 
 use super::holds::{QuestionGateStop, QUESTION_FAMILY_TYPES};
 use super::Intent;
@@ -238,11 +239,14 @@ pub(super) struct Fire<'a> {
     pub manifest: &'a str,
     pub head_sha: &'a str,
     pub journals: &'a [PathBuf],
+    /// Whether the daemon can wake this session: `harness_can_idle`.
+    pub can_idle: bool,
 }
 
 /// The park decision for a stop that says it waits on a person. `None` when
-/// the stop says no such thing, or when a decided question still lacks its
-/// decision record: the question gates hold that first.
+/// the stop says no such thing, when the daemon could not wake the session
+/// again, or when a decided question still lacks its decision record: the
+/// question gates hold that first.
 pub(super) fn person_gate(
     intent: &Intent,
     fire: &Fire<'_>,
@@ -251,7 +255,8 @@ pub(super) fn person_gate(
     let Intent::Watching { reason, pr, on, .. } = intent else {
         return None;
     };
-    if !matches!(reason.as_str(), "person" | "merge_hold")
+    if !fire.can_idle
+        || !matches!(reason.as_str(), "person" | "merge_hold")
         || !super::holds::scan_unrecorded_decisions(fire.journals, fire.session_id).is_empty()
     {
         return None;
@@ -278,7 +283,7 @@ pub(super) fn person_gate(
         red: &|| pr.is_some_and(|pr| is_red(fire, pr, repo.as_deref())),
     };
     Some(match hold_for(on.as_deref(), fire.node_id, &records) {
-        Ok(hold) => park(&hold, pr, fire, emit),
+        Ok(hold) => park(&hold, pr, repo.as_deref(), fire, emit),
         Err(why) => {
             emit(
                 "loop_check_question_gate",
@@ -300,6 +305,7 @@ pub(super) fn person_gate(
 pub(super) fn park(
     hold: &Hold,
     pr: Option<u64>,
+    repo: Option<&str>,
     fire: &Fire<'_>,
     emit: &dyn Fn(&str, serde_json::Value),
 ) -> QuestionGateStop {
@@ -318,7 +324,9 @@ pub(super) fn park(
         "message": message,
     });
     if let Hold::Question { id, .. } = hold {
-        row["question_id"] = serde_json::json!(id);
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("question_id".into(), serde_json::json!(id));
+        }
     }
     emit("termination", row);
     // The sweep counts this lead's beats, so a park nobody answers climbs.
@@ -341,6 +349,9 @@ pub(super) fn park(
             "held": [hold.on()],
             "node": fire.node_id,
             "pr": pr,
+            // The repo the freeze was read in. The sweep reads the same one:
+            // a node's PR can live outside this checkout's origin.
+            "repo": repo,
             "branch": branch,
             "cwd": fire.cwd,
             "lead_session": lead_session,
@@ -407,9 +418,10 @@ pub(super) fn repeat_key(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> Opt
 }
 
 /// The second stop in a row with one wait and no changed fact: raise it to
-/// the node's lead once, then park on that question. `held_since` is the
-/// stamp of the earlier stop. `None` lets the watch idle as it did: the lead
-/// already answered this exact wait.
+/// the node's lead once. The watch keeps running, because a late review or an
+/// outside deploy ends the wait with no answer from anybody. `held_since` is
+/// the stamp of the earlier stop. Returns the line the stop message carries,
+/// or `None` when the lead already answered this exact wait.
 pub(super) fn raise_repeat(
     blocker: &str,
     pr: Option<i64>,
@@ -417,8 +429,7 @@ pub(super) fn raise_repeat(
     held_since: &str,
     fire: &Fire<'_>,
     run: crate::burn_watch::Runner<'_>,
-    emit: &dyn Fn(&str, serde_json::Value),
-) -> Option<QuestionGateStop> {
+) -> Option<String> {
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(format!("{}|{key}", fire.session_id)));
     let subject_key = format!("{blocker}-{}", &digest[..12]);
@@ -451,16 +462,13 @@ pub(super) fn raise_repeat(
         run,
     );
     Some(match raised {
-        Ok(id) => {
-            let hold = Hold::Question { id, text: unblock };
-            park(&hold, pr.map(i64::unsigned_abs), fire, emit)
-        }
-        Err(error) => QuestionGateStop::Block {
-            reason: format!(
-                "this wait repeats with nothing changed, and raising it to your lead failed \
-                 ({error}). Tell your lead with `fno agent mail send lead`, or take other work \
-                 on this node"
-            ),
-        },
+        Ok(id) => format!(
+            "this wait repeats with nothing changed, so {} asks your lead about it",
+            crate::numbers::display(&id)
+        ),
+        // The next repeat raises it again, so the watch still runs.
+        Err(error) => format!(
+            "this wait repeats with nothing changed, and raising it to your lead failed ({error})"
+        ),
     })
 }

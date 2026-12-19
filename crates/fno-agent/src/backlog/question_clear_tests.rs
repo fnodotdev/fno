@@ -1159,6 +1159,7 @@ fn no(_: &str) -> bool {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
     let dup = |id: &str| WithdrawGround::DuplicateOf(id.to_string());
     let expired = |text: &str| WithdrawGround::Expired(text.to_string());
@@ -1252,6 +1253,7 @@ fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
 /// they are, an agent's answer never does, and a machine that no longer beats
 /// leaves the close to this one.
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer() {
     use crate::question_bus::Relay;
     let chat = json!({"authority_source": "chat_attested", "decided_by": "user",

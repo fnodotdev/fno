@@ -193,8 +193,12 @@ pub(super) fn read_prior_fires(
 /// Only the newest row counts: any other stop in between is a changed reply.
 pub(super) fn repeated_wait(fires: Option<&SessionFires>, key: &str) -> Option<String> {
     let row: Value = serde_json::from_str(fires?.newest_first.first()?).ok()?;
-    (row["data"]["wait_key"].as_str() == Some(key))
-        .then(|| row["ts"].as_str().unwrap_or("an earlier stop").to_string())
+    (row.pointer("/data/wait_key").and_then(Value::as_str) == Some(key)).then(|| {
+        row.pointer("/ts")
+            .and_then(Value::as_str)
+            .unwrap_or("an earlier stop")
+            .to_string()
+    })
 }
 
 /// The newest recorded loop_check row's `pr_state`/`ci` components for this

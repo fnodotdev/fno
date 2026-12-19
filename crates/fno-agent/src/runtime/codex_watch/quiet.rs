@@ -473,8 +473,14 @@ fn on_closed(decision: Action, closed: Option<&'static str>) -> Action {
 /// again and lifts the hold; the intent field alone is no terminal test (a
 /// plain stop pass carries a non-watching intent). Codex native threads key
 /// rows by thread id in either field, the same dual join the watch shield
-/// uses at the settle check below.
-fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option<String> {
+/// uses at the settle check below. A `DoneAwaitingRuling` row is a park and no
+/// finish: once a turn followed it (`worked_ms`), the session works again, so
+/// its death recovers like any other.
+fn terminal_run(
+    evidence: &[crate::watch_expiry::Evidence],
+    sid: &str,
+    worked_ms: Option<i64>,
+) -> Option<String> {
     let mut best: Option<((i64, i64), String)> = None;
     for row in evidence.iter().filter(|row| {
         row.session_id.as_deref() == Some(sid)
@@ -490,7 +496,9 @@ fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option
                     .filter(|reason| !reason.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| row.kind.clone());
-                if best.as_ref().map_or(true, |(k, _)| key >= *k) {
+                if reason == "DoneAwaitingRuling" && worked_ms.is_some_and(|at| at > row.ts_ms) {
+                    best = None;
+                } else if best.as_ref().map_or(true, |(k, _)| key >= *k) {
                     best = Some((key, reason));
                 }
             }
@@ -1034,6 +1042,7 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             .into_iter()
             .map(|park| park.session_id)
             .collect();
+    let hosts = crate::watch_expiry::host_facts(home, now * 1000).map_err(|e| e.to_string())?;
     let mut owners = None;
     let mut vendor_listing_memo: Option<crate::claude_roster::ClaudeAgentsSnapshot> = None;
     let mut acted = 0;
@@ -1208,7 +1217,8 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // or help against finished work - while the closed-node stop
             // still passes through, freeing a finished seat is not a request
             // against the pool.
-            let terminal = terminal_run(&watches, sid);
+            let worked_ms = hosts.get(sid).and_then(|host| host.worked_ms);
+            let terminal = terminal_run(&watches, sid, worked_ms);
             let (decision, skip_reason) =
                 terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
             if let Some(reason) = skip_reason {

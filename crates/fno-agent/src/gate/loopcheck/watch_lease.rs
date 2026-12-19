@@ -4,10 +4,11 @@
 
 /// Slack added beyond the declared watch window so the claim lease outlives the
 /// agent's watcher: a watcher that fires right at its timeout must not
-/// race claim expiry.
+/// race claim expiry. The daemon's wakes fall about 2, 7 and 12 minutes past
+/// the bound and its raise at 17, and each one needs the claim still live.
 use crate::harness::Harness;
 
-pub(super) const WATCH_SLACK_MS: i64 = 12 * 60_000;
+pub(super) const WATCH_SLACK_MS: i64 = 20 * 60_000;
 
 /// How long a build park lasts before the daemon wakes the session anyway:
 /// the longest one agent cargo holds an admission claim by default.
@@ -68,7 +69,7 @@ pub(super) fn record_build_park(parsed: &super::LoopCheckArgs) {
 /// Lease window for an idle watch: the declared timeout clamped to [5m, 15m]
 /// (the ci-push-cadence law checks every 15 minutes; never trust the tag for
 /// an unbounded hold) plus slack. Defaults to 15m when the tag omits or
-/// mangles `timeout`, giving the ~27m default lease.
+/// mangles `timeout`, giving the ~35m default lease.
 pub(super) fn watch_window_ms(timeout: Option<&str>) -> i64 {
     watch_timeout_ms(timeout) + WATCH_SLACK_MS
 }

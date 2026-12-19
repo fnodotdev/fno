@@ -444,9 +444,10 @@ fn answered(req: &ClearRequest, qid: &str) -> bool {
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .any(|close| {
-                close["data"]["question_id"].as_str() == Some(qid)
-                    && close["data"]["answer"]
-                        .as_str()
+                close.pointer("/data/question_id").and_then(Value::as_str) == Some(qid)
+                    && close
+                        .pointer("/data/answer")
+                        .and_then(Value::as_str)
                         .is_some_and(|answer| !answer.is_empty())
             })
 }

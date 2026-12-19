@@ -20,6 +20,7 @@ use crate::watch_expiry::{host_facts, HostFacts, MAX_WAKES, RETRY_AFTER_MS, WAKE
 
 const GATE_EVENT: &str = "loop_check_question_gate";
 const CLOSED_EVENT: &str = "operator_question_closed";
+const TURN_EVENT: &str = "inside_leg_report";
 /// How far back a park is looked for. A session that waits longer than this
 /// is its lead's to settle.
 const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -52,6 +53,8 @@ pub(crate) struct Park {
     /// A question id, `lead` or `freeze`.
     pub on: String,
     pr: Option<u64>,
+    /// The repo of `pr`, as the stop gate resolved it.
+    repo: Option<String>,
     branch: String,
     cwd: String,
     /// The lead a `lead` or `freeze` park waited under.
@@ -76,6 +79,8 @@ struct RowData {
     held: Option<Vec<String>>,
     node: Option<String>,
     pr: Option<u64>,
+    repo: Option<String>,
+    state: Option<String>,
     branch: Option<String>,
     sha: Option<String>,
     cwd: Option<String>,
@@ -109,6 +114,13 @@ fn since(types: &[&str], since_ms: i64) -> EventQuery {
 /// read settles it for the life of the process.
 static ENDED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
+fn settle(event_id: &str) {
+    ENDED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(event_id.to_string());
+}
+
 /// Every session parked on a person right now.
 pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
     let journal = crate::daemon::global_events_path(home);
@@ -134,13 +146,30 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
         if ended.contains(&park.event_id) {
             continue;
         }
-        if has_ended(&journal, &park)? {
+        if has_ended(home, &journal, &park)? {
             ended.insert(park.event_id);
             continue;
         }
         out.push(park);
     }
     Ok(out)
+}
+
+/// The parks whose session does no work now: a wake on its way takes the
+/// seat back before the turn it buys reports in.
+pub(crate) fn idle_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
+    let mut parks = current_parks(home, now_ms)?;
+    let Some(oldest) = parks.iter().map(|park| park.ts_ms).min() else {
+        return Ok(parks);
+    };
+    let global = crate::daemon::global_events_path(home);
+    let woken: HashSet<String> = rows(&global, &since(&[WAKE_EVENT], oldest))?
+        .into_iter()
+        .filter(|(_, _, row)| row.kind == WAKE_EVENT && row.data.question_id.is_none())
+        .filter_map(|(_, _, row)| row.data.watch_event_id)
+        .collect();
+    parks.retain(|park| !woken.contains(&park.event_id));
+    Ok(parks)
 }
 
 fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
@@ -155,6 +184,7 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
         node: data.node.unwrap_or_default(),
         on: data.held?.into_iter().next()?,
         pr: data.pr,
+        repo: data.repo,
         branch: data.branch.unwrap_or_default(),
         cwd: data.cwd.unwrap_or_default(),
         lead_session: data.lead_session,
@@ -162,9 +192,26 @@ fn park_of(event_id: String, ts_ms: i64, data: RowData) -> Option<Park> {
     })
 }
 
-/// A later stop of the same run ends a park. A repeated ruling wait does
-/// not: the session still waits.
-fn has_ended(journal: &Path, park: &Park) -> Result<bool, SweepError> {
+/// A later stop of the same run ends a park, and so does a later turn: a
+/// session whose host dies inside that turn writes no stop, and a park that
+/// outlived it would hold its node with nobody there. A repeated ruling wait
+/// does not end one: the session still waits.
+fn has_ended(home: &AgentsHome, journal: &Path, park: &Park) -> Result<bool, SweepError> {
+    let turns = EventQuery {
+        session_id: Some(park.session_id.clone()),
+        ..since(&[TURN_EVENT], park.ts_ms)
+    };
+    let worked = rows(&home.events_jsonl(), &turns)?
+        .into_iter()
+        .any(|(_, ts_ms, row)| {
+            ts_ms > park.ts_ms
+                && row.kind == TURN_EVENT
+                && row.data.session_id.as_deref() == Some(park.session_id.as_str())
+                && row.data.state.as_deref() == Some("working")
+        });
+    if worked {
+        return Ok(true);
+    }
     let query = EventQuery {
         session_id: Some(park.run_id.clone()),
         ..since(
@@ -217,6 +264,8 @@ enum Step {
     Raise,
     /// Every wake landed and no turn followed.
     Unanswered,
+    /// The registry lost the session, so no wake can reach it.
+    NoRow,
 }
 
 fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
@@ -232,9 +281,6 @@ fn step(park: &Park, facts: &Facts, now_ms: i64) -> Step {
             Step::Hold
         };
     };
-    if over.at_ms.zip(turn).is_some_and(|(at, turn)| turn > at) {
-        return Step::Hold;
-    }
     let Some(last) = facts.wakes.iter().copied().max() else {
         let mail_first =
             facts.asked_by_itself && over.at_ms.is_some_and(|at| now_ms - at < ASKER_MAIL_MS);
@@ -379,8 +425,7 @@ impl Records {
         match park.on.as_str() {
             "lead" => None,
             "freeze" => {
-                let repo = crate::pr_status::cache::git_slug(Path::new(&park.cwd));
-                crate::merge_freeze::lifted(home, park.pr?, repo.as_deref()).then(|| Over {
+                crate::merge_freeze::lifted(home, park.pr?, park.repo.as_deref()).then(|| Over {
                     text: format!(
                         "The merge freeze you parked on is lifted. Continue {}.",
                         park.node
@@ -420,37 +465,52 @@ impl Records {
     }
 }
 
-/// Whether the parked session still owns its seat: nobody stopped it, and no
-/// other session holds its node. Keeps the node's claim alive as a side
-/// effect, because a park outlives any lease.
-fn still_seated(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> bool {
-    let stopped = registry
+/// Who sits in a parked session's seat.
+#[derive(Debug, PartialEq, Eq)]
+enum Seat {
+    Kept,
+    /// Somebody stopped it, or another session holds its node.
+    Gone,
+    /// The registry has no row for it, so no wake has an address.
+    NoRow,
+}
+
+/// Keeps the claim of a kept seat alive as a side effect, because a park
+/// outlives any lease. The claim of a session with no row lapses on its own,
+/// so its node is free again.
+fn seat(registry: &crate::state::Registry, park: &Park, now_ms: i64) -> Seat {
+    let row = registry
         .entries
         .iter()
-        .find(|e| crate::watch_expiry::registry_session_id(e) == Some(park.session_id.as_str()))
-        .map_or(true, |entry| entry.stop.is_some());
-    if stopped {
-        return false;
+        .find(|e| crate::watch_expiry::registry_session_id(e) == Some(park.session_id.as_str()));
+    if row.is_some_and(|entry| entry.stop.is_some()) {
+        return Seat::Gone;
     }
+    let kept = if row.is_some() {
+        Seat::Kept
+    } else {
+        Seat::NoRow
+    };
     if park.node.is_empty() {
-        return true;
+        return kept;
     }
     let (_, Some(claim)) = crate::claims::status(&format!("node:{}", park.node), None) else {
-        return true;
+        return kept;
     };
     if claim.session_id.as_deref() != Some(park.session_id.as_str()) {
-        return false;
+        return Seat::Gone;
     }
-    if claim
-        .expires_at
-        .is_some_and(|at| at - now_ms < RENEW_BELOW_MS)
+    if kept == Seat::Kept
+        && claim
+            .expires_at
+            .is_some_and(|at| at - now_ms < RENEW_BELOW_MS)
     {
         let lease = crate::gate::loopcheck::PARK_LEASE_MS;
         if let Err(error) = crate::claims::renew(&claim.key, &claim.holder, lease, None) {
             eprintln!("park sweep: {} not renewed: {error}", claim.key);
         }
     }
-    true
+    kept
 }
 
 pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), SweepError> {
@@ -478,12 +538,31 @@ fn run_pass_with(
         crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
     let mut first_error = None;
     for park in &parks {
-        if !still_seated(&registry, park, now_ms) {
+        let next = match seat(&registry, park, now_ms) {
+            Seat::Gone => continue,
+            Seat::Kept => step(park, &records.facts(home, park), now_ms),
+            Seat::NoRow if park.node.is_empty() => {
+                // No node means no lead to raise to, so it is said once.
+                eprintln!(
+                    "park sweep: {} is parked with no registry row and no node",
+                    park.session_id
+                );
+                settle(&park.event_id);
+                continue;
+            }
+            Seat::NoRow if records.raises.contains_key(&park.event_id) => Step::Hold,
+            Seat::NoRow => Step::NoRow,
+        };
+        // A finished node needs nobody, so nothing is raised about it.
+        if matches!(next, Step::Raise | Step::Unanswered | Step::NoRow)
+            && crate::gate::loopcheck::node_is_done(Path::new(&park.cwd), &park.node)
+        {
+            settle(&park.event_id);
             continue;
         }
-        let next = step(park, &records.facts(home, park), now_ms);
         let sent = match next {
             Step::Hold => continue,
+            Step::NoRow => raise_no_row(park, &mut *runner),
             Step::Wake(text) => wake(park, &text, &mut *runner),
             Step::Raise => raise_missed_beats(park, &mut *runner),
             Step::Unanswered => raise_no_turn(
@@ -534,7 +613,9 @@ impl Receipt {
             "reason": reason,
         });
         if let Receipt::Raised(question) = self {
-            row["question_id"] = serde_json::json!(question);
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("question_id".into(), serde_json::json!(question));
+            }
         }
         row
     }
@@ -581,6 +662,31 @@ fn raise_missed_beats(
             ),
             tried: "The daemon read the freeze, the lead's beats and the worker's turns.",
             why: "A parked worker gets its answer from a lead that is there",
+        },
+        runner,
+    )
+    .map(Receipt::Raised)
+    .map_err(SweepError::from)
+}
+
+/// Raise a park whose session the registry no longer names.
+fn raise_no_row(park: &Park, runner: crate::burn_watch::Runner<'_>) -> Result<Receipt, SweepError> {
+    crate::question_ladder::raise_blocker(
+        Path::new(&park.cwd),
+        &crate::question_ladder::Blocker {
+            node: &park.node,
+            key: &format!("no-row-{}", short(&park.event_id)),
+            what: &format!(
+                "Session {} is parked on {} and has no registry row.",
+                park.session_id, park.node
+            ),
+            because: "The daemon wakes a session by its registry row, so no answer can reach it.",
+            unblock: &format!(
+                "Resume session {}, or give {} to another worker",
+                park.session_id, park.node
+            ),
+            tried: "The daemon read the registry and the node's claim.",
+            why: "A session that cannot be woken does not hold its node in silence",
         },
         runner,
     )

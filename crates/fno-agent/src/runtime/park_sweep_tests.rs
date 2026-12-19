@@ -10,8 +10,8 @@ fn facts() -> Facts {
     Facts {
         over: None,
         host: HostFacts {
-            started_ms: None,
             turn: Some((false, PARKED + 1)),
+            ..Default::default()
         },
         wakes: Vec::new(),
         raised: false,
@@ -64,19 +64,6 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
                 ..answered()
             },
             at(11),
-            Step::Hold,
-        ),
-        (
-            "a turn after the answer needs no wake",
-            &question,
-            Facts {
-                host: HostFacts {
-                    started_ms: None,
-                    turn: Some((true, at(12))),
-                },
-                ..answered()
-            },
-            at(13),
             Step::Hold,
         ),
         (
@@ -147,6 +134,7 @@ fn a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats() {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     use std::io::Write;
     let _env = crate::claims::test_env_lock()
@@ -221,5 +209,104 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
             "session_id": "run-1", "intent": "none"}}),
     );
     assert!(current_parks(&home, now_ms).unwrap().is_empty());
+    a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead();
     a_park_wakes_on_its_answer_and_climbs_after_two_silent_beats();
+}
+
+/// Runs under the caller's env lock.
+fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
+    use std::io::Write;
+    let root = crate::paths::DeclaredRoot::declare_held("park-seats");
+    let home = AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let mut registry = crate::state::Registry::default();
+    for sid in ["s-worked", "s-woken", "s-frozen", "s-open"] {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = format!("t-{sid}");
+        entry.harness = Some("claude".into());
+        entry.harness_session_id = Some(sid.into());
+        registry.entries.push(entry);
+    }
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    // The freeze holds repo o/b. A checkout's own origin never enters it.
+    std::fs::write(
+        home.root().join("merge-freeze.json"),
+        json!({"version": 2, "subject": "rc", "set_by": "t", "repo": "o/b",
+            "pin": {"sha": "abc123", "prs": []}})
+        .to_string(),
+    )
+    .unwrap();
+    let now = chrono::Utc::now();
+    let at = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    let stage = |path: &Path, row: serde_json::Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let global = crate::daemon::global_events_path(&home);
+    let gone = root.path().join("removed-worktree");
+    let park = |sid: &str, on: &str, node: &str, repo: &str| {
+        json!({"ts": at(60), "type": GATE_EVENT, "source": "hook", "data": {
+            "session_id": format!("run-{sid}"), "harness_session_id": sid,
+            "gate": "person_park", "held": [on], "node": node, "pr": 5, "repo": repo,
+            "branch": "", "cwd": gone, "lead_session": null}})
+    };
+    stage(&global, park("s-worked", "q-1", "", "o/a"));
+    stage(&global, park("s-woken", "q-1", "", "o/a"));
+    stage(&global, park("s-frozen", "freeze", "", "o/b"));
+    stage(&global, park("s-open", "freeze", "", "o/a"));
+    stage(&global, park("s-lost", "q-1", "x-lost", "o/a"));
+    // Its host died inside this turn, so no stop row ever followed.
+    let turn = |sid: &str, state: &str, minutes: i64| {
+        json!({"ts": at(minutes), "type": TURN_EVENT, "source": "daemon",
+            "data": {"session_id": sid, "seq": 1, "state": state}})
+    };
+    stage(&home.events_jsonl(), turn("s-worked", "working", 30));
+    // The report of the stop itself is no new turn.
+    stage(&home.events_jsonl(), turn("s-frozen", "done", 59));
+    let now_ms = now.timestamp_millis() + 1_000;
+    let sids = |parks: Vec<Park>| -> Vec<String> {
+        parks.into_iter().map(|park| park.session_id).collect()
+    };
+    let current = current_parks(&home, now_ms).unwrap();
+    let woken = current
+        .iter()
+        .find(|park| park.session_id == "s-woken")
+        .map(|park| park.event_id.clone())
+        .unwrap();
+    assert_eq!(sids(current), ["s-frozen", "s-lost", "s-open", "s-woken"]);
+    stage(
+        &global,
+        json!({"ts": at(10), "type": WAKE_EVENT, "source": "daemon", "data": {
+            "session_id": "s-woken", "watch_event_id": woken, "blocker": "person"}}),
+    );
+    assert_eq!(
+        sids(idle_parks(&home, now_ms).unwrap()),
+        ["s-frozen", "s-lost", "s-open"],
+        "a woken session holds its seat before its turn reports in"
+    );
+    let (mut asks, mut mails) = (Vec::new(), Vec::new());
+    let mut runner = |argv: &[String], _: &str| {
+        let after = |flag: &str| {
+            let at = argv.iter().position(|arg| arg == flag)?;
+            argv.get(at + 1).cloned()
+        };
+        if argv.iter().any(|arg| arg == "ask") {
+            asks.push(after("--node").unwrap_or_default());
+            return (0, "q-aa11".to_string(), String::new());
+        }
+        mails.extend(argv.get(8).cloned());
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert_eq!(asks, ["x-lost"], "a lost row is raised once");
+    assert_eq!(mails, ["s-open"], "only the repo with no freeze is lifted");
 }

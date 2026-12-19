@@ -88,7 +88,7 @@ pub(crate) struct Evidence {
 
 impl Evidence {
     fn run_id(&self) -> Option<&str> {
-        self.data["session_id"].as_str()
+        self.data.pointer("/session_id").and_then(Value::as_str)
     }
 }
 
@@ -105,7 +105,8 @@ impl Watch {
             .iter()
             .filter(move |row| {
                 row.kind == WAKE_EVENT
-                    && row.data["watch_event_id"].as_str() == Some(self.event_id.as_str())
+                    && row.data.pointer("/watch_event_id").and_then(Value::as_str)
+                        == Some(self.event_id.as_str())
             })
             .map(|row| row.ts_ms)
     }
@@ -128,6 +129,16 @@ pub(crate) struct HostFacts {
     pub started_ms: Option<i64>,
     /// The newest turn report: whether a turn runs, and when it was sent.
     pub turn: Option<(bool, i64)>,
+    /// The newest report of a running turn. A finished turn reports again
+    /// after it, so the newest report alone can hide that work happened.
+    pub worked_ms: Option<i64>,
+}
+
+impl HostFacts {
+    /// Whether the session started a turn after `at`.
+    pub(crate) fn worked_since(&self, at: i64) -> bool {
+        self.worked_ms.is_some_and(|worked| worked > at)
+    }
 }
 
 /// Why the arm acts on a watch now.
@@ -220,11 +231,13 @@ pub(crate) fn host_facts(
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
-        let data = &row["data"];
+        let Some(data) = row.pointer("/data") else {
+            continue;
+        };
         let (Some(session_id), Some(at)) = (data["session_id"].as_str(), timestamp_ms(&row)) else {
             continue;
         };
-        match row["type"].as_str() {
+        match row.pointer("/type").and_then(Value::as_str) {
             Some("session_report_stored")
                 if matches!(data["source"].as_str(), Some("resume" | "startup")) =>
             {
@@ -233,8 +246,12 @@ pub(crate) fn host_facts(
             }
             Some("inside_leg_report") => {
                 let host = facts.entry(session_id.to_string()).or_default();
+                let working = data.pointer("/state").and_then(Value::as_str) == Some("working");
                 if host.turn.map_or(true, |(_, seen)| at >= seen) {
-                    host.turn = Some((data["state"].as_str() == Some("working"), at));
+                    host.turn = Some((working, at));
+                }
+                if working {
+                    host.worked_ms = host.worked_ms.max(Some(at));
                 }
             }
             _ => {}
@@ -317,8 +334,13 @@ const SEAT_WAIT_BLOCKERS: &[&str] = &["ci", "review", "merge_slot", "merge_hold"
 /// and, for codex, the thread id the registry row keys. Supersession is the
 /// same rule the wake arms read: a later loop_check row with a non-watching
 /// intent, or any later terminal row, ends the watch and the seat works
-/// again.
-pub(crate) fn watch_blockers(evidence: &[Evidence]) -> BTreeMap<String, String> {
+/// again. The session's own watcher starts a turn and writes no row here, so
+/// the first turn after the watch takes the seat back too.
+pub(crate) fn watch_blockers(
+    evidence: &[Evidence],
+    hosts: &BTreeMap<String, HostFacts>,
+) -> BTreeMap<String, String> {
+    let worked = |sid: &str, at: i64| hosts.get(sid).is_some_and(|host| host.worked_since(at));
     let mut out = BTreeMap::new();
     for watch in watches(evidence) {
         if !SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str())
@@ -327,16 +349,20 @@ pub(crate) fn watch_blockers(evidence: &[Evidence]) -> BTreeMap<String, String> 
             // loop_check row: the seat is about to work again, and a wake
             // whose session never resumes must not hold the seat either.
             || watch.wakes(evidence).next().is_some()
+            || worked(&watch.session_id, watch.ts_ms)
         {
             continue;
         }
-        out.insert(watch.session_id.clone(), watch.blocker.clone());
         let thread = evidence
             .iter()
             .find(|row| row.event_id == watch.event_id)
             .and_then(|row| row.data.get("codex_thread_id"))
             .and_then(Value::as_str)
             .filter(|thread| !thread.trim().is_empty());
+        if thread.is_some_and(|thread| worked(thread, watch.ts_ms)) {
+            continue;
+        }
+        out.insert(watch.session_id.clone(), watch.blocker.clone());
         if let Some(thread) = thread {
             out.insert(thread.to_string(), watch.blocker.clone());
         }
@@ -415,10 +441,11 @@ pub(crate) fn read_evidence_since(
                 .to_string();
             // The hook's rows carry the manifest's run id, while the registry
             // and the claims key on the harness session id the row also names.
-            let session_id = data["harness_session_id"]
-                .as_str()
+            let session_id = data
+                .pointer("/harness_session_id")
+                .and_then(Value::as_str)
                 .filter(|id| !id.trim().is_empty())
-                .or_else(|| data["session_id"].as_str())
+                .or_else(|| data.pointer("/session_id").and_then(Value::as_str))
                 .map(str::to_string);
             let ts_ms = timestamp_ms(&value)
                 .ok_or_else(|| "watch expiry event has no valid timestamp".to_string())?;

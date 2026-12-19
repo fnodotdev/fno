@@ -34,6 +34,7 @@ fn held_by(session: &str, scope: &str, class: &str) -> Value {
         "rung": {"level": "lead", "holder_session": session, "scope": scope, "beat_secs": 3300}})
 }
 
+#[allow(clippy::indexing_slicing)]
 fn moved_to(step: Step) -> Option<String> {
     match step {
         Step::Move(Some(rung)) => rung["holder_session"].as_str().map(str::to_string),
@@ -96,11 +97,13 @@ fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
     let nobody = three_levels(&[]);
     assert_eq!(late(&nobody, 1_600), Step::Wait);
     assert_eq!(late(&nobody, 4_900), Step::Move(None));
+    the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead();
 }
 
 /// A lead's own ask: a class only the user rules skips every lead, and a
 /// class a lead rules goes to the lead above.
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn a_leads_own_ask_goes_to_the_user_only_for_the_users_class() {
     let w = three_levels(&[("x-epic", 2, "s-2"), ("proj-a,proj-b", 0, "s-0")]);
     let rules = Rules::default();
@@ -151,4 +154,53 @@ fn the_notification_leg_matches_the_board_visibility_level() {
         rung_is_user(Some(&json!({}))),
         "a rung with no level reads user-rung, matching on_board"
     );
+}
+
+/// The daemon's own loop over the stores: one pass moves the row and wakes
+/// its new holder, and the next pass inside that lead's beat moves nothing.
+fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
+    let _root = crate::paths::DeclaredRoot::declare("question-climb");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let mut lead = crate::state::RegistryEntry::default();
+    lead.name = "lead-s-1".into();
+    lead.harness_session_id = Some("s-1".into());
+    lead.status = crate::AgentStatus::Live;
+    lead.role_scope = Some("proj-a".into());
+    lead.role_level = Some(1);
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(lead);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let index = crate::provider_cap::questions_path(&home);
+    let now = chrono::Utc::now();
+    let asked = now - chrono::Duration::hours(3);
+    let mut data = held_by("s-gone", "x-epic", "gate-override");
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("question".into(), json!("May it merge?"));
+        fields.insert("blocks".into(), json!([]));
+    }
+    let row = json!({"ts": asked.to_rfc3339(), "type": "operator_question",
+        "source": "target", "data": data});
+    crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    let mut wakes: Vec<(String, String)> = Vec::new();
+    for _ in 0..2 {
+        climb_unanswered_with(
+            &home,
+            now.timestamp(),
+            &|| Ok(three_levels(&[("proj-a", 1, "s-1")])),
+            &mut |session, note| wakes.push((session.to_string(), note.to_string())),
+        );
+    }
+    let woken: Vec<&str> = wakes.iter().map(|(session, _)| session.as_str()).collect();
+    assert_eq!(woken, ["s-1"], "{wakes:?}");
+    assert!(wakes.iter().all(|(_, note)| note.contains("May it merge?")));
+    let (asked, _) = crate::question_intake::question_rows(&index);
+    let moved = asked
+        .get("q-1")
+        .and_then(|row| row.pointer("/data"))
+        .unwrap();
+    assert_eq!(holder(moved), Some("s-1"), "{moved}");
 }

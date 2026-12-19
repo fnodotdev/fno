@@ -2094,9 +2094,9 @@ fn answer_stands(questions: &Path, item_id: &str) -> bool {
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .any(|v| {
-            v["type"].as_str() == Some("attention_answer")
-                && v["data"]["item_id"].as_str() == Some(item_id)
-                && v["data"]["superseded"].as_bool() != Some(true)
+            v.pointer("/type").and_then(Value::as_str) == Some("attention_answer")
+                && v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id)
+                && v.pointer("/data/superseded").and_then(Value::as_bool) != Some(true)
         })
 }
 

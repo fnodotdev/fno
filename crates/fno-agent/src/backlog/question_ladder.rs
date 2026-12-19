@@ -378,12 +378,15 @@ fn step(
     let held = Held {
         node: data["node"].as_str(),
         holder: session,
-        scope: data["rung"]["scope"].as_str(),
+        scope: data.pointer("/rung/scope").and_then(Value::as_str),
         skip: &skip,
     };
     match climb(&held, w) {
         Climb::Successor(owner) => {
-            let level = data["rung"]["level"].as_str().unwrap_or("lead");
+            let level = data
+                .pointer("/rung/level")
+                .and_then(Value::as_str)
+                .unwrap_or("lead");
             Step::Move(Some(rung_json(&owner, level, interval)))
         }
         Climb::Up(owner) => Step::Move(Some(rung_json(&owner, "higher", interval))),
@@ -425,8 +428,8 @@ pub(crate) fn holder_beat(
         .ok()
         .flatten()
         .and_then(|row| {
-            row["ts"]
-                .as_str()
+            row.pointer("/ts")
+                .and_then(Value::as_str)
                 .and_then(crate::event_store::parse_rfc3339_ms)
         })
         .map(|ms| ms / 1000);
@@ -495,13 +498,24 @@ fn due_rows<'a>(
 /// user's board when only the user rules it. One holder gets one wake that
 /// carries all of its rows. An unreadable world moves nothing.
 pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Path, now: i64) {
+    climb_unanswered_with(home, now, &|| world(home, config_cwd), &mut wake_session);
+}
+
+/// The world and `wake` are injected so a test stages the leads and records
+/// the wakes instead of sending them.
+fn climb_unanswered_with(
+    home: &crate::paths::AgentsHome,
+    now: i64,
+    world: &dyn Fn() -> Result<World, String>,
+    wake: &mut dyn FnMut(&str, &str),
+) {
     let index = crate::provider_cap::questions_path(home);
     let (asked, closed) = crate::question_intake::question_rows(&index);
     let due = due_rows(&asked, &closed, home, now);
     if due.is_empty() {
         return;
     }
-    let w = match world(home, config_cwd) {
+    let w = match world() {
         Ok(w) => w,
         Err(e) => {
             eprintln!("question ladder: nothing climbs: {e}");
@@ -525,7 +539,9 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
             Step::Move(next) => climbed(row, next, "no answer by the holder's next beat", &ts),
             Step::Again => {
                 let mut same = row.clone();
-                same["ts"] = json!(ts);
+                if let Some(fields) = same.as_object_mut() {
+                    fields.insert("ts".into(), json!(ts));
+                }
                 same
             }
         };
@@ -534,7 +550,7 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
             continue;
         }
         let question = data["question"].as_str().unwrap_or("");
-        match holder(&moved["data"]) {
+        match moved.pointer("/data").and_then(holder) {
             Some(session) => notes
                 .entry(session.to_string())
                 .or_default()
@@ -549,7 +565,7 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
         }
     }
     for (session, notes) in notes {
-        wake_session(&session, &notes.join("\n\n---\n\n"));
+        wake(&session, &notes.join("\n\n---\n\n"));
     }
 }
 
@@ -797,7 +813,10 @@ pub(crate) fn raise_blocker(
     .iter()
     .map(|arg| (*arg).to_string())
     .collect();
-    let (code, stdout, stderr) = run(&argv, &cwd.to_string_lossy());
+    // A worktree can be gone before its session is; the ask names its node, so
+    // it needs no directory of its own.
+    let dir = if cwd.is_dir() { cwd } else { Path::new("") };
+    let (code, stdout, stderr) = run(&argv, &dir.to_string_lossy());
     if code != 0 {
         // Two raises can race; the loser's dedup refusal names the same row.
         return open_blocker(blocker.node, &subject).ok_or(RaiseError::Refused {

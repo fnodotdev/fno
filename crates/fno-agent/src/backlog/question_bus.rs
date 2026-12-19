@@ -199,8 +199,8 @@ pub(crate) fn relays(index: &Path, item_id: &str) -> Vec<Relay> {
     crate::event_store::journal_text(index, &["attention_answer"])
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|v| v["data"]["item_id"].as_str() == Some(item_id))
-        .filter_map(|v| Relay::deserialize(&v["data"]["relay"]).ok())
+        .filter(|v| v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id))
+        .filter_map(|v| Relay::deserialize(v.pointer("/data/relay")?).ok())
         .collect()
 }
 
@@ -655,7 +655,9 @@ fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, St
         };
         let (Some(origin_machine), Some(origin_id)) = (
             peer_origin(asked),
-            asked["data"]["origin_question_id"].as_str(),
+            asked
+                .pointer("/data/origin_question_id")
+                .and_then(Value::as_str),
         ) else {
             continue;
         };
@@ -872,7 +874,7 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
         return Applied::Refused("this machine no longer holds the question".into());
     };
     if let Some(close) = now.closed.get(origin_id) {
-        return if close["data"]["closed_by"].as_str() == Some(by.as_str()) {
+        return if close.pointer("/data/closed_by").and_then(Value::as_str) == Some(by.as_str()) {
             Applied::Done
         } else {
             Applied::Refused(format!("it closed first: {}", close_reason(close)))
@@ -935,8 +937,9 @@ fn peer_request(
     question: &Value,
     by: &str,
 ) -> crate::question_clear::ClearRequest {
-    let cwd = question["data"]["cwd"]
-        .as_str()
+    let cwd = question
+        .pointer("/data/cwd")
+        .and_then(Value::as_str)
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .unwrap_or_else(|| me.root.clone());
@@ -1065,7 +1068,7 @@ fn tell_withdrawer(
 ) -> Result<(), crate::backlog::api::ApiError> {
     let by = fetch_answer_record(remote, &me.machine, key)
         .map_err(crate::backlog::api::ApiError)?
-        .and_then(|record| Relay::deserialize(&record["data"]["relay"]).ok())
+        .and_then(|record| Relay::deserialize(record.pointer("/data/relay")?).ok())
         .and_then(|relay| match relay {
             Relay::Withdraw { by_session, .. } => by_session,
             Relay::Chat { .. } => None,

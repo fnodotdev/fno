@@ -822,7 +822,8 @@ pub(crate) struct CachedFacts {
 pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
     let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
     let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
-    let out = &row["output"];
+    let out = row.pointer("/output")?;
+    let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
     let failed: Vec<String> = out["failures"]
         .as_array()
         .into_iter()
@@ -835,7 +836,9 @@ pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<Ca
             && !crate::outside_holds::all_outside_holds(&failed),
         world: format!(
             "{head}|{}|{}|{}",
-            out["pr_state"], out["verdict"], out["review_coverage"]["reviewed_count"]
+            fact("/pr_state"),
+            fact("/verdict"),
+            fact("/review_coverage/reviewed_count")
         ),
         head,
     })

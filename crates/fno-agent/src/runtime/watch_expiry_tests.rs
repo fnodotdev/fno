@@ -86,6 +86,7 @@ fn a_daemon_stop_ends_its_session_watch_and_spares_a_same_name_respawn() {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
     const ARMED: i64 = 1_000_000;
     const BOUND: i64 = ARMED + 900_000;
@@ -228,7 +229,11 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
         let mut evidence = vec![watch_row(blocker)];
         evidence.extend(wakes.into_iter().map(wake));
         let watch = watch_of(&evidence[0]).unwrap();
-        let host = HostFacts { started_ms, turn };
+        let host = HostFacts {
+            started_ms,
+            turn,
+            ..Default::default()
+        };
         assert_eq!(due(&watch, now, &evidence, Some(&host)), verdict, "{why}");
     }
     // A stop row that carries only the run id still ends the watch.
@@ -247,6 +252,7 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn replay_a_resumed_host_wakes_its_session_once_by_the_harness_id() {
     // The measured order: a claude worker armed a ci watch under its run id,
     // its host restarted about three minutes later with no turn, and the

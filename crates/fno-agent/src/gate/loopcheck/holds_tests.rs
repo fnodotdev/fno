@@ -6,6 +6,7 @@ fn a_hold_reads_its_whole_family_and_parks_only_on_a_live_wait() {
     gated_types_cover_every_schema_question_family_type();
     replay_a_wait_on_a_person_parks_once_with_no_watcher();
     only_an_identical_wait_on_the_last_stop_counts_as_a_repeat();
+    a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire();
 }
 
 fn gated_types_cover_every_schema_question_family_type() {
@@ -44,6 +45,7 @@ fn journal(dir: &std::path::Path, rows: &[Value]) -> PathBuf {
     path
 }
 
+#[allow(clippy::indexing_slicing)]
 fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
     use super::super::person_park::{hold_for, park, questions, Fire, Hold, LeadUnread, Records};
     // The measured session: its lead asked D3990 on the worker's node with
@@ -121,8 +123,9 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         manifest: "",
         head_sha: "abc",
         journals: &[],
+        can_idle: true,
     };
-    let stop = park(&d3990, Some(428), &fire, &|kind, row| {
+    let stop = park(&d3990, Some(428), Some("o/b"), &fire, &|kind, row| {
         emitted.borrow_mut().push((kind.to_string(), row));
     });
     let QuestionGateStop::Terminate { message, .. } = stop else {
@@ -136,6 +139,7 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         .iter()
         .all(|(_, row)| row["expires_at_ms"].is_null()));
     assert_eq!(emitted[1].1["held"], serde_json::json!(["D3990"]));
+    assert_eq!(emitted[1].1["repo"], "o/b", "the sweep reads the same repo");
 }
 
 fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
@@ -149,6 +153,7 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
         manifest: "",
         head_sha,
         journals: &[],
+        can_idle: true,
     };
     let key = repeat_key("review", None, &fire("abc")).unwrap();
     let row = |key: Option<&str>| {
@@ -177,4 +182,39 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
     for by_design in ["ci", "merge_slot", "local"] {
         assert_eq!(repeat_key(by_design, None, &fire("abc")), None);
     }
+}
+
+fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
+    use super::super::person_park::{raise_repeat, repeat_key, Fire};
+    let root = crate::paths::DeclaredRoot::declare("repeat-raise");
+    let fire = Fire {
+        cwd: root.path(),
+        session_id: "run",
+        node_id: "x-1",
+        manifest: "",
+        head_sha: "abc",
+        journals: &[],
+        can_idle: true,
+    };
+    let key = repeat_key("review", None, &fire).unwrap();
+    let mut asks: Vec<Vec<String>> = Vec::new();
+    let mut landed = |argv: &[String], _: &str| {
+        asks.push(argv.to_vec());
+        (0, "q-aa11".to_string(), String::new())
+    };
+    // The return value is a line for the stop message. It carries no stop, so
+    // the watch that the review ends keeps running.
+    let note = raise_repeat("review", Some(7), &key, "22:00", &fire, &mut landed).unwrap();
+    assert!(note.contains("asks your lead"), "{note}");
+    assert_eq!(asks.len(), 1);
+    assert!(asks
+        .iter()
+        .flatten()
+        .any(|arg| arg.contains("review of PR #7")));
+    let mut refused = |_: &[String], _: &str| (1, String::new(), "no door".to_string());
+    let note = raise_repeat("review", Some(7), &key, "22:00", &fire, &mut refused).unwrap();
+    assert!(
+        note.contains("failed") && note.contains("no door"),
+        "{note}"
+    );
 }

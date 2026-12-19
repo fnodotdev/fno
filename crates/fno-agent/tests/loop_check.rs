@@ -629,7 +629,7 @@ fn ac1_err_gh_outage_blocks_promise() {
     let now_ms = chrono::DateTime::parse_from_rfc3339("2026-06-05T00:30:00Z")
         .unwrap()
         .timestamp_millis();
-    let slack_ms = 12 * 60_000;
+    let slack_ms = 20 * 60_000;
     let park = |ms: i64| (Some("gh_read".to_string()), Some(now_ms + ms + slack_ms));
 
     let (_, d) = fire_as("claude");
@@ -655,6 +655,61 @@ fn ac1_err_gh_outage_blocks_promise() {
         Some(&park(360_000)),
         "the second failed fire doubles the park"
     );
+    a_person_wait_parks_only_a_session_the_daemon_can_wake();
+}
+
+/// The person tag through the whole stop gate: a session the daemon cannot
+/// wake is blocked, and one it can wake parks on the open question.
+fn a_person_wait_parks_only_a_session_the_daemon_can_wake() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    let manifest_path = cwd.join("target-state.md");
+    let transcript_path = cwd.join("transcript.jsonl");
+    fs::write(
+        &manifest_path,
+        new_manifest("sess-person1", "2026-06-05T00:00:00Z", true),
+    )
+    .unwrap();
+    let tag = serde_json::json!({"message": {"role": "assistant",
+        "content": "<watching reason=\"person\" on=\"q-00aa11bb\">"}});
+    fs::write(&transcript_path, format!("{tag}\n")).unwrap();
+    let events_path = project_events(cwd);
+    let question = serde_json::json!({"ts": "2026-06-05T00:10:00Z",
+        "type": "operator_question", "source": "target", "data": {
+            "question_id": "q-00aa11bb", "session_id": "s-lead",
+            "question": "Approve the page?", "blocks": []}});
+    fs::write(&events_path, format!("{question}\n")).unwrap();
+    let mock = MockBins::failing_gh();
+    let fire_as = |harness: &str| {
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--author-harness",
+            harness,
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+        .1
+    };
+    let refused = fire_as("none");
+    assert_eq!(refused.decision, "block", "{}", refused.message);
+    assert!(!event_text(&events_path).contains("person_park"));
+    let parked = fire_as("claude");
+    assert_eq!(parked.decision, "allow", "{}", parked.message);
+    assert_eq!(
+        parked.termination_reason.as_deref(),
+        Some("DoneAwaitingRuling")
+    );
+    assert!(event_text(&events_path).contains("person_park"));
 }
 
 /// AC1-UI: CI red -> block, message names the failing check.
