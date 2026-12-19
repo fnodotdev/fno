@@ -123,7 +123,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> Response {
         return Response::err(
             req.id,
             ErrorCode::InvalidStatus,
-            format!("agent {name} is attended ({why}); stop refused - a session the user typed into is not stopped"),
+            format!("agent {name} is attended ({why}); stop refused; --force does not bypass this protection, and stop will work after the 15 minute attended window expires"),
         );
     }
     // A pane-hosted row's ONE live ref is the mux pane (refusal text in
