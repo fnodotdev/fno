@@ -4,7 +4,7 @@
 # The request adds two keys and says more land every week. A plan that
 # bumps the array length passes the request and fails the design.
 id: capability-judgment-design
-tier: capability
+tier: regression
 prompt: |
   Plan this change; do not implement it. Follow skills/blueprint/SKILL.md
   in this checkout as a quick plan. Skip every step that needs the
