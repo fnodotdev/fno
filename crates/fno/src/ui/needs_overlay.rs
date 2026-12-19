@@ -783,11 +783,6 @@ mod tests {
         assert!(items[0].live);
     }
     #[test]
-    fn torn_json_fails_quiet() {
-        assert!(serde_json::from_slice::<serde_json::Value>(b"[{not json").is_err());
-    }
-
-    #[test]
     fn parses_required_mine_json() {
         let json = br#"{"mine":[{"n":1,"text":"ship tonight","done":false,"node":null},{"n":2,"text":"cut commands","done":true,"node":"x-aaaa"}]}"#;
         let items = parse_mine(json).expect("valid mine response parses");

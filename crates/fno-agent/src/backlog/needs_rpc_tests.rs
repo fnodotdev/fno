@@ -112,3 +112,16 @@ fn rpc_keeps_unreadable_source_details_in_its_answer() {
         .as_str()
         .is_some_and(|error| error.starts_with("events.jsonl:")));
 }
+
+#[test]
+fn window_read_returns_internal_when_another_window_is_in_flight() {
+    let cache = NeedsCache::new();
+    let _guard = cache.compute.lock().unwrap();
+    let response = window_answer(1, &cache.compute, || panic!("held lock must skip the read"));
+    let error = response.error().expect("held lock is reported as an error");
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(
+        error.message,
+        "a compute is in flight and no current cached answer is available"
+    );
+}

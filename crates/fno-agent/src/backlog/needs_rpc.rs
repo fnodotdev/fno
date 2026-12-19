@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 const ITEMS_CACHE_TTL: Duration = Duration::from_secs(10);
+const COMPUTE_IN_FLIGHT: &str = "a compute is in flight and no current cached answer is available";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,9 +61,10 @@ impl NeedsCache {
                 return Ok((payload, None, age));
             }
         }
-        let _guard: MutexGuard<'_, ()> = self.compute.try_lock().map_err(|_| {
-            "a compute is in flight and no current cached answer is available".to_string()
-        })?;
+        let _guard: MutexGuard<'_, ()> = self
+            .compute
+            .try_lock()
+            .map_err(|_| COMPUTE_IN_FLIGHT.to_string())?;
         let (payload, error) = compute();
         if error.is_none() {
             if let Some(mark) = mark {
@@ -94,6 +96,17 @@ impl NeedsCache {
         }
         Some((entry.payload.clone(), age.as_secs()))
     }
+}
+
+fn window_answer(id: u64, compute: &Mutex<()>, read: impl FnOnce() -> Value) -> Response {
+    let _guard = match compute.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Response::err(id, ErrorCode::Internal, COMPUTE_IN_FLIGHT)
+        }
+    };
+    Response::ok(id, json!({"answer": read(), "cached_s": 0}))
 }
 
 fn cache() -> &'static NeedsCache {
@@ -147,9 +160,9 @@ pub(crate) fn rpc(home: &AgentsHome, req: &Request) -> Response {
                     "missing `since_epoch` for the window leg",
                 );
             };
-            let items =
-                crate::needs::window_items(home, cwd, since, crate::needs::DEFAULT_FIRES_FLOOR);
-            Response::ok(req.id, json!({"answer": items, "cached_s": 0}))
+            window_answer(req.id, &cache().compute, || {
+                crate::needs::window_items(home, cwd, since, crate::needs::DEFAULT_FIRES_FLOOR)
+            })
         }
     }
 }
