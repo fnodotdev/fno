@@ -206,7 +206,7 @@ mod tests {
                 std::process::ExitStatus::from_raw(1 << 8)
             },
             stdout: Vec::new(),
-            stderr: format!("ANTHROPIC_API_KEY=secret-value {}", "x".repeat(700)).into_bytes(),
+            stderr: format!("{} ANTHROPIC_API_KEY=secret-value", "x".repeat(700)).into_bytes(),
         };
         let detail = lossy_trim(&output);
         assert!(!detail.contains("secret-value"));
