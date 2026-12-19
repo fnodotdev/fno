@@ -2,8 +2,7 @@
 # Clean-machine smoke for the fno.sh curl-one-liner channel.
 #
 # Given a release tarball (fno-agent-<platform>.tar.gz) and its .sha256
-# beside it, run the REPO COPY of the installer against it (FNO_INSTALL_TARBALL)
-# and prove:
+# beside it, run the repo's installer against it (FNO_INSTALL_TARBALL) and prove:
 #
 #   1. `sh scripts/install/fno.sh` installs and reports success,
 #   2. the four core binaries land in ~/.fno/install/bin and are linked into
@@ -44,6 +43,10 @@ trap 'rm -rf "$BASE_TMP"' EXIT
 WORK="$BASE_TMP/work"
 mkdir -p "$WORK" "$BASE_TMP/home"
 cd "$WORK" || { echo "FAIL[env] cd to $WORK failed"; exit 1; }
+# Run a lone copy, as fno.sh serves it. In the tree, a nightly or rc version
+# stamp puts the installer on that channel, which never compares to stable.
+cp "$INSTALLER" "$BASE_TMP/fno.sh" || { echo "FAIL[env] copy of $INSTALLER failed"; exit 1; }
+INSTALLER="$BASE_TMP/fno.sh"
 
 export HOME="$BASE_TMP/home" SHELL=/bin/sh FNO_NO_WIRE=1
 unset FNO_STATE_DIR FNO_INSTALL_DIR
