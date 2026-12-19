@@ -423,23 +423,7 @@ pub fn run(args: &[String]) -> i32 {
     match resolve_live_sender(&to_msg) {
         Some(live_sender) => {
             let target = if live_sender == crate::help_router::SENDER {
-                let query = crate::chats::ShowQuery {
-                    thread: false,
-                    json: true,
-                    all: true,
-                    limit: 1,
-                    caller: None,
-                };
-                let asker = crate::chats::show_at(
-                    &crate::chats::chats_dir(),
-                    &crate::chats::index_path(),
-                    &to_msg,
-                    &query,
-                )
-                .ok()
-                .and_then(|text| serde_json::from_str::<HelpMailBody>(&text).ok())
-                .and_then(|row| row.body.as_deref().and_then(help_asker));
-                match asker {
+                match stored_help_asker(&to_msg) {
                     Some(asker) => asker,
                     None => {
                         return floor_to(
@@ -477,6 +461,25 @@ pub fn run(args: &[String]) -> i32 {
 #[derive(serde::Deserialize)]
 struct HelpMailBody {
     body: Option<String>,
+}
+
+fn stored_help_asker(msg_id: &str) -> Option<String> {
+    let query = crate::chats::ShowQuery {
+        thread: false,
+        json: true,
+        all: true,
+        limit: 1,
+        caller: None,
+    };
+    crate::chats::show_at(
+        &crate::chats::chats_dir(),
+        &crate::chats::index_path(),
+        msg_id,
+        &query,
+    )
+    .ok()
+    .and_then(|text| serde_json::from_str::<HelpMailBody>(&text).ok())
+    .and_then(|row| row.body.as_deref().and_then(help_asker))
 }
 
 fn help_asker(body: &str) -> Option<String> {
