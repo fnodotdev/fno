@@ -1229,7 +1229,7 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
     }
-    let mut changed = false;
+    let changed;
     let mut readable = true;
     for path in journals {
         let held = caches.journals.entry(path.clone()).or_default();
@@ -1286,18 +1286,32 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     }
     let revisions: Vec<_> = journals
         .iter()
-        .map(|p| caches.journals[p].revision)
+        .map(|p| {
+            caches
+                .journals
+                .get(p)
+                .expect("every requested journal was read")
+                .revision
+        })
         .collect();
     let cache = caches.answers.entry(journals.to_vec()).or_default();
-    changed |= cache.answer.is_none() || cache.revisions != revisions;
+    changed = cache.answer.is_none() || cache.revisions != revisions;
     if changed {
         let mut fold = HeldFold::default();
         let mut recovery_raw = String::new();
-        let recovery = journals
-            .iter()
-            .any(|p| caches.journals[p].raw.contains("\"_history_only\":true"));
+        let recovery = journals.iter().any(|p| {
+            caches
+                .journals
+                .get(p)
+                .expect("every requested journal was read")
+                .raw
+                .contains("\"_history_only\":true")
+        });
         for path in journals {
-            let journal = &caches.journals[path];
+            let journal = caches
+                .journals
+                .get(path)
+                .expect("every requested journal was read");
             fold.asked.extend(journal.fold.asked.clone());
             fold.closed.extend(journal.fold.closed.iter().cloned());
             if recovery {
@@ -1324,7 +1338,10 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         cache.revisions = revisions;
         cache.answer = Some(answer);
     }
-    caches.answers[journals]
+    caches
+        .answers
+        .get(journals)
+        .expect("a question read installs its cache")
         .answer
         .as_ref()
         .expect("a changed question read installs an answer")
