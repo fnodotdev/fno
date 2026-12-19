@@ -132,15 +132,11 @@ pub fn run(opts: ShotOptions) -> i32 {
                 Ok(handle) => handle,
                 Err(error) => {
                     eprintln!("fno-app --shot: the window did not open: {error}");
-                    if let Err(update_error) = cx.update(|cx| quit_shot(cx, 1)) {
-                        eprintln!("fno-app --shot: could not quit after window-open failure: {update_error}");
-                        remove_pin_dir(&pin_dir());
-                        std::process::exit(1);
-                    }
+                    cx.update(|cx| quit_shot(cx, 1));
                     return;
                 }
             };
-            let window = cx.update(|cx| {
+            let w = cx.update(|cx| {
                 // SAFETY: NSApp enumeration over this process's own windows only.
                 let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
                     eprintln!("fno-app --shot: the shot window did not open");
@@ -163,14 +159,6 @@ pub fn run(opts: ShotOptions) -> i32 {
                 }
                 w
             });
-            let w = match window {
-                Ok(window) => window,
-                Err(error) => {
-                    eprintln!("fno-app --shot: cannot check the opened window: {error}");
-                    remove_pin_dir(&pin_dir());
-                    std::process::exit(1);
-                }
-            };
             // The board feeds land after the first paint. Poll the
             // board's settled flag, refresh once the feeds land, then
             // capture. The display link keeps running (the window stays
@@ -227,6 +215,11 @@ fn configure_shot_window(cx: &mut App) {
         cx.quit();
         std::process::exit(1);
     };
+    // The tile's precision lock re-arms on a full-alpha present. Measured:
+    // fading at birth and raising for capture yields the same 244k colors as
+    // an always-full-alpha control.
+    // Off-screen windows never composite because GPUI gates its display link
+    // on visible occlusion, and the capture tool cannot image them.
     // SAFETY: setter on the window this process owns; the floating
     // level keeps occlusion visible under covering windows.
     let _: () = unsafe { msg_send![w, setLevel: 3isize] };

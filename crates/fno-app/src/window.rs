@@ -4787,17 +4787,13 @@ pub fn run(
         cx.spawn(async move |cx| {
             if let Err(e) = opened.await {
                 eprintln!("fno-app: cannot open a window: {e}");
-                if let Err(update_error) = cx.update(|cx| cx.quit()) {
-                    eprintln!("fno-app: cannot quit after window-open failure: {update_error}");
-                }
+                cx.update(|cx| cx.quit());
                 return;
             }
-            if let Err(e) = cx.update(|cx| {
+            cx.update(|cx| {
                 cx.on_window_closed(|cx, _| cx.quit()).detach();
                 cx.activate(true);
-            }) {
-                eprintln!("fno-app: cannot activate the opened window: {e}");
-            }
+            });
         })
         .detach();
     });
