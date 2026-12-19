@@ -153,6 +153,8 @@ pub enum UiShot {
     Scrolled,
     /// The demo row's read-only PR sheet, as an alt-click opens it.
     PrSheet,
+    /// The Mail panel with unread rows beside a chat holding an open mail card.
+    Mail,
 }
 
 /// The --shot-first-run values.
