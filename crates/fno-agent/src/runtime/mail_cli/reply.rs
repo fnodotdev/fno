@@ -473,13 +473,28 @@ fn directed_lane_reply(
     } else if is_system_sender(&target) {
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
-        return floor_to(
-            &target,
-            body_text,
-            parsed.from_project.as_deref(),
-            to_msg,
-            origin,
-        );
+        let asker = if target == crate::help_router::SENDER {
+            str_field("body").and_then(|body| {
+                body.lines()
+                    .rev()
+                    .filter_map(|line| line.strip_prefix("asker: "))
+                    .find(|id| is_full_session_id(id))
+                    .map(str::to_string)
+            })
+        } else {
+            None
+        };
+        if let Some(asker) = asker {
+            target = asker;
+        } else {
+            return floor_to(
+                &target,
+                body_text,
+                parsed.from_project.as_deref(),
+                to_msg,
+                origin,
+            );
+        }
     } else if to_kind == "session" {
         // A session-addressed record without full sender provenance may use
         // its stored sender only when current discovery proves that token

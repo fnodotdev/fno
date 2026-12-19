@@ -649,3 +649,65 @@ fn reply_to_a_system_arm_sender_lands_on_the_bus() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn reply_to_help_router_reaches_asker() {
+    let root = temp_root("help-asker");
+    let asker = "9a063cd3-69d4-415a-ada5-649b0164189c";
+    let mut row = bus_row(
+        "msg-help",
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
+    );
+    row.as_object_mut().expect("bus row").insert(
+        "body".into(),
+        serde_json::json!(format!("help\nasker: {asker}\nread-proof: marker")),
+    );
+    seed_bus(&root, &[row]);
+    let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
+    let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
+    let replies: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["id"] != "msg-help")
+        .collect();
+    assert_eq!(replies.len(), 1, "{}{}", leg.stdout, leg.stderr);
+    let to = replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str);
+    assert_eq!(to, Some(asker));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn reply_to_help_router_without_asker_stays_on_floor() {
+    let root = temp_root("help-no-asker");
+    seed_bus(
+        &root,
+        &[bus_row(
+            "msg-help",
+            "fno/help-router",
+            "claude-capture1",
+            "send",
+            Some("name"),
+            None,
+        )],
+    );
+    let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
+    let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
+    let replies: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["id"] != "msg-help")
+        .collect();
+    assert_eq!(replies.len(), 1, "{}{}", leg.stdout, leg.stderr);
+    assert!(replies[0]["to"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("help-router"));
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -757,3 +757,19 @@ fn checked_in_routing_page_matches_the_renderer() {
         "docs/architecture/help-routing.md is stale; rerun with HELP_ROUTING_BLESS=1"
     );
 }
+
+#[test]
+fn route_body_names_the_asking_harness_session() {
+    let session = "9a063cd3-69d4-415a-ada5-649b0164189c";
+    let body = route_body(
+        "run-id",
+        Some(session),
+        HelpClass::Question,
+        "turn",
+        "help",
+        None,
+        "",
+        None,
+    );
+    assert!(body.contains(&format!("\nasker: {session}\nread-proof:")));
+}
