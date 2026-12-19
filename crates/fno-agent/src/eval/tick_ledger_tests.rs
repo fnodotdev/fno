@@ -1674,3 +1674,38 @@ fn served_fold_with_foreign_journals_is_refused() {
         "a fold for another home's journals is refused"
     );
 }
+
+/// A prune that empties a store hands its rowids out again, so the fold
+/// seeds again instead of reading past its old boundary. Between prunes the
+/// tail read folds fold rows alone.
+#[test]
+fn a_refresh_equals_a_fresh_seed_across_a_prune_and_a_mixed_tail() {
+    let home = crate::paths::AgentsHome::at(temp_dir().join("agents"));
+    let journal_list = journals(&home);
+    let journal = journal_list.first().expect("the home has a journal");
+    let store = crate::event_store::store_path(journal);
+    let tick = |ago: u64, arm: &str| store_tick(&stamp_ago(ago), arm, 1, json!(null), json!(null));
+    append_envelopes(journal, &[tick(30 * 86_400, "old")]);
+    let now = parse_rfc3339_unix(&stamp_ago(0)).unwrap();
+    let (mut state, mut last) = seed_arm_fold(&journal_list, now).expect("a store seeds");
+
+    crate::event_store::import_all(journal).unwrap();
+    let top = crate::event_store::store_max_seq(&store).unwrap();
+    assert_eq!(top, 0, "the pass pruned the only row");
+    append_envelopes(journal, &[tick(90, "reused")]);
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    assert!(state.newest.contains_key("reused") && state.max_ts.contains_key("reused"));
+
+    let noise = json!({"ts": stamp_ago(50), "type": "lead_checkin", "source": "loop",
+                       "data": {"scope": "x-aaaa", "change": "noise"}});
+    append_envelopes(journal, &[noise, tick(40, "tail")]);
+    let tail = crate::event_store::store_tail_rows(&store, top, ARM_ROW_TYPES).unwrap();
+    assert_eq!(tail.len(), 2, "a row of another type is never handed back");
+    assert!(refresh_arm_fold(&mut state, &journal_list, &mut last, now));
+    let (fresh, _) = seed_arm_fold(&journal_list, now).unwrap();
+    assert!(state.newest.contains_key("tail"));
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        serde_json::to_value(&fresh).unwrap()
+    );
+}

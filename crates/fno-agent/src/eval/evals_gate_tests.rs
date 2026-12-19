@@ -537,6 +537,35 @@ fn a_main_run_with_no_grade_keeps_its_cause_and_retries_up_to_the_cap() {
         state.last_note
     );
     assert!(state.worker.baseline.is_none());
+
+    let mut state = load_state(&dir);
+    if let Some(run) = state.main_run.clone() {
+        let seat = if run.seat == LEAD.name {
+            &LEAD
+        } else {
+            &WORKER
+        };
+        assert!(matches!(
+            clear_main(&mut state, seat),
+            Err(GateRunError::MainRunning(_))
+        ));
+        state.main_run = None;
+    }
+    clear_main(&mut state, &LEAD).unwrap();
+    assert!(
+        state.worker.main_failure.is_some(),
+        "lead clear leaves worker"
+    );
+    assert!(clear_main(&mut state, &WORKER)
+        .unwrap()
+        .contains("after 3 tries"));
+    save_state(&dir, &state);
+    w.tick(true, at(4));
+    assert_eq!(
+        w.spawns.borrow().len(),
+        MAIN_MAX_TRIES as usize + 2,
+        "a cleared give-up relaunches"
+    );
 }
 
 #[test]

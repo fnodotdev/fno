@@ -72,7 +72,7 @@ pub fn run_scoreboard(args: &[String]) -> i32 {
         // The folds saw the scoped entries too (out-of-project nodes never
         // joined an outcome on the Python leg).
         if let Some(entries) = scoped.get("entries").and_then(Value::as_array) {
-            inputs.graph_nodes = std::sync::Arc::new(entries.clone());
+            inputs.graph_nodes = entries.clone();
         }
         scope = inputs
             .classified

@@ -320,9 +320,14 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
         )
     }
     // Detached, own process group: the daemon must outlive this client.
-    let mut cmd = tokio::process::Command::new(&lane.image);
-    cmd.args(lane.lane_argv);
-    cmd.process_group(0);
+    let eval_worker =
+        std::env::var_os(crate::evals::runner::EVAL_WORKER_MARKER).is_some_and(|v| v == "1");
+    let mut cmd = daemon_command(
+        lane,
+        home,
+        eval_worker,
+        std::env::var_os("FNO_AGENT_WORKER_BIN"),
+    );
     // The daemon outlives this client. Inheriting a caller's captured stdout or
     // stderr keeps `Command::output()` open after the client exits, so a
     // captured spawn/restart waits forever on a pipe the daemon owns. stderr
@@ -341,31 +346,6 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
         .map(|file| std::process::Stdio::from(file))
         .unwrap_or(std::process::Stdio::null());
     cmd.stderr(stderr_sink);
-    cmd.env("FNO_AGENT_HOME", home.root());
-    // Name the home in argv too, not just the env: the ps row must be
-    // attributable to the home it serves, which is how 78 unattributable
-    // daemons accumulated unnoticed. The daemon refuses a --home that
-    // disagrees with the env rather than silently preferring one.
-    cmd.arg("--home").arg(home.root());
-    // Scrub the ambient harness session markers from the daemon's environment.
-    // A daemon lazy-started from inside a session otherwise carries that
-    // session's CLAUDE_CODE_SESSION_ID for its lifetime, and every
-    // daemon-minted PTY worker row then records that stale session as its
-    // parent (laundered lineage) while `resolve_harness` tags the daemon's own
-    // claims with a harness it does not own - the exact leak the two-family
-    // refusal exists to prevent, on the one path it could not see.
-    crate::claims::scrub_identity_env(cmd.as_std_mut());
-    // Strip any inherited owner lease: the daemon is a machine-level host,
-    // not a fleet worker. A lazy-start or restart from a session whose shell
-    // carries a leaked FNO_OWNER_* (a pane shell's old stamp, a test run's
-    // owner) must not hand the new daemon a lease naming a dead owner --
-    // bin/daemon.rs refuses that start (exit 3) and `fno restart` fails
-    // with it.
-    crate::process_owner::strip_owner_lease(cmd.as_std_mut());
-    // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
-    if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
-        cmd.env("FNO_AGENT_WORKER_BIN", v);
-    }
     let mut child = cmd.spawn()?;
 
     while start.elapsed() < budget {
@@ -407,6 +387,124 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     // the wait branch above instead of spawning a competitor for it.
     drop(child);
     Err(ClientError::DaemonStartTimeout(budget))
+}
+
+/// The daemon's launch command before stdio: argv, env scrubs and cwd. The
+/// launcher's env arrives as arguments, so a test drives the same builder
+/// `ensure_daemon` spawns from.
+fn daemon_command(
+    lane: &LaneLaunch,
+    home: &AgentsHome,
+    eval_worker: bool,
+    worker_bin: Option<std::ffi::OsString>,
+) -> tokio::process::Command {
+    // Detached, own process group: the daemon must outlive this client.
+    let mut cmd = tokio::process::Command::new(&lane.image);
+    cmd.args(lane.lane_argv);
+    cmd.process_group(0);
+    cmd.env("FNO_AGENT_HOME", home.root());
+    // Name the home in argv too, not just the env: the ps row must be
+    // attributable to the home it serves, which is how 78 unattributable
+    // daemons accumulated unnoticed. The daemon refuses a --home that
+    // disagrees with the env rather than silently preferring one.
+    cmd.arg("--home").arg(home.root());
+    // Scrub the ambient harness session markers from the daemon's environment.
+    // A daemon lazy-started from inside a session otherwise carries that
+    // session's CLAUDE_CODE_SESSION_ID for its lifetime, and every
+    // daemon-minted PTY worker row then records that stale session as its
+    // parent (laundered lineage) while `resolve_harness` tags the daemon's own
+    // claims with a harness it does not own - the exact leak the two-family
+    // refusal exists to prevent, on the one path it could not see.
+    crate::claims::scrub_identity_env(cmd.as_std_mut());
+    // Strip any inherited owner lease: the daemon is a machine-level host,
+    // not a fleet worker. A lazy-start or restart from a session whose shell
+    // carries a leaked FNO_OWNER_* (a pane shell's old stamp, a test run's
+    // owner) must not hand the new daemon a lease naming a dead owner --
+    // bin/daemon.rs refuses that start (exit 3) and `fno restart` fails
+    // with it.
+    crate::process_owner::strip_owner_lease(cmd.as_std_mut());
+    scrub_daemon_launch(cmd.as_std_mut(), home.root(), eval_worker);
+    // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
+    if let Some(v) = worker_bin {
+        cmd.env("FNO_AGENT_WORKER_BIN", v);
+    }
+    cmd
+}
+
+/// The daemon is a machine-level host. Started from an eval worker it
+/// would otherwise serve the whole machine from the eval sandbox: its Claude
+/// config root hides every real transcript, its spaces root is a temp dir, and
+/// its cwd is the eval's throwaway repo. Drop every pin the eval runner sets
+/// and start in the agents home. A caller that is no eval worker is left untouched.
+fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, eval: bool) {
+    if !eval {
+        return;
+    }
+    for key in crate::evals::runner::pinned_env_keys() {
+        cmd.env_remove(key);
+    }
+    // The eval's throwaway repo is deleted when the trial ends; a non-eval
+    // start keeps its launcher's cwd, which daemon arms read for the repo.
+    if home.is_dir() {
+        cmd.current_dir(home);
+    }
+}
+
+#[cfg(test)]
+mod sealed_env_tests {
+    use super::daemon_command;
+    use crate::lane::LaneLaunch;
+    use crate::paths::AgentsHome;
+
+    fn launch(home: &std::path::Path, marked: bool) -> tokio::process::Command {
+        let lane = LaneLaunch {
+            image: "fno".into(),
+            lane_argv: &["agent", "internal", "runtime", "daemon"],
+        };
+        daemon_command(&lane, &AgentsHome::at(home.to_path_buf()), marked, None)
+    }
+
+    fn removed(cmd: &tokio::process::Command, key: &str) -> bool {
+        cmd.as_std()
+            .get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_none())
+    }
+
+    #[test]
+    fn a_daemon_started_by_an_eval_worker_sheds_the_sandbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+
+        let eval = launch(home, true);
+        for key in crate::evals::runner::pinned_env_keys() {
+            assert!(removed(&eval, key), "{key} must not reach the daemon");
+        }
+        for key in ["FNO_SPACES_DIR", "CLAUDE_CONFIG_DIR", "FNO_EVALS_SEALED"] {
+            assert!(removed(&eval, key), "{key} is part of the pin list");
+        }
+        assert_eq!(eval.as_std().get_current_dir(), Some(home));
+
+        let user = launch(home, false);
+        for key in [
+            "FNO_SPACES_DIR",
+            "CLAUDE_CONFIG_DIR",
+            "FNO_CLAUDE_PROJECTS_DIR",
+        ] {
+            assert!(!removed(&user, key), "a user's own {key} is kept");
+        }
+        assert_eq!(
+            user.as_std().get_current_dir(),
+            None,
+            "a user start keeps its cwd"
+        );
+
+        let absent = launch(&home.join("missing"), true);
+        assert_eq!(
+            absent.as_std().get_current_dir(),
+            None,
+            "a missing home never fails the spawn"
+        );
+    }
 }
 
 /// Each distinct line once, in first-seen order, a repeat marked `(xN)`; the

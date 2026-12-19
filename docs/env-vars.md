@@ -134,6 +134,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_EVALS_GRADER` | rs | set on an eval grade command: the cargo run door admits its test binary instead of refusing it as an agent test |
 | `FNO_EVALS_HEAD_BIN` | rs | The change gate sets it to the directory of a fresh fno-agent build. An eval grader's `fno` then runs that build and not the deployed one. |
 | `FNO_EVALS_SEALED` | rs | a sealed golden worker's spawn: drops the state grants |
+| `FNO_EVAL_WORKER` | rs | set to `1` on every eval worker and grader shell, sealed or not; a daemon lazy-started from one drops the eval pins and starts in the agents home |
 | `FNO_EVENTS_PATH` | rs | Redirects the agents journal (events.jsonl) to one file; the hermetic guard honors it on both legs. |
 | `FNO_FOLD_REPO` | rs | Overrides the repo cwd the refusal fold's daily pass works in: the filed node's `idea` subprocess runs there and the graph read resolves against it; unset, the pass inherits its own cwd. |
 | `FNO_FOOTNOTE_BIN` | rs | The `footnote` harness binary `-H footnote` launches, built from bllshttng/fnh; unset, fno-agent looks beside its own executable, then on PATH. |

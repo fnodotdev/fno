@@ -166,7 +166,7 @@ fn routing(node: Option<&Value>, model: Option<&str>) -> Value {
     let Some(node) = node else {
         return json!({"chain":[],"candidate":null,"inputs":{},"routing":"unarmed","skipped":[]});
     };
-    let command = crate::backlog_ready::effective_command(node)
+    let command = crate::backlog_ready::effective_command_for_row(node)
         .ok()
         .and_then(|v| v.0)
         .unwrap_or_else(|| "target".into());

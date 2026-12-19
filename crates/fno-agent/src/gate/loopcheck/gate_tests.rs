@@ -15,20 +15,17 @@ fn plan_key_scopes_by_last_two_segments() {
 }
 
 #[test]
-fn held_rows_read_once_per_store_stamp_and_never_hold_a_failed_read() {
-    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
-    let path = Path::new("/held-rows-test");
-    let stamp = |n: u64| vec![Some((std::time::UNIX_EPOCH, n))];
-    let mut reads = 0;
-    for n in [1, 1, 2] {
-        held_rows(&SLOT, path, stamp(n), || {
-            reads += 1;
-            Some(vec![json!({"n": n})])
-        });
-    }
-    assert_eq!(reads, 2);
-    let failed = held_rows(&SLOT, path, stamp(3), || None);
-    assert!(failed.is_empty());
-    let again = held_rows(&SLOT, path, stamp(3), || Some(vec![json!(1)]));
-    assert_eq!(again.len(), 1);
+fn the_ledger_version_moves_on_a_run_row_and_on_no_other_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    let store = crate::event_store::store_path(&journal);
+    let run = |id: &str| json!({"type": "plan", "session_id": id, "project": "widget"});
+    crate::loopcheck::seed_run_rows(&journal, &[run("s-1")]);
+    let first = runs_stamp(&store).expect("a store has a version");
+    let checkin = json!({"ts": "2026-12-01T00:00:00Z", "type": "lead_checkin", "source": "loop",
+                         "data": {"scope": "x-aaaa", "change": "noise"}});
+    crate::event_store::append_envelope(&journal, &checkin.to_string(), None).unwrap();
+    assert_eq!(runs_stamp(&store), Some(first));
+    crate::loopcheck::seed_run_rows(&journal, &[run("s-1"), run("s-2")]);
+    assert_ne!(runs_stamp(&store), Some(first));
 }

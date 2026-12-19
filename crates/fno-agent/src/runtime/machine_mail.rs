@@ -44,6 +44,8 @@ struct Request {
     recipient: String,
     body: String,
     timeout_secs: u64,
+    /// A routine notice: stored for a role holder's next prompt, no live inject.
+    routine: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Request, String> {
@@ -51,6 +53,7 @@ fn parse_args(args: &[String]) -> Result<Request, String> {
     let mut recipient = None;
     let mut body = None;
     let mut timeout_secs = 30;
+    let mut routine = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -58,6 +61,7 @@ fn parse_args(args: &[String]) -> Result<Request, String> {
                 let value = it.next().ok_or("--arm needs events-push or note-pointer")?;
                 arm = Some(MailArm::parse(value)?);
             }
+            "--routine" => routine = true,
             "--to" => {
                 recipient = Some(it.next().ok_or("--to needs a recipient")?.clone());
             }
@@ -85,6 +89,7 @@ fn parse_args(args: &[String]) -> Result<Request, String> {
         recipient: recipient.ok_or("--to is required")?,
         body: body.ok_or("a fenced message body is required")?,
         timeout_secs,
+        routine,
     })
 }
 
@@ -149,6 +154,14 @@ pub async fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if request.routine && request.arm == MailArm::EventsPush {
+        let sender = current_session_id()
+            .map(|s| crate::identity::canonical_handle(&s))
+            .unwrap_or_else(|| request.arm.fallback_from().to_string());
+        if crate::lead_mail::store_routine(&sender, &request.recipient, &request.body) {
+            return 0;
+        }
+    }
     let argv = mail_argv(
         request.arm,
         current_session_id().as_deref(),

@@ -832,6 +832,20 @@ const SEALED_WORKER_ENV: [(&str, &str); 5] = [
 /// The env var that names the spaces root, pinned per worker spawn.
 const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
 
+/// Set beside the pins on every eval worker and grader shell, sealed or not,
+/// so a process they start can tell it was launched from an eval.
+pub(crate) const EVAL_WORKER_MARKER: &str = "FNO_EVAL_WORKER";
+
+/// Every env key an eval worker is pinned to its sandbox by. A process that
+/// outlives the worker (the daemon it lazy-starts) must not carry any of them.
+pub(crate) fn pinned_env_keys() -> impl Iterator<Item = &'static str> {
+    SEALED_WORKER_ENV.iter().map(|(key, _)| *key).chain([
+        EVAL_WORKER_MARKER,
+        SPACES_PIN_ENV,
+        "CLAUDE_CONFIG_DIR",
+    ])
+}
+
 /// The worker's cwd is a throwaway tree, and any fno call it makes would mint
 /// a space for that path under the real spaces root. A grader's shell runs in
 /// the same tree, so it takes the same pin. Pin the root to a dir
@@ -840,6 +854,7 @@ const SPACES_PIN_ENV: &str = "FNO_SPACES_DIR";
 pub(super) fn pin_spaces_root(cmd: &mut std::process::Command) -> Option<tempfile::TempDir> {
     let dir = tempfile::tempdir().ok()?;
     cmd.env(SPACES_PIN_ENV, dir.path());
+    cmd.env(EVAL_WORKER_MARKER, "1");
     Some(dir)
 }
 

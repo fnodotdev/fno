@@ -90,3 +90,45 @@ fn link_reads_the_page_positional_before_the_flags() {
     // No page at all: the caller prints the usage line.
     assert!(peel_page(&[]).unwrap().is_none());
 }
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn a_checkout_behind_origin_main_refuses_writes_and_warns_on_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    let clone = dir.path().join("clone");
+    std::fs::create_dir_all(&origin).unwrap();
+    git_in(&origin, &["init", "-q", "-b", "main"]);
+    git_in(&origin, &["config", "user.email", "t@t"]);
+    git_in(&origin, &["config", "user.name", "t"]);
+    git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git_in(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(commits_behind(&clone), Some(0));
+    assert!(guard_fresh(&clone, true, false).is_ok());
+    git_in(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert_eq!(commits_behind(&clone), Some(1));
+    assert!(matches!(
+        guard_fresh(&clone, true, false),
+        Err(DocsError::Refused(_))
+    ));
+    assert!(guard_fresh(&clone, true, true).is_ok());
+    assert!(guard_fresh(&clone, false, false).is_ok());
+    assert_eq!(commits_behind(dir.path()), None);
+}

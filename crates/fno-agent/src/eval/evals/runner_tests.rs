@@ -416,6 +416,12 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
         pinned.is_dir(),
         "the pinned root exists while the guard lives"
     );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(EVAL_WORKER_MARKER)
+                && v == Some(std::ffi::OsStr::new("1"))),
+        "every pinned worker carries the eval marker"
+    );
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");
 }

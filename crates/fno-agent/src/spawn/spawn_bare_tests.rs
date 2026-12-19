@@ -474,7 +474,7 @@ fn node_seed_derives_without_stored_command() {
         (
             json!({"id": "x-2", "difficulty": "high"}),
             Some("/target"),
-            Ok(("/target", Some("/target"))),
+            Err("fno:blueprint subagent x-2"),
         ),
         (
             json!({"id": "x-3", "difficulty": "low", "dispatch_command": "/fno:fix"}),

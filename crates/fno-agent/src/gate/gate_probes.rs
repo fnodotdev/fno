@@ -710,19 +710,7 @@ pub(crate) fn dispatch_hold_with(
     disarm: bool,
 ) -> ProbeOutcome {
     let graph_path = crate::backlog::settings::graph_path_at(Some(cwd));
-    let light = crate::graph_store::read_rows_where(
-        &graph_path,
-        &crate::backlog::RowQuery {
-            fields: Some(
-                ["id", "cwd", "project"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect(),
-            ),
-            ..Default::default()
-        },
-    );
-    match light {
+    match crate::authorized_merge::node_projection(&graph_path) {
         Err(e) => ProbeOutcome::Inconclusive(format!(
             "dispatch-hold-unavailable: backlog graph unreadable ({e:?}); {DISPATCH_HOLD_RECOVERY}"
         )),
@@ -734,7 +722,7 @@ pub(crate) fn dispatch_hold_with(
             Err(error) => ProbeOutcome::Inconclusive(format!(
                 "dispatch-hold-unknown: {error}; {DISPATCH_HOLD_RECOVERY}"
             )),
-            Ok(facts) => dispatch_hold_narrowed(cwd, &facts, &graph_path, projection, disarm),
+            Ok(facts) => dispatch_hold_narrowed(cwd, &facts, &graph_path, &projection, disarm),
         },
     }
 }
@@ -743,13 +731,22 @@ fn dispatch_hold_narrowed(
     cwd: &Path,
     facts: &PrFacts,
     graph_path: &Path,
-    projection: Vec<Value>,
+    projection: &[Value],
     disarm: bool,
 ) -> ProbeOutcome {
     let candidates = binding_candidates(graph_path, facts).unwrap_or_default();
-    let mut entries = read_binding_slice(graph_path, &candidates).unwrap_or_default();
-    entries.extend(projection);
-    entries.extend(candidates);
+    let slice = read_binding_slice(graph_path, &candidates).unwrap_or_default();
+    // One row per node, its fullest read. A light projection row that won
+    // over the ladder's own read of an ancestor would drop the hold declared
+    // there, and a node listed twice would read as two bindings.
+    let mut seen: std::collections::HashSet<&str> = Default::default();
+    let entries: Vec<Value> = candidates
+        .iter()
+        .chain(&slice)
+        .chain(projection)
+        .filter(|row| RowFacts::id_of(*row).is_none_or(|id| seen.insert(id)))
+        .cloned()
+        .collect();
     dispatch_hold_rows_scoped(cwd, facts, &entries, disarm)
 }
 

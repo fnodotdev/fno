@@ -1047,14 +1047,7 @@ pub(crate) fn plan_fidelity_op(params: &Value) -> Result<Value, String> {
         .get("unmeasurable")
         .and_then(Value::as_str)
         .unwrap_or("refuse");
-    plan_fidelity_over(
-        rows,
-        std::sync::Arc::new(graph_nodes),
-        since_days,
-        now,
-        unmeasurable,
-    )
-    .map_err(|e| e.0)
+    plan_fidelity_over(rows, graph_nodes, since_days, now, unmeasurable).map_err(|e| e.0)
 }
 
 /// The fold's refusal, typed apart from the string the door callers read.
@@ -1067,26 +1060,21 @@ impl From<String> for FoldError {
     }
 }
 
-/// `plan_fidelity_op` over rows in hand. The merge gate holds the graph rows
-/// across calls, so it passes them by reference count instead of serializing
-/// and copying every node per PR.
+/// `plan_fidelity_op` over rows in hand. The merge gate passes the nodes its
+/// rows name and no others.
 pub(crate) fn plan_fidelity_over(
     rows: Vec<Value>,
-    graph_nodes: std::sync::Arc<Vec<Value>>,
+    graph_nodes: Vec<Value>,
     since_days: i64,
     now: chrono::DateTime<chrono::Local>,
     unmeasurable: &str,
 ) -> Result<Value, FoldError> {
-    let classified = super::views::classify_deliveries(&graph_nodes, &rows, None, None, None)?;
     let inputs = super::views::RunInputs {
         events_paths: Vec::new(),
-        by_node: classified
-            .get("by_node")
-            .cloned()
-            .unwrap_or_else(|| json!({})),
+        by_node: super::deliveries(&graph_nodes, &rows),
         rows,
         graph_nodes,
-        classified,
+        classified: Value::Null,
     };
     build_plan_fidelity(&inputs, since_days, now, &[], &[], None, unmeasurable).map_err(FoldError)
 }

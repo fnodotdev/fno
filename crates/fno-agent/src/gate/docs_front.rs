@@ -21,6 +21,7 @@
 //! binary with the argv intact (the `do pr` handover); the arm in
 //! bin/client.rs strips `do docs` and lands here.
 
+use crate::bounded_cmd::output_with_timeout;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,9 +84,9 @@ struct LiveReleases {
 }
 
 const HELP_ROWS: &[(&str, &str)] = &[
-    ("link <page> [--release T] [--nav G] [--pr N] [--web P]", "Stamp the front matter the fno-web release gate judges, then rerun the gate with --apply. A page whose since: names a live tag becomes <page>.next.mdx with since: and replaces: (the live page is never edited); a draft gets since: (explicit --release, else the newest since: among pages whose vX.Y.Z tag is not yet live (product tags always name --release), else a refusal naming --release), plus --nav/--pr when given. Exit 0 applied, 2 refusal, 4 page/live-list unreadable, 127 node missing."),
+    ("link <page> [--release T] [--nav G] [--pr N] [--web P] [--allow-stale]", "Stamp the front matter the fno-web release gate judges, then rerun the gate with --apply. A page whose since: names a live tag becomes <page>.next.mdx with since: and replaces: (the live page is never edited); a draft gets since: (explicit --release, else the newest since: among pages whose vX.Y.Z tag is not yet live (product tags always name --release), else a refusal naming --release), plus --nav/--pr when given. Exit 0 applied, 2 refusal, 4 page/live-list unreadable, 127 node missing. Refuses when the fno-web checkout trails origin/main unless --allow-stale."),
     ("surface [--diff-base B]", "Print the changed files (B...HEAD plus the dirty tree, default B=origin/main) that touch a user surface, through the merge gate's own matcher. Empty output means the diff is not user-facing. Always exits 0."),
-    ("gate [--apply] [--web P]", "Run fno-web's scripts/docs-release-gate.mjs: check (exit 1 on drift) or --apply (move live twins, then pages into or out of the nav). The script's exit passes through; 127 when node is missing."),
+    ("gate [--apply] [--web P] [--allow-stale]", "Run fno-web's scripts/docs-release-gate.mjs: check (exit 1 on drift) or --apply (move live twins, then pages into or out of the nav). The script's exit passes through; 127 when node is missing. A write (--apply) refuses when the checkout trails origin/main; a check warns."),
 ];
 
 fn print_help() {
@@ -286,6 +287,43 @@ fn web_root(cwd: &Path, flag: Option<&str>) -> Result<PathBuf, DocsError> {
     )))
 }
 
+/// How many commits the checkout's HEAD trails `origin/main`, after a
+/// best-effort fetch. None when git cannot answer (no remote, no repo):
+/// an unreadable freshness never blocks.
+fn commits_behind(web: &Path) -> Option<u64> {
+    let git = |args: &[&str], secs: u64| {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(web)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        output_with_timeout(cmd, secs)
+    };
+    let _ = git(&["fetch", "--quiet", "origin", "main"], 30);
+    let out = git(&["rev-list", "--count", "HEAD..origin/main"], 10)?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// A write against a checkout behind origin/main lands on the wrong page
+/// state: refuse it unless `--allow-stale`; a read-only check warns.
+fn guard_fresh(web: &Path, writes: bool, allow_stale: bool) -> Result<(), DocsError> {
+    let Some(behind) = commits_behind(web).filter(|n| *n > 0) else {
+        return Ok(());
+    };
+    let message = format!(
+        "fno do docs: the fno-web checkout {} is {behind} commit(s) behind origin/main; pull it, or pass --allow-stale",
+        web.display()
+    );
+    if writes && !allow_stale {
+        return Err(DocsError::Refused(message));
+    }
+    eprintln!("warning: {message}");
+    Ok(())
+}
+
 fn read_live_tags(web: &Path) -> Result<Vec<String>, DocsError> {
     let path = web.join(LIVE_RELEASES);
     let text = std::fs::read_to_string(&path).map_err(|e| {
@@ -387,6 +425,7 @@ struct Flags {
     web: Option<String>,
     diff_base: Option<String>,
     apply: bool,
+    allow_stale: bool,
 }
 
 fn parse_flags(tail: &[String]) -> Result<Flags, DocsError> {
@@ -397,6 +436,7 @@ fn parse_flags(tail: &[String]) -> Result<Flags, DocsError> {
         web: None,
         diff_base: None,
         apply: false,
+        allow_stale: false,
     };
     let mut i = 0;
     while i < tail.len() {
@@ -445,6 +485,9 @@ fn parse_flags(tail: &[String]) -> Result<Flags, DocsError> {
             "--apply" => {
                 flags.apply = true;
             }
+            "--allow-stale" => {
+                flags.allow_stale = true;
+            }
             other => {
                 return Err(DocsError::Usage(format!(
                     "fno do docs: unknown flag {other}"
@@ -481,6 +524,7 @@ fn link(tail: &[String]) -> Result<i32, DocsError> {
     let flags = parse_flags(flag_tail)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let web = web_root(&cwd, flags.web.as_deref())?;
+    guard_fresh(&web, true, flags.allow_stale)?;
     let docs = web.join(DOCS_DIR);
     let (stem, page_path) = page_paths(&docs, &page_raw)?;
     let text = std::fs::read_to_string(&page_path).map_err(|e| {
@@ -660,7 +704,8 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
             }
         }
     }
-    let touched = crate::docs_gate::surface_files(&files, &cwd);
+    let specs = [format!("{base}...HEAD"), "HEAD".to_string()];
+    let touched = crate::docs_gate::surface_files_with_diff(&files, &specs, &cwd);
     for file in &touched {
         println!("{file}");
     }
@@ -671,6 +716,7 @@ fn gate(tail: &[String]) -> Result<i32, DocsError> {
     let flags = parse_flags(tail)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let web = web_root(&cwd, flags.web.as_deref())?;
+    guard_fresh(&web, flags.apply, flags.allow_stale)?;
     run_gate(&web, flags.apply)
 }
 
