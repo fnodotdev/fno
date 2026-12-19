@@ -2644,6 +2644,7 @@ enum GateRunError {
     Busy,
     FilesUnread,
     NoSha,
+    MainRunning(String),
 }
 
 impl std::fmt::Display for GateRunError {
@@ -2654,6 +2655,7 @@ impl std::fmt::Display for GateRunError {
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
             Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
             Self::FilesUnread => f.write_str("PR files unread"),
+            Self::MainRunning(cohort) => write!(f, "main {cohort} is still running"),
             Self::NoSha => {
                 f.write_str("usage: fno-agent evals gate-run [<sha, 7 characters or more>]")
             }
@@ -2810,12 +2812,12 @@ fn zero_match_line(record_here: bool, prefix: &str, found: usize) -> String {
 
 /// Forgets a seat's main failure so the next tick launches today's cohort
 /// again. A run still in flight for the seat keeps its slot.
-fn clear_main(state: &mut State, seat: &Seat) -> Result<String, String> {
+fn clear_main(state: &mut State, seat: &Seat) -> Result<String, GateRunError> {
     if let Some(run) = state.main_run.as_ref().filter(|r| match r.seat.as_str() {
         "" => seat.name == WORKER.name,
         name => name == seat.name,
     }) {
-        return Err(format!("main {} is still running", run.cohort));
+        return Err(GateRunError::MainRunning(run.cohort.clone()));
     }
     let s = state.seat(seat);
     let note = match &s.main_failure {
