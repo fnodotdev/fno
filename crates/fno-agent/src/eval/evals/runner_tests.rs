@@ -428,15 +428,32 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
 
 #[test]
 fn a_quota_refusal_holds_its_seat_until_the_reset() {
-    let receipt =
-        r#"{"status":"refused","reason":"provider_meter_low","provider":"zai","resets_at":2000.0}"#;
-    let refusal = seat_refusal(78, &format!("noise\n{receipt}\n")).expect("meter refusal parsed");
+    use crate::spawn::spawn_gate::{verdict_line, Refusal};
+    use crate::spawn::spawn_gate_lanes::{meter_refusal, quota_lock_refusal};
+    // The text the gate really prints: its own renderer over its own builders.
+    let window = crate::accounts::state::Window {
+        label: "weekly".into(),
+        used_pct: 96.0,
+        resets_at: Some(2000.5),
+    };
+    let meter = verdict_line(&meter_refusal("zai", &window, 1000.0));
+    let lock = verdict_line(&quota_lock_refusal("zai-main", 3000.0));
+    let stderr =
+        format!("spawn-gate: provider lane zai weekly window is 96% used; refusing\n{meter}\n");
+    let refusal = seat_refusal(78, &stderr, "").expect("meter refusal parsed");
     assert_eq!(refusal.reason, "provider_meter_low");
-    assert_eq!(refusal.resets_at, Some(2000.0));
-    // Another exit code, another reason, or no receipt is no seat refusal.
-    assert!(seat_refusal(1, receipt).is_none());
-    assert!(seat_refusal(78, r#"{"status":"refused","reason":"fleet_cap"}"#).is_none());
-    assert!(seat_refusal(78, "").is_none());
+    assert_eq!(refusal.resets_at, Some(2000.5));
+    let locked = seat_refusal(78, &lock, "").expect("quota lock parsed");
+    assert_eq!(locked.reason, "provider_quota_lock");
+    assert_eq!(locked.resets_at, Some(3000.0));
+    // Another exit code, another reason, or no verdict is no seat refusal.
+    assert!(seat_refusal(1, &meter, "").is_none());
+    let fleet = verdict_line(&Refusal::with_receipt(
+        78,
+        serde_json::json!({"status": "refused", "reason": "fleet_cap"}),
+    ));
+    assert!(seat_refusal(78, &fleet, "").is_none());
+    assert!(seat_refusal(78, "", "").is_none());
 
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("holds.json");
