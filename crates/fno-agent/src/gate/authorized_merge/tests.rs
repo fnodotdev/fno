@@ -2683,7 +2683,9 @@ fn the_merge_path_keeps_its_total_deadline() {
                 late_checks: Some(late.to_string()),
                 ..clean()
             };
-            assert!(decide(&waiting, &request(Effect::Merge)).is_err());
+            let mut guarded = request(Effect::Merge);
+            guarded.require_checks = true;
+            assert!(decide(&waiting, &guarded).is_err());
             assert_eq!(waiting.checks_reads.get(), 2);
             assert!(waiting.architect_finished.get());
         }
