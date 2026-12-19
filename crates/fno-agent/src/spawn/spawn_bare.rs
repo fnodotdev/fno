@@ -712,10 +712,7 @@ fn render_node_seed(
         .unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
         });
-    let floor = crate::agents_config::config_lookup(&cfg_root, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor = crate::backlog_ready::blueprint_floor_for(&cfg_root);
     let (command, lifecycle) = node_seed_command(row, &floor, named)?;
     let brief = crate::backlog::autobrief::resolve_dispatch_brief(row);
     let stage = lifecycle.0.clone().unwrap_or_else(|| command.clone());

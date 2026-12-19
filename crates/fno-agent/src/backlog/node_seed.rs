@@ -508,10 +508,7 @@ pub fn spawn_payload_command_notice(params: &Value, cwd: &Path) -> Option<String
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| cwd.to_path_buf());
-    let floor = crate::agents_config::config_lookup(&project, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor = crate::backlog_ready::blueprint_floor_for(&project);
     payload_command_notice(
         seed,
         flag_node,

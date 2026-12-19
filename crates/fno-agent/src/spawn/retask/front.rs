@@ -264,7 +264,7 @@ fn node_command(row: &Value) -> Result<String, String> {
         fold["dispatch_command"] = row[crate::backlog::model::LEGACY_DISPATCH_COMMAND_KEY].clone();
         fold
     };
-    let (command, _note) = crate::backlog_ready::effective_command(&row)?;
+    let (command, _note) = crate::backlog_ready::effective_command_for_row(&row)?;
     // The table answers the canonical slash spelling; the probe composes
     // the bare word, the way Python lstripped it.
     Ok(command
