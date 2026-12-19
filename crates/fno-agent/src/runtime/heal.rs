@@ -2151,52 +2151,9 @@ fn detect_flakes(
     };
     let slug_key = origin_slug_key(a).unwrap_or_default();
     for run in run_ids {
-        let Ok(current) =
-            gh_api_pages_conditional(a, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}"))
-        else {
+        let Some(failed) = failed_jobs_for_rerun(a, &run) else {
             continue;
         };
-        let Some(previous) = current
-            .into_iter()
-            .next()
-            .and_then(|v| serde_json::from_value::<FlakeRun>(v).ok())
-            .filter(|r| r.status == "completed" && r.conclusion.as_deref() == Some("success"))
-            .and_then(|r| r.run_attempt.checked_sub(1))
-            .filter(|attempt| *attempt > 0)
-        else {
-            continue;
-        };
-        let Ok(attempts) = gh_api_pages_conditional(
-            a,
-            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}"),
-        ) else {
-            continue;
-        };
-        let Some(attempt) = attempts
-            .into_iter()
-            .next()
-            .and_then(|v| serde_json::from_value::<FlakeAttempt>(v).ok())
-        else {
-            continue;
-        };
-        if !matches!(attempt.conclusion.as_deref(), Some("failure" | "timed_out")) {
-            continue;
-        }
-        let Ok(pages) = gh_api_pages_conditional(
-            a,
-            &format!(
-                "repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}/jobs?per_page=100"
-            ),
-        ) else {
-            continue;
-        };
-        let failed: std::collections::HashMap<String, String> = pages
-            .into_iter()
-            .filter_map(|page| serde_json::from_value::<FlakeJobs>(page).ok())
-            .flat_map(|page| page.jobs)
-            .filter(|job| matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")))
-            .map(|job| (job.name, job.id.to_string()))
-            .collect();
         let run_rows: Vec<&Value> = rows
             .iter()
             .filter(|r| run_id(r["link"].as_str().unwrap_or("")).as_deref() == Some(&run))
@@ -2246,6 +2203,57 @@ fn detect_flakes(
             emit_flake_row(a, &key_guard, &key, head, &run, &check, node.as_deref());
         }
     }
+}
+
+fn failed_jobs_for_rerun(a: &Args, run: &str) -> Option<std::collections::HashMap<String, String>> {
+    let Ok(current) =
+        gh_api_pages_conditional(a, &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}"))
+    else {
+        return None;
+    };
+    let Some(previous) = current
+        .into_iter()
+        .next()
+        .and_then(|v| serde_json::from_value::<FlakeRun>(v).ok())
+        .filter(|r| r.status == "completed" && r.conclusion.as_deref() == Some("success"))
+        .and_then(|r| r.run_attempt.checked_sub(1))
+        .filter(|attempt| *attempt > 0)
+    else {
+        return None;
+    };
+    let Ok(attempts) = gh_api_pages_conditional(
+        a,
+        &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}"),
+    ) else {
+        return None;
+    };
+    let Some(attempt) = attempts
+        .into_iter()
+        .next()
+        .and_then(|v| serde_json::from_value::<FlakeAttempt>(v).ok())
+    else {
+        return None;
+    };
+    if !matches!(attempt.conclusion.as_deref(), Some("failure" | "timed_out")) {
+        return None;
+    }
+    let Ok(pages) = gh_api_pages_conditional(
+        a,
+        &format!(
+            "repos/{{owner}}/{{repo}}/actions/runs/{run}/attempts/{previous}/jobs?per_page=100"
+        ),
+    ) else {
+        return None;
+    };
+    Some(
+        pages
+            .into_iter()
+            .filter_map(|page| serde_json::from_value::<FlakeJobs>(page).ok())
+            .flat_map(|page| page.jobs)
+            .filter(|job| matches!(job.conclusion.as_deref(), Some("failure" | "timed_out")))
+            .map(|job| (job.name, job.id.to_string()))
+            .collect(),
+    )
 }
 
 #[derive(serde::Deserialize)]
