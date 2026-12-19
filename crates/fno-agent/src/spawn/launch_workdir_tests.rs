@@ -216,5 +216,8 @@ fn ensure_timeout_refusal_is_retried_once() {
     let _fno_bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.to_str().unwrap());
     let payload = json!({"recorded_cwd": dir.path(), "node": "x-eeee", "harness": "codex"});
     let (answer, _) = decide(&payload);
-    assert_eq!(answer["workdir"], "/wt/x-eeee");
+    assert_eq!(
+        answer.pointer("/workdir").and_then(Value::as_str),
+        Some("/wt/x-eeee")
+    );
 }
