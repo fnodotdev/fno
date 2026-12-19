@@ -109,6 +109,7 @@ For any other link in a pane whose app owns the mouse, hold Option (Alt) and cli
 | `Space` | Take the file out of the commit, or put it back. Every file starts in it |
 | `c` | Write the commit message. `Enter` commits, `Esc` keeps the text |
 | `r` | Read the worktree again |
+| `?` | Show every key of the view |
 | `Esc` / `q` | Go back to the list. In the list, close the view |
 | `D` | Close the view |
 
