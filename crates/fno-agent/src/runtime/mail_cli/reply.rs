@@ -769,6 +769,17 @@ fn resolve_live_sender(msg_id: &str) -> Option<String> {
         // JSON-escaped transcript both resolve.
         let normalized = crate::mail_header::decoded_transcript(&text);
         if let Some(sender) = sender_from_transcript_text(&normalized, msg_id, Some(&session_id)) {
+            if sender == crate::help_router::SENDER {
+                if let Some(asker) = crate::mail_header::delivered_headers(&normalized)
+                    .into_iter()
+                    .find(|header| {
+                        header.line_start && header.id == msg_id && header.sender == sender
+                    })
+                    .and_then(|header| help_asker(&header.body))
+                {
+                    return Some(asker);
+                }
+            }
             return Some(sender);
         }
     }
