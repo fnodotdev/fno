@@ -495,8 +495,8 @@ pub fn commit(dir: &Path, message: &str, shown: &[ChangedFile]) -> Result<Commit
         .filter(|f| f.untracked)
         .map(|f| literal(f.path()))
         .collect();
-    let on_fresh = |verb: &[&str]| {
-        let args = verb.iter().copied().chain(fresh.iter().map(String::as_str));
+    let on_fresh = |call: &[&str]| {
+        let args = call.iter().copied().chain(fresh.iter().map(String::as_str));
         read_bytes(&now.top, &args.collect::<Vec<_>>())
     };
     let unstage = || {
