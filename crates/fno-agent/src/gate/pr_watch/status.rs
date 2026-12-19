@@ -108,36 +108,15 @@ pub(crate) struct EndRec {
     pub ran: BTreeMap<String, f64>,
 }
 
-/// The end record's fields. Each reads as loosely as the fold always read
-/// it: a field of the wrong shape reads absent and never fails its neighbours.
-#[derive(serde::Deserialize, Default)]
-struct EndFields {
-    #[serde(default)]
-    outcome: Value,
-    #[serde(default)]
-    phase: Value,
-    #[serde(default)]
-    duration_s: Value,
-    #[serde(default)]
-    sweep_failures: Value,
-    #[serde(default)]
-    saturated: Value,
-    #[serde(default)]
-    cut: Value,
-    #[serde(default)]
-    phase_s: Value,
-}
-
 impl EndRec {
     fn from_value(ts: Option<&str>, data: &Value) -> EndRec {
-        let fields: EndFields = serde_json::from_value(data.clone()).unwrap_or_default();
         EndRec {
             ts: ts.map(str::to_string),
-            outcome: fields.outcome.as_str().map(str::to_string),
-            phase: fields.phase.as_str().map(str::to_string),
-            duration_s: fields.duration_s.as_f64(),
-            sweep_failures: fields.sweep_failures.as_i64(),
-            saturated: fields.saturated.as_array().map(|a| {
+            outcome: str_field(data, "outcome"),
+            phase: str_field(data, "phase"),
+            duration_s: data.get("duration_s").and_then(Value::as_f64),
+            sweep_failures: data.get("sweep_failures").and_then(Value::as_i64),
+            saturated: data.get("saturated").and_then(Value::as_array).map(|a| {
                 a.iter()
                     .map(|v| match v {
                         Value::String(s) => s.clone(),
@@ -145,10 +124,10 @@ impl EndRec {
                     })
                     .collect()
             }),
-            cut: string_list(&fields.cut),
-            ran: fields
-                .phase_s
-                .as_object()
+            cut: data.get("cut").map(string_list).unwrap_or_default(),
+            ran: data
+                .get("phase_s")
+                .and_then(Value::as_object)
                 .map(|phases| {
                     phases
                         .iter()
