@@ -54,7 +54,7 @@ fno lint inside a fence is skipped
 DOC
 out=$(run_gate docs/good.md); rc=$?
 [[ $rc -eq 0 ]] || fail "live commands should pass (rc=$rc): $out"
-grep -q '2 claim(s) listed by parent help or direct usage but not inspected further' <<< "$out" || fail "missing listed count: $out"
+grep -q '2 claim(s) could not be inspected further' <<< "$out" || fail "missing listed count: $out"
 pass "live commands and arguments resolve"
 
 mkdir -p docs/architecture
