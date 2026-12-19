@@ -25,6 +25,13 @@ pub(super) fn remember(id: u64, exit: Option<String>, output: &str) {
         .rev()
         .collect::<Vec<_>>()
         .join(" | ");
+    let tail = crate::mux::redact::redact_text(&tail);
+    let char_count = tail.chars().count();
+    let tail = if char_count > 512 {
+        tail.chars().skip(char_count - 512).collect()
+    } else {
+        tail
+    };
     let mut rows = history().lock().unwrap_or_else(|e| e.into_inner());
     rows.retain(|row| row.id != id);
     rows.push_back(DeadPane {
