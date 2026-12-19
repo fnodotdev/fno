@@ -418,7 +418,7 @@ if (( 10#$HEAD_V == 10#$BASE_V )); then
     echo "       assert_eq!(PROTO_VERSION, ...) pinned to the old value)." >&2
     echo "       Generated copies conflicting after the fold? Run" >&2
     echo "       scripts/ci/resolve-wire-derived-conflict.sh. The wire-regen job" >&2
-    echo "       commits the regenerated files; no local cargo run is needed." >&2
+    echo "       provides a patch for the regenerated files; apply and commit it." >&2
     echo "" >&2
     echo "       If instead the value is unchanged for any reason - a revert, a" >&2
     echo "       reflow, an attribute - and the wire shape did not change, no bump" >&2
