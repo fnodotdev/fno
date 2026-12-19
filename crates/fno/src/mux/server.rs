@@ -79,6 +79,7 @@ mod client_read;
 mod client_writer;
 mod composer_guard;
 mod dead_panes;
+use dead_panes::error as dead_pane;
 mod drift_retire;
 mod first_attach;
 mod first_message;
@@ -7954,7 +7955,7 @@ impl Core {
         hold_pass: bool,
     ) -> ServerMsg {
         let Some(entry) = self.panes.get(&pane) else {
-            return dead_panes::error(pane);
+            return dead_pane(pane);
         };
         if let Some(refusal) = self.pane_send_identity_gate(
             pane,
@@ -10426,7 +10427,7 @@ impl Core {
                             }
                         }
                     }
-                    None => dead_panes::error(pane),
+                    None => dead_pane(pane),
                 };
                 let _ = reply.send(msg);
                 Flow::Continue
@@ -10491,7 +10492,7 @@ impl Core {
                 reply,
             } => {
                 let Some(entry) = self.panes.get(&pane) else {
-                    let _ = reply.send(dead_panes::error(pane));
+                    let _ = reply.send(dead_pane(pane));
                     return Flow::Continue;
                 };
                 // Seed `initial` from the pane's REAL current grid, not the
@@ -10541,7 +10542,7 @@ impl Core {
                 reply,
             } => {
                 let msg = if !self.panes.contains_key(&pane) {
-                    dead_panes::error(pane)
+                    dead_pane(pane)
                 } else if !self.claim_eligible.contains(&pane) {
                     // AC3-EDGE: general panes never consult a claim; refusing
                     // the acquire keeps the opt-in boundary visible.

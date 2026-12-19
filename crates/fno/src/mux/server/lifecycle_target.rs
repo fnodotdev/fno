@@ -26,7 +26,7 @@
 //! pref back on. (v26/ and v67 wire prose for the two commands moved
 //! here from proto.rs, where this module now lives.)
 
-use super::{dead_panes, err_code, ControlReply, ServerMsg};
+use super::{dead_pane, err_code, ControlReply, ServerMsg};
 use crate::agents_view::RegistryAgent;
 use crate::pid::{Pid, SignalResult};
 
@@ -206,7 +206,7 @@ impl super::Core {
         reply: ControlReply,
     ) -> super::Flow {
         let Some(entry) = self.panes.get(&pane) else {
-            let _ = reply.send(dead_panes::error(pane));
+            let _ = reply.send(dead_pane(pane));
             return super::Flow::Continue;
         };
         let actual = entry.pty.child_pid();

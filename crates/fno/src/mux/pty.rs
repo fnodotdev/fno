@@ -599,7 +599,11 @@ impl LocalPty {
         match child.try_wait() {
             Ok(Some(status)) => {
                 let mut note = self.exit_note.lock().unwrap_or_else(|e| e.into_inner());
-                note.get_or_insert_with(|| status.to_string());
+                note.get_or_insert_with(|| {
+                    status
+                        .to_string()
+                        .replace("Exited with code ", "exit code ")
+                });
                 false
             }
             Ok(None) => true,
@@ -1614,9 +1618,8 @@ fn spawn_keeper_reader(
                                     }
                                 }
                                 KEEPER_TAG_EXITED => {
-                                    if payload.len() == 4 {
-                                        let code =
-                                            i32::from_le_bytes(payload[..4].try_into().unwrap());
+                                    if let Ok(bytes) = <[u8; 4]>::try_from(payload.as_slice()) {
+                                        let code = i32::from_le_bytes(bytes);
                                         *exit_code.lock().unwrap_or_else(|e| e.into_inner()) =
                                             Some(code);
                                     }
