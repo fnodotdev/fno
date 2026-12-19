@@ -869,7 +869,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         assert!(lines.iter().all(|l| !l.contains(parked)), "{lines:?}");
     }
     assert!(lines.iter().all(|l| !l.contains("offer:")), "{lines:?}");
-    let skips: Vec<&String> = lines.iter().filter(|l| l.contains("skip")).collect();
+    let skips: Vec<&String> = lines.iter().filter(|l| l.starts_with("  skip ")).collect();
     assert_eq!(skips.len(), 2, "{lines:?}");
     assert!(
         skips
@@ -913,7 +913,7 @@ fn a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots
         .unwrap();
         render_lines(&reading)
             .into_iter()
-            .filter(|l| l.contains("skip"))
+            .filter(|l| l.starts_with("  skip "))
             .collect::<Vec<_>>()
     };
     let queued = skip_lines(

@@ -15,7 +15,8 @@ fn many_blueprint_skips_still_journal_a_checkin() {
         .collect();
     let blueprint = json!({"skips": skips});
     let readings = vec![Reading::took("blueprint", blueprint.clone())];
-    let data = build_data(&readings, "x-bbbb");
+    let mut data = build_data(&readings, "x-bbbb");
+    data.insert("change".into(), json!("no change"));
     let summary = data.get("blueprint_skips").unwrap();
     assert_eq!(summary.get("total"), Some(&json!(500)));
     let missing = summary.get("missing_fields").unwrap();
