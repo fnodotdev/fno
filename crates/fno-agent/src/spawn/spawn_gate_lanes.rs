@@ -607,7 +607,21 @@ pub(crate) fn watched_ids(
             return BTreeMap::new();
         }
     };
-    crate::watch_expiry::watch_blockers(&evidence)
+    let mut parked = crate::watch_expiry::watch_blockers(&evidence);
+    // A wait on a person has no watch row, and it holds no working seat either.
+    match crate::park_sweep::current_parks(&home, crate::watch_expiry::millis_now()) {
+        Ok(parks) => {
+            parked.extend(
+                parks
+                    .into_iter()
+                    .map(|park| (park.session_id, "person".into())),
+            );
+        }
+        Err(error) => warnings.push(format!(
+            "person parks unreadable ({error}); parked workers counted"
+        )),
+    }
+    parked
 }
 
 /// The same count over a pre-read journal, so a caller counting MANY providers

@@ -292,6 +292,44 @@ fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() 
 }
 
 #[test]
+fn replay_a_finished_session_with_no_pid_is_recovered_once() {
+    // The measured shape: a finished job session whose recovery turn says it
+    // is done and advances the transcript once, after the read is confirmed.
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut recoveries = 0;
+    for pass in 0..3 {
+        let idle = e.activity + 1000;
+        if action(&mut e, &t, idle, false, true) == Action::Recover {
+            recoveries += 1;
+            e.recovered = true;
+            e.pending = Some((format!("resume-{pass}"), idle, 3));
+        }
+        t.activity = idle + 30;
+        t.read = true;
+        action(&mut e, &t, idle + 60, false, true);
+        t.read = false;
+        t.activity = idle + 90;
+        action(&mut e, &t, idle + 120, false, true);
+    }
+    assert_eq!(recoveries, 1);
+    // Work after a quiet gap is a new episode, and its death recovers again.
+    let later = t.activity + 5000;
+    t.activity = later;
+    action(&mut e, &t, later + 1, false, true);
+    assert_eq!(
+        action(&mut e, &t, later + 1000, false, true),
+        Action::Recover
+    );
+}
+
+#[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().join("agents"));
@@ -809,6 +847,9 @@ fn watch_shield_covers_the_bound_and_one_quiet_interval_past_it() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -934,6 +975,9 @@ fn a_superseded_watch_never_shields_the_seat() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };

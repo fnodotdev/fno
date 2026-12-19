@@ -26,3 +26,150 @@ fn gated_types_cover_every_schema_question_family_type() {
              the hold gate never sees them"
     );
 }
+
+fn journal(dir: &std::path::Path, rows: &[Value]) -> PathBuf {
+    use std::io::Write;
+    let path = dir.join("events.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    for row in rows {
+        writeln!(file, "{row}").unwrap();
+    }
+    path
+}
+
+#[test]
+fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
+    use super::super::person_park::{hold_for, park, questions, Fire, Hold, Records};
+    // The measured session: its lead asked D3990 on the worker's node with
+    // an empty `blocks`, so the older hold never saw it and 13 watchers ran.
+    let dir = tempfile::tempdir().unwrap();
+    let question = |id: &str, node: &str| {
+        serde_json::json!({"ts": "2026-12-18T22:00:00Z", "type": "operator_question",
+            "source": "test", "data": {"question_id": id, "session_id": "lead",
+                "question": format!("{id}: approve the page?"), "node": node, "blocks": []}})
+    };
+    let closed = |id: &str, answer: &str| {
+        serde_json::json!({"ts": "2026-12-18T23:00:00Z", "type": "operator_question_closed",
+            "source": "test", "data": {"question_id": id, "answer": answer}})
+    };
+    let path = journal(
+        dir.path(),
+        &[
+            question("D3990", "x-f24c"),
+            question("D3991", "x-other"),
+            question("D3992", "x-other"),
+            closed("D3991", "Use the blue one"),
+            closed("D3992", ""),
+        ],
+    );
+    let asked = questions(&[path]);
+    let frozen = || Some("a merge freeze holds".to_string());
+    type LeadRead = Result<Option<(String, Option<String>)>, String>;
+    let lead = || -> LeadRead { Ok(Some(("ada".to_string(), Some("s-lead".to_string())))) };
+    let no_lead = || -> LeadRead { Ok(None) };
+    let records = |freeze: bool, has_lead: bool, red: bool| Records {
+        questions: &asked,
+        resolve: &|_| None,
+        lead: if has_lead { &lead } else { &no_lead },
+        freeze: if freeze { &frozen } else { &|| None },
+        red: if red { &|| true } else { &|| false },
+    };
+    let d3990 = Hold::Question {
+        id: "D3990".into(),
+        text: "D3990: approve the page?".into(),
+    };
+    let plain = records(false, true, false);
+    assert_eq!(hold_for(Some("D3990"), "x-f24c", &plain), Ok(d3990.clone()));
+    // The older `merge_hold` tag names nothing: the node's question answers,
+    // and a live freeze answers before it.
+    assert_eq!(hold_for(None, "x-f24c", &plain), Ok(d3990.clone()));
+    let freeze = records(true, true, false);
+    assert!(matches!(
+        hold_for(None, "x-f24c", &freeze),
+        Ok(Hold::Freeze { .. })
+    ));
+    assert!(matches!(
+        hold_for(Some("lead"), "x-f24c", &plain),
+        Ok(Hold::Lead { .. })
+    ));
+    let no_lead_world = records(false, false, false);
+    let red = records(false, true, true);
+    for (on, world, node, names) in [
+        (Some("D3991"), &plain, "x-f24c", "Use the blue one"),
+        (Some("D3992"), &plain, "x-f24c", "withdrawn"),
+        (Some("D9999"), &plain, "x-f24c", "names no question"),
+        (Some("freeze"), &plain, "x-f24c", "no live merge freeze"),
+        (Some("lead"), &no_lead_world, "x-f24c", "no live lead"),
+        (None, &plain, "x-empty", "Name what"),
+        (Some("D3990"), &red, "x-f24c", "red check"),
+    ] {
+        let why = hold_for(on, node, world).unwrap_err();
+        assert!(why.contains(names), "{on:?}: {why}");
+    }
+
+    let emitted = std::cell::RefCell::new(Vec::new());
+    let fire = Fire {
+        cwd: dir.path(),
+        session_id: "run",
+        node_id: "x-f24c",
+        manifest: "",
+        head_sha: "abc",
+        journals: &[],
+    };
+    let stop = park(&d3990, Some(428), &fire, &|kind, row| {
+        emitted.borrow_mut().push((kind.to_string(), row));
+    });
+    let QuestionGateStop::Terminate { message, .. } = stop else {
+        panic!("a verified wait ends the fire");
+    };
+    assert!(!message.contains("fno do pr wait"), "{message}");
+    let emitted = emitted.into_inner();
+    let kinds: Vec<&str> = emitted.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["termination", "loop_check_question_gate"]);
+    assert!(emitted
+        .iter()
+        .all(|(_, row)| row["expires_at_ms"].is_null()));
+    assert_eq!(emitted[1].1["held"], serde_json::json!(["D3990"]));
+}
+
+#[test]
+fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
+    use super::super::fire_history::{repeated_wait, SessionFires};
+    use super::super::person_park::{repeat_key, Fire};
+    let dir = tempfile::tempdir().unwrap();
+    let fire = |head_sha| Fire {
+        cwd: dir.path(),
+        session_id: "run",
+        node_id: "x-1",
+        manifest: "",
+        head_sha,
+        journals: &[],
+    };
+    let key = repeat_key("review", None, &fire("abc")).unwrap();
+    let row = |key: Option<&str>| {
+        serde_json::json!({"ts": "2026-12-18T22:00:00Z", "type": "loop_check",
+            "data": {"session_id": "run", "wait_key": key}})
+        .to_string()
+    };
+    let fires = |newest_first: Vec<String>| SessionFires {
+        total: newest_first.len() as u64,
+        newest_first,
+    };
+    assert_eq!(
+        repeated_wait(Some(&fires(vec![row(Some(&key))])), &key).as_deref(),
+        Some("2026-12-18T22:00:00Z")
+    );
+    // Another reply in between, or a new head, is a changed fact.
+    assert_eq!(
+        repeated_wait(Some(&fires(vec![row(None), row(Some(&key))])), &key),
+        None
+    );
+    let moved = repeat_key("review", None, &fire("def")).unwrap();
+    assert_eq!(
+        repeated_wait(Some(&fires(vec![row(Some(&key))])), &moved),
+        None
+    );
+    for by_design in ["ci", "merge_slot", "local"] {
+        assert_eq!(repeat_key(by_design, None, &fire("abc")), None);
+    }
+}

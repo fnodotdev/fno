@@ -34,7 +34,11 @@ fn staged() -> (AgentsHome, std::path::PathBuf, tempfile::TempDir) {
     oc_entry.status = crate::AgentStatus::Live;
     oc_entry.liveness = Some("alive".into());
     oc_entry.liveness_measured_at = Some(served_at.clone());
+    let mut claude_entry = oc_entry.clone();
+    claude_entry.name = "claude-worker".into();
+    claude_entry.harness_session_id = Some("claude-sess-a".into());
     let mut registry = crate::state::Registry::default();
+    registry.entries.push(claude_entry);
     registry.entries.push(codex_entry);
     registry.entries.push(oc_entry);
     crate::registry_store::seed_raw(
@@ -62,6 +66,21 @@ fn staged() -> (AgentsHome, std::path::PathBuf, tempfile::TempDir) {
         crate::claims::AcquireOpts {
             pid: Some(std::process::id()),
             identity: Some(("oc-sess-a".into(), "opencode".into())),
+            root: None,
+            events_dir: Some(td.path().join("claim-events")),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        acquired,
+        crate::claims::AcquireOutcome::Acquired(_)
+    ));
+    let acquired = crate::claims::acquire(
+        "node:x-clwt",
+        "target-session:claude-sess-a",
+        crate::claims::AcquireOpts {
+            pid: Some(std::process::id()),
+            identity: Some(("claude-sess-a".into(), "claude".into())),
             root: None,
             events_dir: Some(td.path().join("claim-events")),
             ..Default::default()
@@ -210,8 +229,16 @@ fn settled_watch_wakes_once_through_the_owning_lane_then_dedupes() {
         &events,
         watch_row("oc-sess-a", "opencode", None, "x-ocwt", 43, expires),
     );
+    stage_row(
+        &events,
+        watch_row("claude-sess-a", "claude", None, "x-clwt", 44, expires),
+    );
     let journal = new_journal();
     pass_with(&home, &events, true, true, true, &journal);
+    assert!(
+        woken(&journal, "claude").is_empty(),
+        "a claude session runs its own watcher, so the daemon never polls for it"
+    );
     let codex = woken(&journal, "codex");
     assert_eq!(codex.len(), 1, "one codex inject on settle: {codex:?}");
     assert_eq!(codex[0].0, "thread-a");

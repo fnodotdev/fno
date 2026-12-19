@@ -801,7 +801,11 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // so the marker waits for the merge. An unreadable read keeps the
     // session (kept beats stranded). Read only for the sessions that could
     // ever be marked: a spawn worker not driven by the loop library.
-    let open_pr = if agent_self && !driver_lib {
+    let open_pr = if reason == "DoneAwaitingRuling" {
+        // The session is parked on a person and wakes on the answer, so its
+        // process is not a finished worker's.
+        Some("parked on a person".to_string())
+    } else if agent_self && !driver_lib {
         crate::terminal_stop::open_pr_label(
             &crate::paths::AgentsHome::from_env(),
             m.graph_node_id.as_deref(),

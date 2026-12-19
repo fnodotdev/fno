@@ -52,6 +52,7 @@ pub(super) fn record_build_park(parsed: &super::LoopCheckArgs) {
         "build_since_ms": wait.since_ms,
         "build_holder": wait.holder,
         "harness": super::scan_manifest_field(&manifest, "harness"),
+        "harness_session_id": harness_session_field(&manifest),
         "cwd": &parsed.cwd,
     });
     if let Err(e) = super::fire_history::emit_to_both_checked(
@@ -117,7 +118,8 @@ reason=\"ci|review\" pr=\"<N>\" timeout=\"15m\">`. A local run (a test suite, a 
 fork) is its own background task; include its actual harness task id \
 (e.g. task-123) in `<watching reason=\"local\" task_id=\"task-123\" timeout=\"15m\">` with no \
 pr: pr is a real PR number or left out, never 0. The session idles until the watcher exits \
-instead of re-waking every tick.";
+instead of re-waking every tick. A wait on a person arms no watcher: end your turn with \
+`<watching reason=\"person\" on=\"<question id>|lead|freeze\">`, and the answer wakes you.";
 
 /// The harnesses whose `<watching>` idle may park. One set, two readers: the
 /// lease gate and the daemon's settle arm, so a harness the lease admits is
@@ -230,6 +232,7 @@ pub(super) fn arm_failed_read_park(
         "expires_at_ms": expires_at_ms,
         "lease_ms": lease_ms,
         "harness": super::scan_manifest_field(manifest, "harness"),
+        "harness_session_id": harness_session_field(manifest),
         "cwd": cwd,
     });
     if let Err(e) = super::fire_history::emit_to_both_checked(
@@ -240,6 +243,13 @@ pub(super) fn arm_failed_read_park(
     ) {
         eprintln!("loop-check: {blocker} park not recorded ({e}); no daemon wake is armed");
     }
+}
+
+/// The harness session id init recorded, which the registry and the claims
+/// key on. Init writes the word `null` when the harness reported none.
+fn harness_session_field(manifest: &str) -> Option<String> {
+    super::scan_manifest_field(manifest, "harness_session_id")
+        .filter(|id| !id.eq_ignore_ascii_case("null"))
 }
 
 /// The claim pair this session recorded at init, if it recorded one.

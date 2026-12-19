@@ -72,6 +72,8 @@ mod awaiting_merge;
 mod coverage_receipt;
 mod held_refusal;
 mod holds;
+mod person_park;
+pub(crate) use person_park::PARK_LEASE_MS;
 mod lead_decide;
 mod range_tiling;
 mod session_binding;
@@ -560,7 +562,26 @@ pub(crate) fn decide_with_payload(
         .session_id
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
-    let emit = |event_type: &str, data: serde_json::Value| {
+    // The harness session every row names: the payload's own id first, else
+    // the one init recorded in the manifest.
+    let harness_session = parsed
+        .harness_session
+        .as_deref()
+        .or(manifest.harness_session_id.as_deref())
+        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
+        .map(str::to_string);
+    // A stop row names its session by the run id, while the daemon's readers
+    // join on the harness session id, so the row carries both.
+    let emit = |event_type: &str, mut data: serde_json::Value| {
+        if let (true, Some(sid)) = (
+            matches!(
+                event_type,
+                "loop_check" | "termination" | "loop_check_question_gate"
+            ),
+            harness_session.as_deref(),
+        ) {
+            data["harness_session_id"] = serde_json::json!(sid);
+        }
         emit_to_both(&project_events, &global_events, event_type, data);
     };
 
@@ -574,14 +595,6 @@ pub(crate) fn decide_with_payload(
             .and_then(|k| k.strip_prefix("node:").map(|s| s.to_string()))
     });
     let harness = scan_manifest_field(&manifest_content, "harness");
-    // The harness session the friction row names: the payload's own id
-    // first, else the one init recorded in the manifest.
-    let harness_session = parsed
-        .harness_session
-        .as_deref()
-        .or(manifest.harness_session_id.as_deref())
-        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
-        .map(str::to_string);
     // The receipt's clear half: a loop-check fire means the loop was
     // entered again. Clear before deciding; a terminal-allowing fire
     // re-writes the receipt in finalize moments later. Same population as
@@ -775,16 +788,30 @@ pub(crate) fn decide_with_payload(
     // Both folds live in `holds` beside the scans they drive; the journal
     // union, the emit rows, and the order (unrecorded first, then held) are
     // theirs.
+    let git_bin = &parsed.git_bin;
+    let head_sha = git_head_sha(git_bin, &cwd);
+    let question_journals = holds::question_journals(&project_events, &global_events, &cwd);
+    let park_fire = person_park::Fire {
+        cwd: &cwd,
+        session_id: &session_id,
+        node_id: node_id.as_deref().unwrap_or(""),
+        manifest: &manifest_content,
+        head_sha: &head_sha,
+        journals: &question_journals,
+    };
     if session_id != "unknown" {
-        match holds::question_gates(
-            &project_events,
-            &global_events,
-            &cwd,
-            &session_id,
-            node_id.as_deref().unwrap_or(""),
-            &|id| holds::node_is_done(&cwd, id),
-            &emit,
-        ) {
+        let stop = person_park::person_gate(&intent, &park_fire, &emit).unwrap_or_else(|| {
+            holds::question_gates(
+                &project_events,
+                &global_events,
+                &cwd,
+                &session_id,
+                node_id.as_deref().unwrap_or(""),
+                &|id| holds::node_is_done(&cwd, id),
+                &emit,
+            )
+        });
+        match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
                 return (0, allow_output("block", None, &reason, 0, None));
@@ -1040,8 +1067,6 @@ pub(crate) fn decide_with_payload(
 
     // ── Step 4: backstop history (the intent is read above, beside the
     // question gates) ────────────────────────────────────────────────────────
-    let git_bin = &parsed.git_bin;
-    let head_sha = git_head_sha(git_bin, &cwd);
     let gh_bin = &parsed.gh_bin;
     // The fleet's ONE GitHub request budget ledger: the stand-down below and
     // the failed-read refusal recording both key off it.
@@ -1154,8 +1179,34 @@ pub(crate) fn decide_with_payload(
         ref timeout,
         ref pr,
         ref task_id,
+        ..
     } = intent
     {
+        let (blocker, pr_number) = watch_target(reason, pr.as_deref());
+        let wait_key = person_park::repeat_key(blocker, pr_number, &park_fire);
+        let repeated = wait_key
+            .as_deref()
+            .filter(|_| node_id.is_some())
+            .and_then(|key| Some((key, fire_history::repeated_wait(fires.as_ref(), key)?)));
+        if let Some((key, held_since)) = repeated {
+            match person_park::raise_repeat(
+                blocker,
+                pr_number,
+                key,
+                &held_since,
+                &park_fire,
+                &mut crate::burn_watch::run_command,
+                &emit,
+            ) {
+                Some(holds::QuestionGateStop::Terminate { reason, message }) => {
+                    return terminal("allow", Some(reason), &message);
+                }
+                Some(holds::QuestionGateStop::Block { reason }) => {
+                    return terminal("block", None, &reason);
+                }
+                Some(holds::QuestionGateStop::None) | None => {}
+            }
+        }
         let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
         let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
         // US6a: a codex session parks only when its thread is inject-routable
@@ -1199,7 +1250,6 @@ pub(crate) fn decide_with_payload(
         let claimless_local =
             watch_lease::local_watch_without_claim(claim.is_some(), reason, task_id.as_deref());
         if can_idle && (renewed || claimless_local) && routable == Ok(true) {
-            let (blocker, pr_number) = watch_target(reason, pr.as_deref());
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1215,6 +1265,7 @@ pub(crate) fn decide_with_payload(
                 "reason": reason,
                 "lease_ms": window_ms,
                 "harness": author_harness,
+                "harness_session_id": harness_session,
                 "cwd": &cwd,
                 "codex_thread_id": codex_thread,
             });
@@ -1239,6 +1290,7 @@ pub(crate) fn decide_with_payload(
                         "decision": "allow",
                         "intent": "watching",
                         "intent_source": intent_source,
+                        "wait_key": wait_key,
                         "pr_state": last_pr_state,
                         "ci": last_ci,
                         "reviewed": false,

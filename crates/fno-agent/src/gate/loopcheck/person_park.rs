@@ -1,0 +1,451 @@
+//! What ends a wait on a person, and may this session park on it?
+//!
+//! A wait on a machine (CI, a bot review, a merge slot, a local run) ends by
+//! itself, so it keeps a watcher. A question, a lead's order and a merge
+//! freeze end only when somebody acts, so the park has no timer: the answer,
+//! a mail or a new head wakes the session. The worst failure is a park that
+//! nothing can wake, so every name is checked against the records first.
+
+use super::holds::{QuestionGateStop, QUESTION_FAMILY_TYPES};
+use super::Intent;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// The claim lease of a park. The daemon's park sweep renews it.
+pub(crate) const PARK_LEASE_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the session waits on, checked live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Hold {
+    Question {
+        id: String,
+        text: String,
+    },
+    Lead {
+        name: String,
+        session: Option<String>,
+    },
+    Freeze {
+        line: String,
+    },
+}
+
+impl Hold {
+    /// The `on` word the park row carries.
+    fn on(&self) -> &str {
+        match self {
+            Hold::Question { id, .. } => id,
+            Hold::Lead { .. } => "lead",
+            Hold::Freeze { .. } => "freeze",
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Hold::Question { id, text } => {
+                format!("open question {}: '{text}'", crate::numbers::display(id))
+            }
+            Hold::Lead { name, .. } => format!("an order from its lead {name}"),
+            Hold::Freeze { line } => line.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct AskedQuestion {
+    text: String,
+    node: Option<String>,
+    blocks: Vec<String>,
+    /// The close, once there is one: the answer, or empty for a withdrawal.
+    closed: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct QuestionRow {
+    #[serde(rename = "type")]
+    kind: String,
+    data: QuestionData,
+}
+
+#[derive(Deserialize)]
+struct QuestionData {
+    question_id: Option<String>,
+    question: Option<String>,
+    node: Option<String>,
+    blocks: Option<Vec<String>>,
+    answer: Option<String>,
+}
+
+/// Every question the journals hold, with its close.
+pub(super) fn questions(journals: &[PathBuf]) -> HashMap<String, AskedQuestion> {
+    let mut out: HashMap<String, AskedQuestion> = HashMap::new();
+    let mut closes: HashMap<String, String> = HashMap::new();
+    for line in journals
+        .iter()
+        .filter_map(|path| crate::loopcheck::event_lines_of(path, QUESTION_FAMILY_TYPES).ok())
+        .flatten()
+    {
+        let Ok(row) = serde_json::from_str::<QuestionRow>(&line) else {
+            continue;
+        };
+        let Some(id) = row.data.question_id else {
+            continue;
+        };
+        match row.kind.as_str() {
+            "operator_question" => {
+                let text = row.data.question.unwrap_or_default();
+                out.insert(
+                    id,
+                    AskedQuestion {
+                        text: text.lines().next().unwrap_or("").chars().take(80).collect(),
+                        node: row.data.node,
+                        blocks: row.data.blocks.unwrap_or_default(),
+                        closed: None,
+                    },
+                );
+            }
+            "operator_question_closed" => {
+                // Two journals can carry one close; the one with words wins.
+                let answer = row.data.answer.unwrap_or_default();
+                let seen = closes.entry(id).or_default();
+                if seen.is_empty() {
+                    *seen = answer;
+                }
+            }
+            _ => {}
+        }
+    }
+    for (id, answer) in closes {
+        out.entry(id).or_default().closed = Some(answer);
+    }
+    out
+}
+
+pub(super) type Lead = (String, Option<String>);
+
+/// The live reads a park is checked against, injected so a test stages them.
+pub(super) struct Records<'a> {
+    pub questions: &'a HashMap<String, AskedQuestion>,
+    /// The question id a typed `Q12`, `D34` or hash names.
+    pub resolve: &'a dyn Fn(&str) -> Option<String>,
+    /// The live lead that holds this node's scope: name and session.
+    pub lead: &'a dyn Fn() -> Result<Option<Lead>, String>,
+    /// The live merge freeze over this session's PR.
+    pub freeze: &'a dyn Fn() -> Option<String>,
+    /// Whether this session's PR has a real red.
+    pub red: &'a dyn Fn() -> bool,
+}
+
+/// The hold `on` names, or why this session cannot park on it. With no `on`
+/// the node's own freeze or open question answers, which is how the older
+/// `merge_hold` tag parks.
+pub(super) fn hold_for(
+    on: Option<&str>,
+    node_id: &str,
+    records: &Records<'_>,
+) -> Result<Hold, String> {
+    let hold = match on.map(str::trim).filter(|on| !on.is_empty()) {
+        Some("freeze") => (records.freeze)()
+            .map(|line| Hold::Freeze { line })
+            .ok_or("no live merge freeze covers this PR, so nothing would end this wait")?,
+        Some("lead") => match (records.lead)() {
+            Ok(Some((name, session))) => Hold::Lead { name, session },
+            Ok(None) => {
+                return Err(
+                    "no live lead holds this node, so nobody would end this wait. Ask with \
+                     `fno inbox outstanding ask` and park on that question"
+                        .into(),
+                )
+            }
+            Err(error) => return Err(format!("the lead could not be read ({error})")),
+        },
+        Some(typed) => question_hold(typed, records)?,
+        None => match (records.freeze)() {
+            Some(line) => Hold::Freeze { line },
+            None => node_question(node_id, records).ok_or(
+                "no live merge freeze and no open question on this node holds it. Name what \
+                 you wait on: `on=\"<question id>\"`, `on=\"lead\"` or `on=\"freeze\"`",
+            )?,
+        },
+    };
+    if (records.red)() {
+        return Err("this PR has a red check. A fix is work you can do now".into());
+    }
+    Ok(hold)
+}
+
+fn question_hold(typed: &str, records: &Records<'_>) -> Result<Hold, String> {
+    let id = (records.resolve)(typed).unwrap_or_else(|| typed.to_string());
+    match records.questions.get(&id) {
+        None => Err(format!(
+            "{typed} names no question on this machine, so no answer could wake you"
+        )),
+        Some(AskedQuestion {
+            closed: Some(answer),
+            ..
+        }) if answer.trim().is_empty() => Err(format!(
+            "{typed} was withdrawn with no answer. Continue, or ask again"
+        )),
+        Some(AskedQuestion {
+            closed: Some(answer),
+            ..
+        }) => Err(format!("{typed} is answered: {answer}. Act on it")),
+        Some(open) => Ok(Hold::Question {
+            id,
+            text: open.text.clone(),
+        }),
+    }
+}
+
+/// The open question that names this node, as its subject or as blocked work.
+fn node_question(node_id: &str, records: &Records<'_>) -> Option<Hold> {
+    records
+        .questions
+        .iter()
+        .filter(|(_, q)| {
+            q.closed.is_none()
+                && !node_id.is_empty()
+                && (q.node.as_deref() == Some(node_id) || q.blocks.iter().any(|b| b == node_id))
+        })
+        .min_by_key(|(id, _)| id.as_str())
+        .map(|(id, q)| Hold::Question {
+            id: id.clone(),
+            text: q.text.clone(),
+        })
+}
+
+/// This fire's identity, as the gate resolved it.
+pub(super) struct Fire<'a> {
+    pub cwd: &'a Path,
+    pub session_id: &'a str,
+    pub node_id: &'a str,
+    pub manifest: &'a str,
+    pub head_sha: &'a str,
+    pub journals: &'a [PathBuf],
+}
+
+/// The park decision for a stop that says it waits on a person. `None` when
+/// the stop says no such thing, or when a decided question still lacks its
+/// decision record: the question gates hold that first.
+pub(super) fn person_gate(
+    intent: &Intent,
+    fire: &Fire<'_>,
+    emit: &dyn Fn(&str, serde_json::Value),
+) -> Option<QuestionGateStop> {
+    let Intent::Watching { reason, pr, on, .. } = intent else {
+        return None;
+    };
+    if !matches!(reason.as_str(), "person" | "merge_hold")
+        || !super::holds::scan_unrecorded_decisions(fire.journals, fire.session_id).is_empty()
+    {
+        return None;
+    }
+    let mut journals = fire.journals.to_vec();
+    journals.push(crate::outstanding::sources(fire.cwd).questions);
+    let questions = questions(&journals);
+    let pr = super::watch_target(reason, pr.as_deref())
+        .1
+        .map(i64::unsigned_abs)
+        .or_else(|| node_pr(fire.cwd, fire.node_id));
+    let repo = pr.and_then(|pr| {
+        super::pr_read::session_node_pr_repo(fire.cwd, pr)
+            .or_else(|| crate::pr_status::cache::git_slug(fire.cwd))
+    });
+    let records = Records {
+        questions: &questions,
+        resolve: &|typed| crate::numbers::resolve_with_pull('q', typed),
+        lead: &|| node_lead(fire.cwd, fire.node_id, fire.session_id),
+        freeze: &|| {
+            let home = crate::paths::AgentsHome::from_env_opt()?;
+            crate::merge_freeze::holds_pr_line(&home, pr?, repo.as_deref())
+        },
+        red: &|| pr.is_some_and(|pr| is_red(fire, pr, repo.as_deref())),
+    };
+    Some(match hold_for(on.as_deref(), fire.node_id, &records) {
+        Ok(hold) => park(&hold, pr, fire, emit),
+        Err(why) => {
+            emit(
+                "loop_check_question_gate",
+                serde_json::json!({
+                    "session_id": fire.session_id,
+                    "gate": "person_refused",
+                    "held": [on.as_deref().unwrap_or("")],
+                }),
+            );
+            QuestionGateStop::Block {
+                reason: format!("not parked: {why}."),
+            }
+        }
+    })
+}
+
+/// Record the park and end the fire. The termination row ends the turn with
+/// no expiry; the park row after it is what the daemon's sweep reads.
+pub(super) fn park(
+    hold: &Hold,
+    pr: Option<u64>,
+    fire: &Fire<'_>,
+    emit: &dyn Fn(&str, serde_json::Value),
+) -> QuestionGateStop {
+    if let Some((key, holder)) = super::watch_lease::claim_pair(fire.manifest) {
+        if let Err(error) = crate::claims::renew(&key, &holder, PARK_LEASE_MS, None) {
+            eprintln!("loop-check: the park could not renew {key} ({error})");
+        }
+    }
+    let message = format!(
+        "parked on {}. No timer runs: the answer, a mail or a new head wakes this session.",
+        hold.describe()
+    );
+    let mut row = serde_json::json!({
+        "session_id": fire.session_id,
+        "reason": "DoneAwaitingRuling",
+        "message": message,
+    });
+    if let Hold::Question { id, .. } = hold {
+        row["question_id"] = serde_json::json!(id);
+    }
+    emit("termination", row);
+    // The sweep counts this lead's beats, so a park nobody answers climbs.
+    let lead_session = match hold {
+        Hold::Lead { session, .. } => session.clone(),
+        Hold::Freeze { .. } => node_lead(fire.cwd, fire.node_id, fire.session_id)
+            .ok()
+            .flatten()
+            .and_then(|(_, session)| session),
+        Hold::Question { .. } => None,
+    };
+    let branch = super::git_bounded("git", &["branch", "--show-current"], fire.cwd)
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+    emit(
+        "loop_check_question_gate",
+        serde_json::json!({
+            "session_id": fire.session_id,
+            "gate": "person_park",
+            "held": [hold.on()],
+            "node": fire.node_id,
+            "pr": pr,
+            "branch": branch,
+            "cwd": fire.cwd,
+            "lead_session": lead_session,
+        }),
+    );
+    QuestionGateStop::Terminate {
+        reason: super::TerminationReason::DoneAwaitingRuling,
+        message,
+    }
+}
+
+fn node_pr(cwd: &Path, node_id: &str) -> Option<u64> {
+    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    let node = crate::backlog::api::node(&store, node_id).ok().flatten()?;
+    let number = node.primary_pr?.number?;
+    (number > 0).then(|| number.unsigned_abs())
+}
+
+/// The live lead that answers for the node, never the asking session itself.
+fn node_lead(cwd: &Path, node_id: &str, session_id: &str) -> Result<Option<Lead>, String> {
+    use crate::owner_ladder::{resolve, world, Ask, Rung};
+    let home = crate::paths::AgentsHome::from_env();
+    let owner = resolve(
+        &Ask {
+            node: Some(node_id),
+            from_session: Some(session_id),
+            start: Rung::NodeLead,
+        },
+        &world(&home, cwd)?,
+    );
+    Ok(owner
+        .holder
+        .filter(|_| owner.rung != Rung::User)
+        .map(|name| (name, owner.session)))
+}
+
+/// A red on this checkout's own head, read off the newest stored status. A
+/// missing answer is no proof of a red, so it never refuses a park.
+fn is_red(fire: &Fire<'_>, pr: u64, repo: Option<&str>) -> bool {
+    crate::pr_status::cache::cached_facts(fire.cwd, pr, repo)
+        .is_some_and(|facts| facts.red && facts.head == fire.head_sha)
+}
+
+/// The identity of a wait that two stops in a row can share, or `None` for a
+/// wait that repeats by design. CI, a merge slot and a local run end by
+/// themselves however long they take.
+pub(super) fn repeat_key(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> Option<String> {
+    if matches!(blocker, "ci" | "merge_slot" | "local") {
+        return None;
+    }
+    let world = pr
+        .map(i64::unsigned_abs)
+        .and_then(|pr| {
+            let repo = super::pr_read::session_node_pr_repo(fire.cwd, pr);
+            crate::pr_status::cache::cached_facts(fire.cwd, pr, repo.as_deref())
+        })
+        .map(|facts| facts.world)
+        .unwrap_or_default();
+    Some(format!(
+        "{blocker}|{}|{}|{world}",
+        pr.unwrap_or(0),
+        fire.head_sha
+    ))
+}
+
+/// The second stop in a row with one wait and no changed fact: raise it to
+/// the node's lead once, then park on that question. `held_since` is the
+/// stamp of the earlier stop. `None` lets the watch idle as it did: the lead
+/// already answered this exact wait.
+pub(super) fn raise_repeat(
+    blocker: &str,
+    pr: Option<i64>,
+    key: &str,
+    held_since: &str,
+    fire: &Fire<'_>,
+    run: crate::burn_watch::Runner<'_>,
+    emit: &dyn Fn(&str, serde_json::Value),
+) -> Option<QuestionGateStop> {
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(format!("{}|{key}", fire.session_id)));
+    let subject_key = format!("{blocker}-{}", &digest[..12]);
+    if crate::question_ladder::blocker_answered(fire.node_id, &subject_key) {
+        return None;
+    }
+    let target = pr.map_or_else(|| "this node".to_string(), |pr| format!("PR #{pr}"));
+    let unblock = match blocker {
+        "review" => format!("Request the review of {target} again, or rule that it can go without"),
+        "outside_hold" => format!("Clear the outside hold on {target}, or rule that it waits"),
+        _ => format!("Tell the session what to do next on {target}"),
+    };
+    let raised = crate::question_ladder::raise_blocker(
+        fire.cwd,
+        &crate::question_ladder::Blocker {
+            node: fire.node_id,
+            key: &subject_key,
+            what: &format!(
+                "The worker on {} waits on {blocker} for {target} and has said so twice.",
+                fire.node_id
+            ),
+            because: &format!(
+                "The same wait has held since {held_since}, with the same head and no new review."
+            ),
+            unblock: &unblock,
+            tried:
+                "The stop gate compared the head, the PR state, CI and the reviews on both stops.",
+            why: "A worker that only repeats itself gets unblocked by its lead",
+        },
+        run,
+    );
+    Some(match raised {
+        Ok(id) => {
+            let hold = Hold::Question { id, text: unblock };
+            park(&hold, pr.map(i64::unsigned_abs), fire, emit)
+        }
+        Err(error) => QuestionGateStop::Block {
+            reason: format!(
+                "this wait repeats with nothing changed, and raising it to your lead failed \
+                 ({error}). Tell your lead with `fno agent mail send lead`, or take other work \
+                 on this node"
+            ),
+        },
+    })
+}

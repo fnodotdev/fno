@@ -219,6 +219,7 @@ pub mod pane_loop;
 pub mod pane_rebind;
 pub mod pane_relaunch;
 pub mod pane_stop;
+pub(crate) mod park_sweep;
 pub mod peek;
 pub mod pending_session_row;
 pub mod pi_transcript;

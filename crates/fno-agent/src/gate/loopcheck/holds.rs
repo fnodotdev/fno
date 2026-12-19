@@ -344,6 +344,22 @@ fn unrecorded_decision_hold(
     })
 }
 
+/// The journals whose union holds this run's questions and decisions.
+pub(super) fn question_journals(
+    project_events: &std::path::Path,
+    global_events: &std::path::Path,
+    cwd: &std::path::Path,
+) -> Vec<PathBuf> {
+    let mut journals = vec![project_events.to_path_buf(), global_events.to_path_buf()];
+    if let Some(canon) = crate::paths::canonical_repo_root(cwd) {
+        let canonical_journal = crate::paths::events_path(&canon);
+        if !journals.contains(&canonical_journal) {
+            journals.push(canonical_journal);
+        }
+    }
+    journals
+}
+
 pub(crate) fn question_gates(
     project_events: &std::path::Path,
     global_events: &std::path::Path,
@@ -353,13 +369,7 @@ pub(crate) fn question_gates(
     node_done: &dyn Fn(&str) -> bool,
     emit: &dyn Fn(&str, serde_json::Value),
 ) -> QuestionGateStop {
-    let mut journals = vec![project_events.to_path_buf(), global_events.to_path_buf()];
-    if let Some(canon) = crate::paths::canonical_repo_root(cwd) {
-        let canonical_journal = crate::paths::events_path(&canon);
-        if !journals.contains(&canonical_journal) {
-            journals.push(canonical_journal);
-        }
-    }
+    let journals = question_journals(project_events, global_events, cwd);
     // Step 3b: a session that closed one of ITS OWN operator questions WITH
     // an answer but emitted no matching operator_decision event is held, and
     // the hold names the question. Scopes to questions this session asked so

@@ -831,6 +831,20 @@ fn blocker_file(b: &Blocker) -> String {
     )
 }
 
+/// Whether a blocker raised on this node and key was already closed. One
+/// key raises once, so its caller never asks the same thing again.
+pub(crate) fn blocker_answered(node: &str, key: &str) -> bool {
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    let subject = format!("blocker:{key}");
+    asked.iter().any(|(qid, row)| {
+        let data = &row["data"];
+        closed.contains(qid)
+            && data["node"].as_str() == Some(node)
+            && data["subject"].as_str() == Some(subject.as_str())
+    })
+}
+
 /// The open row already raised on this node and subject.
 fn open_blocker(node: &str, subject: &str) -> Option<String> {
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());

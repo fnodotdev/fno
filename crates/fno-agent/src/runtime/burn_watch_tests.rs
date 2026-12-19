@@ -221,6 +221,9 @@ fn a_refused_mail_falls_back_to_the_resume() {
         blocker: "local".into(),
         task_id: Some("task-7".into()),
         reason: Some("local build".into()),
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 100,
         ts_ms: 50,
     };

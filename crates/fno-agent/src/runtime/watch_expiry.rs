@@ -12,14 +12,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::harness::{AsHarness, Harness};
 use crate::paths::AgentsHome;
 
 const INTERVAL: Duration = Duration::from_secs(60);
 const WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_EVENTS: u32 = 10_000;
+/// How far past its bound a claude watch runs before the daemon wakes it: the
+/// session's own watcher ends at the bound and wakes it first.
+const OWN_WATCHER_GRACE_MS: i64 = 2 * 60 * 1000;
+/// A wake that no turn followed is sent again after this long.
+pub(crate) const RETRY_AFTER_MS: i64 = 5 * 60 * 1000;
+/// The first wake plus two repeats. Past it the node's lead gets a blocker.
+pub(crate) const MAX_WAKES: usize = 3;
 const MAX_LIVE_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const WATCH_IDLE: &str = "loop_check_watch_idle";
 pub(crate) const WAKE_EVENT: &str = "loop_check_watch_expiry_wake";
+/// The daemon-journal rows that say when a session's host started and
+/// whether a turn runs on it.
+const HOST_REPORTS: &[&str] = &["session_report_stored", "inside_leg_report"];
 const ACTIVITY_AND_TERMINAL: &[&str] = &[
     "loop_check",
     "termination",
@@ -39,7 +50,14 @@ pub struct Arm {
 pub(crate) struct Watch {
     pub event_id: String,
     pub seq: i64,
+    /// The address every reader joins on: the harness session id the row
+    /// names, or the run id on a row that names none.
     pub session_id: String,
+    /// The target run's id. A terminal row from another writer can carry it
+    /// alone, so it also says whether a row belongs to this watch's run.
+    pub run_id: String,
+    /// The authoring session's harness, as the stop gate recorded it.
+    pub harness: String,
     /// The PR the tag names; null when the tag names no positive PR number.
     /// The CI-settle poller reads it; the expiry arm ignores it.
     pub pr: Option<i64>,
@@ -49,6 +67,7 @@ pub(crate) struct Watch {
     pub reason: Option<String>,
     pub expires_at_ms: i64,
     pub ts_ms: i64,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone)]
@@ -67,17 +86,161 @@ pub(crate) struct Evidence {
     pub data: Value,
 }
 
+impl Evidence {
+    fn run_id(&self) -> Option<&str> {
+        self.data["session_id"].as_str()
+    }
+}
+
+impl Watch {
+    /// Whether a row comes from this watch's session, by either identity.
+    fn owns(&self, row: &Evidence) -> bool {
+        row.session_id.as_deref() == Some(self.session_id.as_str())
+            || row.run_id() == Some(self.run_id.as_str())
+    }
+
+    /// The stamps of the wake receipts this watch already has.
+    pub(crate) fn wakes<'a>(&'a self, evidence: &'a [Evidence]) -> impl Iterator<Item = i64> + 'a {
+        evidence
+            .iter()
+            .filter(move |row| {
+                row.kind == WAKE_EVENT
+                    && row.data["watch_event_id"].as_str() == Some(self.event_id.as_str())
+            })
+            .map(|row| row.ts_ms)
+    }
+}
+
 pub(crate) fn should_wake(watch: &Watch, now_ms: i64, evidence: &[Evidence]) -> bool {
     if now_ms < watch.expires_at_ms && !build_finished(watch, evidence) {
         return false;
     }
-    is_current_watch(watch, evidence)
-        && !evidence.iter().any(|row| {
-            row.session_id.as_deref() == Some(watch.session_id.as_str())
-                && row.kind == WAKE_EVENT
-                && row.data.get("watch_event_id").and_then(Value::as_str)
-                    == Some(watch.event_id.as_str())
-        })
+    is_current_watch(watch, evidence) && watch.wakes(evidence).next().is_none()
+}
+
+/// What the daemon's journal says about the host behind one claude session.
+/// Only claude runs its own watcher: on codex the daemon is the watcher.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HostFacts {
+    /// When the session's current host started: its newest `resume` or
+    /// `startup` report. A compaction reports in too, and it starts no host,
+    /// so it is no restart.
+    pub started_ms: Option<i64>,
+    /// The newest turn report: whether a turn runs, and when it was sent.
+    pub turn: Option<(bool, i64)>,
+}
+
+/// Why the arm acts on a watch now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Due {
+    /// The bound passed, or the parked build ended.
+    Bound,
+    /// The host that ran the watcher restarted after the watch was set.
+    WatcherGone,
+    /// Every allowed wake landed and no turn followed.
+    Unanswered,
+}
+
+/// The blockers whose wait the session watches itself. The stop gate parks
+/// the others (`build`, `quota`, `gh_read`) with no watcher to lose.
+fn session_watches(watch: &Watch) -> bool {
+    !matches!(watch.blocker.as_str(), "build" | "quota" | "gh_read")
+}
+
+/// `host` is `None` for a session that runs no watcher of its own; such a
+/// watch keeps the plain bound rule.
+pub(crate) fn due(
+    watch: &Watch,
+    now_ms: i64,
+    evidence: &[Evidence],
+    host: Option<&HostFacts>,
+) -> Option<Due> {
+    let Some(host) = host else {
+        return should_wake(watch, now_ms, evidence).then_some(Due::Bound);
+    };
+    if !is_current_watch(watch, evidence) {
+        return None;
+    }
+    let restarted = host
+        .started_ms
+        .filter(|at| session_watches(watch) && *at > watch.ts_ms);
+    if let Some(last) = watch.wakes(evidence).max() {
+        // A session that reports no turns proves nothing by its silence.
+        let silent = host.turn.is_some_and(|(_, at)| at <= last);
+        if !silent || now_ms - last < RETRY_AFTER_MS {
+            return None;
+        }
+        match watch.wakes(evidence).count() {
+            MAX_WAKES => return Some(Due::Unanswered),
+            count if count > MAX_WAKES => return None,
+            _ => {}
+        }
+        return Some(if restarted.is_some() {
+            Due::WatcherGone
+        } else {
+            Due::Bound
+        });
+    }
+    // A turn that runs on the current host ends in a stop, and that stop
+    // writes the next row.
+    let turn_floor = restarted.unwrap_or(watch.ts_ms);
+    if host
+        .turn
+        .is_some_and(|(working, at)| working && at > turn_floor)
+    {
+        return None;
+    }
+    if restarted.is_some() {
+        return Some(Due::WatcherGone);
+    }
+    let grace = if session_watches(watch) {
+        OWN_WATCHER_GRACE_MS
+    } else {
+        0
+    };
+    (now_ms >= watch.expires_at_ms.saturating_add(grace) || build_finished(watch, evidence))
+        .then_some(Due::Bound)
+}
+
+/// Each session's host facts, folded from the daemon's report rows. The
+/// reports stay out of [`Evidence`], whose other readers take a session's
+/// newest row as its newest act.
+pub(crate) fn host_facts(
+    home: &AgentsHome,
+    now_ms: i64,
+) -> Result<BTreeMap<String, HostFacts>, String> {
+    let query = crate::event_store::EventQuery {
+        since_ms: Some(now_ms.saturating_sub(WINDOW_MS)),
+        ..crate::event_store::EventQuery::of_types(HOST_REPORTS)
+    };
+    let text = crate::event_store::journal_text_checked(&home.events_jsonl(), &query)?;
+    let mut facts = BTreeMap::<String, HostFacts>::new();
+    // A raw journal comes back whole, so a row of any other kind is skipped.
+    for row in text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let data = &row["data"];
+        let (Some(session_id), Some(at)) = (data["session_id"].as_str(), timestamp_ms(&row)) else {
+            continue;
+        };
+        match row["type"].as_str() {
+            Some("session_report_stored")
+                if matches!(data["source"].as_str(), Some("resume" | "startup")) =>
+            {
+                let host = facts.entry(session_id.to_string()).or_default();
+                host.started_ms = host.started_ms.max(Some(at));
+            }
+            Some("inside_leg_report") => {
+                let host = facts.entry(session_id.to_string()).or_default();
+                if host.turn.map_or(true, |(_, seen)| at >= seen) {
+                    host.turn = Some((data["state"].as_str() == Some("working"), at));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(facts)
 }
 
 /// A build park wakes when its parked cargo exits, ahead of the deadline.
@@ -115,7 +278,7 @@ fn build_finished(watch: &Watch, evidence: &[Evidence]) -> bool {
 
 pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
     !evidence.iter().any(|row| {
-        if row.session_id.as_deref() != Some(watch.session_id.as_str()) {
+        if !watch.owns(row) {
             return false;
         }
         let is_later = (row.ts_ms, row.seq) > (watch.ts_ms, watch.seq);
@@ -150,7 +313,7 @@ pub(crate) fn millis_now() -> i64 {
 const SEAT_WAIT_BLOCKERS: &[&str] = &["ci", "review", "merge_slot", "merge_hold", "outside_hold"];
 
 /// Registry-row identity -> the blocker of the session's CURRENT watch, for
-/// the seat-wait blockers. Two identities per watch: the manifest session id
+/// the seat-wait blockers. Two identities per watch: the watch's address
 /// and, for codex, the thread id the registry row keys. Supersession is the
 /// same rule the wake arms read: a later loop_check row with a non-watching
 /// intent, or any later terminal row, ends the watch and the seat works
@@ -163,12 +326,7 @@ pub(crate) fn watch_blockers(evidence: &[Evidence]) -> BTreeMap<String, String> 
             // A delivered wake ends the park even before the session's next
             // loop_check row: the seat is about to work again, and a wake
             // whose session never resumes must not hold the seat either.
-            || evidence.iter().any(|row| {
-                row.session_id.as_deref() == Some(watch.session_id.as_str())
-                    && row.kind == WAKE_EVENT
-                    && row.data.get("watch_event_id").and_then(Value::as_str)
-                        == Some(watch.event_id.as_str())
-            })
+            || watch.wakes(evidence).next().is_some()
         {
             continue;
         }
@@ -186,7 +344,7 @@ pub(crate) fn watch_blockers(evidence: &[Evidence]) -> BTreeMap<String, String> 
     out
 }
 
-fn event_id(line: &str) -> String {
+pub(crate) fn event_id(line: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(line.as_bytes()))
 }
 
@@ -255,14 +413,18 @@ pub(crate) fn read_evidence_since(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let session_id = data
-                .get("session_id")
-                .and_then(Value::as_str)
+            // The hook's rows carry the manifest's run id, while the registry
+            // and the claims key on the harness session id the row also names.
+            let session_id = data["harness_session_id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| data["session_id"].as_str())
                 .map(str::to_string);
             let ts_ms = timestamp_ms(&value)
                 .ok_or_else(|| "watch expiry event has no valid timestamp".to_string())?;
+            // A row written after this pass began belongs to the next pass.
             if ts_ms > now_ms {
-                return Err("watch expiry event has a future timestamp".to_string());
+                return Ok(None);
             }
             Ok(Some(Evidence {
                 event_id: event_id(stored_line),
@@ -325,7 +487,7 @@ const DAEMON_TERMINAL: &[&str] = &["agent_stopped", "agent_exited", "inside_leg_
 /// One journal's rows in the window, each with the line its identity hashes:
 /// recovery provenance re-serializes store rows, but a wake receipt names the
 /// hash of the stored line, so identity hashes that line instead.
-fn journal_rows(
+pub(crate) fn journal_rows(
     journal: &std::path::Path,
     query: &crate::event_store::EventQuery,
 ) -> Result<Vec<(String, String)>, String> {
@@ -371,48 +533,41 @@ fn timestamp_ms(value: &Value) -> Option<i64> {
     })
 }
 
+/// The watch one idle row declares, or `None` for a row that names no session
+/// or no bound.
+pub(crate) fn watch_of(row: &Evidence) -> Option<Watch> {
+    let data = &row.data;
+    let text = |key: &str| data[key].as_str().map(str::to_string);
+    let session_id = row.session_id.clone()?;
+    Some(Watch {
+        event_id: row.event_id.clone(),
+        seq: row.seq,
+        run_id: row.run_id().unwrap_or(&session_id).to_string(),
+        harness: text("harness").unwrap_or_default(),
+        session_id,
+        pr: data["pr"].as_i64(),
+        node: text("node").unwrap_or_default(),
+        blocker: text("blocker").unwrap_or_else(|| "unknown".to_string()),
+        task_id: text("task_id"),
+        reason: text("reason").filter(|reason| !reason.trim().is_empty()),
+        expires_at_ms: data["expires_at_ms"].as_i64()?,
+        ts_ms: row.ts_ms,
+        cwd: text("cwd").unwrap_or_default(),
+    })
+}
+
 fn watches(evidence: &[Evidence]) -> Vec<Watch> {
-    let mut latest = std::collections::BTreeMap::<String, Watch>::new();
-    for row in evidence.iter().filter(|row| row.kind == WATCH_IDLE) {
-        let Some(session_id) = row.session_id.clone() else {
-            continue;
-        };
-        let data = &row.data;
-        let Some(expires_at_ms) = data.get("expires_at_ms").and_then(Value::as_i64) else {
-            continue;
-        };
-        let watch = Watch {
-            event_id: row.event_id.clone(),
-            seq: row.seq,
-            session_id: session_id.clone(),
-            pr: data.get("pr").and_then(Value::as_i64),
-            node: data
-                .get("node")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            blocker: data
-                .get("blocker")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_string(),
-            task_id: data
-                .get("task_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            reason: data
-                .get("reason")
-                .and_then(Value::as_str)
-                .filter(|reason| !reason.trim().is_empty())
-                .map(str::to_string),
-            expires_at_ms,
-            ts_ms: row.ts_ms,
-        };
+    let mut latest = BTreeMap::<String, Watch>::new();
+    for watch in evidence
+        .iter()
+        .filter(|row| row.kind == WATCH_IDLE)
+        .filter_map(watch_of)
+    {
         if latest
-            .get(&session_id)
+            .get(&watch.session_id)
             .map_or(true, |old| (watch.ts_ms, watch.seq) > (old.ts_ms, old.seq))
         {
-            latest.insert(session_id, watch);
+            latest.insert(watch.session_id.clone(), watch);
         }
     }
     latest.into_values().collect()
@@ -543,6 +698,21 @@ pub(crate) fn registry_session_id(entry: &crate::state::RegistryEntry) -> Option
         .or(entry.session_id.as_deref())
 }
 
+pub(crate) fn message_for(watch: &Watch, due: Due) -> String {
+    if due != Due::WatcherGone {
+        return message(watch);
+    }
+    let target = match (watch.pr, watch.task_id.as_deref()) {
+        (Some(pr), _) => format!("PR #{pr}"),
+        (None, Some(task)) => format!("task {task}"),
+        (None, None) => "its wait".to_string(),
+    };
+    format!(
+        "Automatic watch notice from the fno daemon for node {}. This session's host restarted after it armed its {} watch on {target}, so that watcher is gone and nothing else will wake you. Read the state now. If the wait is not over, arm one new watcher; if it is, continue.",
+        watch.node, watch.blocker
+    )
+}
+
 pub(crate) fn message(watch: &Watch) -> String {
     if watch.blocker == "build" {
         return format!(
@@ -580,9 +750,23 @@ pub(crate) fn run_pass_with(
     let mut runner = runner;
     let now_ms = millis_now();
     let evidence = read_evidence(home, now_ms)?;
-    let due = watches(&evidence)
+    let current = watches(&evidence)
         .into_iter()
-        .filter(|watch| should_wake(watch, now_ms, &evidence))
+        .filter(|watch| is_current_watch(watch, &evidence))
+        .collect::<Vec<_>>();
+    if current.is_empty() {
+        return Ok(());
+    }
+    let hosts = host_facts(home, now_ms)?;
+    let unseen = HostFacts::default();
+    let due = current
+        .into_iter()
+        .filter_map(|watch| {
+            let host = (watch.harness.as_harness() == Harness::Claude)
+                .then(|| hosts.get(&watch.session_id).unwrap_or(&unseen));
+            let why = due(&watch, now_ms, &evidence, host)?;
+            Some((watch, why))
+        })
         .collect::<Vec<_>>();
     if due.is_empty() {
         return Ok(());
@@ -590,17 +774,19 @@ pub(crate) fn run_pass_with(
     let claims = current_node_claims(home)?;
     let emitter =
         crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon");
-    let mut delivery_failures = 0usize;
-    let mut eligibility_failures = 0usize;
-    let mut receipt_failures = 0usize;
-    let mut first_error = None;
-    for watch in due {
-        let node = match claims.get(&watch.session_id).cloned().unwrap_or(Ok(None)) {
+    let mut failures = PassFailures::default();
+    for (watch, why) in due {
+        let claim = claims
+            .get(&watch.session_id)
+            .or_else(|| claims.get(&watch.run_id))
+            .cloned()
+            .unwrap_or(Ok(None));
+        let node = match claim {
             Ok(Some(node)) => node,
             Ok(None) => continue,
             Err(error) => {
-                eligibility_failures += 1;
-                first_error.get_or_insert(error);
+                failures.eligibility += 1;
+                failures.first.get_or_insert(error);
                 continue;
             }
         };
@@ -609,24 +795,14 @@ pub(crate) fn run_pass_with(
         }
         let mut claimed_watch = watch.clone();
         claimed_watch.node = node;
-        let text = message(&claimed_watch);
-        let (delivered, via) = crate::burn_watch::wake_with_text(
-            &watch.session_id,
-            false,
-            &text,
-            "burn-watch",
-            &mut runner,
-        );
-        if !crate::burn_watch::wake_reached(delivered, via) {
-            delivery_failures += 1;
-            first_error.get_or_insert_with(|| {
-                format!(
-                    "wake delivery failed for watch {} via {via}",
-                    watch.event_id
-                )
-            });
-            continue;
-        }
+        let (delivered, via) = match act(&claimed_watch, why, &mut runner) {
+            Ok(sent) => sent,
+            Err(error) => {
+                failures.delivery += 1;
+                failures.first.get_or_insert(error);
+                continue;
+            }
+        };
         if let Err(error) = emitter.emit(
             WAKE_EVENT,
             &serde_json::json!({
@@ -638,11 +814,15 @@ pub(crate) fn run_pass_with(
                 "expires_at_ms": watch.expires_at_ms,
                 "delivered": delivered,
                 "via": via,
-                "reason": watch.reason.as_deref().unwrap_or("watch deadline expired")
+                "reason": match why {
+                    Due::WatcherGone => "the session's host restarted; its watcher is gone",
+                    Due::Unanswered => "three wakes landed and no turn followed",
+                    Due::Bound => watch.reason.as_deref().unwrap_or("watch deadline expired"),
+                }
             }),
         ) {
-            receipt_failures += 1;
-            first_error.get_or_insert_with(|| {
+            failures.receipt += 1;
+            failures.first.get_or_insert_with(|| {
                 format!(
                     "wake {} was accepted via {via}, but its receipt could not be stored: {error}",
                     watch.event_id
@@ -650,13 +830,58 @@ pub(crate) fn run_pass_with(
             });
         }
     }
-    if eligibility_failures > 0 || delivery_failures > 0 || receipt_failures > 0 {
-        return Err(format!(
-            "eligibility failures={eligibility_failures}, delivery failures={delivery_failures}, receipt failures={receipt_failures}; accepted wakes with missing receipts retry at least once and may redeliver; first error: {}",
-            first_error.unwrap_or_else(|| "unknown watch-expiry failure".into())
-        ));
+    failures.into_result()
+}
+
+/// Send one due watch's wake, or raise it once its wakes went unanswered.
+fn act(
+    watch: &Watch,
+    why: Due,
+    runner: crate::burn_watch::Runner<'_>,
+) -> Result<(bool, &'static str), String> {
+    if why == Due::Unanswered {
+        crate::park_sweep::raise_no_turn(
+            &watch.node,
+            &watch.session_id,
+            std::path::Path::new(&watch.cwd),
+            runner,
+        )?;
+        return Ok((false, "durable"));
     }
-    Ok(())
+    let text = message_for(watch, why);
+    let (delivered, via) =
+        crate::burn_watch::wake_with_text(&watch.session_id, false, &text, "burn-watch", runner);
+    if crate::burn_watch::wake_reached(delivered, via) {
+        Ok((delivered, via))
+    } else {
+        Err(format!(
+            "wake delivery failed for watch {} via {via}",
+            watch.event_id
+        ))
+    }
+}
+
+#[derive(Default)]
+struct PassFailures {
+    eligibility: usize,
+    delivery: usize,
+    receipt: usize,
+    first: Option<String>,
+}
+
+impl PassFailures {
+    fn into_result(self) -> Result<(), String> {
+        if self.eligibility + self.delivery + self.receipt == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "eligibility failures={}, delivery failures={}, receipt failures={}; accepted wakes with missing receipts retry at least once and may redeliver; first error: {}",
+            self.eligibility,
+            self.delivery,
+            self.receipt,
+            self.first.unwrap_or_else(|| "unknown watch-expiry failure".into())
+        ))
+    }
 }
 
 pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
@@ -677,6 +902,9 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         let _gate = crate::daemon::SweepGate(flag);
         if let Err(error) = run_pass(&home) {
             eprintln!("watch-expiry: {error}");
+        }
+        if let Err(error) = crate::park_sweep::run_pass(&home) {
+            eprintln!("park sweep: {error}");
         }
     });
 }
