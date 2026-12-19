@@ -162,16 +162,15 @@ Four kinds, registered in `crates/fno-agent/src/runtime/event_store/schema.yaml`
 - [`advance_dispatched`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6395) `{node_id, short_id, agent_name, closed_node_id?, cross_project?}` - surfaced loudly in the next SessionStart reconcile reminder. `cross_project: true` marks a G1 edge-following dispatch into a different project.
 - [`advance_skipped`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6438) `{reason, node_id?, closed_node_id?, detail?}` - `dispatched`/`failed` are surfaced. Pure skips stay quiet. G1 adds the reasons `unmapped-project` / `no-project` / `dependents-error`. `quota-deferred` is the `on_exhaustion=defer` floor.
 - [`advance_failed`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6491) `{node_id, error, closed_node_id?}` - surfaced loudly (a failed chain must be visible). The next reconcile retries.
-- [`dispatch_failover`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6548) `{node_id, from, to, harness_to?, window?, reason?}` - records an `on_exhaustion=failover` switch after the spawn succeeds. It precedes the paired `advance_dispatched`. `harness_to` is set on a cross-harness failover (e.g. `codex`). `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
+- [`dispatch_failover`](../../crates/fno-agent/src/runtime/event_store/schema.yaml#L6548) `{node_id, from, to, harness_to?, window?, reason?}` - records an `on_exhaustion=failover` switch after the spawn succeeds. The advance command pairs it with `advance_dispatched`. `harness_to` is set on a cross-harness failover (e.g. `codex`). `window`/`reason` name the quota window that triggered it. Emitted by both autonomous launchers.
 
 ## Files
 
 - `crates/fno-agent/src/backlog/advance.rs` - the command (resolver + decision matrix + seams) + `advance_dependents()` (G1 cross-project edge dispatch).
-- `crates/fno/src/config/config_cli/model/validators_blocks.rs` - configuration validation.
-- `crates/fno-agent/src/backlog/advance.rs` - advance and dependent dispatch.
+- `crates/fno-agent/src/backlog/advance_settings.rs` - auto-continue settings.
 - `skills/execute/references/waves.md`, `skills/execute/references/flat.md`, `skills/execute/references/session-project-invariant.md` - the G2 session-project invariant (spawn/defer/refuse foreign waves).
 - `skills/ship/references/merged.md` - trigger (the retired megawalk skill and its campaign-arm modifier are gone, see "Enable resolution" above).
-- `crates/fno-agent/src/runtime/event_store/schema.yaml` - the three event kinds (+ G1 `cross_project` field and reasons).
+- `crates/fno-agent/src/runtime/event_store/schema.yaml` - the four event kinds (+ G1 `cross_project` field and reasons).
 - Tests accompany the Rust backlog implementation.
 
 ## Design doc

@@ -67,7 +67,7 @@ On a coarse-resolution filesystem (HFS+, some NFS mounts) two writes within the 
 
 ## 3. Megatron: producer/consumer field-fallback contract
 
-The producer in the historical stop hook writes per-wave completion JSONs with the schema:
+The [historical completion contract test](https://github.com/fnodotdev/fno/blob/6da4cc5b23193c8dcf8f83a475285b4ac028346b/cli/tests/megatron/test_completion_contract.py) records this per-wave completion schema:
 
 ```json
 {
