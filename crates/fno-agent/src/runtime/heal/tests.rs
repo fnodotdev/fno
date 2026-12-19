@@ -260,6 +260,9 @@ esac
     let guards = Default::default();
     let mut legacy = serde_json::Map::new();
     legacy.insert("key".into(), serde_json::json!("unit"));
+    legacy.insert("sha".into(), serde_json::json!("aaa"));
+    legacy.insert("run_id".into(), serde_json::json!("1"));
+    legacy.insert("check".into(), serde_json::json!("unit"));
     legacy.insert("key_guard".into(), serde_json::json!("aaa:1:unit"));
     crate::events::EventEmitter::new(journal_path(&a), "pr-heal")
         .emit_fields("pr_heal_flake", legacy)
