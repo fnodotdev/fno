@@ -95,7 +95,18 @@ done
 # --- resolve invoking checkout + canonical repo -----------------------------
 INVOKING_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     echo "preflight: not a git repo" >&2; exit 2; }
-COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+# The one shared git-common-dir reader (see scripts/lib/git-common-dir.sh):
+# the flagged inline read broke on git under 2.31, which echoes the flag
+# back as stdout's first line. A missing lib degrades to the
+# empty read; the canonical-root steps below then fail visibly.
+_GCD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/git-common-dir.sh"
+if [[ -f "$_GCD_LIB" ]]; then
+    # shellcheck source=../lib/git-common-dir.sh
+    source "$_GCD_LIB"
+else
+    fno_git_common_dir() { :; }
+fi
+COMMON_DIR="$(fno_git_common_dir)"
 CANONICAL_ROOT="$(dirname "$COMMON_DIR")"
 REPO_NAME="$(basename "$CANONICAL_ROOT")"
 
@@ -946,7 +957,7 @@ if HARNESS_MARKERS="$(python3 -c \
     :
 else
     echo "preflight: WARN harness-marker fetch failed; using hardcoded fallback list" >&2
-    HARNESS_MARKERS="FNO_HARNESS_NAME FNO_HARNESS_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CODEX_SESSION_ID GEMINI_SESSION_ID OPENCODE_SESSION_ID PI_SESSION_ID CLAUDE_SESSION_ID CLAUDECODE CLAUDECODE_SESSION_ID HERMES_SESSION_ID TARGET_SESSION_ID CODEX_CI CODEX_INTERNAL_ORIGINATOR_OVERRIDE CODEX_SHELL CODEX_COMPANION_SESSION_ID CODEX_COMPANION_TRANSCRIPT_PATH PI_SESSION_FILE FNO_AGENT_SUBSTRATE FNO_NODE_REASON"
+    HARNESS_MARKERS="FNO_HARNESS_NAME FNO_HARNESS_SESSION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CODEX_SESSION_ID GEMINI_SESSION_ID OPENCODE_SESSION_ID PI_SESSION_ID CLAUDE_SESSION_ID CLAUDECODE CLAUDECODE_SESSION_ID HERMES_SESSION_ID TARGET_SESSION_ID CODEX_CI CODEX_INTERNAL_ORIGINATOR_OVERRIDE CODEX_SHELL CODEX_COMPANION_SESSION_ID CODEX_COMPANION_TRANSCRIPT_PATH PI_SESSION_FILE ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_AGENT FNO_AGENT_SUBSTRATE FNO_NODE_REASON"
 fi
 
 run_hermetic() {

@@ -81,7 +81,7 @@ expect "unknown last activity exits 1" 1 "" \
     bash "$SCRIPT" check --status-file "$UNKNOWN_AGE_FIXTURE"
 expect "float age floors to an integer and reads fresh" 0 "" \
     bash "$SCRIPT" check --status-file "$FLOAT_AGE_FIXTURE"
-expect "a failed registry read never reads fresh" 1 "unreadable" \
+expect "an empty registry read is unreadable, never present" 1 "registry unreadable: empty read" \
     bash "$SCRIPT" check --status-file "$EMPTY_FIXTURE"
 expect "a truncated registry exits 1 with jq's error kept in the verdict" 1 "registry unreadable" \
     bash "$SCRIPT" check --status-file "$TRUNCATED_FIXTURE"
@@ -158,6 +158,35 @@ if [[ -s "$STUB_LOG" ]]; then
     fail_count=$((fail_count + 1))
 else
     echo "ok: unreadable spawn mode spawned nothing"
+fi
+
+# A registry read that never returns must be bounded and read as unreadable.
+HANG_BIN="$TMP/hang-bin"
+mkdir -p "$HANG_BIN"
+printf '#!/bin/bash\nexec sleep 30\n' > "$HANG_BIN/fno"
+chmod +x "$HANG_BIN/fno"
+hang_start=$SECONDS
+rc=0
+HANG_OUT="$(env PATH="$HANG_BIN:$PATH" bash "$SCRIPT" check --read-timeout 2)" || rc=$?
+if [[ "$rc" != 1 || "$HANG_OUT" != *"registry unreadable"* || $((SECONDS - hang_start)) -gt 10 ]]; then
+    echo "FAIL: hung registry read rc=$rc in $((SECONDS - hang_start))s: $HANG_OUT"
+    fail_count=$((fail_count + 1))
+else
+    echo "ok: a hung registry read is bounded and unreadable"
+fi
+
+# A roster past 100 KB must not stall the probe (bash 3.2 pattern
+# substitution on a large string is quadratic).
+BIG_FIXTURE="$TMP/big.json"
+jq -n '{agents: ([range(0;400) | {name: "t-\(.)", pad: ("x" * 250)}] + [{name: "visual-log-reader", last_activity_age_s: 5}])}' > "$BIG_FIXTURE"
+big_start=$SECONDS
+rc=0
+bash "$SCRIPT" check --status-file "$BIG_FIXTURE" >/dev/null || rc=$?
+if [[ "$rc" != 0 || $((SECONDS - big_start)) -gt 5 ]]; then
+    echo "FAIL: large roster check rc=$rc in $((SECONDS - big_start))s, want rc 0 under 5s"
+    fail_count=$((fail_count + 1))
+else
+    echo "ok: large roster check is fast"
 fi
 
 if [[ "$fail_count" -gt 0 ]]; then

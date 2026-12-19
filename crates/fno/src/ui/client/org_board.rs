@@ -24,7 +24,7 @@ pub(crate) enum OrgMsg {
     /// The sideline machine layer's own fleet read.
     Machines(Result<serde_json::Value, String>),
     /// One configured remote host's ssh probe landed.
-    HostProbe(String, super::remote_hosts::HostState),
+    HostProbe(String, super::remote_hosts::door::HostState),
     /// This machine's own tailnet DNS name, or None when `tailscale`
     /// answered with nothing usable.
     OwnHost(Option<String>),
@@ -1147,7 +1147,7 @@ pub(crate) fn hq_url(
         true => b.base.replace("127.0.0.1", host),
         false => b.base,
     };
-    Ok(format!("{base}/hq?t={}", b.token))
+    Ok(crate::web_core::bridge_url(&base, "/hq", "", &b.token))
 }
 
 /// Enter attaches, space peeks, `x` stops and `P` opens the portal picker.

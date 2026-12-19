@@ -32,7 +32,8 @@ This phase runs as a **separate context** from Execute to avoid negative-instruc
 
 The ship review runs the fno review lane in this session, BEFORE `/fno:ship pr create`, on the final local HEAD. Run `/fno:review <size> --comment` (Codex: `$fno:review <size> --comment`). Size by the diff: `medium` under 300 changed lines, `high` above. Use `xhigh` for a risky surface (merge, claims, graph writes, hooks, auth). No mail, no paste, no turn boundary. The review runs as ordinary tool calls and emits the head-pinned attestation itself. With no PR yet, `--comment` holds the findings on branch and HEAD. Once the PR opens, the create flow's publish-review step posts them as one PR comment. The promise waits for the stop gate to read review coverage covered: a clean round that tiles the head, or the budget spent.
 
-- **default (always):** the fno review lane is the reviewer, on every harness. Blocking findings enter the fix, commit, and re-review loop inside the round budget (`review.max_rounds`, default 2). A clean round or a spent budget can precede the push. A rebase with an unchanged code delta carries the attestation. A docs-only payload or explicit `self_review_required = false` opt-out keeps its exemption.
+- **default (no named reviewer):** the fno review lane is the reviewer, on every harness. Blocking findings enter the fix, commit, and re-review loop inside the round budget (`review.max_rounds`, default 2). A clean round or a spent budget can precede the push. A rebase with an unchanged code delta carries the attestation. A docs-only payload or explicit `self_review_required = false` opt-out keeps its exemption.
+- **named reviewer configured (replaces the default lane):** `config.review.reviewers` names an entry (a `review.reviewer_registry` descriptor, or the built-in `code-review`/`peer`/`declare` names). The phase runs the configured reviewer instead of the inline lane, so a user is never forced onto fno:review. For a registry entry, run the descriptor's `invocation` verbatim. Then run `bash skills/review/scripts/emit-attestation.sh <name> pass <context>` with the descriptor's declared `context` as emit positional 3. The declared `context` (enum `fresh|shared`) comes from `fno config get review.reviewer_registry`. A descriptor without `context` takes the context stamp the dispatch earned: `fresh` with no builder context, `shared` in this session. The typed stamp is a claim, and the review docs say so. The inline lane does not also run. The merge gate reads the attestation either way. Any Reviewed non-declare attestation satisfies the self component. The independent component also reads the fresh-context stamp on the row. Blocking findings from the named reviewer enter the same fix, commit, and re-review loop inside the round budget. Skipping a configured reviewer is the wedge spelled out in [ship-and-promise.md](ship-and-promise.md), not an escape.
 - **sigma configured:** impossible as of its retirement - `fno do target init` refuses a config still naming sigma with the default lane named as the replacement, so no run reaches this branch. There is no post-ship panel run to defer to.
 
 If a review you run does spawn agents (a peer review), do NOT emit `<promise>` while they are still running. Wait until all of them have returned. Critical and High findings must be addressed (fixed or verified as false positives), and the report verdict must be ready. Do not assess the code yourself in lieu of waiting - the agents exist precisely to catch what you missed. If both that review and external review (`/fno:ship pr check`) flag the same issue, that is confirmation - fix it once, both gates benefit.
@@ -46,7 +47,7 @@ When a lens row's condition holds for the diff under review, read that lens file
 There is no promise-time self-grade phase (control-plane step 6).
 Intent is checked through CI, not an agent grading its own homework: the BDD
 acceptance criteria that matter become tests during `/execute` (TDD) and run in CI,
-which `fno-agent loop-check`'s CI read already covers. A genuinely missing test
+which `fno agent loop check`'s CI read already covers. A genuinely missing test
 is a `/blueprint`-quality problem, not a completion gate. There is no self-grade
 PASS/FAIL line and no phase 4.5.
 
@@ -71,7 +72,7 @@ When `phases_since_check >= check_interval` (default: 2):
 
 **If drift warning (score 0.5-0.8):**
 
-Set `alignment.drift_detected: true`, `alignment.drift_details` to missing tasks list. Increment `alignment.consecutive_drifts`. Present to user via AskUserQuestion:
+Set `alignment.drift_detected: true`, `alignment.drift_details` to missing tasks list. Increment `alignment.consecutive_drifts`. Present to user via AskUserQuestion (a worker uses `fno inbox outstanding ask`):
 
 ```
 Direction check after phase {N} - DRIFT WARNING ({score}%):
@@ -108,3 +109,70 @@ Log: "Direction check passed ({score}%). Continuing." Reset `alignment.drift_det
 See [state-schema.md](state-schema.md) for full alignment tracking fields.
 
 **Critical for Phase 6:** `no_ship: true` means skip this phase entirely. Set `artifact_shipped: skipped` and `pr_number: null`. Also set `external_review_passed: skipped` (no PR to review). Otherwise, MUST capture `pr_number` from output. If null, STOP and retry `/fno:ship pr create`.
+
+## Moved from SKILL.md: docs, review and build rules
+
+- **Docs step (user-facing changes).** `fno do docs surface --diff-base origin/main` decides. A non-empty list runs the docs step before review - [references/docs-step.md](docs-step.md). A fork of this session writes the page in fno-web. Other harnesses use a plain subagent with a change summary. `fno do docs link` ties the page to its release. `fno do docs gate --apply` regenerates the gate artifacts. The step returns the paired PR number for the `Docs:` line in this PR's body.
+
+- Before the PR exists, run the fno review lane in this session, on the final HEAD. A named `config.review.reviewers` entry replaces this step. Run the configured reviewer's invocation verbatim on the final HEAD and emit its attestation. Stamp the context by how the dispatch ran. The inline lane does not also run. The rule lives in [references/phase-bodies.md](phase-bodies.md). With no named entry, the inline lane runs as before. After validate, run `/fno:review <size> --comment` (Codex `$fno:review`) on the final local HEAD, before `/fno:ship pr create`. Size by the diff: `medium` under 300 changed lines, `high` above. Use `xhigh` for a risky surface (merge, claims, graph writes, hooks, auth). No mail, no paste, no turn boundary. The review runs in this context and emits the head-pinned attestation itself. With no PR yet, `--comment` holds the findings on branch and HEAD. Once the PR opens, the publish-review step posts them as one PR comment. Fix P1/P2 findings, then review the new HEAD, while `review.max_rounds` (default 2) permits. A rebase with an unchanged code delta carries the attestation. When `fno do pr status <n>` reads `rounds_exhausted: true`, the review phase is complete. Request no review or attestation, and merge on green CI. The promise waits for the stop gate to read review coverage `covered` ([references/ship-and-promise.md](ship-and-promise.md)). Before the PR opens, run the Claims section of `fno:verify-footnotes` over the PR body's figures.
+
+### 4. Execute Pipeline
+
+**Capability escalation + cross-project routing.** Context pressure uses compaction. It never triggers a fresh session. Continue across blueprint/do and wave boundaries here. Only an external user or supervising lead can invoke capability escalation. They must select a stronger destination first. See the proof and decision-line contract in [references/self-handoff.md](self-handoff.md). A legacy `cross_project: true` manifest still routes foreign work through spawn-into-project. No parallel pipeline remains.
+
+---
+
+**PHASE EXECUTION PROTOCOL (MANDATORY)**
+
+After completing each phase:
+1. **INVOKE the next skill immediately** - do NOT stop between phases
+
+The delivery pipeline runs in order (blueprint/plan -> do -> validate -> docs -> ship -> review -> external review). `/think` is a research command outside this path. It never runs automatically as a pipeline phase. When deeper investigation is warranted, run it as a deliberate choice before `/blueprint`. The ship step requests the fno review lane on the final HEAD by default. Phases are not enforced by gates. Completion proof is the world itself: PR green and reviewed. The acceptance-criteria check that runs before `/execute waves` is documented in [references/phase-transition-guards.md](phase-transition-guards.md).
+
+These live in [references/phase-invocations.md](phase-invocations.md) and [references/scratchpad-writes.md](scratchpad-writes.md). The phase-routing table. The invocation logic. The scratchpad writes (after think and after spec). The confirmation check (for `confirm: true` skills). The Linear status sync. The validate-phase artifact write.
+
+#### Postcondition Checking
+
+Per-phase postcondition verifiers were removed in the control-plane collapse. Postcondition checking collapsed into the external-truth `done()` reads. When a `<promise>` is seen, `fno agent loop check` performs them: PR exists for HEAD + CI green + reviewed. Run the review and validate phases thoroughly. The loop-check command verifies the outcome against the world, not against state booleans.
+
+#### Atomic Commit Discipline (NON-NEGOTIABLE for M/L)
+
+For Medium and Large size profiles, each completed task or wave MUST produce an atomic commit before moving to the next. Do NOT accumulate all changes into a single kitchen-sink commit at the end of execution.
+
+**Rules:**
+
+1. After completing each task in `fno:execute waves`, create a commit scoped to that task's files. Use a conventional commit message referencing the task
+2. If a wave has multiple sequential tasks, commit after each task
+3. If a wave has parallel tasks (subagent mode), each agent commits its own work
+4. Commit messages follow the project's `commit_style` from config.toml
+5. Never `git add .` or `git add -A` - only stage files relevant to the task
+
+**Commit message format:**
+
+```
+feat|fix|refactor(scope): what changed
+
+Task {N.M}: {task title from plan}
+```
+
+**Why this matters:** Large undifferentiated diffs are hard to review, hard to revert, and break `git bisect`. Atomic commits per task make the review phase more effective and let the user revert individual tasks without losing everything.
+
+**For Small (`-S`) size:** Atomic commits are encouraged but not enforced. A single feature can have only one logical commit, which is fine.
+
+**FORBIDDEN:** Deferring all commits to the end of execution. If you reach the review phase with a single commit covering multiple tasks, that is a failure of commit discipline.
+
+#### Phase Bodies
+
+The clean phase (3.5), review phase (4) deferred-gate semantics, and direction-alignment check (every 2 phases) all live in [references/phase-bodies.md](phase-bodies.md).
+
+#### Failure Recovery
+
+When validation fails or the same error fires repeatedly, target has structured recovery. It has validation-failure recovery (rollback to checkpoint after 3 same-phase failures). It has a circuit breaker (rotate approach after 3 same-error failures). It also has standard error responses for /execute waves and review failures. See [references/failure-recovery.md](failure-recovery.md).
+
+#### Secondary Repo Inline Commit
+
+When a plan task touches a secondary repo (e.g., a frontend plan with a backend migration), branch+commit+PR inline before returning to the main repo. See [references/secondary-repo-commit.md](secondary-repo-commit.md). For >3 files or meaningful parallel work, model the other repo as its own backlog node (linked by `blocked_by`). Let spawn-into-project dispatch it.
+
+#### Auto-Merge Mechanics
+
+If `auto_merge_approved: true` in target-state.md, Phase 6a runs `rebase-resolve.sh` before `/fno:ship pr create`, and Phase 8a runs `pr-merge.sh` after `external_review_passed` succeeds. See [references/auto-merge-mechanics.md](auto-merge-mechanics.md) and the cross-skill protocol in [references/auto-merge.md](auto-merge.md).

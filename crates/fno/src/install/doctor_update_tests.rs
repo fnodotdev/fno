@@ -2,6 +2,8 @@
 //! marker IO, guard parsing, and verdict-row folding. Anything that shells to
 //! cargo/uv belongs to the manual verify pass on a scratch CARGO_INSTALL_ROOT.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -58,6 +60,52 @@ fn receipt_channel_wins_only_over_the_cwd_derived_pin() {
         &InstallChannel::Other,
         Some("checkout")
     ));
+}
+
+#[test]
+fn readiness_takes_the_release_world_exactly_where_run_does() {
+    use crate::release_install::InstallChannel;
+    let checkout = serde_json::json!({"origin": "checkout", "decision": "ok", "eligibility": "ok"});
+    let no_source = serde_json::json!({"decision": "refuse", "eligibility": "no_source"});
+    let explicit = serde_json::json!({"origin": "explicit", "decision": "ok", "eligibility": "ok"});
+    // The reported bug: a binary install run inside a checkout is release-world
+    // even with the rev marker present, so no source-pin rows or behind distance.
+    assert!(release_world(
+        &InstallChannel::Binary,
+        Some(&checkout),
+        Some("abc123")
+    ));
+    assert!(release_world(
+        &InstallChannel::Binary,
+        Some(&no_source),
+        None
+    ));
+    // Deliberate source input keeps the source world.
+    assert!(!release_world(
+        &InstallChannel::Binary,
+        Some(&explicit),
+        Some("abc123")
+    ));
+    // An unresolved pin keeps the source-world degradation rows.
+    assert!(!release_world(&InstallChannel::Binary, None, None));
+    // An install `run` refuses is never reported as release.
+    assert!(!release_world(
+        &InstallChannel::Other,
+        Some(&no_source),
+        None
+    ));
+}
+
+#[test]
+fn release_guidance_names_the_release_command_never_a_source_pin() {
+    let g = release_guidance("0.0.17", 2, true);
+    assert_eq!(
+        g,
+        "release install 0.0.17 - `fno update` installs the newest release; the check does not touch 2 live shell(s)"
+    );
+    assert!(!g.contains("source"), "{g}");
+    assert!(!g.contains("WIRE BUMP"), "{g}");
+    assert!(release_guidance("0.0.17", 0, false).contains("an unknown number of live shells"));
 }
 
 #[test]
@@ -174,17 +222,16 @@ fn component_lines_extract_only_non_fresh_rows() {
         "converged": false,
         "components": [
             {"component": "fno-agent", "status": "fresh", "line": "fresh line"},
-            {"component": "fno-agent-daemon", "status": "stale", "line": "daemon is stale"},
-            {"component": "fno", "status": "updated", "line": "updated line"},
-            {"component": "fno-agent-worker", "status": "absent", "line": "worker absent"}
+            {"component": "fno", "status": "stale", "line": "image is stale"},
+            {"component": "fno-app", "status": "absent", "line": "app absent"}
         ]
     });
     let lines = component_lines(Some(&report), "fno doctor update");
     assert_eq!(
         lines,
         vec![
-            "fno doctor update: daemon is stale",
-            "fno doctor update: worker absent"
+            "fno doctor update: image is stale",
+            "fno doctor update: app absent"
         ]
     );
     // A None report carries no rows: the call site names the path instead.
@@ -215,7 +262,7 @@ fn mixed_component_line_fires_only_when_two_builds_disagree() {
         "components": [
             {"component": "fno-agent", "observed_rev": REV_A},
             {"component": "fno", "observed_rev": REV_A},
-            {"component": "fno-agent-daemon", "observed_rev": null}
+            {"component": "fno-app", "observed_rev": null}
         ]
     });
     assert_eq!(mixed_component_line(Some(&same)), None);
@@ -553,7 +600,7 @@ fn sync_member_refreshes_differing_real_files_only() {
     std::fs::write(tmp.path().join("real"), b"stale").unwrap();
     std::os::unix::fs::symlink(tmp.path().join("real"), dir.join("link")).unwrap();
     assert!(!sync_member(&src.join("bin"), &dir.join("link"), true));
-    // A triad member the hosting dir lacks is filled; a front door the dir
+    // A pair member the hosting dir lacks is filled; a front door the dir
     // never had is never seeded.
     assert!(sync_member(&src.join("bin"), &dir.join("absent"), true));
     assert!(!sync_member(&src.join("bin"), &dir.join("absent"), false));
@@ -677,4 +724,19 @@ fn install_claim_refuses_when_a_machine_visible_binary_carries_an_older_rev() {
     let current = |_bin: &std::path::Path| expected.to_string();
     let refusals = claim_refusals_with(&probes, expected, &current);
     assert!(refusals.is_empty(), "{refusals:?}");
+}
+
+#[test]
+fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
+    let winner = std::path::Path::new("/real/bin/fno-agent");
+    let install = std::path::Path::new("/scoped/.cargo/bin");
+    let refusal = unreached_path_winner(winner, install, &[PathBuf::from("/scoped/.cargo/bin")]);
+    let text = refusal.unwrap_or_default();
+    assert!(text.contains("/real/bin/fno-agent"), "{text}");
+    assert!(text.contains("refusing before deploying"), "{text}");
+    let reached = [
+        PathBuf::from("/scoped/.cargo/bin"),
+        PathBuf::from("/real/bin"),
+    ];
+    assert!(unreached_path_winner(winner, install, &reached).is_none());
 }

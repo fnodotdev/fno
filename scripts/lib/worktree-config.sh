@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # worktree-config.sh - the one worktree.* config reader and the one linker call
 # for every worktree creation path: the plugin WorktreeCreate hook
-# (hooks/worktree-setup.sh) and `worktree-manager.sh setup` (/speculate).
+# (hooks/worktree-setup.sh).
 #
 # The reader asks the config schema (`fno config get`), never a shell parse of
 # the TOML. Both shell parsers it replaced lost `auto_install = false`: yq's

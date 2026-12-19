@@ -345,9 +345,9 @@ impl ConnectionsView {
 /// unreachable server reads as no models.
 fn probe_local_models(origin: &str, path: &str) -> Vec<String> {
     let url = format!("{}{path}", origin.trim().trim_end_matches('/'));
-    std::process::Command::new("curl")
-        .args(["-s", "-m", "2", &url])
-        .output()
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-s", "-m", "2", &url]);
+    crate::process_admission::output_bounded(&mut curl, 10)
         .map(|o| crate::provider_picker::parse_local_models(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default()
 }
@@ -1403,7 +1403,7 @@ impl ConnectionsView {
             b'\r' | b'\n' => {
                 let server = w.local.expect("base url step follows a local pick");
                 let models = probe_local_models(&w.base_url, server.models_path);
-                let Some(first) = models.first().cloned() else {
+                if models.is_empty() {
                     self.notice = Some(format!(
                         "no models from {}{} - is {} running?",
                         w.base_url.trim_end_matches('/'),
@@ -1411,26 +1411,21 @@ impl ConnectionsView {
                         server.title
                     ));
                     return ConnIntent::Redraw;
-                };
+                }
                 let w = self.wizard.take().expect("wizard present");
                 self.acting = true;
                 self.notice = None;
                 return ConnIntent::Run(vec![
                     "config".into(),
-                    "accounts".into(),
-                    "add".into(),
+                    "setup".into(),
+                    "run".into(),
+                    "--only".into(),
+                    "local-inference".into(),
+                    "--yes".into(),
+                    "--base-url".into(),
+                    w.base_url,
+                    "--name".into(),
                     w.id,
-                    "--harness".into(),
-                    "opencode".into(),
-                    "--auth".into(),
-                    "api_key".into(),
-                    "--route".into(),
-                    format!("{}/{first}", server.key),
-                    "--env".into(),
-                    format!(
-                        "OPENAI_BASE_URL={}",
-                        crate::provider_picker::openai_base(&w.base_url)
-                    ),
                 ]);
             }
             c if c.is_ascii_graphic() => w.base_url.push(c as char),
@@ -2273,47 +2268,90 @@ pub fn parse_usage(stdout: &[u8]) -> Option<Vec<(String, UsageCell)>> {
 
 fn parse_usage_at(stdout: &[u8], now: u64) -> Option<Vec<(String, UsageCell)>> {
     let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(stdout).ok()?;
-    let cells = map
+    Some(
+        map.into_iter()
+            .map(|(id, row)| (id, usage_cell(&row, "probed_at", now)))
+            .collect(),
+    )
+}
+
+/// One usage row (`windows`, `reason`, and a read time under `at_key`) as a
+/// cell. Shared by `usage -J` rows and `usage --logins` rows.
+fn usage_cell(row: &serde_json::Value, at_key: &str, now: u64) -> UsageCell {
+    let windows: Vec<UsageWindow> = row["windows"]
+        .as_array()
         .into_iter()
-        .map(|(id, row)| {
-            let windows: Vec<UsageWindow> = row["windows"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|w| {
-                    Some(UsageWindow {
-                        label: w["label"].as_str()?.to_string(),
-                        used_pct: w["used_pct"].as_f64()?.round().clamp(0.0, 999.0) as u32,
-                        resets_at: w["resets_at"].as_f64().map(|at| at as u64),
-                    })
-                })
-                .collect();
-            let text: Vec<String> = windows
-                .iter()
-                .map(|w| {
-                    let mut cell = format!("{} {}%", w.label, w.used_pct);
-                    if let Some(at) = w.resets_at.filter(|at| *at > now) {
-                        cell.push_str(" ↻");
-                        cell.push_str(&crate::client::humanize_ago(at - now));
-                    }
-                    cell
-                })
-                .collect();
-            let mut cell = if windows.is_empty() {
-                unknown_usage(row["reason"].as_str().unwrap_or("no reading"))
-            } else {
-                UsageCell {
-                    text: text.join(" "),
-                    relogin: false,
-                    probed_at: None,
-                    windows,
-                }
-            };
-            cell.probed_at = row["probed_at"].as_f64().map(|at| at as u64);
-            (id, cell)
+        .flatten()
+        .filter_map(|w| {
+            Some(UsageWindow {
+                label: w["label"].as_str()?.to_string(),
+                used_pct: w["used_pct"].as_f64()?.round().clamp(0.0, 999.0) as u32,
+                resets_at: w["resets_at"].as_f64().map(|at| at as u64),
+            })
         })
         .collect();
-    Some(cells)
+    let text: Vec<String> = windows
+        .iter()
+        .map(|w| {
+            let mut cell = format!("{} {}%", w.label, w.used_pct);
+            if let Some(at) = w.resets_at.filter(|at| *at > now) {
+                cell.push_str(" ↻");
+                cell.push_str(&crate::client::humanize_ago(at - now));
+            }
+            cell
+        })
+        .collect();
+    let mut cell = if windows.is_empty() {
+        unknown_usage(row["reason"].as_str().unwrap_or("no reading"))
+    } else {
+        UsageCell {
+            text: text.join(" "),
+            relogin: false,
+            probed_at: None,
+            windows,
+        }
+    };
+    cell.probed_at = row[at_key].as_f64().map(|at| at as u64);
+    cell
+}
+
+/// The `usage --logins --json` document: the label names the row it fills.
+#[derive(serde::Deserialize)]
+struct LoginsDoc {
+    #[serde(default)]
+    logins: Vec<LoginRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct LoginRow {
+    label: Option<String>,
+    #[serde(flatten)]
+    rest: serde_json::Value,
+}
+
+/// Fill each windowless cell from the machine's login of the same id in
+/// `fno config accounts usage --logins --json`. A measured cell is never
+/// replaced, and a login that has no windows either changes nothing. The
+/// filled cell keeps the login's own read time, so the AGE cell stays honest.
+fn fill_from_logins(cells: &mut [(String, UsageCell)], logins_json: &[u8], now: u64) {
+    let Ok(doc) = serde_json::from_slice::<LoginsDoc>(logins_json) else {
+        return;
+    };
+    for login in doc.logins {
+        let Some(label) = login.label else {
+            continue;
+        };
+        let Some((_, cell)) = cells
+            .iter_mut()
+            .find(|(id, cell)| *id == label && cell.windows.is_empty())
+        else {
+            continue;
+        };
+        let from_login = usage_cell(&login.rest, "read_at", now);
+        if !from_login.windows.is_empty() {
+            *cell = from_login;
+        }
+    }
 }
 
 fn epoch_now() -> u64 {
@@ -2464,7 +2502,21 @@ pub async fn load_all(tx: tokio::sync::mpsc::UnboundedSender<(u64, ReadOutcome)>
         }
         let outcome = match read {
             Ok(bytes) => match parse_usage(&bytes) {
-                Some(cells) => ReadOutcome::Usage(cells),
+                Some(mut cells) => {
+                    // The logins read probes every provider live, so it runs
+                    // only when a row has nothing to show.
+                    if cells.iter().any(|(_, cell)| cell.windows.is_empty()) {
+                        let logins = read_json(
+                            &["config", "accounts", "usage", "--logins", "--json"],
+                            USAGE_REFRESH_TIMEOUT,
+                        )
+                        .await;
+                        if let Ok(logins) = &logins {
+                            fill_from_logins(&mut cells, logins, epoch_now());
+                        }
+                    }
+                    ReadOutcome::Usage(cells)
+                }
                 None => ReadOutcome::UsageFailed("unparseable output".into()),
             },
             Err(e) => ReadOutcome::UsageFailed(e),
@@ -2782,6 +2834,30 @@ mod tests {
         assert!(bar.ends_with("10%  resets in 2h  pace slower"), "{bar}");
         // A past reset says nothing.
         assert!(window_line(&at[0].1.windows[1], 1000).ends_with("13%"));
+
+        // The logins read fills a windowless row of the same id, keeps its own
+        // read time, and never replaces a measured row.
+        let mut cells = parse_usage_at(
+            br#"{"ccm": {"probed_at": 1000, "windows": [{"label": "5h", "used_pct": 10}]},
+                 "ccr": {"reason": "not-probed", "windows": []},
+                 "glm": {"reason": "not-probed", "windows": []}}"#,
+            1000,
+        )
+        .expect("usage json");
+        fill_from_logins(
+            &mut cells,
+            br#"{"logins": [
+                {"label": "ccm", "read_at": 990.0, "windows": [{"label": "weekly", "used_pct": 99}]},
+                {"label": "ccr", "read_at": 990.0, "windows": [{"label": "weekly", "used_pct": 21}]},
+                {"label": "glm", "read_at": 990.0, "reason": "token-expired", "windows": []}]}"#,
+            1000,
+        );
+        let cell = |id: &str| &cells.iter().find(|(i, _)| i == id).unwrap().1;
+        assert_eq!(cell("ccm").text, "5h 10%");
+        assert_eq!(cell("ccr").text, "weekly 21%");
+        assert_eq!(cell("ccr").probed_at, Some(990));
+        assert_eq!(cell("glm").text, "not measured yet");
+        fill_from_logins(&mut cells, b"not json", 1000);
 
         // Workers: a row naming ccr, plus two default-login claude rows that
         // bill the active claude account (ccm); an exited row counts nowhere.

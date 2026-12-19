@@ -5,6 +5,8 @@
 //! asked of the capability table's `features.attach` claim and refused by
 //! name. Split out of `client_commands.rs`, which is over the file budget.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::path::Path;
 
@@ -29,7 +31,7 @@ fn attach_via_mux_thread(name: &str, harness: &str, events_path: &Path) -> Optio
     let output = std::process::Command::new(crate::scrape::fno_bin())
         .args(["mux", "thread", name])
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let code = output.status.code().unwrap_or(1);
     match code {
@@ -100,11 +102,11 @@ fn claude_falls_through_on_portal_refusal(harness: &str, code: i32) -> bool {
 }
 
 /// The `fno mux thread` exits that mean "no server reached", mirrored from
-/// `fno::mux_cli` (a dev-only dependency) and pinned against it by
-/// `mux_thread_fallthrough_exits_match_the_mux`.
-const MUX_THREAD_NO_SERVER: i32 = 24;
-const MUX_THREAD_USAGE: i32 = 2;
-const MUX_THREAD_UNANSWERED: i32 = 20;
+/// `fno::mux_cli` and pinned against it by the twin test in
+/// `crates/fno/tests/fno_agent_edge_twin.rs`.
+pub const MUX_THREAD_NO_SERVER: i32 = 24;
+pub const MUX_THREAD_USAGE: i32 = 2;
+pub const MUX_THREAD_UNANSWERED: i32 = 20;
 
 /// The declared state of `features.attach` for `harness`. A row that
 /// declares no attach claim, an unknown harness and an unreadable contract
@@ -765,21 +767,8 @@ pub fn run_attach(rest: &[String], home: &AgentsHome) -> i32 {
 /// worktree of one repository. `None` when the directory is outside any
 /// repo, unreadable, or git is missing.
 fn repo_identity(dir: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            dir,
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!root.is_empty()).then_some(root)
+    crate::git_paths::common_dir(std::path::Path::new(dir))
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The teleport pre-checks, measured here so each refusal names its unmet
@@ -809,7 +798,7 @@ fn teleport_precheck(row_cwd: &str, here: &std::path::Path) -> Result<(), (i32, 
     }
     let clean = std::process::Command::new("git")
         .args(["-C", &here_str, "status", "--porcelain"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|out| out.status.success() && out.stdout.is_empty())
         .unwrap_or(false);
     if !clean {
@@ -906,7 +895,7 @@ mod tests {
             std::process::Command::new("git")
                 .args(args)
                 .current_dir(cwd)
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .expect("git runs")
         };
         let repo = base.join("repo");
@@ -931,10 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn mux_thread_fallthrough_exits_match_the_mux() {
-        assert_eq!(MUX_THREAD_NO_SERVER, fno::mux_cli::EXIT_NO_SERVER);
-        assert_eq!(MUX_THREAD_USAGE, fno::mux_cli::EXIT_USAGE);
-        assert_eq!(MUX_THREAD_UNANSWERED, fno::mux_cli::EXIT_CONTROL_UNANSWERED);
+    fn portal_refusal_fallthrough_is_claude_only() {
         // A claude row also falls through on a portal REFUSAL (any non-zero
         // exit): the portal lane attached nothing, and claude owns a second,
         // independent lane (the inline resume). Every other harness keeps
@@ -959,7 +945,7 @@ mod tests {
         // refusal names the portal and takes the portal's own exit code.
         let (reason, code, msg) = attach_refusal_for_state("native", "opencode", "oc");
         assert_eq!(reason, "attach-lane-no-server");
-        assert_eq!(code, fno::mux_cli::EXIT_NO_SERVER);
+        assert_eq!(code, MUX_THREAD_NO_SERVER);
         assert!(msg.contains("features.attach = \"native\""), "{msg}");
         assert!(msg.contains("fno mux serve"), "{msg}");
         // Every other state refuses by name: the key, the state, the probe.

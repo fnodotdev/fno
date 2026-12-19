@@ -8,7 +8,7 @@
 //! Exit is always 0 on a clean stop, matching Python's `read_logs` follow path
 //! (which returns `EXIT_OK` on `KeyboardInterrupt` and on rotation/truncation).
 
-use crate::client::{ensure_daemon, resolve_daemon_bin};
+use crate::client::{daemon_lane, ensure_daemon};
 use crate::paths::AgentsHome;
 use crate::protocol::{read_response, write_request, Request, ResponsePayload};
 use futures_util::{SinkExt, StreamExt};
@@ -32,8 +32,14 @@ pub async fn follow(
     name: &str,
     sigint: Option<tokio::signal::unix::Signal>,
 ) -> i32 {
-    let daemon_bin = resolve_daemon_bin();
-    if let Err(e) = ensure_daemon(home, &daemon_bin).await {
+    let daemon_lane = match daemon_lane() {
+        Some(lane) => lane,
+        None => {
+            eprintln!("fno agent logs: daemon not running: no fno image found");
+            return 1;
+        }
+    };
+    if let Err(e) = ensure_daemon(home, &daemon_lane).await {
         eprintln!("fno agent logs: daemon not running: {e}");
         return 1;
     }

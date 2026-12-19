@@ -239,7 +239,108 @@ pub(crate) fn open_directory(dir: &Path) -> Result<Connection, String> {
         }
     }
     import_lockfiles(&mut connection, dir)?;
+    // A failed import never refuses a claim operation.
+    if let Err(error) = import_space_claims(&connection, dir) {
+        eprintln!("claims: space store import deferred: {error}");
+    }
     Ok(connection)
+}
+
+/// Claims once lived in one graph.db per repo space beside the global store,
+/// so a read from one space missed the holders in another. Move every space
+/// row into the global store, once. A `merge-slot:` key takes its space slug
+/// on the way, as every writer now spells it. A
+/// `spawn-name:` row is a launch-window reservation whose holder exited with
+/// its client, so it is dropped (the source keeps it in `claim_history`).
+fn import_space_claims(connection: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    let marked: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM claim_meta WHERE key = 'space_claims_v1')",
+        [],
+        |r| r.get(0),
+    )?;
+    if marked {
+        return Ok(());
+    }
+    // Only the machine's own global store takes space rows. A store under an
+    // explicit root (a test, a relocated claims root) has no spaces to fold.
+    let global = claims::global_claims_root_from(
+        std::env::var_os("FNO_CLAIMS_ROOT"),
+        std::env::var_os("HOME"),
+    )
+    .map(|root| root.join(crate::claims_root::CLAIMS_DIRNAME));
+    let Some(spaces) = crate::paths::spaces_root_opt() else {
+        return Ok(());
+    };
+    if global.as_deref() != Some(dir) {
+        return Ok(());
+    }
+    let (Ok(own), Ok(entries)) = (
+        database_path_from_directory(dir),
+        std::fs::read_dir(&spaces),
+    ) else {
+        return Ok(());
+    };
+    let mut failed = Vec::new();
+    for entry in entries.flatten() {
+        let store = entry.path().join("db").join("graph.db");
+        if store == own || !store.is_file() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().into_owned();
+        if let Err(error) = move_space_claims(connection, &slug, &store) {
+            failed.push(format!("{}: {error}", store.display()));
+        }
+    }
+    // The marker lands even when a store failed: one unreadable store (a
+    // truncated test space, a locked file) must not rescan every space on
+    // each of the daemon's dozens of opens a minute. Claims are leases, so a
+    // skipped row costs one re-acquire.
+    if !failed.is_empty() {
+        eprintln!("claims: space stores left unmoved: {}", failed.join("; "));
+    }
+    connection.execute(
+        "INSERT OR REPLACE INTO claim_meta (key, value) VALUES ('space_claims_v1', '1')",
+        [],
+    )?;
+    Ok(())
+}
+
+fn move_space_claims(connection: &Connection, slug: &str, store: &Path) -> rusqlite::Result<()> {
+    let has_claims: bool = {
+        let source = Connection::open_with_flags(
+            store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        source.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'claims')",
+            [],
+            |r| r.get(0),
+        )?
+    };
+    if !has_claims {
+        return Ok(());
+    }
+    connection.execute(
+        "ATTACH DATABASE ?1 AS space_src",
+        params![store.to_string_lossy()],
+    )?;
+    let moved = (|| -> rusqlite::Result<()> {
+        let copy = format!(
+            "INSERT OR IGNORE INTO main.claims ({COLUMNS})
+             SELECT CASE
+                      WHEN key LIKE 'merge-slot:%' THEN 'merge-slot:' || ?1 || ':' || substr(key, 12)
+                      ELSE key END,
+                    holder, schema_version, acquired_at, expires_at, pid, pid_unavailable,
+                    host, machine_id, reason, harness, session_id, pid_provenance, metadata
+             FROM space_src.claims WHERE key NOT LIKE 'spawn-name:%'"
+        );
+        connection.execute(&copy, params![slug])?;
+        connection.execute("DELETE FROM space_src.claims", [])?;
+        Ok(())
+    })();
+    let detached = connection.execute("DETACH DATABASE space_src", []);
+    moved?;
+    detached.map(|_| ())
 }
 
 /// Stores whose claim DDL this process has already ensured, keyed by the
@@ -893,7 +994,9 @@ pub(crate) fn acquire(
             if let Some(reason) = &record.reason {
                 data.insert("reason".into(), json!(reason));
             }
-            claims::emit_audit_event(options.events_dir.as_deref(), event, data);
+            if event != "claim_acquired" || !claims::is_flight_latch(&record) {
+                claims::emit_audit_event(options.events_dir.as_deref(), event, data);
+            }
             Ok(AcquireOutcome::Acquired(record))
         }
         None => {
@@ -906,6 +1009,47 @@ pub(crate) fn acquire(
             })
         }
     }
+}
+
+/// Fixture door for the merge-command parity corpus: the "merge lock held"
+/// case stages one live peer holder the in-process lock reads see, which
+/// stub answers can no longer supply now the lock lifecycle rides this
+/// store directly. `acquired_at` is written verbatim so the case freezes
+/// the held report: the case stages a future stamp, which floors the
+/// report's `held Ns` suffix to zero. The row reads exactly like the real
+/// peer it models: a live pid, this machine's identity, no lease. Mirrors
+/// `graph_store::seed_rows` (fixture writer, no production caller). Panics
+/// instead of returning a Result: the R6 shrink-only gate bars new
+/// String-typed errors, and the parity corpus only ever unwraps.
+#[doc(hidden)]
+pub fn stage_claim_row(key: &str, root: &Path, holder: &str, pid: u32, acquired_at: i64) {
+    let opts = AcquireOpts {
+        pid: Some(pid),
+        reason: Some("merge parity corpus peer holder".into()),
+        root: Some(root.to_path_buf()),
+        // The audit line lands inside the throwaway case root, never in the
+        // test process's cwd.
+        events_dir: Some(root.parent().unwrap_or(root).join("journals")),
+        ..Default::default()
+    };
+    let seeded =
+        acquire(key, holder, &opts, None).expect("staging acquires in the case claim store");
+    assert!(
+        matches!(seeded, AcquireOutcome::Acquired(_)),
+        "staging {key} must acquire fresh, got {seeded:?}"
+    );
+    let db = open_for_key(key, Some(root)).expect("staging opens the case claim store");
+    let updated = db
+        .execute(
+            "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
+            &[
+                SqlValue::Integer(acquired_at),
+                SqlValue::Text(key.to_string()),
+                SqlValue::Text(holder.to_string()),
+            ],
+        )
+        .expect("staging rewrites the staged row's acquired_at");
+    assert_eq!(updated, 1, "staging {key} must match exactly one row");
 }
 
 /// Every column of `record` in [`COLUMNS`] order.
@@ -983,7 +1127,7 @@ pub(crate) fn release(
         )?
         .map(|row| decode(&row))
         .transpose()?;
-    if let Some(record) = &removed {
+    if let Some(record) = removed.as_ref().filter(|r| !claims::is_flight_latch(r)) {
         let mut data = claims::common_event_data(record);
         data.insert(
             "duration_held_ms".into(),
@@ -1392,144 +1536,5 @@ pub(crate) fn reap_in_directory<'w>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lost_store_under_a_published_marker_refuses_to_reimport_claims() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("claims");
-        std::fs::create_dir_all(&dir).unwrap();
-        open_directory(&dir).unwrap();
-        assert!(
-            std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_file()),
-            "the first import publishes the marker file"
-        );
-        // The store vanishes: the door must refuse, never mint a replacement
-        // and re-import the table over the loss.
-        let database = database_path_from_directory(&dir).unwrap();
-        std::fs::remove_file(&database).unwrap();
-        let err = open_directory(&dir).unwrap_err();
-        assert!(
-            err.contains("is gone while the claims migration marker"),
-            "the refusal names the loss: {err}"
-        );
-
-        // A crash between publishing the marker and committing the import
-        // leaves a 0-byte store; that resume must still pass.
-        std::fs::write(&database, b"").unwrap();
-        open_directory(&dir).unwrap();
-    }
-
-    /// A shared key decides on the primary while a machine-local key stays
-    /// in graph.db. A peer's lease is taken only past the store clock, a
-    /// holder whose lease a peer took learns who took it, and a dead primary
-    /// refuses with nothing written locally.
-    #[test]
-    fn store_conn_remote_shared_claims_decide_on_the_primary() {
-        if claims::machine_id().is_empty() {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let dir = directory(Some(root.path())).unwrap();
-        let primary = crate::store_remote::test_primary::start();
-        route_to_primary(Some((primary.remote.clone(), dir.clone())));
-        let opts = |root: &Path| AcquireOpts {
-            root: Some(root.to_path_buf()),
-            pid: Some(std::process::id()),
-            ttl_ms: Some(60_000),
-            ..Default::default()
-        };
-        let held = |key: &str, holder: &str| {
-            matches!(
-                claims::acquire(key, holder, opts(root.path())),
-                AcquireOutcome::Acquired(_)
-            )
-        };
-        assert!(held("node:mine", "a") && held("build:cargo", "a"));
-        assert!(!held("node:mine", "b"), "a live holder keeps its node");
-        let keys_on_primary: Vec<String> = primary
-            .db
-            .lock()
-            .unwrap()
-            .prepare("SELECT key FROM claims")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(keys_on_primary, ["node:mine"]);
-        let keys: Vec<String> = records_in(&dir, None, true)
-            .unwrap()
-            .into_iter()
-            .map(|r| r.key)
-            .collect();
-        assert_eq!(keys, ["build:cargo", "node:mine"]);
-
-        let now = claims::now_ms();
-        let insert = format!(
-            "INSERT INTO claims ({COLUMNS}) VALUES ({})",
-            (1..=14)
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        for (key, expires) in [
-            ("node:peer-live", now + 3_600_000),
-            ("node:peer-gone", now - 1),
-        ] {
-            let mut peer = claims::make_claim(key, "peer", &opts(root.path()));
-            (peer.host, peer.machine_id, peer.pid) =
-                ("imac".into(), Some("imac-id".into()), Some(4242));
-            (peer.acquired_at, peer.expires_at) = (now - 7_200_000, Some(expires));
-            Db::Remote(primary.remote.clone())
-                .execute(&insert, &columns_of(&peer).unwrap())
-                .unwrap();
-        }
-        assert!(
-            !held("node:peer-live", "b"),
-            "a peer's unexpired lease holds"
-        );
-        assert!(
-            held("node:peer-gone", "b"),
-            "a lease past the store clock is taken"
-        );
-
-        primary
-            .db
-            .lock()
-            .unwrap()
-            .execute(
-                "UPDATE claims SET holder = 'peer', host = 'imac', machine_id = 'imac-id', \
-                 acquired_at = acquired_at + 1 WHERE key = 'node:mine'",
-                [],
-            )
-            .unwrap();
-        assert!(!claims::renew("node:mine", "a", 60_000, Some(root.path())).unwrap());
-        let reason = lost_on(&primary.remote, "node:mine", "a").unwrap().unwrap();
-        assert!(reason.contains("held by peer on imac"), "{reason}");
-
-        let offline = tempfile::tempdir().unwrap();
-        let offline_dir = directory(Some(offline.path())).unwrap();
-        let dead = crate::store_remote::test_primary::dead();
-        route_to_primary(Some((dead.clone(), offline_dir.clone())));
-        let refused = claims::acquire("node:x", "a", opts(offline.path()));
-        let AcquireOutcome::Error(error) = refused else {
-            panic!("{refused:?}")
-        };
-        assert!(
-            crate::store_remote::is_unreachable(&error)
-                && error.contains(dead.url())
-                && error.contains("store.remote_url"),
-            "{error}"
-        );
-        assert!(!database_path_from_directory(&offline_dir).unwrap().exists());
-
-        route_to_primary(None);
-        assert!(matches!(
-            claims::acquire("node:x", "a", opts(offline.path())),
-            AcquireOutcome::Acquired(_)
-        ));
-        assert!(database_path_from_directory(&offline_dir).unwrap().exists());
-    }
-}
+#[path = "claim_store_tests.rs"]
+mod tests;

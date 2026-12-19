@@ -3,6 +3,7 @@
 //! integration tests without shelling out to the compiled binary.
 
 use crate::drift::{classify, DriftState, ExeFingerprint};
+use crate::lane::{Lane, LaneLaunch};
 use crate::paths::AgentsHome;
 use crate::pid::{Pid, SignalResult};
 use crate::protocol::{read_response, write_request, ProtocolError, Request, Response};
@@ -30,13 +31,15 @@ pub enum ClientError {
     #[error("daemon exited during startup with status {0} - {1}")]
     DaemonExitedEarly(std::process::ExitStatus, String),
     #[error(
-        "daemon binary not found: {0} - the fno-agent triad (client/daemon/worker) \
-         is split here. Run `fno doctor update` to redeploy the pair, or set \
-         FNO_AGENT_DAEMON_BIN to a coherent same-build daemon."
+        "daemon image not found: {0} - the fno image and the running client are \
+         different builds here. Run `fno doctor update` to redeploy, or set \
+         FNO_AGENT_DAEMON_BIN to a same-build daemon."
     )]
     DaemonBinMissing(PathBuf),
     #[error("daemon is not running")]
     DaemonNotRunning,
+    #[error("{0}")]
+    DaemonHeld(String),
     #[error(
         "no response from the daemon for `{method}` within {timeout:?} - it is either \
          wedged (listening, not serving) or still working a slow handler. `fno agent \
@@ -120,16 +123,11 @@ async fn write_request_bounded(
     }
 }
 
-/// Resolve the daemon binary: `FNO_AGENT_DAEMON_BIN` or a sibling of the
-/// current executable named `fno-agent-daemon`.
-pub fn resolve_daemon_bin() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_AGENT_DAEMON_BIN") {
-        return PathBuf::from(v);
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fno-agent-daemon")))
-        .unwrap_or_else(|| PathBuf::from("fno-agent-daemon"))
+/// Resolve the daemon lane: the one [`crate::lane::runtime_lane`] answer for
+/// the daemon. `None` when no image or legacy binary resolves; callers
+/// render their own refusal.
+pub fn daemon_lane() -> Option<LaneLaunch> {
+    crate::lane::runtime_lane(Lane::Daemon)
 }
 
 /// True when no process currently holds the supervisor singleton lock, so
@@ -238,10 +236,7 @@ async fn wait_for_incumbent(
 /// holds for its entire process lifetime. Here that means: ask whether any
 /// process owns the singleton before spawning a competitor for it, and when one
 /// does, wait for the incumbent instead.
-pub async fn ensure_daemon(
-    home: &AgentsHome,
-    daemon_bin: &std::path::Path,
-) -> Result<(), ClientError> {
+pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), ClientError> {
     // A pinned lane (FNO_SUPERVISOR_SOCKET) never forks a daemon of its own:
     // it reaches the host daemon through the mounted socket or it fails
     // naming the pin. Forking here would hold state nobody else sees.
@@ -255,8 +250,11 @@ pub async fn ensure_daemon(
     if UnixStream::connect(&sock).await.is_ok() {
         return Ok(());
     }
-    if !daemon_bin.exists() {
-        return Err(ClientError::DaemonBinMissing(daemon_bin.to_path_buf()));
+    if let Some(hold) = crate::hold_marker::read_hold(home) {
+        return Err(ClientError::DaemonHeld(hold.refusal()));
+    }
+    if !lane.image.exists() {
+        return Err(ClientError::DaemonBinMissing(lane.image.clone()));
     }
 
     let start = Instant::now();
@@ -322,7 +320,8 @@ pub async fn ensure_daemon(
         )
     }
     // Detached, own process group: the daemon must outlive this client.
-    let mut cmd = tokio::process::Command::new(daemon_bin);
+    let mut cmd = tokio::process::Command::new(&lane.image);
+    cmd.args(lane.lane_argv);
     cmd.process_group(0);
     // The daemon outlives this client. Inheriting a caller's captured stdout or
     // stderr keeps `Command::output()` open after the client exits, so a
@@ -343,11 +342,10 @@ pub async fn ensure_daemon(
         .unwrap_or(std::process::Stdio::null());
     cmd.stderr(stderr_sink);
     cmd.env("FNO_AGENT_HOME", home.root());
-    // Name the home in argv too, not just the env: a bare
-    // `fno-agent-daemon` row in ps cannot be attributed to the home it
-    // serves, which is how 78 of them accumulated unnoticed. The binary
-    // refuses a --home that disagrees with the env rather than silently
-    // preferring one.
+    // Name the home in argv too, not just the env: the ps row must be
+    // attributable to the home it serves, which is how 78 unattributable
+    // daemons accumulated unnoticed. The daemon refuses a --home that
+    // disagrees with the env rather than silently preferring one.
     cmd.arg("--home").arg(home.root());
     // Scrub the ambient harness session markers from the daemon's environment.
     // A daemon lazy-started from inside a session otherwise carries that
@@ -474,7 +472,7 @@ pub(crate) fn sock_pinned() -> bool {
 /// response.
 pub async fn call(
     home: &AgentsHome,
-    daemon_bin: &std::path::Path,
+    lane: &LaneLaunch,
     req: &Request,
 ) -> Result<Response, ClientError> {
     // A pinned lane reaches the host daemon through the mounted socket or it
@@ -482,7 +480,7 @@ pub async fn call(
     if sock_pinned() {
         return call_if_running(home, req).await;
     }
-    ensure_daemon(home, daemon_bin).await?;
+    ensure_daemon(home, lane).await?;
     let mut conn = UnixStream::connect(client_sock(home)).await?;
     write_request_bounded(&mut conn, req, WRITE_TIMEOUT).await?;
     read_response_bounded(&mut conn, &req.method, response_deadline()).await
@@ -531,13 +529,16 @@ fn running_fingerprint(status: &Value) -> Option<ExeFingerprint> {
 }
 
 /// Classify drift from an already-fetched `agent.status` result: compare the
-/// daemon's reported running fingerprint to a fresh stat of the binary this
-/// client would launch now ([`resolve_daemon_bin`]). Synchronous and never
+/// daemon's reported running fingerprint to a fresh stat of the image this
+/// client would launch now ([`daemon_lane`]). Synchronous and never
 /// lazy-starts. Used by `status`, which already holds the status payload, to
 /// avoid a second RPC.
 pub fn drift_from_status(status: &Value) -> DriftState {
     let running = running_fingerprint(status);
-    let on_disk = ExeFingerprint::of(&resolve_daemon_bin());
+    let on_disk = daemon_lane()
+        .as_ref()
+        .map(|lane| ExeFingerprint::of(&lane.image));
+    let on_disk = on_disk.flatten();
     classify(running.as_ref(), on_disk.as_ref())
 }
 
@@ -604,6 +605,11 @@ pub enum RestartError {
     StatusMissingPid,
     #[error("daemon answered agent.status with an error: {message}")]
     DaemonStatusError { message: String },
+    #[error(
+        "no daemon lane resolves to launch: no fno image found; \
+         set FNO_AGENT_DAEMON_BIN to the fno image"
+    )]
+    LaneMissing,
     #[error(transparent)]
     Client(#[from] ClientError),
 }
@@ -886,7 +892,7 @@ async fn await_lock_holder(home: &AgentsHome) -> Option<(u32, Option<u64>)> {
 }
 
 /// Lazy-start a fresh daemon and return its pid. Shared by every restart exit.
-async fn start_fresh(home: &AgentsHome, daemon_bin: &Path) -> Result<u32, RestartError> {
+async fn start_fresh(home: &AgentsHome, lane: &LaneLaunch) -> Result<u32, RestartError> {
     let started = Instant::now();
     // 60s: a stress-loaded runner measures process spawns at 30s and more,
     // and the e2e harness backstops at 180s for the same reason. restart.py's
@@ -894,7 +900,7 @@ async fn start_fresh(home: &AgentsHome, daemon_bin: &Path) -> Result<u32, Restar
     // to 30s each + 60s).
     let budget = Duration::from_secs(60);
     loop {
-        ensure_daemon(home, daemon_bin).await?;
+        ensure_daemon(home, lane).await?;
         match read_daemon_pid(home).await {
             Ok(pid) => return Ok(pid),
             Err(error) if restart_transition_error(&error) && started.elapsed() < budget => {
@@ -957,7 +963,7 @@ fn restart_transition_error(error: &RestartError) -> bool {
 /// correct for a recovery command and the caller's help says so.
 pub async fn restart_daemon(
     home: &AgentsHome,
-    daemon_bin: &Path,
+    lane: &LaneLaunch,
     force: bool,
 ) -> Result<RestartOutcome, RestartError> {
     // FORCE BEFORE ANY PROBE: the probe is exactly what a wedge swallows. The
@@ -1010,7 +1016,7 @@ pub async fn restart_daemon(
                         Ok(None) => {}
                         Err(e) => return Err(e),
                     }
-                    let new_pid = start_fresh(home, daemon_bin).await?;
+                    let new_pid = start_fresh(home, lane).await?;
                     return Ok(RestartOutcome {
                         old_pid: Some(pid),
                         new_pid,
@@ -1023,7 +1029,7 @@ pub async fn restart_daemon(
                 // gone, so a plain restart is both safe and sufficient;
                 // the note records the refusal so the transcript does not
                 // read as a force that fired.
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1038,7 +1044,7 @@ pub async fn restart_daemon(
                 // Content names a pid but no start token: not a basis for
                 // SIGKILL (the writer produces this shape when the
                 // start-time lookup failed, and on platforms without one).
-                let new_pid = start_fresh(home, daemon_bin).await?;
+                let new_pid = start_fresh(home, lane).await?;
                 return Ok(RestartOutcome {
                     old_pid: Some(pid),
                     new_pid,
@@ -1075,7 +1081,7 @@ pub async fn restart_daemon(
     };
 
     let Some(result) = result else {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: None,
             new_pid,
@@ -1101,7 +1107,7 @@ pub async fn restart_daemon(
     // (exclusive flock, then remove + bind), and unlinking from the client could
     // delete a socket a concurrent client just rebound.
     if !crate::daemon::pid_is_ours(old_pid.as_u32(), recorded_start) {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1153,7 +1159,7 @@ pub async fn restart_daemon(
         Err(e) => return Err(e),
     }
     if escalated {
-        let new_pid = start_fresh(home, daemon_bin).await?;
+        let new_pid = start_fresh(home, lane).await?;
         return Ok(RestartOutcome {
             old_pid: Some(old_pid.as_u32()),
             new_pid,
@@ -1172,7 +1178,7 @@ pub async fn restart_daemon(
     // race-free by the next daemon's bind_supervisor_socket. ensure_daemon below
     // connects first, so if a fresh daemon is already serving we adopt it rather
     // than starting a duplicate.
-    let new_pid = start_fresh(home, daemon_bin).await?;
+    let new_pid = start_fresh(home, lane).await?;
     Ok(RestartOutcome {
         old_pid: Some(old_pid.as_u32()),
         new_pid,
@@ -1182,259 +1188,16 @@ pub async fn restart_daemon(
 }
 
 #[cfg(test)]
-mod restart_termination_tests {
-    use super::*;
-    use std::process::{Child, Command, Stdio};
-
-    /// Spawn a victim that ignores TERM (when `ignore_term`) and dies as an
-    /// ORPHAN: the perl parent forks and exits immediately, so the victim is
-    /// reparented to launchd, which reaps it the moment it dies. A direct
-    /// child of the test would sit as a zombie (its parent, the test, is
-    /// alive), and a zombie still answers kill(pid, 0), so the production
-    /// death probe would read it as alive forever. The old daemon's real
-    /// parent is a long-exited client, so production never sees this; the
-    /// orphan reproduces the launchd-reaped shape the probe expects.
-    /// The pid line is printed by the victim itself AFTER the disposition is
-    /// installed, so reading it races nothing.
-    fn spawn_victim(ignore_term: bool) -> (Child, u32) {
-        // No arg at all for the default-disposition case: an empty-string arg
-        // is still an @ARGV element, and one element is truthy in perl.
-        let mut cmd = Command::new("perl");
-        cmd.arg("-e")
-            .arg("$|=1; my $pid=fork(); die \"fork: $!\" unless defined $pid; if(!$pid){ $SIG{TERM}='IGNORE' if @ARGV; print \"$$\\n\"; sleep 60; exit 0 } exit 0")
-            .stdout(Stdio::piped());
-        if ignore_term {
-            cmd.arg("ignore");
-        }
-        let mut perl = cmd.spawn().expect("spawn victim parent");
-        // One LINE, never read_to_string: the victim inherits the pipe write
-        // end, so EOF arrives only when the victim itself exits.
-        use std::io::BufRead;
-        let mut out = String::new();
-        std::io::BufReader::new(perl.stdout.take().unwrap())
-            .read_line(&mut out)
-            .expect("read victim pid");
-        let pid: u32 = out.trim().parse().expect("victim pid is a number");
-        (perl, pid)
-    }
-
-    fn cleanup(perl: &mut Child, pid: u32) {
-        if let Some(pid) = Pid::new(pid) {
-            pid.signal(libc::SIGKILL);
-        }
-        let _ = perl.wait();
-    }
-
-    #[tokio::test]
-    async fn terminate_confirmed_escalates_when_sigterm_is_ignored() {
-        let (mut midman, pid) = spawn_victim(true);
-        let start = crate::daemon::process_start_time(pid);
-        let t = terminate_confirmed(
-            Pid::new(pid).expect("victim pid in range"),
-            start,
-            Duration::from_secs(1),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(t, Termination::Escalated), "got {t:?}");
-        let waited = midman.wait().is_ok();
-        assert!(
-            waited,
-            "the midman exits once the SIGKILLed victim is reaped"
-        );
-    }
-
-    #[tokio::test]
-    async fn terminate_confirmed_never_escalates_a_pid_whose_start_time_no_longer_matches() {
-        // AC1-ERR: the recorded start time no longer matches at the grace
-        // bound -> the pid was recycled; no SIGKILL for a stranger.
-        let (mut midman, pid) = spawn_victim(true);
-        let t = terminate_confirmed(
-            Pid::new(pid).expect("victim pid in range"),
-            Some(1),
-            Duration::from_secs(1),
-        )
-        .await
-        .unwrap();
-        let untouched = Pid::new(pid).is_some_and(|p| p.probe());
-        cleanup(&mut midman, pid);
-        assert!(matches!(t, Termination::Exited), "got {t:?}");
-        assert!(untouched, "the recycled-pid occupant was never signalled");
-    }
-}
+#[path = "restart_termination_tests.rs"]
+mod restart_termination_tests;
 
 #[cfg(test)]
-mod restart_rebound_tests {
-    use super::*;
-    use crate::protocol::{write_response, Response};
-    use tokio::net::UnixListener;
-
-    fn temp_home(tag: &str) -> (AgentsHome, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("fno-agent-rebound-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        (AgentsHome::at(root.clone()), root)
-    }
-
-    /// Hold the supervisor lock the way a booting daemon would, so
-    /// `daemon_lock_is_free` reads false for the helper's whole bound.
-    fn hold_lock(home: &AgentsHome) -> std::fs::File {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(home.supervisor_lock())
-            .unwrap();
-        file.try_lock().expect("exclusive hold");
-        file
-    }
-
-    /// Serve `agent.status` naming `pid` for the helper's probes; accepts up
-    /// to 8 connects (one per 100ms tick of a 2s bound, plus slop).
-    async fn serve_status(sock: PathBuf, pid: u64) -> tokio::task::JoinHandle<()> {
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
-        tokio::spawn(async move {
-            for _ in 0..8 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let resp = Response::ok(1, json!({"daemon": {"pid": pid}}));
-                let _ = write_response(&mut stream, &resp).await;
-            }
-        })
-    }
-
-    /// The three arms in one contract test (the suite is shrink-only):
-    /// adopt a rebound daemon, fail loud on a held lock with nothing
-    /// answering, and return the start-fresh arm the moment the lock frees.
-    #[tokio::test]
-    async fn rebound_waits_on_the_new_daemon_not_the_lock() {
-        // Adopt: the lock is held and a fresh daemon answers on the socket.
-        let (home, root) = temp_home("adopt");
-        let _lock = hold_lock(&home);
-        let old_pid: u32 = 424242;
-        let new_pid: u32 = 424243;
-        let server = serve_status(home.supervisor_sock(), u64::from(new_pid)).await;
-        let out =
-            super::await_lock_free_or_rebound(&home, old_pid, None, Duration::from_secs(2)).await;
-        server.abort();
-        match out {
-            Ok(Some(pid)) => assert_eq!(pid, new_pid, "the rebound daemon is adopted"),
-            other => panic!("expected adoption of pid {new_pid}, got {other:?}"),
-        }
-        std::fs::remove_dir_all(&root).ok();
-        // Wedge: the lock is held and nothing ever answers; the bound spent
-        // is the loud failure, naming the pid.
-        let (home, root) = temp_home("wedge");
-        let _lock = hold_lock(&home);
-        let out =
-            super::await_lock_free_or_rebound(&home, 424242, None, Duration::from_millis(400))
-                .await;
-        match out {
-            Err(RestartError::ForceDidNotFree {
-                pid,
-                secs,
-                observed,
-            }) => {
-                assert_eq!(pid, 424242);
-                assert_eq!(secs, 0, "the bound names itself in the error");
-                assert!(
-                    observed.contains("old pid 424242 gone"),
-                    "the receipt names the old pid's fate: {observed}"
-                );
-            }
-            other => panic!("expected ForceDidNotFree, got {other:?}"),
-        }
-        std::fs::remove_dir_all(&root).ok();
-        // Free: the start-fresh arm answers on its first tick, no probe penalty.
-        let (home, root) = temp_home("free");
-        let started = std::time::Instant::now();
-        let out =
-            super::await_lock_free_or_rebound(&home, 424242, None, Duration::from_secs(2)).await;
-        assert!(
-            matches!(out, Ok(None)),
-            "a free lock is the start-fresh arm, got {out:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "the free arm returns on its first tick"
-        );
-        std::fs::remove_dir_all(&root).ok();
-    }
-}
+#[path = "restart_rebound_tests.rs"]
+mod restart_rebound_tests;
 
 #[cfg(test)]
-mod drift_restart_tests {
-    use super::*;
-
-    #[test]
-    fn running_fingerprint_parses_and_rejects() {
-        // The status-payload parser is the glue between the daemon's reported
-        // fingerprint and the pure `classify`; the classification matrix itself is
-        // tested in `crate::drift`. No env mutation, so this is parallel-safe.
-        let status = json!({"daemon": {
-            "exe_path": "/opt/fno-agent-daemon",
-            "exe_mtime": 1_700_000_000_000_000_000_i64,
-            "exe_size": 4242_u64,
-        }});
-        let fp = running_fingerprint(&status).expect("parses a full fingerprint");
-        assert_eq!(fp.path, PathBuf::from("/opt/fno-agent-daemon"));
-        assert_eq!(fp.mtime_nanos, 1_700_000_000_000_000_000);
-        assert_eq!(fp.size, 4242);
-
-        // A null/absent field (pre-drift daemon) -> None -> caller reads Unknown.
-        let partial = json!({"daemon": {"exe_path": "/opt/x", "exe_size": 1_u64}});
-        assert!(running_fingerprint(&partial).is_none());
-        assert!(running_fingerprint(&json!({})).is_none());
-    }
-
-    #[test]
-    fn send_signal_reports_already_gone_for_dead_pid() {
-        // AC2-FR support: a reaped child's pid is ESRCH -> AlreadyGone (a
-        // successful "it exited"), distinct from the loud Failed path.
-        let child = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn true");
-        let pid = child.id();
-        let mut child = child;
-        let _ = child.wait(); // reap so the pid is fully gone
-        std::thread::sleep(Duration::from_millis(50));
-        match Pid::new(pid).map(|p| p.signal(libc::SIGTERM)) {
-            // pid retired -> ESRCH; not-yet-retired -> Sent. Both acceptable;
-            // a Failed (e.g. EPERM) for our own just-reaped child is the bug.
-            Some(SignalResult::AlreadyGone) | Some(SignalResult::Sent) => {}
-            Some(SignalResult::Failed(e)) => panic!("unexpected Failed: {e}"),
-            None => panic!("pid {pid} out of range"),
-        }
-    }
-
-    #[tokio::test]
-    async fn read_response_bounded_fails_not_hangs_on_a_silent_peer() {
-        // AC: a peer that accepts (here: holds the duplex open) and
-        // never replies must surface as DaemonUnresponsive WITHIN the deadline,
-        // not hang forever. The end-to-end shape (a real wedged daemon) is
-        // proven in tests/daemon_e2e.rs; this pins the bound itself, fast.
-        let (_silent, mut read_side) = tokio::io::duplex(64);
-        let deadline = Duration::from_millis(150);
-        let started = Instant::now();
-        let err = read_response_bounded(&mut read_side, "agent.rm", deadline)
-            .await
-            .expect_err("silent peer must fail");
-        assert!(
-            matches!(err, ClientError::DaemonUnresponsive { timeout, .. } if timeout == deadline),
-            "wrong error: {err:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the bound did the bounding, not the scheduler"
-        );
-        assert!(
-            err.to_string().contains("listening, not serving"),
-            "the error itself teaches the --force remedy"
-        );
-    }
-}
+#[path = "drift_restart_tests.rs"]
+mod drift_restart_tests;
 
 /// A daemon that answers `agent.status` with an ERROR response is a live
 /// daemon naming a cause. Its text surfaces (2026-11-06: an error reply
@@ -1443,83 +1206,5 @@ mod drift_restart_tests {
 /// was actually serving). Only a SUCCESS payload missing `daemon.pid` is
 /// `StatusMissingPid`.
 #[cfg(test)]
-mod status_error_tests {
-    use super::*;
-    use crate::protocol::{write_response, ErrorCode, Response};
-    use tokio::net::UnixListener;
-
-    fn temp_home(tag: &str) -> (AgentsHome, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("fno-agent-status-err-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        (AgentsHome::at(root.clone()), root)
-    }
-
-    /// Answer every probe with one error response carrying `message`.
-    async fn serve_status_error(
-        sock: PathBuf,
-        message: &'static str,
-    ) -> tokio::task::JoinHandle<()> {
-        let _ = std::fs::remove_file(&sock);
-        let listener = UnixListener::bind(&sock).unwrap();
-        tokio::spawn(async move {
-            for _ in 0..8 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let resp = Response::err(1, ErrorCode::InvalidParams, message);
-                let _ = write_response(&mut stream, &resp).await;
-            }
-        })
-    }
-
-    /// `read_daemon_pid` surfaces the daemon's error text; only a SUCCESS
-    /// payload without a pid stays `StatusMissingPid`.
-    #[tokio::test]
-    async fn error_reply_to_agent_status_surfaces_its_text() {
-        let (home, root) = temp_home("read");
-        let server =
-            serve_status_error(home.supervisor_sock(), "handlers warming up; retry shortly").await;
-        let err = read_daemon_pid(&home).await.unwrap_err();
-        server.abort();
-        match err {
-            RestartError::DaemonStatusError { message } => {
-                assert_eq!(message, "handlers warming up; retry shortly");
-            }
-            other => panic!("expected DaemonStatusError, got {other:?}"),
-        }
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// `stop_daemon` must not read an error reply as `WasDown`: the daemon is
-    /// provably alive (it answered), so a stop that "found nothing" would be
-    /// a false stop receipt.
-    #[tokio::test]
-    async fn stop_daemon_refuses_to_call_an_erroring_daemon_down() {
-        let (home, root) = temp_home("stop");
-        let server = serve_status_error(home.supervisor_sock(), "status handler wedged").await;
-        let err = stop_daemon(&home).await.unwrap_err();
-        server.abort();
-        match err {
-            RestartError::DaemonStatusError { message } => {
-                assert_eq!(message, "status handler wedged");
-            }
-            other => panic!("expected DaemonStatusError, got {other:?}"),
-        }
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    /// The boot race heals: a daemon that errors its first status read and
-    /// then answers is retried inside `start_fresh`'s budget, so the
-    /// update-then-restart sequence survives the race.
-    #[test]
-    fn a_status_error_is_a_transition_error_the_budget_can_retry() {
-        assert!(restart_transition_error(&RestartError::DaemonStatusError {
-            message: "warming up".into(),
-        }));
-        assert!(!restart_transition_error(&RestartError::StatusMissingPid));
-        assert!(!restart_transition_error(&RestartError::DidNotDie {
-            pid: 1
-        }));
-    }
-}
+#[path = "status_error_tests.rs"]
+mod status_error_tests;

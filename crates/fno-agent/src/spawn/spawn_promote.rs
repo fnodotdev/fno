@@ -404,6 +404,247 @@ fn gate_refuse(text: &str) -> i32 {
     2
 }
 
+/// One dated-entry stamp a canon-doc bullet carries: exact millis when the
+/// time is fully numeric, day granularity when a digit is masked (`x`, the
+/// writer's minute redaction) or the time is absent. The entry form is
+/// `- YYYY-MM-DD[ HH:MM[:SS]][Z]:`.
+#[derive(Clone, Copy)]
+enum EntryStamp {
+    Precise(i64),
+    Day(chrono::NaiveDate),
+}
+
+impl EntryStamp {
+    /// The gate's decision: a day-granularity stamp passes when its day is
+    /// at or after the term-start day, so a same-day entry with masked
+    /// minutes never deadlocks the gate (the writer masks minute digits).
+    fn passes(&self, term_start_ms: i64) -> bool {
+        match *self {
+            EntryStamp::Precise(ms) => ms >= term_start_ms,
+            EntryStamp::Day(day) => {
+                let term_day = chrono::DateTime::from_timestamp_millis(term_start_ms)
+                    .map(|dt| dt.date_naive());
+                match term_day {
+                    Some(term_day) => day >= term_day,
+                    None => false,
+                }
+            }
+        }
+    }
+
+    /// The stamp as the refusal names it.
+    fn display(&self) -> String {
+        match *self {
+            EntryStamp::Precise(ms) => chrono::DateTime::from_timestamp_millis(ms)
+                .map(|dt| dt.format("%Y-%m-%d %H:%MZ").to_string())
+                .unwrap_or_else(|| ms.to_string()),
+            EntryStamp::Day(day) => day.format("%Y-%m-%d").to_string(),
+        }
+    }
+
+    /// The ordering key for the refusal's "newest entry" name: the instant
+    /// a day-granularity stamp stands for is its midnight.
+    fn sort_ms(&self) -> i64 {
+        match *self {
+            EntryStamp::Precise(ms) => ms,
+            EntryStamp::Day(day) => day
+                .and_hms_opt(0, 0, 0)
+                .map(|t| t.and_utc().timestamp_millis())
+                .unwrap_or(i64::MIN),
+        }
+    }
+}
+
+/// The stamp one bullet carries, when it opens with the dated-entry form
+/// (`- YYYY-MM-DD[ HH:MM[:SS]][Z]:`). A masked digit (`x`) in the time or
+/// an absent time reads at day granularity. Prose bullets (`- Installed
+/// fno-agent ...`) carry no stamp and are never refused on.
+fn dated_entry_stamp(line: &str) -> Option<EntryStamp> {
+    let rest = line.strip_prefix("- ")?.trim_start();
+    let date = rest.get(..10)?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    // splitn keeps the shape check free of slice indexing: the clippy
+    // ratchet fails any line the baseline lacks.
+    let mut fields = date.splitn(3, '-');
+    let shaped = match (fields.next(), fields.next(), fields.next()) {
+        (Some(y), Some(m), Some(d)) => {
+            y.len() == 4 && m.len() == 2 && d.len() == 2 && digits(y) && digits(m) && digits(d)
+        }
+        _ => false,
+    };
+    if !shaped {
+        return None;
+    }
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+    let after = rest.get(10..)?.trim_start_matches(' ');
+    if after.starts_with(':') {
+        return Some(EntryStamp::Day(day));
+    }
+    // The time token is the first whitespace run after the date:
+    // `HH:MM[:SS]` with an optional trailing stamp colon and Z. The time
+    // itself carries inner colons, so the run stops at the first space and
+    // the stamp colon is stripped after. A non-time run (`- 2026-12-13 and
+    // then: ...`) is no dated entry; a masked digit anywhere in the time
+    // reads at day granularity.
+    let token = after.split_whitespace().next()?;
+    let token = token.strip_suffix(':').unwrap_or(token);
+    let token = token
+        .strip_suffix('Z')
+        .or_else(|| token.strip_suffix('z'))
+        .unwrap_or(token);
+    let parts: Vec<&str> = token.split(':').collect();
+    let stamped = (2..=3).contains(&parts.len())
+        && parts.iter().all(|p| {
+            (1..=2).contains(&p.len())
+                && p.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'x' || b == b'X')
+        });
+    if !stamped {
+        return None;
+    }
+    if parts
+        .iter()
+        .any(|p| p.bytes().any(|b| b == b'x' || b == b'X'))
+    {
+        return Some(EntryStamp::Day(day));
+    }
+    let h: u32 = parts.first()?.parse().ok()?;
+    let m: u32 = parts.get(1)?.parse().ok()?;
+    let s: u32 = parts.get(2).map(|p| p.parse().ok()).unwrap_or(Some(0))?;
+    // and_hms_opt refuses an out-of-range hour, minute or second.
+    let t = day.and_hms_opt(h, m, s)?;
+    Some(EntryStamp::Precise(t.and_utc().timestamp_millis()))
+}
+
+/// The hand-off freshness gate's core, mirroring raw_role_pair_checked's
+/// testable-core shape: `None` when the canon doc carries a dated session
+/// entry written at or after the outgoing session's term start, `Some`
+/// refusal naming the doc and the section to write when it does not. The
+/// tests drive this core; plan() drives the same one on the live doc through
+/// hand_off_freshness, which owns the term-start ladder.
+pub(crate) fn hand_off_gate_checked(
+    doc: &std::path::Path,
+    text: Option<&str>,
+    term_start_ms: i64,
+    now_ms: i64,
+) -> Option<String> {
+    let doc_name = doc.display().to_string();
+    let form = "a dated entry (`- YYYY-MM-DD HH:MMZ: what this session decided`)";
+    let today = chrono::DateTime::from_timestamp_millis(now_ms)
+        .map(|dt| dt.date_naive().format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return Some(format!(
+            "hand-off refuses: the canon handoff doc {doc_name} is missing or unreadable. \
+             Write the doc with a `<!-- fno:session -->` fenced section under a `## ` heading \
+             and {form} from this session first."
+        ));
+    };
+    let blocks = crate::lead_checkin_orders::extract_session_blocks(text);
+    let heading = blocks
+        .iter()
+        .find_map(|b| {
+            b.strip_prefix("## ")
+                .map(|h| h.split_once('\n').map_or(h, |(t, _)| t))
+        })
+        .unwrap_or("a `<!-- fno:session -->` section");
+    let working: Vec<&String> = blocks
+        .iter()
+        .filter(|b| !crate::lead_checkin_orders::is_session_placeholder(b))
+        .collect();
+    if working.is_empty() && !blocks.is_empty() {
+        return Some(format!(
+            "hand-off refuses: every `<!-- fno:session -->` section in {doc_name} is still \
+             the writer's placeholder. Replace the placeholder in the `{heading}` section \
+             with {form} from this session first."
+        ));
+    }
+    let stamps: Vec<EntryStamp> = working
+        .iter()
+        .flat_map(|b| b.lines())
+        .filter_map(dated_entry_stamp)
+        .collect();
+    if stamps.iter().any(|s| s.passes(term_start_ms)) {
+        return None;
+    }
+    let found = stamps
+        .iter()
+        .max_by_key(|s| s.sort_ms())
+        .map(|s| s.display());
+    let found = found.as_deref().unwrap_or("none found");
+    let term = chrono::DateTime::from_timestamp_millis(term_start_ms)
+        .map(|dt| dt.format("%Y-%m-%d %H:%MZ").to_string())
+        .unwrap_or_else(|| term_start_ms.to_string());
+    Some(format!(
+        "hand-off refuses: the newest dated entry in {doc_name} ({found}) predates this \
+         session's term start ({term}). Append {form} (today is {today}) to the `{heading}` \
+         section first."
+    ))
+}
+
+/// The doc header's `refreshed <ISO ts>` line, when present: the term-start
+/// ladder's second rung, read as the term start when no journal beat names
+/// the outgoing session (a human caller, or a journal the scan cannot read).
+fn refreshed_header_ms(text: &str) -> Option<i64> {
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("refreshed "))?;
+    let rest = line.trim().strip_prefix("refreshed ")?.trim();
+    crate::backlog_ready::parse_iso_str(rest)
+}
+
+/// Today 00:00 UTC: the ladder's last rung. An entry written now carries
+/// today's date, so it always passes against this rung and the hand-off can
+/// never deadlock, whatever the journals or the doc header say.
+fn today_start_ms(now_ms: i64) -> i64 {
+    chrono::DateTime::from_timestamp_millis(now_ms)
+        .and_then(|dt| dt.date_naive().and_hms_opt(0, 0, 0))
+        .map(|t| t.and_utc().timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// The hand-off freshness gate on the live world: resolve the scope's canon
+/// doc, run the term-start ladder (oldest journal beat for the outgoing
+/// session, else the doc header's `refreshed` line, else today 00:00Z), then
+/// drive the same checked core the tests exercise. A human caller carries no
+/// session id, so the scope's current holder registry row names the term.
+fn hand_off_freshness(
+    scope: &str,
+    caller_session: Option<&str>,
+    entries: &[crate::state::RegistryEntry],
+    cwd: &std::path::Path,
+) -> Option<String> {
+    let handoffs_dir = crate::paths_cli::handoffs_dir(cwd);
+    let doc = match crate::lead_checkin::team_handoff_doc(&handoffs_dir, scope) {
+        Ok(doc) => doc,
+        Err(e) => {
+            return Some(format!(
+                "{e}; write the canon doc under {} first",
+                handoffs_dir.display()
+            ))
+        }
+    };
+    let text = std::fs::read_to_string(&doc).ok();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let session = caller_session.map(str::to_string).or_else(|| {
+        entries
+            .iter()
+            .find(|e| e.role_scope.as_deref() == Some(scope) && e.harness_session_id.is_some())
+            .and_then(|e| e.harness_session_id.clone())
+    });
+    let term_start_ms = session
+        .as_deref()
+        .and_then(|sid| {
+            crate::lead_history::term_start_for_session(
+                &crate::lead_history::default_journals(cwd),
+                sid,
+            )
+        })
+        .or_else(|| text.as_deref().and_then(refreshed_header_ms))
+        .unwrap_or_else(|| today_start_ms(now_ms));
+    hand_off_gate_checked(&doc, text.as_deref(), term_start_ms, now_ms)
+}
+
 /// Plan a `--promote` spawn before launch. Rewrites `params` (the seeded
 /// message, the drawn name, the role the codex lane stamps at mint) and
 /// `name`; a refusal prints the Python door's text and answers exit 2.
@@ -477,6 +718,13 @@ pub fn plan(
             "cannot decide role occupancy: the registry could not be read ({e})"
         ))
     })?;
+    if hand_off {
+        if let Some(msg) =
+            hand_off_freshness(&scope, caller_session.as_deref(), &rows.entries, &cwd)
+        {
+            return Err(refuse(&msg));
+        }
+    }
     let redraw = name.trim().eq_ignore_ascii_case("redraw");
     let caller_name = caller["name"].as_str().map(str::to_string);
     let mut settle = json!({
@@ -513,6 +761,33 @@ pub fn plan(
     params["message"] = seeded["message"].clone();
     params["role_level"] = level.clone();
     params["role_scope"] = json!(scope);
+    // The bare hand-off on the thread lane derives the successor's
+    // placement: split right of the cell the predecessor holds, or a fresh
+    // portal when nobody names a pane to split. A spawner who typed a
+    // placement keeps it, and the derived keys carry a marker so a refused
+    // view demotes to a plain spawn instead of failing the succession.
+    if hand_off && substrate == "bg" && !crate::spawn_portal::has_typed_placement(params) {
+        let predecessor = caller_name.clone().or_else(|| {
+            occupancy
+                .pointer("/holder_ids/0/name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        match predecessor {
+            Some(holder) => {
+                params["split"] = json!("right");
+                params["from"] = json!(holder);
+                // admit already ran, so the derive carries its own portal
+                // word: geometry with no index reads as `--portal new`.
+                params["portal_new"] = json!(true);
+                params["hand_off_placement"] = json!(true);
+            }
+            None => {
+                params["portal_new"] = json!(true);
+                params["hand_off_placement"] = json!(true);
+            }
+        }
+    }
     Ok(Some(Promotion {
         ask: json!({"plan": occupancy, "caller": caller_name, "level": level, "scope": scope,
             "typed": seeded["typed"], "harness": harness}),
@@ -614,656 +889,5 @@ pub fn settle(promotion: Option<&Promotion>, exit: i32, name: &str) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_one_shot_promote_refuses_before_any_read() {
-        for substrate in ["headless", "cloud"] {
-            let mut params = json!({"promote": ["x-1"]});
-            let mut name = "w".to_string();
-            assert_eq!(plan(&mut params, &mut name, substrate).unwrap_err(), 2);
-        }
-    }
-
-    /// The env a `plan` test isolates: every ambient identity name (the
-    /// caller ladder reads them) plus the state roots the plan touches.
-    struct PlanEnvGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-
-    impl PlanEnvGuard {
-        fn take() -> Self {
-            let lock = crate::claims::test_env_lock()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let mut names: Vec<&'static str> = crate::claims::AMBIENT_IDENTITY_NAMES.to_vec();
-            names.extend([
-                "FNO_AGENT_HOME",
-                "FNO_CONFIG",
-                "FNO_HOME",
-                "FNO_CLAIMS_ROOT",
-                "FNO_STATE_DIR",
-            ]);
-            let saved = names
-                .into_iter()
-                .map(|var| (var, std::env::var_os(var)))
-                .collect();
-            Self { _lock: lock, saved }
-        }
-
-        fn clear_identity(&self) {
-            for (var, _) in &self.saved {
-                if crate::claims::AMBIENT_IDENTITY_NAMES.contains(var) {
-                    std::env::remove_var(var);
-                }
-            }
-        }
-    }
-
-    impl Drop for PlanEnvGuard {
-        fn drop(&mut self) {
-            for (var, saved) in &self.saved {
-                match saved {
-                    Some(v) => std::env::set_var(var, v),
-                    None => std::env::remove_var(var),
-                }
-            }
-        }
-    }
-
-    /// The granted-row staging the caller-seam tests share: a temp agents
-    /// home seeded with the granted esther row (level 0 over fnh,fno,
-    /// session s-granted), `HOME_ENV` pinned to it. The seed guard and the
-    /// temp dir stay alive in the caller's bindings, and the parent pid
-    /// seeds the census chain.
-    fn granted_home_stage() -> (tempfile::TempDir, crate::claims::EnvVarGuard, u32) {
-        let tmp = tempfile::tempdir().unwrap();
-        let agents = tmp.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        crate::registry_store::seed_raw(
-            agents.join("registry.json"),
-            json!({"schema_version": 4, "agents": [
-                {"name": "esther", "status": "live", "role_scope": "fnh,fno", "role_level": 0,
-                 "cwd": std::env::current_dir().unwrap().display().to_string(), "harness": "claude",
-                 "harness_session_id": "s-granted",
-                 "created_at": "2026-11-10T06:21:00Z"}
-            ]})
-            .to_string(),
-        );
-        let ppid: u32 = unsafe { libc::getppid() } as u32;
-        let home_root = crate::claims::EnvVarGuard::set(
-            crate::paths::HOME_ENV,
-            agents.display().to_string().as_str(),
-        );
-        (tmp, home_root, ppid)
-    }
-
-    /// The harness-ancestry census the granted-row caller proves: the Bash
-    /// tool invocation sits under the lead's claude process, under launchd.
-    fn granted_census_stage(ppid: u32) -> crate::claims::proof_tests::CensusGuard {
-        crate::claims::proof_tests::CensusGuard::chain(&[
-            (
-                std::process::id(),
-                ppid,
-                "fno-agent spawn --role-level 0 --role-scope fnh,fno",
-            ),
-            (ppid, 1, "claude --resume /t/lead.jsonl --name lead"),
-            (1, 0, "launchd"),
-        ])
-    }
-
-    /// The bare command (`spawn --promote <scope> --hand-off`, no `--name`)
-    /// draws the successor's name at plan. The seam mints no name for a
-    /// hand-off, so the settle draw is the only name source; an empty one
-    /// reached the launch lane as the "agent name must not be empty"
-    /// refusal instead of drawing.
-    #[test]
-    fn a_bare_hand_off_draws_the_successor_name_at_plan() {
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let tmp = tempfile::tempdir().unwrap();
-        let agents = tmp.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        crate::registry_store::seed_raw(
-            &agents.join("registry.json"),
-            json!({"schema_version": 4, "agents": [
-                {"name": "kara", "status": "live", "role_scope": "alpha", "role_level": 2,
-                 "cwd": tmp.path().display().to_string(), "harness": "claude",
-                 "harness_session_id": "hand-off-uuid-1",
-                 "created_at": "2026-11-06T00:00:00Z"}
-            ]})
-            .to_string(),
-        );
-        std::fs::write(
-            tmp.path().join("config.toml"),
-            "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"/repo/alpha\"\n",
-        )
-        .unwrap();
-        std::env::set_var(crate::paths::HOME_ENV, &agents);
-        std::env::set_var("FNO_CONFIG", tmp.path().join("config.toml"));
-        std::env::set_var("FNO_HOME", tmp.path());
-        std::env::set_var("FNO_CLAIMS_ROOT", tmp.path().join("claims"));
-        std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
-        std::env::set_var("FNO_HARNESS_NAME", "claude");
-        std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
-        std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
-
-        // The exact params the client parse yields for the bare argv.
-        let mut params = json!({"promote": ["alpha"], "hand_off": true});
-        let mut name = String::new();
-        let promotion = plan(&mut params, &mut name, "bg");
-
-        match promotion {
-            Ok(Some(promotion)) => {
-                assert!(
-                    crate::team_names::valid_person_name(&name),
-                    "the plan drew {name:?}, not a person name"
-                );
-                assert_eq!(
-                    params["name"],
-                    json!(name),
-                    "the launch params carry the draw"
-                );
-                assert_eq!(
-                    promotion.ask["plan"]["outcome"].as_str(),
-                    Some("succeeded"),
-                    "a holder handing off its own scope settles as a succession"
-                );
-            }
-            Ok(None) => panic!("the bare hand-off planned nothing: {:?}", params),
-            Err(code) => panic!("the bare hand-off refused with exit {code}"),
-        }
-    }
-
-    /// Pin the census chain the ambient walk reads, starting at this test
-    /// process's real ppid, and clear the tty override on drop. The guards
-    /// live in `claims::proof_tests` so the two test surfaces share one
-    /// census pin and one tty seam.
-    #[test]
-    fn a_markerless_caller_without_proof_is_not_human() {
-        // AC3-ERR: no identity markers, a harness ancestor in the pinned
-        // census and no tty. The grant door refuses with the unproven text
-        // and grants nothing.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
-        let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
-        let ppid: u32 = unsafe { libc::getppid() } as u32;
-        let _table = crate::claims::proof_tests::CensusGuard::chain(&[
-            (
-                std::process::id(),
-                ppid,
-                "fno-agent org promote w --scope e-1",
-            ),
-            (ppid, 1, "claude --resume /t/session.jsonl --name lead"),
-            (1, 0, "launchd"),
-        ]);
-        let _tty = {
-            crate::claims::set_test_stdin_tty(Some(false));
-            crate::claims::proof_tests::TtyGuard
-        };
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        let Calling::Unproven(reason) = &calling else {
-            panic!("the markerless caller read {calling:?}, not Unproven");
-        };
-        assert_eq!(*reason, "a harness process is in this call's ancestry");
-        let (payload, _sid) = caller(&home);
-        let denial = crate::territory::role_grant_kind(&json!({
-            "op": "check", "requested": "e-1", "caller": payload,
-            "allow_terminal_recovery": false, "allow_succession": true,
-            "stray_agent_self": "", "projects": {}, "entries": [],
-        }));
-        let text = denial
-            .unwrap()
-            .get("refusal")
-            .and_then(Value::as_str)
-            .expect("the unproven caller must be refused")
-            .to_string();
-        assert!(
-            text.starts_with("cannot verify the grantor's authority"),
-            "{text}"
-        );
-        assert!(text.contains("not read as an attended human"), "{text}");
-        assert!(text.contains("no session identity resolved"), "{text}");
-    }
-
-    #[test]
-    fn a_proved_markerless_caller_still_reads_human() {
-        // AC4-HP: no identity markers, no harness ancestor, tty override set.
-        // The same grant reads as human and the door grants as today.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
-        let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
-        let ppid: u32 = unsafe { libc::getppid() } as u32;
-        let _table = crate::claims::proof_tests::CensusGuard::chain(&[
-            (
-                std::process::id(),
-                ppid,
-                "fno-agent org promote w --scope e-1",
-            ),
-            (ppid, 1, "-zsh"),
-            (1, 0, "launchd"),
-        ]);
-        let _tty = {
-            crate::claims::set_test_stdin_tty(Some(true));
-            crate::claims::proof_tests::TtyGuard
-        };
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        assert!(matches!(calling, Calling::Human));
-        let (payload, _sid) = caller(&home);
-        let denial = crate::territory::role_grant_kind(&json!({
-            "op": "check", "requested": "e-1", "caller": payload,
-            "allow_terminal_recovery": false, "allow_succession": true,
-            "stray_agent_self": "", "projects": {}, "entries": [],
-        }));
-        let answer = denial.unwrap();
-        assert!(
-            answer.get("refusal").is_none_or(Value::is_null),
-            "a proved human grants: {:?}",
-            answer.get("refusal")
-        );
-    }
-
-    /// A claude transcript under a temp HOME, newest row last: each entry is
-    /// the text of one `type:"user"` row.
-    fn write_composer_transcript(home: &std::path::Path, sid: &str, rows: &[serde_json::Value]) {
-        let dir = home.join(".claude").join("projects").join("proj-a");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut body = String::new();
-        for row in rows {
-            body.push_str(&row.to_string());
-            body.push('\n');
-        }
-        std::fs::write(dir.join(format!("{sid}.jsonl")), body).unwrap();
-    }
-
-    fn composer_user_row(text: &str) -> serde_json::Value {
-        json!({
-            "type": "user",
-            "message": {"role": "user", "content": text},
-            "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        })
-    }
-
-    #[test]
-    fn a_composer_bash_input_grant_reads_as_the_human() {
-        // AC5-HP: the newest real user row is a `<bash-input>` naming this
-        // command, so calling_row reads the registered harness session as
-        // the human grantor (law d-c26f392e).
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let tmp = tempfile::tempdir().unwrap();
-        let agents = tmp.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        crate::registry_store::seed_raw(
-            agents.join("registry.json"),
-            json!({"schema_version": 4, "agents": [
-                {"name": "carla", "status": "live", "role_scope": "alpha", "role_level": 1,
-                 "cwd": tmp.path().display().to_string(), "harness": "claude",
-                 "harness_session_id": "composer-sid",
-                 "created_at": "2026-11-06T00:00:00Z"}
-            ]})
-            .to_string(),
-        );
-        let _home_root = crate::claims::EnvVarGuard::set(
-            crate::paths::HOME_ENV,
-            agents.display().to_string().as_str(),
-        );
-        let _home =
-            crate::claims::EnvVarGuard::set("HOME", tmp.path().display().to_string().as_str());
-        let _harness = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
-        let _sid_var = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "composer-sid");
-        // The identity ladder corroborates a Complete stamp through the
-        // attester marker and the ambient walk's stamp pair; a test process
-        // has no claude ancestor, so the test stamps both halves itself.
-        let _attest = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "composer-sid");
-        let _walk_pid = crate::claims::EnvVarGuard::set(
-            "FNO_SESSION_PID",
-            std::process::id().to_string().as_str(),
-        );
-        let _walk_harness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
-        let _argv = set_test_grant_argv(Some(vec![
-            "agents".into(),
-            "org".into(),
-            "promote".into(),
-            "w".into(),
-            "--scope".into(),
-            "e-1".into(),
-        ]));
-        write_composer_transcript(
-            tmp.path(),
-            "composer-sid",
-            &[
-                composer_user_row("status on your nodes?"),
-                composer_user_row("<bash-input>fno agent org promote w --scope e-1</bash-input>"),
-            ],
-        );
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        assert!(matches!(calling, Calling::Human), "{calling:?}");
-        // The proof binds to the operator's immediate action: the same rows
-        // with a stamp outside the window keep the session's Agent answer.
-        write_composer_transcript(
-            tmp.path(),
-            "composer-sid",
-            &[composer_user_row("status on your nodes?"), {
-                let mut row = composer_user_row(
-                    "<bash-input>fno agent org promote w --scope e-1</bash-input>",
-                );
-                *row.get_mut("timestamp")
-                    .expect("the fixture row carries a timestamp") = json!("2020-01-01T00:00:00Z");
-                row
-            }],
-        );
-        let calling = calling_row(&home);
-        assert!(
-            matches!(calling, Calling::Agent(_, _)),
-            "a stale input row read {calling:?}, not Agent"
-        );
-    }
-
-    #[test]
-    fn a_raw_role_pair_refuses_an_unproven_caller() {
-        // The raw --role-level/--role-scope pair rides the same grant check
-        // the promote door runs: census pins a harness ancestor, the tty is
-        // absent, so the caller is unproven and the gate refuses before any
-        // launch or row write.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
-        let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
-        let ppid: u32 = unsafe { libc::getppid() } as u32;
-        let _table = crate::claims::proof_tests::CensusGuard::chain(&[
-            (
-                std::process::id(),
-                ppid,
-                "fno-agent spawn --role-level 0 --role-scope e-1",
-            ),
-            (ppid, 1, "claude --resume /t/session.jsonl --name lead"),
-            (1, 0, "launchd"),
-        ]);
-        let _tty = {
-            crate::claims::set_test_stdin_tty(Some(false));
-            crate::claims::proof_tests::TtyGuard
-        };
-        let params = json!({"role_level": json!(0), "role_scope": json!("e-1")});
-        let err = raw_role_pair_gate(&params).expect_err("the unproven caller must refuse");
-        assert_eq!(err, 2);
-    }
-
-    #[test]
-    fn a_proved_human_raw_pair_gates_through() {
-        // No identity markers, no harness ancestor, tty present: the same
-        // attended-shell proof the promote door admits, so the operator door
-        // stays open on the raw pair.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
-        let _harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
-        let ppid: u32 = unsafe { libc::getppid() } as u32;
-        let _table = crate::claims::proof_tests::CensusGuard::chain(&[
-            (
-                std::process::id(),
-                ppid,
-                "fno-agent spawn --role-level 0 --role-scope e-1",
-            ),
-            (ppid, 1, "-zsh"),
-            (1, 0, "launchd"),
-        ]);
-        let _tty = {
-            crate::claims::set_test_stdin_tty(Some(true));
-            crate::claims::proof_tests::TtyGuard
-        };
-        let params = json!({"role_level": json!(0), "role_scope": json!("e-1")});
-        raw_role_pair_gate(&params).expect("a proved human grants the raw pair");
-    }
-
-    #[test]
-    fn a_granted_row_resolves_a_session_env_caller_under_harness_ancestry() {
-        // The node's acceptance, verbatim: inside a lead session, the gates
-        // resolve the session id the role grant names, driven by a
-        // harness-ancestry call with the session env set. The full spawn
-        // stamp rides the Bash tool env, the census pins a claude ancestor,
-        // and the registry row grants that session level 0.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let (_tmp, _home_root, ppid) = granted_home_stage();
-        let _self = crate::claims::EnvVarGuard::set("FNO_AGENT_SELF", "esther");
-        let _session = crate::claims::EnvVarGuard::set("FNO_AGENT_SESSION", "s-granted");
-        let _agent_harness = crate::claims::EnvVarGuard::set("FNO_AGENT_HARNESS", "claude");
-        let _hn = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
-        let _hsid = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "s-granted");
-        // The harness's own attester marker rides the Bash tool env in
-        // production (claude exports CLAUDE_CODE_SESSION_ID); the Complete
-        // fno stamp alone refuses fail-closed, and that is the bystander
-        // contract the next test pins.
-        let _attest = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "s-granted");
-        let _spid = crate::claims::EnvVarGuard::set(
-            "FNO_SESSION_PID",
-            std::process::id().to_string().as_str(),
-        );
-        let _sharness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
-        let _census = granted_census_stage(ppid);
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        let Calling::Agent(row, sid) = &calling else {
-            panic!("a session-env granted caller read {calling:?}, not Agent");
-        };
-        assert_eq!(row.role_level, Some(0), "{calling:?}");
-        assert_eq!(sid, "s-granted");
-        // The gate stamps a raw pair onto ANOTHER row, so the request names
-        // a scope the caller contains, never its own (that is the transfer
-        // refusal the sibling test pins). The grant check also validates the
-        // request against the project map, which the test supplies.
-        let params = json!({"role_level": json!(0), "role_scope": json!("fno")});
-        let projects: std::collections::HashMap<String, String> = [("fnh", "fnh"), ("fno", "fno")]
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        let raw = raw_role_pair_checked(&calling, &params, &[], &projects);
-        assert!(
-            raw.is_none(),
-            "the granted lead passes the raw pair gate: {raw:?}"
-        );
-    }
-
-    #[test]
-    fn a_markerless_claude_caller_stays_unproven_beside_a_live_row() {
-        // The bystander rule holds: a markerless claude process shares its
-        // cwd and its project with live neighbour rows, so the cwd-keyed
-        // adoption refuses claude rows no marker names. The census proving
-        // the harness family does not lift that guard - several live claude
-        // sessions can serve one project, and adopting the only row would
-        // sign the neighbour's mail. The unproven refusal stays verbatim.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let (_tmp, _home_root, ppid) = granted_home_stage();
-        let _pid = crate::claims::EnvVarGuard::unset("FNO_SESSION_PID");
-        let _walk_harness = crate::claims::EnvVarGuard::unset("FNO_SESSION_HARNESS");
-        let _census = granted_census_stage(ppid);
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        match &calling {
-            Calling::Unproven(reason) => {
-                assert_eq!(
-                    *reason, "a harness process is in this call's ancestry",
-                    "{calling:?}"
-                );
-            }
-            other => panic!("a markerless caller read {other:?}, not Unproven"),
-        }
-    }
-
-    #[test]
-    fn a_resolved_holder_hands_off_its_own_scope() {
-        // Specimens 2 and 3 of the widened acceptance: once the caller is
-        // resolved (the env-set contract above), the hand-off door's grant
-        // arms hold. A same-scope promote with succession intent is
-        // admitted, an L0 grants over a lower scope, and the same
-        // same-scope promote without succession intent still refuses as a
-        // transfer.
-        let holder = crate::state::RegistryEntry {
-            name: "tania".into(),
-            role_scope: Some("x-1,x-2".into()),
-            role_level: Some(2),
-            ..Default::default()
-        };
-        let projects: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let grant = |succession: bool| {
-            crate::territory::role_grant_kind(&json!({
-                "op": "check", "requested": "x-1,x-2",
-                "caller": agent_caller(&holder, "s-t"),
-                "allow_succession": succession,
-                "projects": projects, "entries": Vec::<serde_json::Value>::new(),
-            }))
-            .expect("the grant check answers")
-            .as_object()
-            .and_then(|answer| answer.iter().find(|(k, _)| k.as_str() == "refusal"))
-            .and_then(|(_, v)| v.as_str())
-            .map(str::to_string)
-        };
-        assert!(
-            grant(true).is_none(),
-            "hand-off admits its own scope: {:?}",
-            grant(true)
-        );
-        let transfer = grant(false).expect("no succession intent is a transfer refusal");
-        assert!(transfer.contains("transfer, not a grant"), "{transfer}");
-        let l0 = crate::state::RegistryEntry {
-            name: "atticus".into(),
-            role_scope: Some("fnh,fno".into()),
-            role_level: Some(0),
-            ..Default::default()
-        };
-        let lower = crate::territory::role_grant_kind(&json!({
-            "op": "check", "requested": "x-9",
-            "caller": agent_caller(&l0, "s-a"),
-            "allow_succession": false,
-            "projects": projects, "entries": Vec::<serde_json::Value>::new(),
-        }))
-        .expect("the grant check answers")
-        .as_object()
-        .and_then(|answer| answer.iter().find(|(k, _)| k.as_str() == "refusal"))
-        .and_then(|(_, v)| v.as_str())
-        .map(str::to_string);
-        assert!(lower.is_none(), "an L0 grants a lower scope: {lower:?}");
-    }
-
-    #[test]
-    fn a_level_1_agent_cannot_stamp_a_level_0_row() {
-        // A contained scope passes the grant check, but the raw pair is the
-        // only caller-chosen level: a level 1 agent row cannot mint the
-        // superuser level 0 row even over its own scope. The arm runs before
-        // the check, so the refusal names the level, not the scope.
-        let lead = crate::state::RegistryEntry {
-            name: "lead-a".into(),
-            role_scope: Some("alpha".into()),
-            role_level: Some(1),
-            ..Default::default()
-        };
-        let calling = Calling::Agent(Box::new(lead), "s-1".into());
-        let params = json!({"role_level": json!(0), "role_scope": json!("alpha")});
-        let err = raw_role_pair_checked(&calling, &params, &[], &std::collections::HashMap::new())
-            .expect("a sub-level agent cannot mint a level 0 row");
-        assert!(err.contains("level 0 grantor row"), "{err}");
-        // The same caller at its own delegation level is a plain grant: the
-        // level arm does not fire, the check's same-scope refusal does.
-        let delegated = json!({"role_level": json!(2), "role_scope": json!("alpha")});
-        let transfer =
-            raw_role_pair_checked(&calling, &delegated, &[], &std::collections::HashMap::new())
-                .expect("same-scope is a transfer, refused by the check");
-        assert!(transfer.contains("transfer, not a grant"), "{transfer}");
-    }
-
-    #[test]
-    fn a_prose_turn_keeps_the_agent_answer() {
-        // AC6-ERR: the newest real user row is prose, so the composer proof
-        // holds nothing and the registered session keeps its Agent answer.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let tmp = tempfile::tempdir().unwrap();
-        let agents = tmp.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        crate::registry_store::seed_raw(
-            agents.join("registry.json"),
-            json!({"schema_version": 4, "agents": [
-                {"name": "carla", "status": "live", "role_scope": "alpha", "role_level": 1,
-                 "cwd": tmp.path().display().to_string(), "harness": "claude",
-                 "harness_session_id": "composer-sid",
-                 "created_at": "2026-11-06T00:00:00Z"}
-            ]})
-            .to_string(),
-        );
-        let _home_root = crate::claims::EnvVarGuard::set(
-            crate::paths::HOME_ENV,
-            agents.display().to_string().as_str(),
-        );
-        let _home =
-            crate::claims::EnvVarGuard::set("HOME", tmp.path().display().to_string().as_str());
-        let _harness = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
-        let _sid_var = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "composer-sid");
-        let _attest = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "composer-sid");
-        let _walk_pid = crate::claims::EnvVarGuard::set(
-            "FNO_SESSION_PID",
-            std::process::id().to_string().as_str(),
-        );
-        let _walk_harness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
-        let _argv = set_test_grant_argv(Some(vec![
-            "agents".into(),
-            "org".into(),
-            "promote".into(),
-            "w".into(),
-            "--scope".into(),
-            "e-1".into(),
-        ]));
-        // Newest real row is prose; an older row carries the matching input.
-        write_composer_transcript(
-            tmp.path(),
-            "composer-sid",
-            &[
-                composer_user_row("<bash-input>fno agent org promote w --scope e-1</bash-input>"),
-                composer_user_row("status on your nodes?"),
-            ],
-        );
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        let Calling::Agent(row, _) = &calling else {
-            panic!("prose under the composer proof read {calling:?}, not Agent");
-        };
-        // The row survives untouched: the agent check (role, status) decides.
-        assert_eq!(row.name, "carla");
-    }
-
-    #[test]
-    fn a_stray_codex_companion_var_keeps_the_claude_session_an_agent() {
-        // A claude lead's Bash env carries inherited codex companion names
-        // (whoami warns "lineage, not identity"). They must not turn the
-        // registered claude session into Unproven at the promote door.
-        let guard = PlanEnvGuard::take();
-        guard.clear_identity();
-        let (_tmp, _home_root, _ppid) = granted_home_stage();
-        let _hn = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
-        let _hsid = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "s-granted");
-        let _attest = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "s-granted");
-        let _spid = crate::claims::EnvVarGuard::set(
-            "FNO_SESSION_PID",
-            std::process::id().to_string().as_str(),
-        );
-        let _sharness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
-        let _stray_sid =
-            crate::claims::EnvVarGuard::set("CODEX_COMPANION_SESSION_ID", "stray-codex");
-        let _stray_path =
-            crate::claims::EnvVarGuard::set("CODEX_COMPANION_TRANSCRIPT_PATH", "/tmp/stray.jsonl");
-        let home = crate::paths::AgentsHome::from_env();
-        let calling = calling_row(&home);
-        assert!(
-            matches!(calling, Calling::Agent(_, _)),
-            "a stray codex companion var read {calling:?}, not Agent"
-        );
-    }
-}
+#[path = "spawn_promote_tests.rs"]
+mod tests;

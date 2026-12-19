@@ -9,27 +9,26 @@ Use this guide when an orchestrator (script, LLM session, CI job) needs to launc
 - `fno` CLI installed, with the compiled `fno-agent` binary.
 - The provider CLI (`claude` / `codex` / `gemini`) on `$PATH`, signed in.
 
-## The three axes: harness, provider, model
+## The axes: harness and route
 
-A spawn picks three independent things. Confusing them is the mistake this surface exists to prevent.
+A spawn picks two fno-owned axes. Confusing them is the mistake this surface exists to prevent.
 
 | Axis | Flag | Short | Values | Means |
 |---|---|---|---|---|
 | **harness** | `--harness` | `-H` | `claude` \| `codex` \| `gemini` \| `opencode` \| `agy` | The CLI **binary** to launch. |
-| **provider** | `--provider` | `-P` | `zai`, or any `model_routing.providers` name | The model **vendor/endpoint** that binary talks to. |
-| **model** | `--model` | `-m` | `opus`, `glm-5.2[1m]`, ... | The **model**, at whichever vendor is in play. |
+| **route** | `--route` | - | `vendor/model` (`zai/glm-5.3-flash[1m]`), `vendor,model`, or a declared lane name | The model **vendor and model**, one string. |
+
+`--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone and exits 2. The message: "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template."
+
+The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276). They are shorthand for the same flag behind it, not fno axes.
+
+Two shorts moved. `-H` takes a harness value. It used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
 ```bash
 fno agent spawn --name worker --harness codex "fix the failing test"         # binary only
-fno agent spawn --name worker --model opus "fix the failing test"            # harness-native model
-fno agent spawn --provider zai --model glm-5.2 "fix the failing test" bg    # routed
+fno agent spawn --name worker --model opus "fix the failing test"            # harness-native model (shorthand passthrough)
+fno agent spawn --name worker --route zai/glm-5.2 "fix the failing test"     # routed
 ```
-
-`--harness` defaults to the invoking harness, then `claude`. `--provider` + `--model` together name a **route** and are the decomposed spelling of `--route <vendor>,<model>`; passing both spellings exits 2, and `--provider` without `--model` exits 2 (a vendor is not a model).
-
-A **harness name on the provider axis is refused by name**: `--provider claude` exits 2 with `claude is a harness, not a provider; use --harness claude`. This used to be how the harness was selected, so the refusal names the fix rather than launching the wrong thing.
-
-Two shorts moved to make room. `-H` takes a harness value; it used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`), which is why the provider axis takes the capital `-P`. A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
 
 ## The default substrate
 
@@ -37,13 +36,13 @@ A spawn with no `--as` seats a **thread**. Thread is the persistent lane: closin
 
 ## Routing a worker to another vendor
 
-`--provider <vendor> --model <m>` (or the single-string `--route <vendor>,<m>`) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key; an unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
+`--route <vendor>/<model>` (or `vendor,model`, or a declared lane name) points a claude worker at a different model endpoint. The vendor must be a known `model_routing.providers` record with a resolvable key. An unknown, non-anthropic-compatible, or keyless vendor is refused before anything spawns, so the node stays dispatchable.
 
 ```bash
-fno agent spawn --name glm-worker --as thread --provider zai --model glm-5.2 "fix the failing test"
+fno agent spawn --name glm-worker --as thread --route zai/glm-5.2 "fix the failing test"
 ```
 
-Routing is claude-only and reaches the `bg` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`: a `claude --bg` session's serving process is forked by the claude daemon, which drops per-spawn `ANTHROPIC_*` env before the first model request, and a settings file is read by the session process itself so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
+Routing is claude-only and reaches the `thread` and `headless` substrates only. The route is applied by writing a `0600` claude `--settings` file and passing `--settings <path>`. The claude daemon forks the session's serving process and drops per-spawn `ANTHROPIC_*` env before the first model request. A settings file is read by the session process itself, so it survives that fork. `pane` is not a routed lane and is refused rather than silently running the primary model.
 
 ## Persistent claude peer (plain spawn)
 
@@ -61,7 +60,7 @@ stdout is exactly one compact JSON receipt line:
 
 A claude thread reads `live` only after claude records the prompt as `intent` in its job state (`~/.claude/jobs/<short_id>/state.json`). If that record does not appear, the receipt reads `"status": "spawning"`, adds `"seed": "unverified"`, and adds a `seed_unverified` reason that names the file it read. The spawn still exits 0.
 
-A claude thread spawn with no message is refused before launch. Claude starts that session with no prompt, and it waits for one forever. A `--resume` needs no message.
+A claude thread spawn with no message is refused before launch. Claude starts that session with no prompt, and it waits for one forever. Reviving an existing row is `fno agent session resume <name>`: the spawn `--resume` fork door is retired.
 
 Pipe it: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
 
@@ -78,7 +77,7 @@ fno agent spawn --name helper \
   -H codex --workspace helpers --split right "fix the failing test"
 ```
 
-`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`; omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd, and the options are rejected for `bg` and `headless`, which have no mux geometry.
+`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`. Omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The options are rejected for `thread` and `headless`, which have no mux geometry.
 
 The workspace does not have to exist first: the first placement into a name creates it, so there is no separate create step. A blank name is an error rather than a silent fall back to the default.
 
@@ -139,7 +138,15 @@ fno agent spawn --name w2 --substrate thread --portal 1 \
   "fix the failing test"
 ```
 
-When the command completes, portal 1 is open and already shows the new worker, and the receipt names the index. A bare spawn seats the thread and opens nothing, inside a mux or out. The index runs from 0 to 255. Each index holds one portal, and each portal shows one thread. `--portal new` also works in the spawn itself. The server picks the next free index, so two callers racing on the same number cannot repoint each other's portal.
+When the command completes, portal 1 is open and already shows the new worker. The last stderr line names the portal, the workspace, the tab and the split. A bare spawn seats the thread and opens nothing, inside a mux or out. The index runs from 0 to 255. Each index holds one portal, and each portal shows one thread. `--portal new` also works in the spawn itself. The server picks the next free index, so two callers racing on the same number cannot repoint each other's portal. `--tab`, `--split`, `--from` and `--workspace` each ask for a new portal. `--portal` is then optional.
+
+```bash
+fno agent spawn --machine buildbox --tab 1 --portal 2 --split down "fix the failing test"
+```
+
+With `--machine`, the worker runs on that host and the portal opens in your own mux. The portal shows `name@host` through the link.
+
+After the birth, a placement that fails never changes the exit code. The last stderr line then reads `launched, not shown: <reason>` and gives the command that shows the worker.
 
 ### Choose the geometry
 
@@ -147,23 +154,29 @@ When the command completes, portal 1 is open and already shows the new worker, a
 fno mux thread w2 --portal new --split right --from portal 0
 ```
 
-`--portal new` opens the next free index. If N is not open, `--portal N` opens it. If N is open, the reach tunes it. A bare `--split DIR` halves the caller's own pane. `--from CELL` names another cell: `portal 0`, a worker name, or `current`. A caller with no pane names it or is refused. When the command runs inside a pane, it resolves `current` itself. Split right from portal 0, then down from portal 0, then down from portal 1: that is the 2x2.
+`--portal new` opens the next free index. If N is not open, `--portal N` opens it. If N is open, the reach tunes it. A `--split DIR` finds its cell in this order. The cell `--from` names is first. The focused pane of the `--tab` tab is second. The caller's own pane is last. A split with none of these refuses and names `--tab` and `--from`. A `--from` cell with no tab brings its own tab and workspace. `--from` takes `portal 0`, a worker name, or `current`. When the command runs inside a pane, it resolves `current` itself. Split right from portal 0, then down from portal 0, then down from portal 1: that is the 2x2.
 
-If the named portal already shows a live viewer, the reach tunes it. The portal keeps its geometry. The server prints the notice `a portal takes no split, target, or anchor`, so you see the refusal instead of a silent move.
+A `--split` beside an open `--portal N` halves N and opens a new portal. The agent in N keeps showing. N is then the cell of the split, so it needs no `--tab` and no `--from`. A `--tab` that does not hold N refuses and names N's tab.
+
+With no `--split`, a reach to an open portal tunes it. The portal keeps its geometry. The server says which flags it did not use, as in `portal 2 was open: it now shows w2; --tab was not used`.
 
 ### What the spawn refuses
 
-Every refusal below exits 2 before the worker starts, and each message names the fix.
+Every refusal below exits 2 before the worker starts, and each message names the fix. A running mux answers the tab, anchor and workspace rows. With no mux, or an older one, the spawn goes on and its last line says that the worker is not shown.
 
 | You passed | The refusal says |
 |---|---|
 | `--portal` with a pane or headless substrate | a pane hosts its own geometry, and headless hosts no session |
-| placement flags on a thread with no `--portal` | names `--portal N|new` as the missing piece |
+| `--tab new` with `--split` | drop one of the two |
+| `--split` with no tab, no `--from` and no calling pane | names `--tab` and `--from` |
+| a `--from` cell outside the named tab | the cell is not in the target tab, and the flag to change |
+| `--split` with an open `--portal N` and another `--tab` | the tab that holds N |
+| `--split` with an open `--portal N` and another `--from` | drop `--from`, or pass `--portal new` |
 | `--portal` with `--once` | a one-shot hosts no session to show |
-| `--portal` with `--bounded-placement` | a thread cannot be bounded |
-| `--at` on a thread | a thread has no calling pane |
+| `--portal` with `--bounded-placement` | a portal takes no placement lease |
+| `--at` on a thread | name the cell with `--from` |
 | an index outside 0 to 255 | the index range |
-| `--tab 7` when tab 7 is gone | refuses before any pane exists |
+| `--tab 7` when tab 7 is gone | the tab count of that workspace |
 
 ### Give a running thread a portal
 

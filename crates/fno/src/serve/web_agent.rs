@@ -248,7 +248,7 @@ fn which(program: &str) -> Option<String> {
     None
 }
 
-fn xml_escape(value: &str) -> String {
+pub(crate) fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")

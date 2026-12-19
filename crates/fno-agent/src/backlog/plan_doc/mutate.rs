@@ -444,7 +444,11 @@ fn remove_blueprint_sections(body: &str) -> String {
     let mut out = String::new();
     for line in body.split_inclusive('\n') {
         if let Some(heading) = line.strip_prefix("## ") {
-            skip = BLUEPRINT_WRITE_ALLOWLIST.contains(&heading.trim_end());
+            // The record fence holds author records (kill_criteria,
+            // done_probes, consolidation), never a regenerated draft section.
+            let heading = heading.trim_end();
+            skip = BLUEPRINT_WRITE_ALLOWLIST.contains(&heading)
+                && heading != super::records::GATE_SECTION;
             if skip {
                 continue;
             }
@@ -768,9 +772,13 @@ pub(crate) fn draft(arg: &str, mode: &str, rewrite: bool, no_emit: bool, root: &
     };
     // Author-set values win; a default fills only an unset or empty key.
     let fm = &doc.frontmatter;
-    if !truthy(fm.get("kill_criteria")) {
-        fields.insert("kill_criteria", Fm::Raw(DEFAULT_KILL_CRITERIA.into()));
-    }
+    // kill_criteria lives in the `## Gate records` fence; a legacy frontmatter
+    // value still counts as set, so no second copy lands.
+    let lifted = match doc.validation_map() {
+        Ok(m) => m,
+        Err(e) => return (3, format!("## Gate records: {e}")),
+    };
+    let needs_kill = !truthy(lifted.get("kill_criteria"));
     if !truthy(fm.get("execution_mode")) {
         fields.insert("execution_mode", Fm::Scalar("mixed".into()));
     }
@@ -781,7 +789,15 @@ pub(crate) fn draft(arg: &str, mode: &str, rewrite: bool, no_emit: bool, root: &
     if rewrite {
         body = remove_blueprint_sections(&body);
     }
-    let proposed = render(&fields, &append_sections(&body, &sections));
+    let mut full_body = append_sections(&body, &sections);
+    if needs_kill {
+        let block = format!("kill_criteria:\n{DEFAULT_KILL_CRITERIA}");
+        full_body = match super::records::set_blocks(&full_body, &[("kill_criteria", block)]) {
+            Ok(b) => b,
+            Err(e) => return (3, format!("## Gate records: {e}")),
+        };
+    }
+    let proposed = render(&fields, &full_body);
     if let Some(refusal) = schema_refusal(&proposed) {
         return (3, refusal);
     }
@@ -947,160 +963,5 @@ pub fn run(rest: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::claims::test_env_lock;
-
-    const DESIGN: &str = "---\nstatus: design\ncreated: 2026-08-01\nnode: x-aaaa\n---\n\n# T\n\n## User Stories\n\n- **US1:** first story\n- US2: second story\n| US3 | table story |\n\n## Open Questions\n\nnone\n\n## References\n\nr\n";
-
-    fn location_fixture() -> (tempfile::TempDir, Vec<(&'static str, String)>) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("plans")).unwrap();
-        std::fs::write(dir.path().join("config.toml"), "plans_dir = \"plans\"\n").unwrap();
-        let pins = vec![
-            (
-                "FNO_CONFIG",
-                dir.path().join("config.toml").display().to_string(),
-            ),
-            (
-                "FNO_STATE_DIR",
-                dir.path().join("state").display().to_string(),
-            ),
-            (
-                "FNO_SPACES_DIR",
-                dir.path().join("spaces").display().to_string(),
-            ),
-        ];
-        (dir, pins)
-    }
-
-    struct EnvGuard {
-        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn new(pins: &[(&'static str, String)]) -> Self {
-            let saved = pins
-                .iter()
-                .map(|(k, _)| (*k, std::env::var_os(k)))
-                .collect();
-            for (k, v) in pins {
-                std::env::set_var(k, v);
-            }
-            EnvGuard { saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.saved {
-                match v {
-                    Some(old) => std::env::set_var(k, old),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn draft_appends_inside_the_plans_dir_and_a_loose_doc_refuses() {
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let (dir, pins) = location_fixture();
-        let _env = EnvGuard::new(&pins);
-        let path = dir.path().join("plans").join("p.md");
-        std::fs::write(&path, DESIGN).unwrap();
-        let (code, out) = draft(
-            path.to_str().unwrap(),
-            "greenfield",
-            false,
-            true,
-            dir.path(),
-        );
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("status: design"));
-        assert!(out.contains("kill_criteria:\n  - name: iteration_ceiling"));
-        let qs = out.find("## Open Questions").unwrap();
-        let es = out.find("## Execution Strategy").unwrap();
-        assert!(qs < es && es < out.find("## References").unwrap());
-        assert!(
-            out.contains("    tasks:\n      - '1.1'\n      - '1.2'\n      - '1.3'\n"),
-            "{out}"
-        );
-        assert!(
-            out.contains("  - id: '1.1'\n    title: first story\n"),
-            "{out}"
-        );
-        // A second draft without rewrite refuses once the doc carries one.
-        std::fs::write(&path, &out).unwrap();
-        assert_eq!(
-            draft(path.to_str().unwrap(), "auto", false, true, dir.path()).0,
-            1
-        );
-
-        // The location contract at the door: a doc outside the plans dir
-        // refuses with the fix named, and nothing is written. no_emit=false,
-        // because the preview path returns before the write-path guard.
-        let loose = dir.path().join("loose.md");
-        std::fs::write(&loose, DESIGN).unwrap();
-        let (code, msg) = draft(
-            loose.to_str().unwrap(),
-            "greenfield",
-            false,
-            false,
-            dir.path(),
-        );
-        assert_eq!(code, 1);
-        assert!(
-            msg.contains("refusing plan write outside the plans dir"),
-            "{msg}"
-        );
-        assert!(msg.contains("fno do plan path"), "{msg}");
-        assert!(
-            !std::fs::read_to_string(&loose)
-                .unwrap()
-                .contains("## Execution Strategy"),
-            "nothing was written to the refused target"
-        );
-    }
-
-    #[test]
-    fn claim_derived_in_progress_drafts_but_a_drafted_one_refuses() {
-        let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let (dir, pins) = location_fixture();
-        let _env = EnvGuard::new(&pins);
-        let path = dir.path().join("plans").join("p.md");
-        std::fs::write(
-            &path,
-            DESIGN.replace("status: design", "status: in_progress"),
-        )
-        .unwrap();
-        assert_eq!(
-            draft(
-                path.to_str().unwrap(),
-                "greenfield",
-                false,
-                true,
-                dir.path()
-            )
-            .0,
-            0
-        );
-        std::fs::write(
-            &path,
-            DESIGN.replace("status: design", "status: in_progress")
-                + "\n## Execution Strategy\n\n```yaml\nwaves: []\n```\n",
-        )
-        .unwrap();
-        assert_eq!(
-            draft(
-                path.to_str().unwrap(),
-                "greenfield",
-                false,
-                true,
-                dir.path()
-            )
-            .0,
-            1
-        );
-    }
-}
+#[path = "mutate_tests.rs"]
+mod tests;

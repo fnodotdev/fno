@@ -81,6 +81,8 @@ struct UpdateArgs {
     audience: Option<String>,
     why: Option<String>,
     done_means: Option<String>,
+    /// A shell command a bug node declares: exit 0 means the bug is gone.
+    probe: Option<String>,
     job: Option<String>,
     repo: Option<String>,
     add_pr: Option<String>,
@@ -117,6 +119,7 @@ impl UpdateArgs {
             audience: None,
             why: None,
             done_means: None,
+            probe: None,
             job: None,
             task_id: String::new(),
             help: false,
@@ -442,6 +445,7 @@ fn lower_op(
         ("audience", update_ops::Op::Set) => a.audience = Some(value),
         ("why", update_ops::Op::Set) => a.why = Some(value),
         ("done_means", update_ops::Op::Set) => a.done_means = Some(value),
+        ("probe", update_ops::Op::Set) => a.probe = Some(value),
         ("job", update_ops::Op::Set) => a.job = Some(value),
         _ => {} // check() refused every field outside OP_FIELDS at parse
     }
@@ -1058,6 +1062,18 @@ fn resolve_or_refuse(
             2,
         ));
     };
+    if let Some(slug) = super::pr_link::repo_slug_from_url(Some(&url)) {
+        if super::pr_link::pr_exists_in_repo(&slug, number, slug_cwd) == Some(false) {
+            return Err(refused(
+                format!(
+                    "Error: PR #{number} does not exist in {slug}, the repo derived from \
+                     this node's cwd - refusing to stamp it. Name the repo with \
+                     `--repo <owner>/<repo>` or `{label} https://github.com/<owner>/<repo>/pull/{number}`."
+                ),
+                2,
+            ));
+        }
+    }
     if primary {
         // A cwd-derived url is a guess. On the primary PR ref it must not
         // overwrite recorded truth that names a different repo: PR numbers
@@ -1214,6 +1230,14 @@ fn write_update(
                             );
                         }
                         println!("Updated {node_id}");
+                        if crate::numbers::resolve_node(&args.task_id).as_deref()
+                            == Some(node_id.as_str())
+                        {
+                            let title =
+                                crate::backlog::question_intake::str_field(&stored, "title")
+                                    .unwrap_or("");
+                            eprintln!("node {} -> {node_id}: {title}", args.task_id);
+                        }
                         // The receipt line the node asked for: every details
                         // change is visible in the transcript, clobber or
                         // not. Printed only when the count moved.
@@ -1257,7 +1281,7 @@ fn write_update(
 }
 
 /// True when the planned row's `parent` or `type` differs from the snapshot's.
-fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
+pub(crate) fn reparents_or_retypes(before: &[Value], after: &[Value], node_id: &str) -> bool {
     let find = |rows: &[Value]| {
         rows.iter()
             .find(|r| RowFacts::id_of(r) == Some(node_id))
@@ -1297,10 +1321,8 @@ fn plan_mutation(
     pr: &DerivedPr,
 ) -> Result<MutationPlan, Refusal> {
     let _ = graph;
-    // The lookup runs over the RAW snapshot, archived residents included -
-    // the captured Python behavior: an archived node takes the write, the
-    // write lands, and the LIVE read-back below refuses it (never a silent
-    // success, never the absent-node error).
+    // The lookup runs over the RAW snapshot, archived residents included: an
+    // archived node takes the write and the read-back confirms it there.
     let node = match node_ref::find_node(&rows, &args.task_id) {
         Some(node) => node.clone(),
         None => {
@@ -1429,13 +1451,13 @@ fn hold_names_blockers(
     if named.is_empty() {
         return Ok(());
     }
+    let hint = crate::gate::merge_hold::release_hint(&receipt.owner);
     Err(refused(
         format!(
             "Error: cannot remove blocker(s) {named} from {node_id}: an active \
              dispatch hold at {owner} names it: reason={reason} \
-             release_when={release_when}; release the hold first with \
-             `fno do pr hold release {owner} --evidence <proof>`, then rerun \
-             the removal.",
+             release_when={release_when}; release the hold first with {hint}, \
+             then rerun the removal.",
             named = named.join(", "),
             node_id = node_id,
             owner = receipt.owner,
@@ -1692,6 +1714,11 @@ fn apply_mutators(
     // -- Who, why and done-means. scope= validates through the audience
     // parser (no default, persona file must exist); `null` clears why or
     // done_means but never scope (a node always names who it serves).
+    if let Some(w) = args.why.as_deref().filter(|w| w.to_lowercase() != "null") {
+        if let Some(m) = crate::backlog::create_cli::why_text_refusal("why=", w) {
+            return Err(refused(m, 1));
+        }
+    }
     if let Some(v) = &args.audience {
         if v.to_lowercase() == "null" {
             return Err(refused(
@@ -1753,7 +1780,11 @@ fn apply_mutators(
             obj.insert("audience".into(), json!(v));
         }
     }
-    for (field, slot) in [("why", &args.why), ("done_means", &args.done_means)] {
+    for (field, slot) in [
+        ("why", &args.why),
+        ("done_means", &args.done_means),
+        ("probe", &args.probe),
+    ] {
         // A scope change consumes the why= value as the history entry's
         // reason; it never also rewrites the node's goal, which the change
         // did not touch.
@@ -2466,14 +2497,10 @@ fn confirm_readback(graph: &Path, args: &UpdateArgs, node_id: &str) -> Result<Va
         },
     )
     .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-    // LIVE rows only: the archived case lands its write and then fails
-    // exactly here, the captured contract.
-    let live: Vec<&Value> = rows
-        .iter()
-        .filter(|r| r.get("archived_at").is_none())
-        .collect();
-    match live.iter().find(|r| RowFacts::id_of(r) == Some(node_id)) {
-        Some(row) => Ok((*row).clone()),
+    // Archived residents count: the write lands on an archived node, so the
+    // read-back must see it there too.
+    match rows.iter().find(|r| RowFacts::id_of(r) == Some(node_id)) {
+        Some(row) => Ok(row.clone()),
         None => Err(refused(
             format!(
                 "Error: the update of {node_id} reported success but the row does not \
@@ -2526,10 +2553,7 @@ fn verify_lock_stamp(graph: &Path, node_id: &str, locked_by: &str) -> Result<(),
         },
     )
     .map_err(|e| refused(format!("graph read failed: {e}"), 1))?;
-    let stored: Option<&Value> = rows
-        .iter()
-        .filter(|r| r.get("archived_at").is_none())
-        .find(|r| RowFacts::id_of(r) == Some(node_id));
+    let stored: Option<&Value> = rows.iter().find(|r| RowFacts::id_of(r) == Some(node_id));
     let expected = null_if(locked_by);
     if let Some(holder) = expected {
         let (state, record) = crate::claims::status(&format!("node:{node_id}"), None);
@@ -2638,202 +2662,5 @@ fn repaint(graph: &Path, args: &UpdateArgs, node_id: &str, old_parent: Option<&s
 const UPDATE_HELP: &str = include_str!("update_help.txt");
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn add_pr_status_requires_the_add_op_and_a_known_word() {
-        // AC5: --add-pr-status rides additional_prs+=; alone, or with a word
-        // outside merged|open|closed, the derive refuses before any write.
-        let argv: Vec<String> = ["x-aaaa1111", "--add-pr-status", "merged"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let args = match UpdateArgs::parse(&argv) {
-            ParsedUpdate::Args(args) => args,
-            ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
-        };
-        let err = derive_pr_links(&args, None, Path::new(".")).unwrap_err();
-        assert!(
-            err.message.contains("require additional_prs+="),
-            "{}",
-            err.message
-        );
-        let argv: Vec<String> = [
-            "x-aaaa1111",
-            "additional_prs+=244",
-            "--add-pr-status",
-            "exploded",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let args = match UpdateArgs::parse(&argv) {
-            ParsedUpdate::Args(args) => args,
-            ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
-        };
-        let err = derive_pr_links(&args, None, Path::new(".")).unwrap_err();
-        assert!(
-            err.message
-                .contains("--add-pr-status takes merged, open or closed"),
-            "{}",
-            err.message
-        );
-    }
-
-    #[test]
-    fn an_unknown_flag_refuses_with_the_retired_message() {
-        let retired: Vec<String> = ["x-aaaa1111", "--completed", "yes"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let message = match UpdateArgs::parse(&retired) {
-            ParsedUpdate::Args(_) => panic!("retired flag must refuse"),
-            ParsedUpdate::Refusal { message, exit } => {
-                assert_eq!(exit, 2);
-                message
-            }
-        };
-        assert_eq!(
-            message,
-            "Error: no such option: --completed. \
-             `fno backlog update` carries one door per call: --status, --leave, \
-             and repeatable --set field=value (legacy one-flag-per-field \
-             spellings are retired)."
-        );
-        let title: Vec<String> = ["x-aaaa1111", "--title", "T"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        match UpdateArgs::parse(&title) {
-            ParsedUpdate::Args(_) => panic!("a retired flag must refuse"),
-            ParsedUpdate::Refusal { message, exit } => {
-                assert_eq!(exit, 2);
-                assert_eq!(message, "Error: --title is retired. Use title=<value>.");
-            }
-        }
-        // Every table row is a flag spelling and refuses with its own form,
-        // value or not: the table check runs before the value is read.
-        for (flag, form) in update_ops::RETIRED_FLAGS {
-            assert!(flag.starts_with('-'), "{flag}");
-            let tail: Vec<String> = ["x-aaaa1111", flag].iter().map(|s| s.to_string()).collect();
-            match UpdateArgs::parse(&tail) {
-                ParsedUpdate::Args(_) => panic!("{flag} must refuse"),
-                ParsedUpdate::Refusal { message, exit } => {
-                    assert_eq!(exit, 2);
-                    assert_eq!(message, format!("Error: {flag} is retired. Use {form}."));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn an_audience_token_reaches_the_audience_field() {
-        let argv: Vec<String> = [
-            "x-aaaa1111",
-            "audience=internal",
-            "why=the customer changed",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let args = match UpdateArgs::parse(&argv) {
-            ParsedUpdate::Args(a) => a,
-            ParsedUpdate::Refusal { message, .. } => panic!("audience= must parse: {message}"),
-        };
-        assert_eq!(args.audience.as_deref(), Some("internal"));
-        // The apply path on a node with an empty audience stores the value.
-        let mut rows = vec![serde_json::json!({
-            "id": "x-aaaa1111", "slug": "aaaa1111", "title": "t",
-            "project": "fno", "audience": ""
-        })];
-        let pr = DerivedPr {
-            pr_number: None,
-            pr_url: None,
-            add_pr_url: None,
-            clearing_number: false,
-        };
-        apply_mutators(&mut rows, 0, &args, None, false, None, None, &pr)
-            .unwrap_or_else(|_| panic!("audience=internal must apply"));
-        let stored = serde_json::Value::Array(rows);
-        assert_eq!(
-            stored.pointer("/0/audience"),
-            Some(&serde_json::json!("internal"))
-        );
-        assert_eq!(
-            stored.pointer("/0/audience_history/0/from"),
-            Some(&serde_json::json!(""))
-        );
-        assert_eq!(
-            stored.pointer("/0/audience_history/0/to"),
-            Some(&serde_json::json!("internal"))
-        );
-    }
-
-    #[test]
-    fn removing_a_blocker_a_held_hold_names_refuses() {
-        // The held plan names the blocker in its reason; the removal refuses and
-        // names the release command. An INVALID hold never
-        // refuses, and a removal the hold does not name passes.
-        let dir = tempfile::tempdir().unwrap();
-        let plan = dir.path().join("plan.md");
-        std::fs::write(
-            &plan,
-            "---\nstatus: ready\ndispatch_hold:\n  reason: waiting on t-fcb4\n  release_when: t-fcb4 clears\n  review_on: 2099-08-20\n  set_by: lead\n---\n",
-        )
-        .unwrap();
-        let held = serde_json::json!({
-            "id": "t-bf51", "slug": "bf51", "title": "bf51",
-            "blocked_by": ["t-fcb4"],
-            "plan_path": plan.display().to_string(),
-            "cwd": dir.path().display().to_string(),
-        });
-        let blocker = serde_json::json!({
-            "id": "t-fcb4", "slug": "fcb4", "title": "fcb4",
-            "cwd": dir.path().display().to_string(),
-        });
-        let rows = vec![held, blocker];
-
-        let err = hold_names_blockers(&rows[0], "t-bf51", &["t-fcb4".to_string()], &rows)
-            .expect_err("a held hold naming the blocker refuses");
-        match err {
-            Refusal { message, exit } => {
-                assert_eq!(exit, 3);
-                assert!(message.contains("t-fcb4"), "{message}");
-                assert!(message.contains("hold release"), "{message}");
-            }
-        }
-
-        // A removal the hold does not name passes.
-        assert!(
-            hold_names_blockers(&rows[0], "t-bf51", &["t-other".to_string()], &rows).is_ok(),
-            "an unnamed removal passes"
-        );
-
-        // An INVALID hold (a malformed block, not an active one) never
-        // refuses: there is nothing to strand.
-        let broken = dir.path().join("broken.md");
-        std::fs::write(
-            &broken,
-            "---\nstatus: ready\ndispatch_hold:\n  reason: waiting on t-fcb4\n---\n",
-        )
-        .unwrap();
-        let broken_row = serde_json::json!({
-            "id": "t-bf51", "slug": "bf51", "title": "bf51",
-            "blocked_by": ["t-fcb4"],
-            "plan_path": broken.display().to_string(),
-            "cwd": dir.path().display().to_string(),
-        });
-        let broken_rows = vec![broken_row, rows[1].clone()];
-        assert!(
-            hold_names_blockers(
-                &broken_rows[0],
-                "t-bf51",
-                &["t-fcb4".to_string()],
-                &broken_rows,
-            )
-            .is_ok(),
-            "an INVALID hold never refuses"
-        );
-    }
-}
+#[path = "update_cli_tests.rs"]
+mod tests;

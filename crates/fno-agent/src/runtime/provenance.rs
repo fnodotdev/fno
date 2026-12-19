@@ -35,12 +35,32 @@ pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
         "This session is being continued from a previous conversation",
         "compaction_preamble",
     ),
+    // When the summarized context held other people's artifact content, the
+    // harness puts this tag and notice line ABOVE the continuation line, so
+    // the rule above never sees its prefix. Measured: all 332 notice lines
+    // across transcripts were followed by the continuation line.
+    (
+        "<artifact-content-authored-by-others/>",
+        "compaction_preamble",
+    ),
+    (
+        "The summarized conversation included Artifact content written by people other than you",
+        "compaction_preamble",
+    ),
     ("Another Claude session sent a message:", "teammate_message"),
     // The two provenance rules the queue never met: a cross-session message
     // is a teammate shape by another transport, and a keepalive ping is the
     // session's own cache warmer, not a person.
     ("<cross-session-message", "cross_session"),
     ("[cache-keepalive]", "keepalive"),
+    // The daemon's restart notice, injected as a queued user row while the
+    // session was away. Measured 29 of 29 occurrences verbatim across
+    // transcripts, so the full boilerplate line is the prefix; a person
+    // discussing the daemon never reproduces it.
+    (
+        "The claude daemon restarted to fix DNS. Continue your work from where you stopped.",
+        "synthetic",
+    ),
 ];
 
 pub(crate) fn system_reminder_re() -> &'static regex::Regex {
@@ -789,6 +809,110 @@ impl TranscriptSource for ClaudeSource {
     }
 }
 
+pub(crate) const SUBAGENT_DIR: &str = "subagents";
+
+/// The claude subagent transcripts: `<projects>/<slug>/<session>/subagents/*.jsonl`.
+/// Thousands pile up and finish within a day, so the listing keeps only files
+/// touched inside `max_age_days`; the fold drops the cursor of a file that left it.
+pub(crate) struct ClaudeSubagentSource {
+    pub(crate) projects_dir: PathBuf,
+    pub(crate) max_age_days: u64,
+}
+
+impl TranscriptSource for ClaudeSubagentSource {
+    fn harness(&self) -> &'static str {
+        "claude"
+    }
+
+    fn sessions(&self, days: u64) -> Vec<SessionFile> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let window = if days == 0 {
+            self.max_age_days
+        } else {
+            days.min(self.max_age_days)
+        };
+        // `file_type` reads the directory entry itself, with no stat per child.
+        let subdirs = |dir: &Path| -> Vec<PathBuf> {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect()
+        };
+        let mtime_of = |meta: &std::fs::Metadata| {
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        };
+        let mut out = Vec::new();
+        for slug in subdirs(&self.projects_dir) {
+            for session in subdirs(&slug) {
+                let dir = session.join(SUBAGENT_DIR);
+                // A file's creation bumps its directory's mtime, so a quiet
+                // directory holds no new file. The fold stats the files that
+                // still hold a cursor, which an append reaches without it.
+                let Ok(dir_meta) = std::fs::metadata(&dir) else {
+                    continue;
+                };
+                if !within_window(mtime_of(&dir_meta), window, now) {
+                    continue;
+                }
+                let Ok(read) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in read.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                        continue;
+                    }
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let mtime = mtime_of(&meta);
+                    let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if !within_window(mtime, window, now) {
+                        continue;
+                    }
+                    out.push(SessionFile {
+                        session_id: name.to_string(),
+                        path: path.clone(),
+                        mtime,
+                        size: meta.len(),
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        out
+    }
+
+    fn turns(&self, raw: &str) -> Vec<Turn> {
+        record_turns(crate::claude_records::records(
+            raw.lines().filter(|l| l.contains("\"user\"")),
+        ))
+    }
+
+    fn tool_uses(&self, raw: &str) -> usize {
+        record_tool_uses(crate::claude_records::records(
+            raw.lines().filter(|l| l.contains("\"tool_use\"")),
+        ))
+    }
+}
+
+/// True for a transcript path the fold read from a subagent directory.
+pub(crate) fn is_subagent_path(path: &str) -> bool {
+    path.contains(&format!("/{SUBAGENT_DIR}/"))
+}
+
 /// The user-shaped turns of session records: every `user_input`, the row
 /// the classifier reads as typed, relayed or meta by its origin.
 pub(crate) fn record_turns(records: impl IntoIterator<Item = Value>) -> Vec<Turn> {
@@ -1005,121 +1129,5 @@ impl TranscriptSource for CodexSource {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// A claude user row: the shape every fixture below rides.
-    fn user_row(text: &str) -> Value {
-        json!({"type": "user", "uuid": "u1", "timestamp": "2026-09-16T12:00:00.000Z",
-               "message": {"role": "user", "content": text}})
-    }
-
-    fn bus_index(rows: Value) -> BusIndex {
-        // Unique per call: cargo test runs this module's tests on parallel
-        // threads of one process, and a shared path lets one fixture read
-        // another's rows.
-        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "fno-provenance-test-{}-{n}-bus.jsonl",
-            std::process::id()
-        ));
-        let body = match rows {
-            Value::Array(rows) => rows
-                .iter()
-                .map(|r| r.to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            other => other.to_string(),
-        };
-        std::fs::write(&path, body + "\n").unwrap();
-        let index = BusIndex::load(&path);
-        let _ = std::fs::remove_file(&path);
-        index
-    }
-
-    #[test]
-    fn a_pasted_block_of_mail_is_injected_but_quoted_mail_is_operator() {
-        // The whole composer body is one pasted mail: the header sits behind
-        // the wrapper, so it must be unwrapped before the header check.
-        let pasted =
-            "<pasted_content>\n`@folio · fmail-abc123def456 · hi`\nthe body\n</pasted_content>";
-        assert_eq!(classify(pasted), Err("pasted_mail"));
-        let cross = "<pasted_content>\n<cross-session-message from=\"x\">hi</cross-session-message>\n</pasted_content>";
-        assert_eq!(classify(cross), Err("pasted_mail"));
-        // The operator's own words around a quoted mail still count.
-        let own = "what does this mean?\n<pasted_content>\n`@folio · fmail-abc123def456 · hi`\nthe body\n</pasted_content>";
-        assert!(
-            classify(own).is_ok(),
-            "operator words around a paste are operator"
-        );
-        // A paste that is not mail is operator text.
-        assert!(classify("<pasted_content>\nplain notes\n</pasted_content>").is_ok());
-    }
-
-    #[test]
-    fn a_turn_matching_a_bus_row_addressed_here_is_relay() {
-        let bus = bus_index(json!([{
-            "v": 1, "id": "msg-1", "ts": "2026-09-16T11:00:00Z",
-            "from_session": "aaaa-bbbb", "meta": {"to_session": "cccc-dddd"},
-            "word_count": 3, "body": "status on x-1 now"
-        }]));
-        let row = user_row("status on x-1 now");
-        assert_eq!(
-            classify_turn(&row, &bus, "cccc-dddd"),
-            Provenance::Relay(RelayKind::BusRow)
-        );
-        // Same body, different recipient: unshaped, so unknown until the
-        // witness join binds a submit to it.
-        assert_eq!(classify_turn(&row, &bus, "eeee-ffff"), Provenance::Unknown);
-        // No bus at all: unshaped reads unknown, never operator.
-        assert_eq!(
-            classify_turn(&row, &BusIndex { rows: Vec::new() }, "cccc-dddd"),
-            Provenance::Unknown
-        );
-    }
-
-    fn write_session_file(dir: &Path, slug: &str, sid: &str, cwd: &str) {
-        let rows = serde_json::json!({
-            "cwd": cwd, "type": "user", "timestamp": "2026-09-16T12:00:00.000Z",
-            "message": {"role": "user", "content": "drive the fold"}
-        })
-        .to_string();
-        let path = dir.join(slug).join(format!("{sid}.jsonl"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, rows + "\n").unwrap();
-    }
-
-    #[test]
-    fn claude_roots_keep_project_and_worktrees_drop_sibling_slug() {
-        let base = std::env::temp_dir().join(format!("fno-prov-roots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let p = Path::new("/fixture/project");
-        let w1 = Path::new("/fixture/project/worktrees/w1");
-        let web = Path::new("/fixture/project-web");
-        for cwd_path in [p, w1, web] {
-            let slug = crate::claude_ask::claude_cwd_slug(cwd_path);
-            let sid = format!("sid-{}", slug.trim_start_matches('-'));
-            write_session_file(&base, &slug, &sid, cwd_path.to_str().unwrap());
-        }
-        let source = ClaudeSource {
-            projects_dir: base.clone(),
-            roots: Some(vec![p.to_path_buf()]),
-        };
-        let ids: Vec<String> = source
-            .sessions(0)
-            .into_iter()
-            .map(|s| s.session_id)
-            .collect();
-        assert_eq!(ids.len(), 2, "project + its worktree, not project-web");
-        let web_slug = crate::claude_ask::claude_cwd_slug(web);
-        assert!(
-            ids.iter()
-                .all(|id| !id.contains("project-web") && !id.contains(web_slug.as_str())),
-            "sibling slug dropped: {ids:?}"
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-}
+#[path = "provenance_tests.rs"]
+mod tests;

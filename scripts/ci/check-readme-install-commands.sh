@@ -7,70 +7,160 @@
 # appear verbatim in some pass row's readme list in
 # .github/workflows/install-channels.yml. Prints one line per unproven
 # command; exits 1 when any exists, 0 when all are proven.
+#
+# Run:  bash scripts/ci/check-readme-install-commands.sh [--self-test]
+# Exit: 0 clean, 1 an unproven command. --self-test plants violations in a
+# throwaway tree and watches the gate fail first (positive control).
+
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-README="$ROOT/README.md"
-WORKFLOW="$ROOT/.github/workflows/install-channels.yml"
+check_readme_install() {
+  local readme="$1" workflow="$2"
+  local proven status lineno in_install in_fence line cmd f
 
-for f in "$README" "$WORKFLOW"; do
-  [ -f "$f" ] || { echo "missing $f"; exit 1; }
-done
+  for f in "$readme" "$workflow"; do
+    [ -f "$f" ] || { echo "missing $f"; return 1; }
+  done
 
-# The readme strings of every expect: pass row, one per line. Field order in
-# the matrix entries is stable: id, runs-on, expect, node, live, readme. A
-# live row still proves its readme commands: the daily run tests them.
-proven="$(awk '
-  /^[[:space:]]*- id:/ { expect = "" }
-  /^[[:space:]]*expect:/ { expect = $2 }
-  expect == "pass" && /^[[:space:]]*readme:/ { print }
-' "$WORKFLOW" | grep -oE "'[^']*'" | sed -e "s/^'//" -e "s/'\$//" || true)"
+  # The readme strings of every expect: pass row, one per line. Field order in
+  # the matrix entries is stable: id, runs-on, expect, node, live, readme. A
+  # live row still proves its readme commands: the daily run tests them.
+  proven="$(awk '
+    /^[[:space:]]*- id:/ { expect = "" }
+    /^[[:space:]]*expect:/ { expect = $2 }
+    expect == "pass" && /^[[:space:]]*readme:/ { print }
+  ' "$workflow" | grep -oE "'[^']*'" | sed -e "s/^'//" -e "s/'\$//" || true)"
 
-if [ -z "$proven" ]; then
-  echo "no expect: pass row in $WORKFLOW carries readme strings; nothing can be proven"
-  exit 1
-fi
+  if [ -z "$proven" ]; then
+    echo "no expect: pass row in $workflow carries readme strings; nothing can be proven"
+    return 1
+  fi
 
-status=0
-in_install=0
-in_fence=0
-lineno=0
-while IFS= read -r line; do
-  lineno=$((lineno + 1))
-  if [ "$in_install" -eq 0 ]; then
-    if [ "$line" = "## Install" ]; then
-      in_install=1
+  status=0
+  in_install=0
+  in_fence=0
+  lineno=0
+  while IFS= read -r line; do
+    lineno=$((lineno + 1))
+    if [ "$in_install" -eq 0 ]; then
+      if [ "$line" = "## Install" ]; then
+        in_install=1
+      fi
+    elif [ "${line%% *}" = "##" ] || [ "${line%% *}" = "#" ]; then
+      in_install=0
     fi
-  elif [ "${line%% *}" = "##" ] || [ "${line%% *}" = "#" ]; then
-    in_install=0
-  fi
-  case "$line" in
-    '```'*)
-      if [ "$in_fence" -eq 1 ]; then in_fence=0; else in_fence=1; fi
-      continue
-      ;;
-  esac
-  [ "$in_fence" -eq 1 ] || continue
-  if [ "$in_install" -eq 0 ]; then
     case "$line" in
-      *"npx skills add"*) ;;
-      *) continue ;;
+      '```'*)
+        if [ "$in_fence" -eq 1 ]; then in_fence=0; else in_fence=1; fi
+        continue
+        ;;
     esac
-  fi
-  cmd="$(printf '%s\n' "$line" \
-    | sed -e 's/^[[:space:]][[:space:]]*//' \
-          -e 's/^[[:alnum:]][[:alnum:] ._-]*:[[:space:]][[:space:]]*//' \
-          -e 's/[[:space:]][[:space:]]*#[^#]*$//' \
-          -e 's/[[:space:]]*$//')"
-  [ -n "$cmd" ] || continue
-  if ! printf '%s\n' "$proven" | grep -qxF "$cmd"; then
-    echo "README.md:$lineno: unproven install command: $cmd"
-    status=1
-  fi
-done < "$README"
+    [ "$in_fence" -eq 1 ] || continue
+    if [ "$in_install" -eq 0 ]; then
+      case "$line" in
+        *"npx skills add"*) ;;
+        *) continue ;;
+      esac
+    fi
+    cmd="$(printf '%s\n' "$line" \
+      | sed -e 's/^[[:space:]][[:space:]]*//' \
+            -e 's/^[[:alnum:]][[:alnum:] ._-]*:[[:space:]][[:space:]]*//' \
+            -e 's/[[:space:]][[:space:]]*#[^#]*$//' \
+            -e 's/[[:space:]]*$//')"
+    [ -n "$cmd" ] || continue
+    if ! printf '%s\n' "$proven" | grep -qxF "$cmd"; then
+      echo "README.md:$lineno: unproven install command: $cmd"
+      status=1
+    fi
+  done < "$readme"
 
-if [ "$status" -ne 0 ]; then
-  echo "README advertises install commands no expect: pass matrix row proves"
-  exit 1
+  if [ "$status" -ne 0 ]; then
+    echo "README advertises install commands no expect: pass matrix row proves"
+    return 1
+  fi
+  echo "every README install command is proven by an expect: pass matrix row"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  refused=0
+  passed=0
+
+  # Each fixture is a fake tree: a README.md plus the matrix workflow the scan
+  # reads. Every fixture line ends with a newline: the scan's read loop skips
+  # a final line that lacks one.
+
+  # T1 refuse: an Install command no pass row proves.
+  mkdir -p "$tmp/t1/.github/workflows"
+  printf '%s\n' '## Install' '' '```' 'npm install -g fno' '```' > "$tmp/t1/README.md"
+  printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
+    "  readme: ['curl -fsSL fno.sh | sh']" \
+    > "$tmp/t1/.github/workflows/install-channels.yml"
+  if out="$(check_readme_install "$tmp/t1/README.md" "$tmp/t1/.github/workflows/install-channels.yml" 2>&1)"; then
+    echo "FAIL: self-test T1: the unproven command must be refused" >&2
+    exit 1
+  fi
+  case "$out" in
+    *"unproven install command: npm install -g fno"*) ;;
+    *) echo "FAIL: self-test T1: refusal did not name the command:" >&2
+       printf '%s\n' "$out" >&2
+       exit 1 ;;
+  esac
+  refused=$((refused + 1))
+
+  # T2 admit: the README command the pass row proves.
+  mkdir -p "$tmp/t2/.github/workflows"
+  printf '%s\n' '## Install' '' '```' 'curl -fsSL fno.sh | sh' '```' > "$tmp/t2/README.md"
+  printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
+    "  readme: ['curl -fsSL fno.sh | sh']" \
+    > "$tmp/t2/.github/workflows/install-channels.yml"
+  if ! out="$(check_readme_install "$tmp/t2/README.md" "$tmp/t2/.github/workflows/install-channels.yml" 2>&1)"; then
+    echo "FAIL: self-test T2: the proven command must pass:" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  passed=$((passed + 1))
+
+  # T3 normalize: a "Label:" prefix and a trailing "# comment" both strip, so
+  # both lines reduce to the proven command.
+  mkdir -p "$tmp/t3/.github/workflows"
+  printf '%s\n' '## Install' '' '```' \
+    'Shell: curl -fsSL fno.sh | sh' \
+    'curl -fsSL fno.sh | sh # the one-liner' \
+    '```' > "$tmp/t3/README.md"
+  printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
+    "  readme: ['curl -fsSL fno.sh | sh']" \
+    > "$tmp/t3/.github/workflows/install-channels.yml"
+  if ! out="$(check_readme_install "$tmp/t3/README.md" "$tmp/t3/.github/workflows/install-channels.yml" 2>&1)"; then
+    echo "FAIL: self-test T3: label prefix and trailing comment must normalize away:" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  passed=$((passed + 1))
+
+  # T4 no-pass-row: a matrix whose only row is expect: fail proves nothing,
+  # so even a proven-looking README must be refused.
+  mkdir -p "$tmp/t4/.github/workflows"
+  printf '%s\n' '## Install' '' '```' 'curl -fsSL fno.sh | sh' '```' > "$tmp/t4/README.md"
+  printf '%s\n' '- id: fno-sh-served' '  expect: fail' \
+    "  readme: ['curl -fsSL fno.sh | sh']" \
+    > "$tmp/t4/.github/workflows/install-channels.yml"
+  if out="$(check_readme_install "$tmp/t4/README.md" "$tmp/t4/.github/workflows/install-channels.yml" 2>&1)"; then
+    echo "FAIL: self-test T4: a matrix with no pass row must be refused" >&2
+    exit 1
+  fi
+  case "$out" in
+    *"no expect: pass row"*) ;;
+    *) echo "FAIL: self-test T4: refusal did not name the missing pass row:" >&2
+       printf '%s\n' "$out" >&2
+       exit 1 ;;
+  esac
+  refused=$((refused + 1))
+
+  echo "self-test: ok ($refused refused, $passed passed)"
+  exit 0
 fi
-echo "every README install command is proven by an expect: pass matrix row"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+check_readme_install "$ROOT/README.md" "$ROOT/.github/workflows/install-channels.yml"

@@ -21,7 +21,8 @@
 //!   `plan_exit` deny (no person answers them), and `external_directory`
 //!   allow for the worktree and every `FNO_WORKER_ADD_DIRS` root (the
 //!   state-root grant: opencode has no additive dir flag, `--dir` SETS cwd).
-//! - Each 1.x turn runs under `fno-agent-worker --opencode-turn`
+//! - Each 1.x turn runs under the worker lane (`fno agent internal runtime
+//!   worker --opencode-turn`)
 //!   (`opencode_turn.rs`): it sends the turn over HTTP and answers each
 //!   permission ask through the fnod ladder (`thread_permission.rs`) until
 //!   the session goes idle. Structured capture is the serve's own message
@@ -312,7 +313,18 @@ fn serve_port_from_log(text: &str) -> Option<u16> {
 /// serve running orphaned; a displaced unhealthy serve (recorded pid that no
 /// longer answers health) is SIGTERMed before the replacement boots.
 pub fn ensure_serve(home: &AgentsHome) -> Result<ServeHandle, String> {
-    let adapter = OpenCodeDaemonAdapter::new(home);
+    ensure_serve_in(home, None).map_err(String::from)
+}
+
+/// [`ensure_serve`] for a dispatch that knows its project: a fresh boot
+/// carries every server declared for `cwd` as a provider.
+pub fn ensure_serve_for(home: &AgentsHome, cwd: &Path) -> Result<ServeHandle, ServeError> {
+    ensure_serve_in(home, Some(cwd))
+}
+
+fn ensure_serve_in(home: &AgentsHome, cwd: Option<&Path>) -> Result<ServeHandle, ServeError> {
+    let mut adapter = OpenCodeDaemonAdapter::new(home);
+    adapter.cwd = cwd.map(Path::to_path_buf);
     let result = crate::harness_daemon::ensure_harness_daemon(&adapter)
         .map_err(|error| error.to_string())?;
     let record = &result.state.raw;
@@ -333,10 +345,154 @@ pub fn ensure_serve(home: &AgentsHome) -> Result<ServeHandle, String> {
     })
 }
 
+/// The declared-server names the recorded serve was booted with.
+fn recorded_providers(home: &AgentsHome) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Recorded {
+        #[serde(default)]
+        providers: Vec<String>,
+    }
+    std::fs::read_to_string(serve_state_path(home))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Recorded>(&raw).ok())
+        .map(|recorded| recorded.providers)
+        .unwrap_or_default()
+}
+
+/// How many directories hold a session the serve reports busy, or that the
+/// serve could not answer for. opencode keeps status per directory, so the
+/// read asks once per directory fno has an opencode worker in, plus `cwd`.
+/// An unanswered read counts as live: a restart must never guess.
+fn live_session_dirs(serve: &ServeHandle, registry: &crate::state::Registry, cwd: &Path) -> usize {
+    let mut dirs: std::collections::BTreeSet<String> = registry
+        .entries
+        .iter()
+        .filter(|entry| entry.harness.as_deref() == Some("opencode"))
+        .map(|entry| entry.cwd.clone())
+        .filter(|dir| !dir.is_empty())
+        .collect();
+    dirs.insert(cwd.to_string_lossy().into_owned());
+    dirs.iter()
+        .filter(|dir| {
+            let path = format!(
+                "/session/status?directory={}",
+                crate::opencode_permission::encode_query_path(dir)
+            );
+            match http_json(
+                &serve.base_url,
+                "GET",
+                &path,
+                None,
+                Some(&serve.token),
+                HEALTH_TIMEOUT,
+            ) {
+                Ok((200, body)) => status_body_is_live(&body),
+                _ => true,
+            }
+        })
+        .count()
+}
+
+/// The status body lists a session only while it works (`busy`, `retry`).
+/// A type this code does not know, and a body it cannot read, count as live.
+fn status_body_is_live(body: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct SessionStatus {
+        #[serde(rename = "type", default)]
+        kind: Option<String>,
+    }
+    serde_json::from_str::<std::collections::HashMap<String, SessionStatus>>(body)
+        .map(|sessions| sessions.values().any(|s| s.kind.as_deref() != Some("idle")))
+        .unwrap_or(true)
+}
+
+/// The shared serve for a dispatch whose model may sit on a declared local
+/// server. The serve's provider config is fixed when it boots, so a server
+/// declared after that needs a restart. A restart ends every session on the
+/// serve, so it happens only when none is live; otherwise the spawn refuses
+/// and names the way out. A provider the serve already carries never
+/// restarts it, whatever else changed.
+fn ensure_serve_with_provider(
+    home: &AgentsHome,
+    cwd: &Path,
+    model: Option<&str>,
+    registry: &crate::state::Registry,
+) -> Result<ServeHandle, ServeError> {
+    let serve = ensure_serve_for(home, cwd)?;
+    let Some(model) = model.filter(|m| !m.is_empty()) else {
+        return Ok(serve);
+    };
+    let local = crate::opencode_local::resolve(
+        cwd,
+        model,
+        crate::opencode_local::native_provider_ids().as_ref(),
+        &|k| std::env::var(k).ok(),
+    )
+    .map_err(|e| e.to_string())?;
+    let Some(local) = local else {
+        return Ok(serve);
+    };
+    if recorded_providers(home).contains(&local.provider) {
+        return Ok(serve);
+    }
+    let live = live_session_dirs(&serve, registry, cwd);
+    if live > 0 {
+        return Err(ServeError::Transport(format!(
+            "the shared opencode serve was booted without the declared server {:?}, and \
+             {live} director{} still hold live sessions on it; a restart would end them. \
+             Wait for those workers to finish, then spawn again (the serve restarts when it \
+             is idle), or run `fno agents restart`",
+            local.provider,
+            if live == 1 { "y" } else { "ies" },
+        )));
+    }
+    stop_recorded_serve(home, &serve)?;
+    let fresh = ensure_serve_for(home, cwd)?;
+    if recorded_providers(home).contains(&local.provider) {
+        Ok(fresh)
+    } else {
+        Err(ServeError::Transport(format!(
+            "the opencode serve restarted but carries no provider {:?}; declare it with an \
+             openai endpoint and at least one model under model_routing.providers",
+            local.provider
+        )))
+    }
+}
+
+/// Stop the recorded serve (only when its pid and start time still match)
+/// and clear its state so the next ensure boots a fresh one.
+fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), ServeError> {
+    if serve.pid > 0 && crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+        if let Some(pid) = Pid::new(serve.pid) {
+            pid.signal_group(libc::SIGTERM);
+        }
+        for _ in 0..40 {
+            if !crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
+            return Err(ServeError::Transport(format!(
+                "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
+                serve.pid
+            )));
+        }
+    }
+    match std::fs::remove_file(serve_state_path(home)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ServeError::State(format!("clear serve state: {e}"))),
+    }
+}
+
 struct OpenCodeDaemonAdapter<'a> {
     home: &'a AgentsHome,
     state_path: PathBuf,
     lock_path: PathBuf,
+    /// The project whose declared servers a fresh boot carries. `None` reads
+    /// the process cwd.
+    cwd: Option<PathBuf>,
 }
 
 impl<'a> OpenCodeDaemonAdapter<'a> {
@@ -345,6 +501,7 @@ impl<'a> OpenCodeDaemonAdapter<'a> {
             home,
             state_path: serve_state_path(home),
             lock_path: home.root().join("opencode-serve.lock"),
+            cwd: None,
         }
     }
 }
@@ -448,6 +605,24 @@ impl crate::harness_daemon::HarnessDaemonAdapter for OpenCodeDaemonAdapter<'_> {
         // so an inherited OPENCODE_PASSWORD would beat the token: set both.
         // An inherited OPENCODE_CONFIG would put a foreign rule set over the
         // user's own, so the serve boots without one.
+        // The declared local servers ride the boot env: the serve's provider
+        // config is fixed when it starts. Each key rides its own env name and
+        // the document holds only `{env:NAME}`. An inherited document is
+        // dropped for the same reason `OPENCODE_CONFIG` is.
+        let boot_cwd = self
+            .cwd
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let providers =
+            crate::opencode_local::boot_providers(&boot_cwd, &|k| std::env::var(k).ok());
+        cmd.env_remove("OPENCODE_CONFIG_CONTENT");
+        if let Some(boot) = &providers {
+            cmd.env("OPENCODE_CONFIG_CONTENT", &boot.document);
+            for (key_env, key) in &boot.keys {
+                cmd.env(key_env, key);
+            }
+        }
         cmd.env_remove("OPENCODE_CONFIG")
             .env("OPENCODE_SERVER_PASSWORD", &token)
             .env("OPENCODE_PASSWORD", &token)
@@ -489,6 +664,7 @@ impl crate::harness_daemon::HarnessDaemonAdapter for OpenCodeDaemonAdapter<'_> {
                             "pid_start": pid_start,
                             "token": token,
                             "api": api.label(),
+                            "providers": providers.as_ref().map(|p| p.providers.clone()).unwrap_or_default(),
                         });
                         let incarnation = pid_start
                             .map(|start| format!("{pid}:{start}"))
@@ -606,7 +782,7 @@ fn create_session(
         .ok_or(ServeError::Shape("POST /session minted no ses_ id"))
 }
 
-/// The turn driver binary: `fno-agent-worker`, resolved the way the MCP
+/// The turn driver image: the fno image, resolved the way the MCP
 /// lazy-start resolves it.
 fn driver_binary() -> Result<String, LaneError> {
     crate::mcp::client::worker_executable()
@@ -614,7 +790,8 @@ fn driver_binary() -> Result<String, LaneError> {
         .ok_or(LaneError::NoDriver)
 }
 
-/// Start one detached turn driver (`<driver_bin> --opencode-turn <spec>`)
+/// Start one detached turn driver (the worker lane: the fno image at the
+/// nested `agent internal runtime worker --opencode-turn <spec>` argv)
 /// for an existing serve session. Launch and steering both use this path, so
 /// turn sending, ask answering and logging cannot drift between the two.
 #[allow(clippy::too_many_arguments)]
@@ -655,14 +832,15 @@ fn spawn_turn_driver(
         .open(&spec_path)
         .and_then(|mut f| f.write_all(serde_json::to_string(&spec).unwrap_or_default().as_bytes()))
         .map_err(|e| format!("turn spec {}: {e}", spec_path.display()))?;
-    let argv = crate::spawn_gate::qos_wrap(
-        cwd,
-        vec![
-            driver_bin.to_string(),
-            "--opencode-turn".to_string(),
-            spec_path.to_string_lossy().into_owned(),
-        ],
+    let launch = crate::lane::LaneLaunch::for_image(
+        std::path::PathBuf::from(driver_bin),
+        crate::lane::Lane::Worker,
     );
+    let mut turn_argv = vec![launch.image.to_string_lossy().into_owned()];
+    turn_argv.extend(launch.lane_argv.iter().map(|s| s.to_string()));
+    turn_argv.push("--opencode-turn".to_string());
+    turn_argv.push(spec_path.to_string_lossy().into_owned());
+    let argv = crate::spawn_gate::qos_wrap(cwd, turn_argv);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     cmd.stdin(Stdio::null());
@@ -679,6 +857,7 @@ fn spawn_turn_driver(
     cmd.current_dir(cwd);
     cmd.env("PWD", cwd);
     crate::claims::stamp_command_env(&mut cmd, name, "opencode", Some(session_id));
+    crate::spawn::git_identity::stamp(&mut cmd);
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -800,9 +979,22 @@ fn dispatch_opencode_serve_inner(
         return AskOutcome::err("--effort must be non-empty", 2);
     }
 
-    let serve = match ensure_serve(home) {
+    // A provider that is neither declared nor opencode's own is a usage
+    // error, refused before any serve boots, as the pane and one-shot do.
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if let Err(error) = crate::opencode_local::resolve(
+            cwd,
+            model,
+            crate::opencode_local::native_provider_ids().as_ref(),
+            &|k| std::env::var(k).ok(),
+        ) {
+            return AskOutcome::err(error.to_string(), 2);
+        }
+    }
+    let serve = match ensure_serve_with_provider(home, cwd, model, &registry) {
         Ok(s) => s,
-        Err(msg) => {
+        Err(error) => {
+            let msg = error.to_string();
             emit_event(
                 &events,
                 "agent_ask_failed",
@@ -851,7 +1043,13 @@ fn dispatch_opencode_serve_inner(
             name: Some(name.to_string()),
             node: node.filter(|v| !v.is_empty()).map(str::to_string),
             slot: None,
-            provider: Some("opencode".to_string()),
+            // The lane the cap counts: the model's vendor (zai-coding-plan/x
+            // is zai), so provider_limits holds for opencode like any harness.
+            provider: Some(
+                crate::claude_adopt::opencode_model_vendor(model_value)
+                    .unwrap_or_else(|| "opencode".to_string()),
+            ),
+            model: None,
             cwd: cwd.to_string_lossy().into_owned(),
         },
         lineage.session.as_deref().unwrap_or(""),
@@ -1605,461 +1803,8 @@ pub fn archive_session(serve: &ServeHandle, session_id: &str) -> Result<ArchiveO
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn home(dir: &Path) -> AgentsHome {
-        AgentsHome::at(dir.to_path_buf())
-    }
-
-    // A registry row for the name would produce the "already exists" refusal
-    // if the model gate ran after the lookup; the bare-model refusal must win
-    // so no serve ever starts for a launch that cannot run a turn.
-    #[test]
-    fn bare_model_refuses_before_the_registry_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        let reg = serde_json::json!({
-            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
-            "agents": [{
-                "name": "oc",
-                "harness": "opencode",
-                "provider": "opencode",
-                "cwd": "/x",
-                "status": "live",
-                "created_at": "2026-01-01T00:00:00Z",
-            }],
-        });
-        crate::registry_store::seed_raw(&h.registry_json(), reg.to_string());
-        let out = dispatch_opencode_serve_inner(
-            &h,
-            "oc",
-            "hi",
-            "fno/test",
-            dir.path(),
-            Some("glm-5.3-flash"),
-            None,
-            None,
-            &[],
-            "fno-agent-worker",
-        );
-        assert_eq!(out.exit_code, 2);
-        assert!(
-            out.stderr.contains("provider/model"),
-            "names the shape: {}",
-            out.stderr
-        );
-        assert!(
-            out.stderr.contains("zai-coding-plan/glm-5.3-flash"),
-            "names the remedy: {}",
-            out.stderr
-        );
-    }
-
-    #[test]
-    fn port_scan_finds_the_measured_log_line() {
-        let log = "INFO stuff\nwarn noise\nopencode server listening on http://127.0.0.1:59971\nlater lines";
-        assert_eq!(serve_port_from_log(log), Some(59971));
-        // 2.x: `server listening on <url>`, the host from its own formatter.
-        assert_eq!(
-            serve_port_from_log("server password x\nserver listening on http://localhost:4123/\n"),
-            Some(4123)
-        );
-        assert_eq!(serve_port_from_log("no port here"), None);
-        assert_eq!(serve_port_from_log(""), None);
-    }
-
-    #[test]
-    fn steering_readback_requires_a_message_id_after_high_water_mark() {
-        let parse = |body: &str| api::messages_from_body(OpencodeContract::V1, body).unwrap();
-        let before = parse(r#"[{"info": {"id": "msg_old"}, "parts": []}]"#);
-        let after = parse(
-            r#"[{"info": {"id": "msg_old"}, "parts": []},
-                {"info": {"id": "msg_new"}, "parts": []}]"#,
-        );
-
-        assert_eq!(
-            new_message_id_after(&after, &before).as_deref(),
-            Some("msg_new")
-        );
-        assert_eq!(new_message_id_after(&before, &before), None);
-    }
-
-    // A fake serve: answers health, session create (echoes a canned ses id),
-    // and the permission merge; records every request line it saw.
-    struct FakeServe {
-        addr: std::net::SocketAddr,
-        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    }
-
-    impl FakeServe {
-        fn start(session_id: &str) -> FakeServe {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let seen = requests.clone();
-            let sid = session_id.to_string();
-            std::thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { break };
-                    // Read the full request (headers + body may arrive in
-                    // separate segments). Short timeout: stop reading at the
-                    // first quiet gap, which for these tiny requests is the
-                    // whole request. Closing with unread bytes would RST and
-                    // the client's read_to_end loses the response.
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-                    let mut req = String::new();
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match stream.read(&mut buf) {
-                            Ok(0) => break,
-                            Ok(n) => req.push_str(&String::from_utf8_lossy(&buf[..n])),
-                            Err(_) => break,
-                        }
-                    }
-                    let line = req.lines().next().unwrap_or("").to_string();
-                    let body_start = req.split_once("\r\n\r\n").map(|(_, b)| b.to_string());
-                    // The line, then the body after a tab, so a test can read
-                    // what each request carried.
-                    seen.lock()
-                        .unwrap()
-                        .push(format!("{line}\t{}", body_start.as_deref().unwrap_or("")));
-                    let (status, body) = if line.starts_with("GET /api/info") {
-                        (
-                            "200 OK",
-                            r#"{"version":"2.2.7","pid":1,"urls":[]}"#.to_string(),
-                        )
-                    } else if line.starts_with("POST /api/session ") {
-                        ("200 OK", format!(r#"{{"data":{{"id":"{sid}"}}}}"#))
-                    } else if line.starts_with("POST /api/session/") {
-                        ("204 No Content", String::new())
-                    } else if line.starts_with("GET /global/health") {
-                        ("200 OK", "{\"healthy\":true}".to_string())
-                    } else if line.starts_with("GET /session/") {
-                        ("200 OK", format!("{{\"id\":\"{sid}\"}}"))
-                    } else if line.starts_with("POST /session?") {
-                        (
-                            "200 OK",
-                            format!("{{\"id\":\"{sid}\",\"directory\":\"/w\"}}"),
-                        )
-                    } else if line.starts_with("PATCH /session/") {
-                        // Permission merge: assert the body carried rules.
-                        let carried = body_start
-                            .as_deref()
-                            .unwrap_or("")
-                            .contains("external_directory");
-                        let body = if carried {
-                            "true".to_string()
-                        } else {
-                            "false".to_string()
-                        };
-                        ("204 No Content", body)
-                    } else {
-                        ("404 Not Found", "{}".to_string())
-                    };
-                    let resp = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(resp.as_bytes());
-                    // FIN so the client's read_to_end sees a clean EOF.
-                    let _ = stream.shutdown(std::net::Shutdown::Write);
-                }
-            });
-            FakeServe { addr, requests }
-        }
-        fn base_url(&self) -> String {
-            format!("http://{}", self.addr)
-        }
-    }
-
-    #[test]
-    fn unreadable_opencode_state_does_not_authorize_a_replacement() {
-        use crate::harness_daemon::HarnessDaemonAdapter;
-
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        let adapter = OpenCodeDaemonAdapter::new(&h);
-
-        assert!(!adapter.unreadable_state_may_boot());
-    }
-
-    #[test]
-    #[allow(clippy::indexing_slicing)] // asserts index the receipt and the driver argv
-    fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        let fake = FakeServe::start("ses_dispatchtest1");
-
-        // Point ensure_serve at the fake by pre-writing the state file, so no
-        // real opencode boots in a unit test.
-        let record = serde_json::json!({
-            "base_url": fake.base_url(),
-            "port": fake.addr.port(),
-            "pid": 4242,
-            "pid_start": 1,
-            "token": "test-token",
-        });
-        std::fs::write(serve_state_path(&h), record.to_string()).unwrap();
-
-        // A stub driver that records its argv beside the worker cwd: the seam
-        // points the launch at it, so no real worker runs.
-        let stub = crate::write_exec_stub(
-            dir.path(),
-            "driver-stub",
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.txt\n",
-        );
-
-        let cwd = dir.path().join("w");
-        std::fs::create_dir_all(&cwd).unwrap();
-        let outcome = dispatch_opencode_serve_inner(
-            &h,
-            "wk-serve",
-            "hello there",
-            "op",
-            &cwd,
-            None,
-            None,
-            Some("x-aaaa"),
-            &["/state/root".to_string()],
-            &stub.to_string_lossy(),
-        );
-
-        assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
-        let receipt: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
-        assert_eq!(receipt["session_id"], "ses_dispatchtest1");
-        assert_eq!(receipt["binding"], "session-report");
-        assert_eq!(
-            receipt["permission_posture"],
-            "user grants; fno answers asks (thread_permission)"
-        );
-        let reg = load_registry(&h.registry_json()).unwrap();
-        assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
-        let pending = crate::launch_record::pending_for_provider(
-            h.root(),
-            "opencode",
-            crate::claims::now_ms(),
-        );
-        assert_eq!(
-            pending,
-            vec!["wk-serve".to_string()],
-            "the record holds the lane"
-        );
-
-        // The create body carries the worker rules: three denies and one
-        // external_directory allow pair per writable dir.
-        let requests = fake.requests.lock().unwrap().clone();
-        let create = requests
-            .iter()
-            .find(|r| r.starts_with("POST /session?directory="))
-            .unwrap_or_else(|| panic!("fno mints the session: {requests:?}"));
-        let body: serde_json::Value =
-            serde_json::from_str(create.split_once('\t').unwrap().1).unwrap();
-        assert_eq!(body["title"], "wk-serve");
-        let rules = body["permission"].as_array().unwrap();
-        let denied: Vec<&str> = rules
-            .iter()
-            .filter(|r| r["action"] == "deny" && r["pattern"] == "*")
-            .filter_map(|r| r["permission"].as_str())
-            .collect();
-        assert_eq!(denied, vec!["question", "plan_enter", "plan_exit"]);
-        assert!(
-            !body.to_string().contains("\"*\":\"allow\""),
-            "no allow-all rides a session"
-        );
-        let allows: Vec<&str> = rules
-            .iter()
-            .filter(|r| r["permission"] == "external_directory")
-            .filter_map(|r| r["pattern"].as_str())
-            .collect();
-        assert!(allows.contains(&"/state/root/*"), "{allows:?}");
-        assert!(allows.iter().any(|p| p.ends_with("/w/*")), "{allows:?}");
-
-        // The launch is detached, so the stub may not have written its file yet.
-        let argv_path = cwd.join("argv.txt");
-        for _ in 0..100 {
-            if std::fs::metadata(&argv_path).is_ok_and(|m| m.len() > 0) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let launched = std::fs::read_to_string(&argv_path).unwrap();
-        let lines: Vec<&str> = launched.lines().collect();
-        assert_eq!(lines[0], "--opencode-turn", "the driver lane: {launched}");
-        assert!(
-            !launched.contains("opencode run") && !launched.contains("dangerously"),
-            "no opencode writer and no skip flag: {launched}"
-        );
-        let spec: crate::opencode_turn::TurnSpec =
-            serde_json::from_str(&std::fs::read_to_string(lines[1]).unwrap()).unwrap();
-        assert_eq!(spec.session_id, "ses_dispatchtest1");
-        assert_eq!(spec.worker.as_deref(), Some("wk-serve"));
-        assert!(spec.message.contains("hello there"));
-        assert_eq!(spec.model.as_deref(), Some(OPENCODE_DEFAULT_MODEL));
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(lines[1]).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "the spec holds the token: owner-only");
-    }
-
-    // 2.x has no `run --attach` and no `--command`: the launch mints the
-    // session over HTTP, starts the turn on the native command route, and
-    // names the minted id. Effort rides the model ref as its variant.
-    #[test]
-    #[allow(clippy::indexing_slicing)] // asserts index the receipt and the create body
-    fn a_2x_dispatch_launches_over_http_and_names_the_session() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        let fake = FakeServe::start("ses_v2launch1");
-        let record = serde_json::json!({
-            "base_url": fake.base_url(),
-            "pid": 4242,
-            "pid_start": 1,
-            "token": "test-token",
-            "api": "2.x",
-        });
-        std::fs::write(serve_state_path(&h), record.to_string()).unwrap();
-        // The launch sends the turn itself; the driver only answers asks.
-        let stub = crate::write_exec_stub(
-            dir.path(),
-            "driver-stub",
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.txt\n",
-        );
-        let cwd = dir.path().join("w");
-        std::fs::create_dir_all(&cwd).unwrap();
-
-        let outcome = dispatch_opencode_serve_inner(
-            &h,
-            "wk-v2",
-            "/fno:target --no-merge x-1",
-            "op",
-            &cwd,
-            Some("zai-coding-plan/glm-5.3-flash"),
-            Some("high"),
-            Some("x-aaaa"),
-            &["/state/root".to_string()],
-            &stub.to_string_lossy(),
-        );
-
-        assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
-        let receipt: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
-        assert_eq!(receipt.pointer("/session_id").unwrap(), "ses_v2launch1");
-        assert_eq!(
-            receipt["permission_posture"],
-            "user grants; fno answers asks (thread_permission)"
-        );
-        assert_eq!(receipt.pointer("/contract").unwrap(), "2.x");
-        assert_eq!(receipt.pointer("/effort").unwrap(), "high");
-        let requests = fake.requests.lock().unwrap().clone();
-        let create = requests
-            .iter()
-            .find(|r| r.starts_with("POST /api/session "))
-            .unwrap_or_else(|| panic!("no session create: {requests:?}"));
-        let create: serde_json::Value =
-            serde_json::from_str(create.split_once('\t').unwrap().1).unwrap();
-        assert_eq!(
-            create.pointer("/title").unwrap(),
-            "wk-v2",
-            "the plugin claims by title"
-        );
-        assert_eq!(
-            create.pointer("/location/directory").unwrap(),
-            &*cwd.to_string_lossy()
-        );
-        assert_eq!(
-            create.pointer("/model").unwrap(),
-            &serde_json::json!({"providerID": "zai-coding-plan", "id": "glm-5.3-flash", "variant": "high"})
-        );
-        let rules = create["permissions"].as_array().unwrap();
-        assert!(
-            rules.contains(&serde_json::json!(
-                {"action": "external_directory", "resource": "/state/root/*", "effect": "allow"}
-            )),
-            "{rules:?}"
-        );
-        assert!(
-            requests
-                .iter()
-                .any(|r| r.starts_with("POST /api/session/ses_v2launch1/command ")),
-            "a slash seed rides the command route: {requests:?}"
-        );
-        assert!(
-            !requests
-                .iter()
-                .any(|r| r.contains("/global/health") || r.starts_with("GET /session")),
-            "no 1.x route reaches a 2.x serve: {requests:?}"
-        );
-        let argv_path = cwd.join("argv.txt");
-        for _ in 0..100 {
-            if std::fs::metadata(&argv_path).is_ok_and(|m| m.len() > 0) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let launched = std::fs::read_to_string(&argv_path).unwrap();
-        let spec_path = launched.lines().nth(1).unwrap();
-        let spec: crate::opencode_turn::TurnSpec =
-            serde_json::from_str(&std::fs::read_to_string(spec_path).unwrap()).unwrap();
-        assert!(spec.v2, "the 2.x driver answers only");
-    }
-
-    #[test]
-    fn dispatch_refuses_name_collision() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        std::fs::create_dir_all(h.registry_json().parent().unwrap()).unwrap();
-        std::fs::write(
-            &h.registry_json(),
-            serde_json::json!({
-                "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
-                "agents": [{
-                    "name": "wk-taken",
-                    "harness": "opencode",
-                    "cwd": "/x",
-                    "status": "live",
-                    "created_at": "2026-01-01T00:00:00Z",
-                }],
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let out = dispatch_opencode_serve_inner(
-            &h,
-            "wk-taken",
-            "m",
-            "op",
-            Path::new("/tmp"),
-            None,
-            None,
-            None,
-            &[],
-            "fno-agent-worker",
-        );
-        assert_eq!(out.exit_code, 2);
-    }
-
-    #[test]
-    fn an_agent_caller_is_refused_on_allow_and_a_human_falls_through() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = home(dir.path());
-        let agent = crate::spawn_gate_admission::AnswerCaller::agent("w-fix");
-        let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &agent);
-        assert_eq!(out.exit_code, 2, "{}", out.stderr);
-        assert!(out.stderr.contains("only the user"), "{}", out.stderr);
-        // The admit arms: a human caller and a deny answer pass the gate and
-        // fail later on the registry read (empty home), never on the gate.
-        let human = crate::spawn_gate_admission::AnswerCaller::human();
-        let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &human);
-        assert_eq!(out.exit_code, 13, "{}", out.stderr);
-        assert!(out.stderr.contains("has no registry row"), "{}", out.stderr);
-        // An unproven caller reads the same as an agent: no positive proof,
-        // no grant.
-        let unproven = crate::spawn_gate_admission::AnswerCaller::unproven();
-        let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &unproven);
-        assert_eq!(out.exit_code, 2, "{}", out.stderr);
-        let out = answer_registered_session_with_caller(&h, "oc", "deny", &agent);
-        assert_eq!(out.exit_code, 13, "{}", out.stderr);
-    }
-}
+#[path = "opencode_serve_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 #[path = "opencode_archive_tests.rs"]

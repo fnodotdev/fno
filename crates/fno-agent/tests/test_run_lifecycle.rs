@@ -5,6 +5,8 @@
 //! assertion is a positive marker on a real pid (born from an actual short
 //! command), never an absence read off a log line.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -1078,9 +1080,11 @@ fn a_second_cargo_waits_until_the_building_cargo_exits() {
 
 /// The compile door (law D3323): an agent-origin `cargo build` pid refuses
 /// with exit 86 and the declared form named; a declared build admits and
-/// journals once per cargo; a human-origin cargo (no FNO_AGENT_SELF) is
-/// never gated (D1746); and a `cargo test` subcommand passes the compile
-/// door untouched, because the run door owns test refusals.
+/// journals once per cargo; a declared check or clippy refuses under the
+/// why too, because the why admits the shot build only; a human-origin
+/// cargo (no FNO_AGENT_SELF) is never gated (D1746); and a `cargo test`
+/// subcommand refuses at the compile door too (D3323, D3837), so no test
+/// compile starts before the run door would refuse the binary.
 #[test]
 fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
     let root = std::fs::canonicalize(tmp_claims_root("agent-compile")).unwrap();
@@ -1192,6 +1196,32 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         String::from_utf8_lossy(&ok2.stderr)
     );
 
+    // check and clippy refuse under a declared why: the why admits the
+    // shot build only (the declared lane the compile door keeps).
+    for sub in ["check", "clippy"] {
+        let mut cargo_sub = Command::new(&shim_path).arg(sub).spawn().unwrap();
+        wait_visible(cargo_sub.id(), sub);
+        let out = build_admit(&root, cargo_sub.id(), &tree)
+            .env("FNO_BUILD_WHY", "mux shots")
+            .env("FNO_EVENTS_PATH", &journal)
+            .env("FNO_AGENT_HOME", &home)
+            .output()
+            .expect("run the declared non-build refusal");
+        assert_eq!(
+            out.status.code(),
+            Some(86),
+            "{sub} refuses under a declared why: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/"),
+            "the refusal names the CI log command: {stderr}"
+        );
+        let _ = cargo_sub.kill();
+        let _ = cargo_sub.wait();
+    }
+
     // Human lane: same shim, no FNO_AGENT_SELF, never gated (D1746).
     let human = build_admit(&root, cargo_build.id(), &tree)
         .env_remove("FNO_AGENT_SELF")
@@ -1203,7 +1233,7 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         String::from_utf8_lossy(&human.stderr)
     );
 
-    // Test subcommand: the compile door does not gate it.
+    // Test subcommand: an agent's test compile refuses before rustc starts.
     let mut cargo_test_shim = Command::new(&shim_path).arg("test").spawn().unwrap();
     wait_visible(cargo_test_shim.id(), "test");
     let test_lane = build_admit(&root, cargo_test_shim.id(), &tree)
@@ -1211,11 +1241,99 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         .env("FNO_AGENT_HOME", &home)
         .output()
         .expect("run the test-subcommand build-admit");
-    assert!(
-        test_lane.status.success(),
-        "a cargo test subcommand passes the compile door: {:?}",
+    assert_eq!(
+        test_lane.status.code(),
+        Some(86),
+        "a cargo test subcommand refuses at the compile door: {:?}",
         String::from_utf8_lossy(&test_lane.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&test_lane.stderr).contains("test refuse here"),
+        "the refusal names test and CI: {:?}",
+        String::from_utf8_lossy(&test_lane.stderr)
+    );
+
+    // A lead's build:repro grant on this checkout admits cargo build with no
+    // declared why and still refuses cargo test.
+    let granted = fno_agent::claims::acquire(
+        fno_agent::test_run::REPRO_KEY,
+        &format!("worktree:{}", tree.display()),
+        fno_agent::claims::AcquireOpts {
+            ttl_ms: Some(600_000),
+            pid_unavailable: true,
+            reason: Some("repro".to_string()),
+            root: Some(root.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(granted, fno_agent::claims::AcquireOutcome::Acquired(_)),
+        "the repro grant must acquire"
+    );
+    let mut granted_build = Command::new(&shim_path).arg("build").spawn().unwrap();
+    wait_visible(granted_build.id(), "build");
+    let admitted = build_admit(&root, granted_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the granted build-admit");
+    assert!(
+        admitted.status.success(),
+        "a repro-granted checkout builds: {:?}",
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+    let still_refused = build_admit(&root, cargo_test_shim.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the granted test build-admit");
+    assert_eq!(
+        still_refused.status.code(),
+        Some(86),
+        "the repro grant never admits cargo test: {:?}",
+        String::from_utf8_lossy(&still_refused.stderr)
+    );
+
+    // The grant lapses mid-build: the cargo it admitted keeps building its
+    // last crate (the fno lib crate in the field), a cargo started after the
+    // lapse refuses.
+    rusqlite::Connection::open(root.join(".fno/db/graph.db"))
+        .unwrap()
+        .execute(
+            "UPDATE claims SET expires_at = ?1 WHERE key = 'build:repro'",
+            [fno_agent::claims::now_ms() - 1],
+        )
+        .unwrap();
+    let last_crate = build_admit(&root, granted_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the lapsed-grant build-admit");
+    assert!(
+        last_crate.status.success(),
+        "a cargo started inside the grant builds to its end: {:?}",
+        String::from_utf8_lossy(&last_crate.stderr)
+    );
+    // Linux reads a create time up to a second early: start the late cargo
+    // clear of the lapse.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut late_build = Command::new(&shim_path).arg("build").spawn().unwrap();
+    wait_visible(late_build.id(), "build");
+    let late = build_admit(&root, late_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the after-lapse build-admit");
+    assert_eq!(
+        late.status.code(),
+        Some(86),
+        "a cargo started after the grant lapsed refuses: {:?}",
+        String::from_utf8_lossy(&late.stderr)
+    );
+    let _ = late_build.kill();
+    let _ = late_build.wait();
+    let _ = granted_build.kill();
+    let _ = granted_build.wait();
 
     // The journal: one refused row and one allowed row, keyed cargo build.
     // The store reader, never a raw file read: rows live behind the SQL
@@ -2353,7 +2471,9 @@ fn a_whole_suite_waiter_joins_the_back_after_its_budget() {
         f_err.contains("lane=normal"),
         "after the budget F waits in the normal lane: {f_err}"
     );
-    assert!(start.elapsed() < Duration::from_secs(12), "{start:?}");
+    // Ordering and the lane line are the outcome; the ceiling is the 8s
+    // holder plus fixed slack for a loaded runner.
+    assert!(start.elapsed() < Duration::from_secs(8 + 12), "{start:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

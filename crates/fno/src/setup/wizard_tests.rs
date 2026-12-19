@@ -52,6 +52,17 @@ impl Script {
             .collect()
     }
 
+    /// How many times an explicit door asked. An explicit door has no
+    /// default, so a script with no queued answer declines; the count is
+    /// the contract (the screen must ask through the door, never through
+    /// the defaulted confirm).
+    fn explicits(&self, screen: &str) -> usize {
+        self.offers
+            .iter()
+            .filter(|o| o.kind == "explicit" && o.screen == screen)
+            .count()
+    }
+
     fn asks(&self) -> usize {
         self.offers.len()
     }
@@ -76,6 +87,23 @@ impl Prompter for Script {
                     Conf::No
                 }
             }
+        }
+    }
+
+    fn confirm_explicit(&mut self, screen: &'static str, _prompt: &str) -> Conf {
+        self.offers.push(Offer {
+            screen,
+            kind: "explicit",
+            yes: None,
+            index: None,
+            options: 0,
+        });
+        match self.que.pop_front() {
+            Some(Que::C(c)) => c,
+            Some(_) => panic!("queue mismatch at {screen}: expected a confirm"),
+            // No default to fall back on: an unscripted explicit door
+            // declines, which is what a person pressing nothing gets.
+            None => Conf::No,
         }
     }
 
@@ -198,7 +226,7 @@ fn skipped(state: &State) -> Vec<&'static str> {
 
 #[test]
 fn screen_order_and_skips_follow_the_presets() {
-    // Balanced with every default accepted: sixteen screens run in
+    // Balanced with every default accepted: seventeen screens run in
     // order, three skip, and the proposal set is the balanced one.
     let mut state = State::new(None, fresh_detect(), false);
     let mut pr = Script::auto();
@@ -214,6 +242,7 @@ fn screen_order_and_skips_follow_the_presets() {
             "look",
             "harnesses",
             "models",
+            "github-app",
             "budget",
             "review-merge",
             "interview",
@@ -285,7 +314,13 @@ fn screen_order_and_skips_follow_the_presets() {
     assert_eq!(drive(&mut state, &mut pr, &mut pb), Next::Done);
     assert_eq!(pr.asks(), 2, "only the two consents are always asked");
     assert_eq!(pr.confirms("claude-auto-mode"), vec![false]);
-    assert_eq!(pr.confirms("usage-report"), vec![false]);
+    // The usage report rides the explicit door: it asks once, with no
+    // Enter default to lean on (x-216a bug 5).
+    assert_eq!(pr.explicits("usage-report"), 1);
+    assert!(
+        pr.confirms("usage-report").is_empty(),
+        "the usage report must never ask through the defaulted confirm"
+    );
     let rows = pending(&state);
     assert!(rows.iter().all(|r| r.id != "claude-auto-mode"));
     assert!(rows.iter().all(|r| r.id != "usage-report"));
@@ -375,7 +410,14 @@ fn consent_needs_a_yes(id: &'static str) {
         que: VecDeque::new(),
     };
     assert_eq!(step(&mut declined, &mut pr, &mut pb), Next::Forward);
-    assert_eq!(pr.confirms(id), vec![false]);
+    if id == "usage-report" {
+        // The explicit door: it asked once, with no Enter default, and an
+        // unscripted run declines (x-216a bug 5).
+        assert_eq!(pr.explicits(id), 1);
+        assert!(pr.confirms(id).is_empty());
+    } else {
+        assert_eq!(pr.confirms(id), vec![false]);
+    }
     assert!(pending(&declined).iter().all(|row| row.id != id));
 
     let mut accepted = State::new(Some(Preset::Aggressive), fresh_detect(), false);
@@ -385,7 +427,12 @@ fn consent_needs_a_yes(id: &'static str) {
         que: VecDeque::new(),
     };
     assert_eq!(step(&mut accepted, &mut pr, &mut pb), Next::Forward);
-    assert_eq!(pr.confirms(id), vec![false]);
+    if id == "usage-report" {
+        assert_eq!(pr.explicits(id), 1);
+        assert!(pr.confirms(id).is_empty());
+    } else {
+        assert_eq!(pr.confirms(id), vec![false]);
+    }
     assert!(pending(&accepted).iter().any(|row| row.id == id));
 }
 
@@ -402,6 +449,7 @@ fn back_navigation_and_the_write_latch() {
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
         Que::P(Pick::Ok(2)),           // models: claude keeps its model
         Que::P(Pick::Ok(2)),           // models: codex keeps its model
+        Que::C(Conf::No),              // github-app: decline
         Que::C(Conf::Yes),             // budget: apply the band
         Que::C(Conf::Yes),             // review-merge: keep the posture
         Que::C(Conf::Yes),             // review-merge: merge (non-default)
@@ -446,6 +494,7 @@ fn back_navigation_and_the_write_latch() {
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses again
         Que::P(Pick::Ok(2)),           // models: claude
         Que::P(Pick::Ok(2)),           // models: codex
+        Que::C(Conf::No),              // github-app: decline
         Que::C(Conf::Yes),             // budget
         Que::C(Conf::Yes),             // posture
         Que::C(Conf::No),              // merge
@@ -486,6 +535,7 @@ fn back_navigation_and_the_write_latch() {
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
         Que::P(Pick::Ok(2)),           // models: claude keeps its model
         Que::P(Pick::Ok(2)),           // models: codex keeps its model
+        Que::C(Conf::No),              // github-app: decline
         Que::C(Conf::Yes),             // budget: apply the band
         Que::C(Conf::Yes),             // review-merge: keep the posture
         Que::C(Conf::Yes),             // review-merge: merge
@@ -567,4 +617,110 @@ fn every_row_reads_as_a_line_a_person_can_follow() {
             "a keyless row printed as {line:?}"
         );
     }
+}
+
+#[test]
+fn the_pin_answer_emits_the_installation_row() {
+    let mut state = State::new(Some(Preset::Balanced), fresh_detect(), false);
+    state
+        .answers
+        .insert("github-app", Answer::Text("99".into()));
+    state
+        .answers
+        .insert("github-app-pin", Answer::Text("7".into()));
+    let rows = pending(&state);
+    assert!(rows
+        .iter()
+        .any(|r| r.key == "github.app_id" && r.value == "99"));
+    assert!(rows
+        .iter()
+        .any(|r| r.key == "github.app_installation_id" && r.value == "7"));
+}
+
+#[test]
+fn harness_gate_names_the_reason_and_pick_another_reasks() {
+    // x-216a bugs 2 and 3. First run: the claude check fails with an
+    // unclassified reason, the gate keeps the reason in its check row,
+    // and "Pick another" re-asks the checklist with the stale picks
+    // dropped instead of committing them. Then: an auth-shaped failure
+    // for an installed harness keeps it with a note.
+    let mut state = State::new(Some(Preset::Aggressive), fresh_detect(), false);
+    let mut pr = Script::queued(vec![
+        Que::P(Pick::Ok(1)), // fail menu: Pick another
+        // The checklist lists HARNESS_LIST in order (claude, gemini,
+        // codex, ...), not the fixture's detect order, so codex is
+        // index 2.
+        Que::T(Ticks::Ok(vec![2])), // re-ask: keep codex only
+    ]);
+    let mut pb = FixedProbes {
+        que: vec![Probe::Fail("unknown: kaboom")].into(),
+    };
+    assert!(matches!(
+        screen_harnesses(&mut state, &mut pr, &mut pb, false),
+        Outcome::Forward
+    ));
+    assert_eq!(state.checks[0].1, "fail:unknown: kaboom");
+    assert_eq!(state.checks[1].0, "codex");
+    assert_eq!(state.checks[1].1, "pass");
+    assert_eq!(
+        state.answers.get("harnesses"),
+        Some(&Answer::Picked(vec!["codex".into()]))
+    );
+    assert_eq!(
+        pr.offers
+            .iter()
+            .filter(|o| o.kind == "checklist" && o.screen == "harnesses")
+            .count(),
+        1,
+        "pick-another re-asked once, stale picks dropped"
+    );
+    assert!(pr
+        .notes
+        .iter()
+        .all(|n| !n.contains("You picked no harness")));
+
+    // An auth-shaped failure for an installed harness keeps it.
+    let mut state = State::new(Some(Preset::Aggressive), fresh_detect(), false);
+    let mut pr = Script::auto();
+    let mut pb = FixedProbes {
+        que: vec![Probe::Fail("auth: not logged in")].into(),
+    };
+    assert!(matches!(
+        screen_harnesses(&mut state, &mut pr, &mut pb, false),
+        Outcome::Forward
+    ));
+    assert_eq!(state.checks[0].1, "pass-with-note:auth: not logged in");
+    assert_eq!(
+        state.answers.get("harnesses"),
+        Some(&Answer::Picked(vec!["claude".into(), "codex".into()]))
+    );
+    assert!(pr
+        .notes
+        .iter()
+        .any(|n| n.contains("is installed; its check could not run")));
+    assert!(pr
+        .offers
+        .iter()
+        .all(|o| !(o.kind == "select" && o.screen == "harnesses")));
+}
+
+#[test]
+fn harness_checklist_labels_name_found_and_absent_harnesses() {
+    // Detection looked at every known harness, so the checklist names a
+    // missing one "not found" instead of the old "not looked for", and a
+    // found one by how it was found.
+    let state = State::new(None, fresh_detect(), false);
+    let options = harness_options(&state.detect);
+    let claude = options.iter().find(|o| o.name == "claude").unwrap();
+    assert!(
+        claude.label.ends_with("(found on PATH)"),
+        "claude label reads {:?}",
+        claude.label
+    );
+    let gemini = options.iter().find(|o| o.name == "gemini").unwrap();
+    assert!(
+        gemini.label.ends_with("(not found)"),
+        "gemini label reads {:?}",
+        gemini.label
+    );
 }

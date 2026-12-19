@@ -275,13 +275,30 @@ mod tests {
                 Box::new(|v| v.feed_detail.is_none()),
             ),
         ];
-        for (name, open, closed) in walk {
+        for (name, open, closed) in &walk {
             let mut v = view_with_agents(vec![blocked_row("w", 10, None)]);
             v.term = (30, 100);
             open(&mut v);
             assert!(!closed(&v), "{name} opened");
             assert_eq!(tap_chip(&mut v).await, 1, "{name} paints one chip");
             assert!(closed(&v), "a tap on {name}'s chip closes it");
+        }
+
+        // A kitty-mode terminal sends Esc as `ESC [ 27 u`: every overlay
+        // closes on it, with the quiet-window flush for the ones that hold a
+        // lone Esc.
+        for (name, open, closed) in &walk {
+            let mut v = view_with_agents(vec![blocked_row("w", 10, None)]);
+            v.term = (30, 100);
+            open(&mut v);
+            let (mut scanner, mut carry, mut buf) = (Scanner::default(), Vec::new(), Vec::new());
+            handle_stdin(&mut v, &mut scanner, &mut carry, b"\x1b[27u", &mut buf)
+                .await
+                .unwrap();
+            overlay_keys::flush_lone_esc(&mut v, &mut scanner, &mut buf)
+                .await
+                .unwrap();
+            assert!(closed(&v), "CSI-u Esc closes {name}");
         }
 
         // Off the chip, a click inside the questions view reaches nothing

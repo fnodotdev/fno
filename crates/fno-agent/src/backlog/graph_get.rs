@@ -27,24 +27,13 @@ pub(crate) fn entry_status<'a>(entry: &'a Value) -> &'a str {
     entry.get(STATUS_KEY).and_then(Value::as_str).unwrap_or("?")
 }
 
-/// `graph.json`'s default location: `$FNO_STATE_DIR/graph.json`, else
-/// `$FNO_HOME/graph.json`, else `$HOME/.fno/graph.json`. `FNO_STATE_DIR` first:
-/// it is the root `fno.paths.state_dir` resolves, and `credentials::seal` pins it
-/// around a forwarded HOME, so a sealed Rust child reads the graph its parent
-/// wrote. A `~`-prefixed carrier expands like Python's, so both legs resolve
-/// the same store. Mirrors the FNO_HOME-first resolution every other
-/// client-side command in this crate uses. Does not read
-/// `config.paths.graph_json` - a batch convenience read is not where a
-/// config-driven relocation belongs, and `--graph` covers a test or an
-/// operator override in the meantime.
+/// `graph.json`'s default location: the one resolver the writers use
+/// (`settings::graph_path`), so a node filed through the porcelain reads back
+/// here. `FNO_HOME` does not move the backlog (the write guard in
+/// `store_exec` refuses a write that disagrees); `FNO_STATE_DIR` or a config
+/// `state_dir` does.
 pub(crate) fn default_graph_path() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_STATE_DIR").filter(|v| !v.is_empty()) {
-        return expand_home_prefix(&v).join("graph.json");
-    }
-    if let Some(v) = std::env::var_os("FNO_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(v).join("graph.json");
-    }
-    var_os_home().join(".fno").join("graph.json")
+    crate::backlog::settings::graph_path()
 }
 
 /// The store an owner at `cwd` reads: the configured Python state root
@@ -55,20 +44,6 @@ pub(crate) fn graph_path_for(cwd: &std::path::Path) -> PathBuf {
     crate::agents_config::state_dir(cwd)
         .map(|root| crate::state_layout::graph_anchor(&root))
         .unwrap_or_else(default_graph_path)
-}
-
-fn var_os_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-fn expand_home_prefix(v: &std::ffi::OsStr) -> PathBuf {
-    let s = v.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        return var_os_home().join(rest);
-    }
-    PathBuf::from(v)
 }
 
 /// Whether an external tracker backend is selected, resolved as
@@ -237,60 +212,5 @@ pub fn run_graph_get(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_state_dir_carrier_outranks_fno_home_for_the_default_graph() {
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prior_state = std::env::var_os("FNO_STATE_DIR");
-        let prior_home = std::env::var_os("FNO_HOME");
-        std::env::set_var("FNO_STATE_DIR", "/pinned-state");
-        std::env::set_var("FNO_HOME", "/pinned-home");
-
-        assert_eq!(
-            default_graph_path(),
-            PathBuf::from("/pinned-state").join("graph.json")
-        );
-
-        match prior_state {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        match prior_home {
-            Some(v) => std::env::set_var("FNO_HOME", v),
-            None => std::env::remove_var("FNO_HOME"),
-        }
-    }
-
-    fn write_graph(entries: &[Value]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("graph.json");
-        crate::graph_store::seed_rows(&path, entries).expect("seed graph.db");
-        dir
-    }
-
-    fn node(id: &str, slug: &str) -> Value {
-        serde_json::json!({"id": id, "slug": slug, "status": "ready"})
-    }
-
-    #[test]
-    fn an_external_backend_refuses_the_default_store_but_not_an_explicit_one() {
-        // The shared env lock, not a private one: lead_verdict_inputs' tests
-        // read FNO_TRACKER_BACKEND under `claims::test_env_lock`, and two
-        // locks would let this flip land mid-read there.
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FNO_TRACKER_BACKEND", "github");
-        let refused = run_graph_get(&["x-aaaa".to_string()]);
-        let dir = write_graph(&[node("x-aaaa", "fewer-gated")]);
-        let graph = dir.path().join("graph.json").display().to_string();
-        let overridden = run_graph_get(&["x-aaaa".to_string(), "--graph".to_string(), graph]);
-        std::env::remove_var("FNO_TRACKER_BACKEND");
-        assert_eq!(refused, 1);
-        assert_eq!(overridden, 0);
-    }
-}
+#[path = "graph_get_tests.rs"]
+mod tests;

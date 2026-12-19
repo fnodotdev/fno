@@ -7,6 +7,7 @@
 //! request on stdin (lane, text, reads, root, timeout), one JSON answer on
 //! stdout. A refusal is DATA (`ok: false`), not a process error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::Utc;
 use regex::Regex;
 use serde::Deserialize;
@@ -115,7 +116,7 @@ fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
     if let Ok(out) = Command::new("git")
         .arg("ls-files")
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout)
@@ -260,12 +261,15 @@ pub fn cites_decision_id(text: &str) -> bool {
 
 /// The known decision ids: every `decision_id` on an operator_decision row
 /// of the store, retired rows included (supersession history honestly cites
-/// retired ids), lowercase.
+/// retired ids), lowercase. The cold archive joins the read, so a
+/// row moved to `decisions-archive.jsonl` keeps its id resolvable, so the
+/// predicate stays no-row, not no-LIVE-row.
 pub fn known_decision_ids() -> Result<HashSet<String>, String> {
-    let (rows, _) = crate::decision_index::read_store_rows(
+    let (rows, _) = crate::decision_index::read_store_rows_everything(
         &crate::graph_get::default_graph_path(),
         &crate::decision_index::default_state_path("decisions.jsonl"),
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
         .filter(|row| {
@@ -385,7 +389,7 @@ fn head_sha(root: &Path) -> String {
     Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -816,8 +820,10 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let old_home = std::env::var("FNO_HOME").ok();
+        let old_state = std::env::var_os("FNO_STATE_DIR");
         let seeded = tempfile::tempdir().expect("tmp");
         std::env::set_var("FNO_HOME", seeded.path());
+        std::env::set_var("FNO_STATE_DIR", seeded.path());
         std::fs::write(
             seeded.path().join("decisions.jsonl"),
             format!(
@@ -861,11 +867,16 @@ mod tests {
         // read error instead of passing.
         let empty = tempfile::tempdir().expect("tmp");
         std::env::set_var("FNO_HOME", empty.path());
+        std::env::set_var("FNO_STATE_DIR", empty.path());
         assert!(check_decision_citations("no citation in this note").is_empty());
         let failures = check_decision_citations("per d-deadbeef");
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(failures[0].contains("could not be read"), "{}", failures[0]);
 
+        match old_state {
+            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+            None => std::env::remove_var("FNO_STATE_DIR"),
+        }
         match old_home {
             Some(v) => std::env::set_var("FNO_HOME", v),
             None => std::env::remove_var("FNO_HOME"),

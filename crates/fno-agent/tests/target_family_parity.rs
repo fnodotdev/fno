@@ -10,6 +10,8 @@
 //! Keep the case table and the normalizer in lockstep with the driver when
 //! a case is added.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
@@ -536,7 +538,6 @@ fn play_case(case: &Case) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
     let root = dir.path();
     let env0 = base_env(root);
-    let _ = std::fs::write(root.join(".path-migration-done"), "captured\n");
     let _ = std::fs::write(root.join("settings.yaml"), "");
     let mut node = NODE.to_string();
     if case.manifest {

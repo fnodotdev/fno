@@ -8,7 +8,8 @@
 //! lookup at the stub without a cross-test env race.
 
 #![cfg(unix)]
-
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
@@ -44,7 +45,7 @@ fn leaf_argv(label: &str, args: &[&str]) -> (Vec<String>, String) {
 
 /// The Fleet tab's argv reaches the worker census, which routes
 /// `--machines` to the fleet map. The leaf side of that door is pinned in
-/// fno-agent' `fleet_top_leaf_argv.rs`.
+/// fno-agent's `fleet_top_leaf_argv.rs`.
 #[test]
 fn fleet_tab_argv_reaches_the_census_machines_door() {
     let (argv, stderr) = leaf_argv("fleet", fno::org_model::FLEET_TOP_ARGV);

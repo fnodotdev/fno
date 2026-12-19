@@ -28,6 +28,9 @@ pub struct SpawnTiming {
     gate_ms: u64,
     guard_ms: u64,
     queued_ms: u64,
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The lane receipt and the registry row read it.
+    model_basis: Option<String>,
 }
 
 impl SpawnTiming {
@@ -38,6 +41,7 @@ impl SpawnTiming {
             gate_ms: 0,
             guard_ms: 0,
             queued_ms: 0,
+            model_basis: None,
         })
     }
 
@@ -54,6 +58,17 @@ impl SpawnTiming {
         self.guard_ms = self.guard_ms.saturating_add(duration_ms(guard));
     }
 
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The caller carries it to the lane's receipt and row
+    /// write.
+    pub fn record_model_basis(&mut self, basis: Option<String>) {
+        self.model_basis = basis;
+    }
+
+    pub fn model_basis(&self) -> Option<&str> {
+        self.model_basis.as_deref()
+    }
+
     pub fn client_stage_ms(&self) -> serde_json::Value {
         serde_json::json!({
             "seam": self.seam_ms,
@@ -68,11 +83,23 @@ fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-/// Admit one argv. `Ok` is the argv to parse; `Err` is the exit code of a
+/// The seam's answer for one spawn argv: the argv to parse, and the basis
+/// string the compose answered for the model pin it applied, if any. A
+/// non-spawn argv carries no basis.
+pub struct SpawnAdmitted {
+    pub argv: Vec<String>,
+    pub model_basis: Option<String>,
+}
+
+/// Admit one argv. `Ok` is the admitted spawn (the argv to parse plus the
+/// model-pin basis the compose answered); `Err` is the exit code of a
 /// refusal whose lines are already printed.
-pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
+pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     if args.first().map(String::as_str) != Some("spawn") {
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     }
     // The positional boundary reads the CALLER's raw spelling, at the seam's
     // front, before any rewrite: resolve_prompt_file splices --message=<text>
@@ -82,7 +109,10 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     // prompt-file resolve, normalize and the parse unchanged.
     let Some(tail) = args.get(1..) else {
         // ["spawn"] alone: nothing to rewrite.
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     };
     // The + spelling folds before the boundary reads the line, so the
     // boundary, the parse and the daemon vocabulary answer one grammar
@@ -106,7 +136,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
             return Err(2);
         }
     };
-    let args = crate::spawn_admission::resolve_prompt_file(args).map_err(|(reason, code)| {
+    let args = crate::spawn::runbook::resolve_prompts(args).map_err(|(reason, code)| {
         eprintln!("{reason}");
         code
     })?;
@@ -119,6 +149,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
             .map(|r| r.entries)
             .unwrap_or_default();
     let mut names: HashSet<String> = entries.iter().map(|e| e.name.clone()).collect();
+    names.extend(handover_worker_names(None));
     let mut args = args;
     if let Some(line) = resume_route_pin(&mut args, &entries) {
         eprintln!("{line}");
@@ -127,25 +158,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     let typed = flag_value(&args[1..], &["--name"]).is_some();
     // `--print` launches nothing, so it reserves nothing.
     let print = has_flag(&args[1..], "", &["--print"]);
-    let admitted = loop {
-        let admitted = crate::spawn_admission::admit(&args, &here, &names);
-        let Some(name) = reservable_name(&admitted, print) else {
-            break admitted;
-        };
-        match reserve_name(&name, None) {
-            Ok(()) => break admitted,
-            // A minted name another spawn holds: mint the next suffix. The
-            // mint gives up past `-5`, and that refusal ends the loop.
-            Err(_) if !typed && names.insert(name.clone()) => continue,
-            Err(holder) => {
-                eprintln!(
-                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
-                     inside its launch window; pass another --name or wait for that spawn"
-                );
-                return Err(2);
-            }
-        }
-    };
+    let admitted = admit_and_reserve(&args, &here, &mut names, &home, print, typed)?;
     for line in &admitted.stderr {
         eprintln!("{line}");
     }
@@ -155,16 +168,9 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     if let Some(code) = admitted.exit {
         return Err(code);
     }
-    for event in &admitted.events {
-        let fields: Vec<(&str, serde_json::Value)> = event
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
-    }
+    emit_model_events(&home, &admitted.events);
     let argv = admitted.argv;
+    let model_basis = admitted.model_basis;
     if let Some(refusal) = gate_seed(&argv)
         .and_then(|seed| crate::capability_leaves::loop_refusal(&spawn_harness(&argv), &seed, None))
     {
@@ -184,7 +190,51 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         argv.splice(1..1, ["--harness".to_string(), harness]);
     }
     crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
-    Ok(argv)
+    Ok(SpawnAdmitted { argv, model_basis })
+}
+
+/// Admit, then reserve the spawn's name. A minted name another spawn holds
+/// mints the next suffix; the mint gives up past `-5`, and that refusal ends
+/// the spawn with code 2.
+fn admit_and_reserve(
+    args: &[String],
+    here: &Path,
+    names: &mut HashSet<String>,
+    home: &crate::paths::AgentsHome,
+    print: bool,
+    typed: bool,
+) -> Result<crate::spawn_admission::Admission, i32> {
+    loop {
+        let admitted = crate::spawn_admission::admit(args, here, names, home);
+        let Some(name) = reservable_name(&admitted, print) else {
+            return Ok(admitted);
+        };
+        match reserve_name(&name, None) {
+            Ok(()) => return Ok(admitted),
+            Err(_) if !typed && names.insert(name.clone()) => continue,
+            Err(holder) => {
+                eprintln!(
+                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
+                     inside its launch window; pass another --name or wait for that spawn"
+                );
+                return Err(2);
+            }
+        }
+    }
+}
+
+/// The compose's model_vendor_mismatch events replay verbatim to the
+/// session's events file.
+fn emit_model_events(home: &crate::paths::AgentsHome, events: &[serde_json::Value]) {
+    for event in events {
+        let fields: Vec<(&str, serde_json::Value)> = event
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
+    }
 }
 
 /// The name an admitted spawn must reserve. A refusal carries an empty argv,
@@ -306,6 +356,22 @@ fn resume_route_refusal(
         quote(row_harness),
         route_or_model,
     )
+}
+
+/// Worker names that a live `spawn-handover:<name>` window claim holds on a
+/// node. The name reservation below dies with its client and the registry row
+/// lands seconds later, so a second spawn in that gap reads the name free and
+/// writes the same holder on its own node. The window claim outlives both.
+pub(crate) fn handover_worker_names(root: Option<&Path>) -> HashSet<String> {
+    crate::claims::list(Some("node:"), root, false)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            r.holder
+                .strip_prefix(crate::spawn_guard::HANDOVER_HOLDER_PREFIX)
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// Reserve a worker name while this spawn client runs. The registry holds no
@@ -567,12 +633,29 @@ pub(crate) fn granted_dirs(cwd: &Path, sealed: bool) -> Vec<String> {
     }
 }
 
-/// The eval sandbox's Claude config root: `<state dir>/evals/claude-config`.
+/// The eval sandbox's Claude config root: `<state dir>/db/evals/claude-config`,
+/// or the legacy `<state dir>/evals/claude-config` while it exists. The
+/// sealed login is a Keychain item keyed by this path, so the mover leaves
+/// the legacy folder in place and this read keeps naming it.
 /// A sealed claude eval worker pins this root, so the harness's own state
 /// writes (transcripts, history, config) land under the fno eval dir instead
 /// of the user's `~/.claude`. `None` when no state dir resolves.
 pub fn evals_claude_config_dir() -> Option<PathBuf> {
-    crate::backlog::settings::state_dir().map(|state| state.join("evals").join("claude-config"))
+    let state = crate::backlog::settings::state_dir()?;
+    let legacy = state.join("evals").join("claude-config");
+    if legacy.is_dir() {
+        return Some(legacy);
+    }
+    let evals = crate::state_layout::place_dir(&state, "evals")?;
+    Some(evals.join("claude-config"))
+}
+
+/// The projects root a claude eval worker's transcripts land in: the
+/// sandbox's `projects/`. The worker's `CLAUDE_CONFIG_DIR` pin sends its
+/// state writes here, so this is the root every trial-transcript cleanup
+/// for a claude attempt must aim at. `None` when no sandbox resolves.
+pub fn evals_claude_projects_dir() -> Option<PathBuf> {
+    evals_claude_config_dir().map(|dir| dir.join("projects"))
 }
 
 /// Stage the sandbox so a pinned worker keeps its ambient context while its
@@ -622,6 +705,15 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
         let Ok(bytes) = std::fs::read(&from) else {
             continue;
         };
+        // The ambient 99999 copied verbatim would disable claude's own
+        // project-dir expiry inside the sandbox. The sandbox stages its own
+        // short window; an unparseable source keeps the verbatim copy, the
+        // same degrade posture as every other stage step.
+        let bytes = if name == "settings.json" {
+            staged_settings_bytes(&bytes)
+        } else {
+            bytes
+        };
         let tmp = dir.join(format!("{name}.stage-{tag}"));
         if std::fs::write(&tmp, &bytes).is_ok() {
             std::fs::rename(&tmp, dir.join(name)).ok();
@@ -648,6 +740,29 @@ pub fn stage_evals_claude_config() -> Option<PathBuf> {
 
 /// The state files a pinned worker needs copied to run headless.
 const STAGED_STATE_FILES: [&str; 3] = [".credentials.json", ".claude.json", "settings.json"];
+
+/// The eval sandbox's own cleanup window, in days. The runner's 14-day
+/// kept-transcript window governs first on a failed attempt, so 30 outlasts
+/// it without pinning residue forever the way the ambient `99999` does.
+const EVALS_CLEANUP_PERIOD_DAYS: i64 = 30;
+
+/// `settings.json` bytes for the sandbox: the verbatim copy with
+/// `cleanupPeriodDays` set to [`EVALS_CLEANUP_PERIOD_DAYS`]. An unparseable
+/// source returns the bytes untouched, so a staged spawn never fails on a
+/// file claude tolerates as absent.
+fn staged_settings_bytes(bytes: &[u8]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return bytes.to_vec();
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return bytes.to_vec();
+    };
+    obj.insert(
+        "cleanupPeriodDays".to_string(),
+        serde_json::json!(EVALS_CLEANUP_PERIOD_DAYS),
+    );
+    serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec())
+}
 
 /// How old a stage temp must read before a sweep calls it abandoned and not
 /// a write still settling (the same bound the Claude temp reaper holds).
@@ -680,422 +795,5 @@ pub(crate) fn pin_worktree_policy(args: &[String], here: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(tokens: &[&str]) -> Vec<String> {
-        tokens.iter().map(|t| t.to_string()).collect()
-    }
-
-    fn resume_row(harness: &str, model: Option<&str>) -> crate::state::RegistryEntry {
-        let mut row = crate::state::RegistryEntry::default();
-        row.name = "t-resumed".to_string();
-        row.harness = Some(harness.to_string());
-        row.model = model.map(str::to_string);
-        row.cwd = "/wt/t-resumed".to_string();
-        row.harness_session_id = Some("11111111-2222-3333-4444-555555555555".to_string());
-        row
-    }
-
-    #[test]
-    fn resume_pin_injects_the_row_harness_and_model_axes_left_free() {
-        let row = resume_row("claude", Some("never-a-declared-model"));
-        let mut args = argv(&[
-            "spawn",
-            "--name",
-            "t-resumed",
-            "--resume=11111111-2222-3333-4444-555555555555",
-            "--cwd",
-            "/wt/t-resumed",
-            "hello",
-        ]);
-        let refusal = resume_route_pin(&mut args, &[row]);
-        assert!(refusal.is_none(), "the pin admits: {refusal:?}");
-        let joined = args.join(" ");
-        assert!(
-            joined.contains("--harness claude"),
-            "the row harness pins: {joined}"
-        );
-        assert!(
-            joined.contains("-m never-a-declared-model"),
-            "the row model pins when no lane serves it: {joined}"
-        );
-    }
-
-    #[test]
-    fn resume_pin_leaves_a_no_row_resume_untouched() {
-        let mut args = argv(&[
-            "spawn",
-            "--name",
-            "t-unknown",
-            "--resume=99999999-2999-3333-4444-555555555555",
-            "hello",
-        ]);
-        let refusal = resume_route_pin(&mut args, &[]);
-        assert!(refusal.is_none(), "no row admits unchanged: {refusal:?}");
-        assert!(
-            !args.contains(&"--harness".to_string()),
-            "no row, no pin: {:?}",
-            args
-        );
-    }
-
-    #[test]
-    fn a_resume_harness_contradiction_refuses_with_the_corrected_command() {
-        let row = resume_row("claude", None);
-        let mut args = argv(&[
-            "spawn",
-            "--name",
-            "t-resumed",
-            "--resume=11111111-2222-3333-4444-555555555555",
-            "-H",
-            "codex",
-            "hello",
-        ]);
-        let err = resume_route_pin(&mut args, &[row])
-            .expect("a harness contradiction refuses with the corrected command");
-        assert!(
-            err.contains("--resume=11111111-2222-3333-4444-555555555555"),
-            "the corrected command carries the glued spelling: {err}"
-        );
-        assert!(
-            err.contains("-H claude") && err.contains("--substrate thread"),
-            "the corrected command carries the row harness and thread lane: {err}"
-        );
-    }
-
-    #[test]
-    fn a_name_another_spawn_reserved_refuses_and_names_its_holder() {
-        let tmp = tempfile::tempdir().unwrap();
-        let rival = |pid: u32| crate::claims::AcquireOpts {
-            pid: Some(pid),
-            root: Some(tmp.path().to_path_buf()),
-            ..Default::default()
-        };
-        // A live rival client holds the name: the race refuses and names it.
-        let _ = crate::claims::acquire(
-            "spawn-name:t-second-pass",
-            "spawn-cli:1",
-            rival(std::process::id()),
-        );
-        assert_eq!(
-            reserve_name("t-Second-Pass", Some(tmp.path())),
-            Err("spawn-cli:1".to_string())
-        );
-        // A rival client that exited frees the name with no release.
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead = child.id();
-        child.wait().unwrap();
-        let _ = crate::claims::acquire("spawn-name:t-gone", "spawn-cli:2", rival(dead));
-        assert_eq!(reserve_name("t-gone", Some(tmp.path())), Ok(()));
-    }
-
-    #[test]
-    fn a_refused_admission_reserves_no_name_and_keeps_its_reason() {
-        let refused = crate::spawn_admission::Admission {
-            argv: Vec::new(),
-            stderr: vec!["fno agent spawn: refused".to_string()],
-            exit: Some(2),
-            stdout: None,
-            take_over: None,
-            events: Vec::new(),
-        };
-        assert_eq!(reservable_name(&refused, false), None);
-        assert_eq!(refused.stderr, ["fno agent spawn: refused"]);
-        let ok = crate::spawn_admission::Admission {
-            argv: argv(&["spawn", "--name", "w1"]),
-            exit: None,
-            ..refused
-        };
-        assert_eq!(reservable_name(&ok, false), Some("w1".to_string()));
-        assert_eq!(reservable_name(&ok, true), None);
-    }
-
-    #[test]
-    fn a_sealed_spawn_carries_no_grant_and_any_other_keeps_them() {
-        let cwd = Path::new(".");
-        assert!(granted_dirs(cwd, true).is_empty());
-        assert_eq!(granted_dirs(cwd, false), worker_writable_dirs(cwd));
-    }
-
-    /// One env pin that restores the previous value on drop. Scoped here so
-    /// the seam test does not depend on another module's fixture.
-    struct EnvPin(&'static str, Option<std::ffi::OsString>);
-
-    impl EnvPin {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let old = std::env::var_os(name);
-            std::env::set_var(name, value);
-            EnvPin(name, old)
-        }
-    }
-
-    impl Drop for EnvPin {
-        fn drop(&mut self) {
-            match self.1.take() {
-                Some(v) => std::env::set_var(self.0, v),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
-
-    #[test]
-    fn the_vault_slice_beside_a_vault_plans_dir_is_granted_and_a_covered_parent_is_not() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let base = std::env::temp_dir().join(format!("fno-seam-vault-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let proj = base.join("proj");
-        std::fs::create_dir_all(proj.join(".fno")).unwrap();
-        let config = base.join("config.toml");
-
-        // Scenario A: a vault plans dir grants the slice beside it.
-        let plans = base.join("vault/internal/fno/plans");
-        std::fs::create_dir_all(&plans).unwrap();
-        std::fs::write(
-            &config,
-            format!(
-                "plans_dir = \"{}\"\n\n[project]\nid = \"fno\"\n",
-                plans.display()
-            ),
-        )
-        .unwrap();
-        let _cfg = EnvPin::set("FNO_CONFIG", &config);
-        let _state = EnvPin::set("FNO_STATE_DIR", &base.join("state"));
-        let dirs = worker_writable_dirs(&proj);
-        let slice = plans
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert!(
-            dirs.contains(&slice),
-            "the vault slice rides the grant: {dirs:?}"
-        );
-
-        // Scenario B: a plans dir inside the state root adds no parent grant.
-        let covered = base.join("state/spaces/fno/plans");
-        std::fs::create_dir_all(&covered).unwrap();
-        std::fs::write(
-            &config,
-            format!(
-                "plans_dir = \"{}\"\n\n[project]\nid = \"fno\"\n",
-                covered.display()
-            ),
-        )
-        .unwrap();
-        let dirs = worker_writable_dirs(&proj);
-        let covered_str = covered
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let slice_str = covered.parent().unwrap().to_string_lossy().into_owned();
-        assert!(
-            dirs.contains(&covered_str),
-            "the covered plans dir still rides: {dirs:?}"
-        );
-        assert!(
-            !dirs.contains(&slice_str),
-            "no parent already under a grant joins: {dirs:?}"
-        );
-
-        // Scenario C: a plans dir whose leaf is not `plans` grants no parent.
-        let shallow = base.join("shallow/plans-dir");
-        std::fs::create_dir_all(&shallow).unwrap();
-        std::fs::write(
-            &config,
-            format!(
-                "plans_dir = \"{}\"\n\n[project]\nid = \"fno\"\n",
-                shallow.display()
-            ),
-        )
-        .unwrap();
-        let dirs = worker_writable_dirs(&proj);
-        let shallow_str = shallow
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let shallow_parent = shallow
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert!(
-            dirs.contains(&shallow_str),
-            "the plans dir itself still rides: {dirs:?}"
-        );
-        assert!(
-            !dirs.contains(&shallow_parent),
-            "no parent of a non-plans-leaf dir joins: {dirs:?}"
-        );
-
-        // Scenario D: a plans leaf under a slice not named for the project
-        // grants no parent.
-        let wide = base.join("wide/plans");
-        std::fs::create_dir_all(&wide).unwrap();
-        std::fs::write(
-            &config,
-            format!(
-                "plans_dir = \"{}\"\n\n[project]\nid = \"fno\"\n",
-                wide.display()
-            ),
-        )
-        .unwrap();
-        let dirs = worker_writable_dirs(&proj);
-        let wide_str = wide.canonicalize().unwrap().to_string_lossy().into_owned();
-        let wide_parent = wide
-            .parent()
-            .unwrap()
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert!(
-            dirs.contains(&wide_str),
-            "the plans dir still rides: {dirs:?}"
-        );
-        assert!(
-            !dirs.contains(&wide_parent),
-            "no parent outside the project-named slice joins: {dirs:?}"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
-        let code = |extra: &[&str]| {
-            let mut t = vec!["spawn", "w", "-H", "codex"];
-            t.extend_from_slice(extra);
-            t.extend_from_slice(&["--", "/fno:target x-1"]);
-            is_bounded_codex_code_spawn(&argv(&t))
-        };
-        assert!(code(&[]));
-        assert!(!code(&["--yolo"]));
-        assert!(!code(&["--promote"]));
-        assert!(!code(&["--once"]));
-        assert!(!code(&["--permission-mode", "danger-full-access"]));
-        assert!(is_bounded_codex_code_spawn(&argv(&[
-            "spawn", "w", "-H", "codex", "--node", "x-1", "--", "hi"
-        ])));
-        assert!(!is_bounded_codex_code_spawn(&argv(&[
-            "spawn", "w", "-H", "codex", "--", "say hi"
-        ])));
-        assert!(!is_bounded_codex_code_spawn(&argv(&[
-            "spawn",
-            "w",
-            "-H",
-            "claude",
-            "--",
-            "/fno:target x-1"
-        ])));
-    }
-
-    #[test]
-    fn the_loop_gate_judges_a_prompt_file_seed_but_never_reads_stdin() {
-        let file = std::env::temp_dir().join(format!("fno-gate-seed-{}.txt", std::process::id()));
-        std::fs::write(&file, "/fno:target x-1").unwrap();
-        let path = file.to_string_lossy().into_owned();
-        assert_eq!(
-            gate_seed(&argv(&["spawn", "--name", "w", "--prompt-file", &path])).as_deref(),
-            Some("/fno:target x-1")
-        );
-        assert_eq!(
-            gate_seed(&argv(&[
-                "spawn",
-                "--name",
-                "w",
-                "--prompt-file",
-                &path,
-                "--",
-                "hi"
-            ]))
-            .as_deref(),
-            Some("hi")
-        );
-        assert_eq!(
-            gate_seed(&argv(&["spawn", "--name", "w", "--prompt-file", "-"])),
-            None
-        );
-        std::fs::remove_file(&file).ok();
-    }
-
-    #[test]
-    fn evals_sandbox_resolves_under_the_state_dir() {
-        let state = tempfile::tempdir().expect("tempdir");
-        // SAFETY: single-key env write, restored before the test returns; the
-        // crate's other env-scoped tests hold the same contract.
-        let previous = std::env::var_os("FNO_STATE_DIR");
-        unsafe { std::env::set_var("FNO_STATE_DIR", state.path()) };
-        assert_eq!(
-            evals_claude_config_dir(),
-            Some(state.path().join("evals").join("claude-config"))
-        );
-        match previous {
-            Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
-            None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
-        }
-    }
-
-    #[test]
-    fn staging_copies_the_ambient_auth_files_into_the_sandbox() {
-        let state = tempfile::tempdir().expect("tempdir");
-        let ambient = tempfile::tempdir().expect("tempdir");
-        std::fs::write(ambient.path().join(".credentials.json"), br#"{"auth":1}"#).unwrap();
-        std::fs::write(
-            ambient.path().join(".claude.json"),
-            br#"{"onboarded":true}"#,
-        )
-        .unwrap();
-        std::fs::write(ambient.path().join("settings.json"), br#"{"model":"opus"}"#).unwrap();
-        let plugins = ambient.path().join("plugins");
-        std::fs::create_dir_all(&plugins).unwrap();
-        std::fs::write(ambient.path().join("unrelated.txt"), b"skip").unwrap();
-        // SAFETY: same single-key contract as the resolver test above.
-        let state_previous = std::env::var_os("FNO_STATE_DIR");
-        let config_previous = std::env::var_os("CLAUDE_CONFIG_DIR");
-        unsafe {
-            std::env::set_var("FNO_STATE_DIR", state.path());
-            std::env::set_var("CLAUDE_CONFIG_DIR", ambient.path());
-        }
-        let staged = stage_evals_claude_config().expect("staged sandbox");
-        assert_eq!(staged, state.path().join("evals").join("claude-config"));
-        // An abandoned temp from a dead runner sweeps on a later stage; a
-        // fresh temp (a live stage) survives.
-        let orphan = staged.join(".claude.json.stage-dead");
-        std::fs::write(&orphan, b"{}").unwrap();
-        {
-            let f = std::fs::File::options().write(true).open(&orphan).unwrap();
-            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
-                .unwrap();
-        }
-        let fresh = staged.join(".credentials.json.stage-live");
-        std::fs::write(&fresh, b"{}").unwrap();
-        assert!(stage_evals_claude_config().is_some());
-        assert!(!orphan.exists());
-        assert!(fresh.exists());
-        std::fs::remove_file(&fresh).ok();
-        let creds = std::fs::read(staged.join(".credentials.json")).unwrap();
-        assert_eq!(creds, br#"{"auth":1}"#);
-        let onboarding = std::fs::read(staged.join(".claude.json")).unwrap();
-        assert_eq!(onboarding, br#"{"onboarded":true}"#);
-        assert!(!staged.join("unrelated.txt").exists());
-        let link = std::fs::read_link(staged.join("plugins")).expect("plugins symlink");
-        assert_eq!(link, plugins);
-        assert!(staged.join("settings.json").is_file());
-        match state_previous {
-            Some(v) => unsafe { std::env::set_var("FNO_STATE_DIR", v) },
-            None => unsafe { std::env::remove_var("FNO_STATE_DIR") },
-        }
-        match config_previous {
-            Some(v) => unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", v) },
-            None => unsafe { std::env::remove_var("CLAUDE_CONFIG_DIR") },
-        }
-    }
-}
+#[path = "spawn_seam_tests.rs"]
+mod tests;

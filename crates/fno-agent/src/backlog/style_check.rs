@@ -8,6 +8,7 @@
 //! contract: sentence splitting, the condition keyword, flag masking, and the
 //! thematic-break line shape.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -38,6 +39,15 @@ fn banned_modals() -> &'static BTreeSet<&'static str> {
 fn banned_fillers() -> &'static BTreeSet<&'static str> {
     static SET: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| ["please", "thanks", "basically"].into_iter().collect())
+}
+
+/// Rule 13 wording: prose and machine-printed text say "command". The plural
+/// rides the same set. Quoted and backticked spans mask out first, so naming
+/// the word stays a mention; the tree-wide CI gate is the backstop for
+/// source that the prose lint never reads.
+fn banned_wording() -> &'static BTreeSet<&'static str> {
+    static SET: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| ["verb", "verbs"].into_iter().collect())
 }
 
 /// Rule 8 filler phrases, matched in the lowered sentence.
@@ -173,6 +183,9 @@ static_re!(code_double_re, r"``([^`]+)``");
 static_re!(code_single_re, r"`([^`]+)`");
 static_re!(link_re, r"\[([^\]]+)\]\([^)]*\)");
 static_re!(quote_re, r#""[^"]*""#);
+// The CI wording gate spares these single-quoted keys, so the authoring lint
+// does too; a general single-quote mask would swallow contractions.
+static_re!(quote_key_re, r"'(?:verbs?|verb_source|verb_hint)'"); // verb-wording: allow
 static_re!(url_re, r"[A-Za-z][A-Za-z0-9_.+-]*://\S*");
 static_re!(
     path_re,
@@ -322,7 +335,7 @@ pub fn mask(text: &str) -> String {
 fn mask_inline(line: &str) -> String {
     // None of the patterns can match a line without punctuation or marker
     // characters; the fast path keeps long plain bodies linear.
-    if !line.contains(['<', '`', '[', '"', '-', '/', ':', '_', '.']) {
+    if !line.contains(['<', '`', '[', '"', '\'', '-', '/', ':', '_', '.']) {
         return line.to_string();
     }
     let mut line = comment_span_re().replace_all(line, "").into_owned();
@@ -334,6 +347,7 @@ fn mask_inline(line: &str) -> String {
         .into_owned();
     line = link_re().replace_all(&line, "${1}").into_owned();
     line = quote_re().replace_all(&line, PLACEHOLDER).into_owned();
+    line = quote_key_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = flag_re().replace_all(&line, "${1}x").into_owned();
     line = url_re().replace_all(&line, PLACEHOLDER).into_owned();
     line = path_re().replace_all(&line, PLACEHOLDER).into_owned();
@@ -486,6 +500,17 @@ fn check_sentence(sentence: &str, index: usize, is_list: bool) -> Vec<Violation>
                 ),
             });
         }
+        if banned_wording().contains(lowered.as_str()) {
+            out.push(Violation {
+                rule: 13,
+                sentence_index: index,
+                sentence: sentence.to_string(),
+                detail: format!(
+                    "sentence {shown} uses \"{}\". Machine-printed text says \"command\". Write \"slash command\" or \"CLI command\" to tell the two apart.",
+                    quote_safe(word)
+                ),
+            });
+        }
     }
     let lowered_sentence = sentence.to_lowercase();
     for phrase in BANNED_FILLER_PHRASES {
@@ -613,6 +638,7 @@ pub(crate) fn rule_names(rule: &u32) -> &'static str {
         10 => "number",
         11 => "dnumber",
         12 => "routes",
+        13 => "wording",
         _ => "?",
     }
 }
@@ -995,7 +1021,13 @@ pub fn check_cannot_claims(masked: &str) -> Vec<Violation> {
     for line in text.split('\n') {
         for sentence in split_sentences(line) {
             let lowered_sentence = sentence.to_lowercase();
-            let Some(found) = cannot_claim_re().find(&lowered_sentence) else {
+            // A marker inside a hyphenated token is a name, not a claim:
+            // `t-spawn-promote-cannot` is a worker.
+            let Some(found) = cannot_claim_re().find_iter(&lowered_sentence).find(|m| {
+                let before = lowered_sentence[..m.start()].chars().next_back();
+                let after = lowered_sentence[m.end()..].chars().next();
+                !matches!(before, Some('-' | '_' | '/')) && !matches!(after, Some('-' | '_' | '/'))
+            }) else {
                 continue;
             };
             // ends_with on the prefix, never a [start-4..start] slice: the
@@ -1046,6 +1078,13 @@ pub fn check(text: &str, surface: &str, word_cap: Option<usize>) -> Vec<Violatio
     violations
 }
 
+/// Rule 13 alone. A PR title or a commit subject is a label, not a sentence,
+/// so the length and mood rules do not govern it, but the word "verb" still
+/// does. Quoted and backticked mentions mask out as they do in prose.
+pub fn wording_violations(text: &str) -> Vec<Violation> {
+    run(text).into_iter().filter(|v| v.rule == 13).collect()
+}
+
 /// `check` with the store's number map armed. On the pr-body surface the map
 /// turns a bare, standalone hash that holds a number into a rule-10
 /// violation, so prose prefers the readable short form. The base `check`
@@ -1061,6 +1100,9 @@ pub fn check_with_numbers(
     if surface == "pr-body" && !held.is_empty() {
         let masked = mask(text);
         for (i, line) in masked.split('\n').enumerate() {
+            if is_retarget_line(line) {
+                continue;
+            }
             violations.extend(check_node_numbers(line, i, held));
         }
     }
@@ -1070,10 +1112,21 @@ pub fn check_with_numbers(
     if matches!(surface, "pr-body" | "mail" | "markdown") && !held.is_empty() {
         let masked = mask(text);
         for (i, line) in masked.split('\n').enumerate() {
+            if is_retarget_line(line) {
+                continue;
+            }
             violations.extend(check_decision_numbers(line, i, held));
         }
     }
     violations
+}
+
+/// A Retarget closure line: the keyword and three bare tokens, the shape the
+/// closure parser binds. The number pair form has no room on it, so rules 10
+/// and 11 leave the whole line alone.
+fn is_retarget_line(line: &str) -> bool {
+    crate::runtime::org_board::pr_closure::retarget_line_rest(line)
+        .is_some_and(|rest| rest.split_whitespace().count() == 3)
 }
 
 /// Rule 10: a standalone hash whose number exists reads best with the number
@@ -1293,7 +1346,7 @@ pub(crate) fn repo_root() -> PathBuf {
     }
     if let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1331,7 +1384,7 @@ fn run_git(argv: &[String], repo: &std::path::Path, label: &str) -> Result<(Stri
     let out = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match out {
         Err(e) => {
             eprintln!("style: {label} failed: {e}");
@@ -1439,7 +1492,7 @@ fn existed_at_base(rel: &str, diff_base: &str, repo: &std::path::Path) -> bool {
         .args(["-C"])
         .arg(repo)
         .args(["cat-file", "-e", &format!("{diff_base}:{rel}")])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -1477,6 +1530,96 @@ and it is not in {diff_base} either. Paths resolve against the current directory
     Ok(out)
 }
 
+/// Markdown by the same definition the docs gate uses: `.md` and `.mdx`.
+/// The docs gate owns the predicate (`crate::gate::docs_gate::is_doc_file`);
+/// this wrapper delegates so the two definitions cannot drift. The diff arm
+/// read bare `.md` only, which is how a committed `.mdx` change read as zero
+/// changed files and the gate passed with zero coverage.
+fn is_markdown_rel(rel: &str) -> bool {
+    crate::gate::docs_gate::is_doc_file(rel)
+}
+
+/// Decode a git C-quoted path: `"quoted \"name\".md"`. git quotes a name
+/// holding a double quote, a backslash or a control byte even with
+/// `core.quotePath=false`. On a malformed escape the decode stops
+/// substituting, and the caller keeps the raw form as a fallback, so an odd
+/// escape can shorten a name but never drop the file from the guard.
+fn unquote_c_style(path: &str) -> String {
+    if !(path.len() >= 2 && path.starts_with('"') && path.ends_with('"')) {
+        return path.to_string();
+    }
+    let inner = &path[1..path.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => out.push('\u{7}'),
+            Some('b') => out.push('\u{8}'),
+            Some('f') => out.push('\u{c}'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('v') => out.push('\u{b}'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(first @ '0'..='7') => {
+                let mut val = first.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.clone().next().and_then(|d| d.to_digit(8)) {
+                        Some(d) => {
+                            val = val * 8 + d;
+                            chars.next();
+                        }
+                        None => break,
+                    }
+                }
+                if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Uncommitted markdown paths, from `git status --porcelain` (v1) stdout.
+/// Line shape is `XY <path>`; a rename reads `XY <old> -> <new>` and the NEW
+/// path is what the worktree holds, so an embedded arrow splits at the last
+/// one. A C-quoted path decodes before the predicate, and the raw quoted
+/// form stays a fallback. Untracked (`??`) entries count: a mid-draft file
+/// is exactly the input the zero receipt must refuse to skip. Pure over
+/// stdout so the contract unit-tests without a repo.
+fn dirty_markdown_from_porcelain(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.len() < 4 {
+            continue;
+        }
+        let path = &line[3..];
+        let path = match path.rsplit_once(" -> ") {
+            Some((_, new)) => new,
+            None => path,
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let unquoted = unquote_c_style(path);
+        if is_markdown_rel(&unquoted) || is_markdown_rel(path.trim_matches('"')) {
+            out.push(unquoted);
+        }
+    }
+    out
+}
+
 fn style_skip_receipt(names: &[String], err: bool) {
     if names.is_empty() {
         return;
@@ -1501,10 +1644,82 @@ so nothing was checked."
     2
 }
 
+/// The dirty-tree guard behind style_added_lines' zero receipt: refuse
+/// (exit 2) when markdown with uncommitted changes went unread.
+fn refuse_unread_dirty_markdown(
+    diff_base: &str,
+    repo: &std::path::Path,
+) -> Result<(Vec<Violation>, usize, usize, Vec<String>), i32> {
+    // --untracked-files=all: the default collapses a fully untracked
+    // directory to `?? dir/`, whose name carries no markdown suffix, so a
+    // draft in a new directory would slip past this guard as a false
+    // clean. The flag lists every untracked file on its own line.
+    let (status_out, _) = run_git(
+        &[
+            "git".to_string(),
+            "-c".to_string(),
+            "core.quotePath=false".to_string(),
+            "status".to_string(),
+            "--porcelain".to_string(),
+            "--untracked-files=all".to_string(),
+        ],
+        repo,
+        "listing uncommitted changes",
+    )?;
+    let dirty = dirty_markdown_from_porcelain(&status_out);
+    if !dirty.is_empty() {
+        eprintln!(
+            "style: --diff-base reads committed changes only, and no committed \
+markdown changed since {diff_base}. These markdown files carry uncommitted \
+changes the gate did not read, so a pass here would be silent:\n  {}\n\
+commit them first, or pass --files to read them as they are.",
+            dirty.join("\n  ")
+        );
+        return Err(2);
+    }
+    Ok((Vec::new(), 0, 0, Vec::new()))
+}
+
+/// A pre-rename path keyed by its new path (old -> new).
+type RenameMap = std::collections::BTreeMap<String, String>;
+
+/// Pre-rename paths keyed by new path, from an UNSCOPED name-status pass:
+/// rename detection needs both sides visible, which a per-file pathspec
+/// denies. A skipped detection refuses (exit 2): moved files would bill
+/// as authored prose.
+fn rename_map(diff_base: &str, repo: &std::path::Path) -> Result<RenameMap, i32> {
+    let (name_status_stdout, name_status_stderr) = run_git(
+        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
+        repo,
+        &format!("rename detection ({diff_base}...HEAD)"),
+    )?;
+    if name_status_stderr.contains("rename detection was skipped") {
+        eprintln!(
+            "style: git skipped rename detection despite the pinned limit ({}); \
+refusing to bill moved files as authored prose",
+            name_status_stderr.trim()
+        );
+        return Err(2);
+    }
+    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
+    for line in name_status_stdout.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() == 3 && parts[0].starts_with('R') {
+            renames.insert(parts[2].to_string(), parts[1].to_string());
+        }
+    }
+    Ok(renames)
+}
+
 /// The added-lines scan: (violations, inspected, changed-files, unexplained).
 /// Per changed markdown file anywhere in the repo, only the ADDED lines since
 /// diff_base are checked. A style-exception marker does not skip a file here:
 /// a marker at the top of a file cannot scope a line written later.
+/// The committed set resolved to nothing on an unscoped --diff-base run:
+/// ask the worktree whether uncommitted markdown was the real input before
+/// the zero receipt passes. A silent 0/0 on a dirty docs tree reads as a
+/// green gate with zero coverage. A dirty tree refuses with exit 2 naming
+/// the files; a clean tree is the legal true negative.
 fn style_added_lines(
     diff_base: &str,
     files: &[String],
@@ -1536,28 +1751,21 @@ fn style_added_lines(
         &repo,
         &format!("listing changed files ({diff_base}...HEAD)"),
     )?;
-    // Pre-rename paths, keyed by new path, from an UNSCOPED name-status pass:
-    // rename detection needs both sides visible, which a per-file pathspec denies.
-    let (name_status_stdout, name_status_stderr) = run_git(
-        &pinned_diff_argv(&["--name-status", &format!("{diff_base}...HEAD")]),
-        &repo,
-        &format!("rename detection ({diff_base}...HEAD)"),
-    )?;
-    if name_status_stderr.contains("rename detection was skipped") {
-        eprintln!(
-            "style: git skipped rename detection despite the pinned limit ({}); \
-refusing to bill moved files as authored prose",
-            name_status_stderr.trim()
-        );
-        return Err(2);
+    // Markdown only: the gate is "changed markdown". `.mdx` counts, by the
+    // same definition the docs gate uses.
+    let changed: Vec<&str> = diff_files
+        .lines()
+        .filter(|l| !l.trim().is_empty() && is_markdown_rel(l))
+        .collect();
+    if changed.is_empty() && files.is_empty() {
+        // The committed set resolved to nothing on an unscoped run: the
+        // helper asks the worktree before the zero receipt passes. A
+        // scoped run (--files) keeps the caller's answer authoritative.
+        return refuse_unread_dirty_markdown(diff_base, &repo);
     }
-    let mut renames: std::collections::BTreeMap<String, String> = Default::default();
-    for line in name_status_stdout.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() == 3 && parts[0].starts_with('R') {
-            renames.insert(parts[2].to_string(), parts[1].to_string());
-        }
-    }
+    // Pre-rename paths, keyed by new path; the helper owns the unscoped
+    // name-status pass and the refusal on skipped detection.
+    let renames = rename_map(diff_base, &repo)?;
     // -U0 here is load-bearing: git computes a DIFFERENT edit script at zero
     // context than at the default three, and both sides of the count guard
     // below must read the same diff.
@@ -1567,11 +1775,6 @@ refusing to bill moved files as authored prose",
         &format!("counting changed lines ({diff_base}...HEAD)"),
     )?;
     let added_by_path = numstat_added(&numstat);
-    // Markdown only: the gate is "changed markdown".
-    let changed: Vec<&str> = diff_files
-        .lines()
-        .filter(|l| !l.trim().is_empty() && l.ends_with(".md"))
-        .collect();
     let mut violations = Vec::new();
     let mut inspected = 0;
     let mut unexplained = Vec::new();
@@ -1760,13 +1963,15 @@ pr-body, and markdown prose also refuse a bare decision or question hash that
 holds a number: write D142, or `D142 (d-1a2b3c4d)` when the hash must stay
 copyable. Mail prose also refuses a cannot claim that names no route tried:
 try the other routes first, then name each one tried in the claim, or state
-the tool fact that refused."#;
+the tool fact that refused. Prose and machine-printed text say "command",
+never "verb" or "verbs". Write "slash command" or "CLI command" to tell the
+two apart."#;
 
 /// The usage text `fno doctor lint style --help` prints (the Typer help the
 /// Python leg printed, carried over as the command's own documentation).
 fn print_usage() {
     print!(
-        "Check text against the twelve style rules in docs/style-rules.md.
+        "Check text against the thirteen style rules in docs/style-rules.md.
 
 Usage: fno doctor lint style [OPTIONS]
 
@@ -1988,172 +2193,5 @@ gate rather than something to annotate in the file:\n  {}",
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn message_cap_refusal_names_the_enforced_number() {
-        // 81 masked words in one sentence: rule 1 (25-word sentence cap) and
-        // rule 7 (80-word message cap) both fire.
-        let body = "word ".repeat(81);
-        let violations = check(&body, "mail", None);
-        assert_eq!(violations.len(), 2);
-        let cap = violations.iter().find(|v| v.rule == 7).expect("rule 7");
-        assert!(
-            cap.detail.contains("The cap is 80 words."),
-            "{}",
-            cap.detail
-        );
-        let none = check(&"word ".repeat(80), "mail", None);
-        assert!(none.iter().all(|v| v.rule != 7));
-    }
-
-    #[test]
-    fn glue_rule_fires_on_specimens_and_spares_controls() {
-        let glue = |body: &str| {
-            check(body, "mail", None)
-                .iter()
-                .filter(|v| v.rule == 9)
-                .count()
-        };
-        for token in [
-            "Staticprogress",
-            "underhold",
-            "readyplan",
-            "requiredgate",
-            "Oldbuild",
-            "PIDs76751",
-            "same9dflogicalID",
-            "twentyone",
-        ] {
-            assert!(
-                glue(&format!("{token} proves the gate here.\n")) > 0,
-                "{token} must fire"
-            );
-        }
-        for body in [
-            "understand the workaround before you judge it.\n",
-            "the workflow ships on github today.\n",
-            "base64 and sha256 and utf8 and k8s all pass.\n",
-            "backfilled and conflicting and withheld work.\n",
-            "merged at deadbeef123 without drama.\n",
-            "well-formed ids and PR 3430 both moved.\n",
-            "the `Staticprogress` token is quoted, so it passes.\n",
-            "ownership of the footnote moved meanwhile.\n",
-            "handle this beforehand and report alongside.\n",
-            "the bottleneck bookkeeping aftermath is concurrent.\n",
-            "rebasing broke the basename matchers again.\n",
-            "the appended note drifted from the source.\n",
-        ] {
-            assert_eq!(glue(body), 0, "must stay clean: {body:?}");
-        }
-        // A junk run of one repeated character cannot split: the list holds
-        // no tiling entries.
-        let runs = "x".repeat(600);
-        assert_eq!(
-            check(&runs, "mail", None)
-                .iter()
-                .filter(|v| v.rule == 9)
-                .count(),
-            0
-        );
-        // The rule rides the capped surfaces with the word cap.
-        let pr = check("Staticprogress proves the gate here.\n", "pr-body", None);
-        assert!(pr.iter().all(|v| v.rule != 9));
-        assert!(check("Staticprogress proves it here.\n", "encounter", None)
-            .iter()
-            .any(|v| v.rule == 9));
-    }
-
-    #[test]
-    fn rule_10_flags_a_numbered_hash_written_bare_and_passes_the_pair_form() {
-        let held: std::collections::HashMap<String, String> =
-            [("x-aaaa".to_string(), "x-5555".to_string())]
-                .into_iter()
-                .collect();
-        let v = check_with_numbers("It ships in Fixes x-aaaa.\n", "pr-body", None, &held);
-        assert!(v.iter().any(|x| x.rule == 10), "bare numbered hash: {v:?}");
-        let v = check_with_numbers("It ships as x-5555 (x-aaaa).\n", "pr-body", None, &held);
-        assert!(
-            v.is_empty(),
-            "pair form and unnumbered tokens stay clean: {v:?}"
-        );
-    }
-
-    #[test]
-    fn rule_12_fires_on_a_cannot_claim_that_names_no_route() {
-        let fired = |body: &str| {
-            check(body, "mail", None)
-                .iter()
-                .find(|v| v.rule == 12)
-                .map(|v| v.detail.to_string())
-        };
-        for body in [
-            "I cannot merge the PR today.\n",
-            "Not possible to touch the store from here.\n",
-            "Upgrading the lockfile is unable to complete.\n",
-        ] {
-            let detail = fired(body).unwrap_or_else(|| panic!("no rule 12 for {body:?}"));
-            assert!(detail.contains("route"), "{detail}");
-        }
-        // A body with no cannot claim never trips the rule.
-        assert!(fired("The merge landed green at noon.\n").is_none());
-    }
-
-    #[test]
-    fn rule_12_clears_when_the_claim_names_its_routes() {
-        let rule12 = |body: &str| {
-            check(body, "mail", None)
-                .iter()
-                .filter(|v| v.rule == 12)
-                .count()
-        };
-        // Route language anywhere in the body clears every sentence.
-        assert_eq!(
-            rule12("Cannot merge. Tried the gate, then the REST read.\n"),
-            0
-        );
-        // The tool fact that refused is route language too.
-        assert_eq!(
-            rule12("Cannot read the PR because that API is rate-limited right now.\n"),
-            0
-        );
-        // The honest tool-fact phrasing clears the rule in any inflection.
-        assert_eq!(
-            rule12("Cannot spawn: the gate refuses new workers now.\n"),
-            0
-        );
-        // A negated marker is not a claim.
-        assert_eq!(rule12("It is not impossible to finish this today.\n"), 0);
-        // The negation guard reads bytes that can sit inside a multibyte
-        // char; the guard must slice on char boundaries only.
-        assert_eq!(rule12("文語 cannot merge this today.\n"), 1);
-        // Quoted tool output is masked before the rule reads.
-        assert_eq!(
-            rule12("The log says \"error: cannot read file\" at line 3.\n"),
-            0
-        );
-        // Encounter evidence quotes refusals as data; the rule never runs there.
-        assert_eq!(
-            check("I cannot merge the PR today.\n", "encounter", None)
-                .iter()
-                .filter(|v| v.rule == 12)
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn the_stop_gate_detector_reads_the_same_rule_through_the_mask() {
-        assert!(has_unrouted_cannot_claim(
-            "Blocked. Cannot reach the graph store.\n"
-        ));
-        assert!(!has_unrouted_cannot_claim(
-            "Cannot reach the store: tried the socket, then the reader.\n"
-        ));
-        // A fenced log quoting a cannot-shaped line is not a claim.
-        assert!(!has_unrouted_cannot_claim(
-            "```\nerror: cannot read file\n```\nThe build finished green.\n"
-        ));
-    }
-}
+#[path = "style_check_tests.rs"]
+mod tests;

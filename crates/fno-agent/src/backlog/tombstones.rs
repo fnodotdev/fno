@@ -32,10 +32,15 @@ fn refusal_text(args: &[String]) -> String {
             };
             format!("Error: `fno {removed}` was removed. {lead}{replacement}.")
         }
-        None => format!(
-            "Error: No such command '{}'. Run `fno backlog --help`.",
-            args.first().map(String::as_str).unwrap_or("")
-        ),
+        None => {
+            let word = args.first().map(String::as_str).unwrap_or("");
+            let hint = if word == "search" {
+                " Did you mean `fno backlog find <text>`?"
+            } else {
+                ""
+            };
+            format!("Error: No such command '{word}'. Run `fno backlog --help`.{hint}")
+        }
     }
 }
 
@@ -53,26 +58,5 @@ pub(super) fn refuse(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn a_removed_name_teaches_its_replacement_and_an_unknown_name_does_not() {
-        let release = refusal_text(&argv(&["release", "x-1"]));
-        assert!(
-            release.contains("`fno backlog release` was removed. Use `fno backlog unclaim`"),
-            "{release}"
-        );
-        let gone = refusal_text(&argv(&["schedule"]));
-        assert!(gone.contains("was removed. nothing - "), "{gone}");
-        let unknown = refusal_text(&argv(&["frobnicate", "x-1"]));
-        assert!(
-            unknown.contains("No such command 'frobnicate'"),
-            "{unknown}"
-        );
-    }
-}
+#[path = "tombstones_tests.rs"]
+mod tests;

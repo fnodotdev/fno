@@ -4,7 +4,7 @@ This repo uses bare `rm` in most scripts and `command -p rm ... || /bin/rm ...` 
 
 ## Is this page for you?
 
-You touch a guarded file, or your `rm` is aliased to a trash tool and a CI check just failed. This page owns that rule and its three-file boundary. Misreading it "fixes" the guarded spelling repo-wide, and the files that must not risk a trash-alias start depending on your host's `rm` config.
+You touch a guarded file, or your `rm` is aliased to a trash tool and a CI check just failed. This page owns that rule and its four-file boundary. Misreading it "fixes" the guarded spelling repo-wide, and the files that must not risk a trash-alias start depending on your host's `rm` config.
 
 Not for: general delete hygiene elsewhere in the repo, or the reaping sweeps that delete real state. Reaping is [reaping-faq.md](reaping-faq.md). The worktree contract is [worktree-mechanics.md](worktree-mechanics.md) (Placement).
 
@@ -21,11 +21,15 @@ Use the two-rung form where footnote deletes state it created itself AND that st
 - **(a) inside a concurrency-critical section.** A delete that silently becomes a move is non-atomic work inside a mutex.
 - **(b) potentially large.** Trashing it is a material disk cost, not a rounding error.
 
-Everything else keeps bare `rm`. Three files qualify.
+Everything else keeps bare `rm`. Four files qualify.
 
 ### `scripts/ci/preflight.sh` (criterion a)
 
 Every `rm` in this file sits in, or tears down, the mutex around the one shared preflight worktree. The lock protocol was rebuilt on `mv` because rename is one atomic operation. Its comments record a cross-run corruption race that `rm -rf` + `mkdir` caused. A trash wrapper puts non-atomic work back inside that section. When the trash sits on the same volume, a trash move is a rename. Across volumes it degrades to copy-then-delete. The mutex waits on that copy. The file carries the two-rung form as one local `srm()` helper, so the sanctioned spelling is defined once.
+
+### `hooks/helpers/init-target-state.sh` (criterion a)
+
+Every `rm` in the init helper sits on init's critical path under `set -e`. The manifest write, the init lock protocol (`.init.lock`, acquired by hardlink and released from the EXIT trap), and the claim cleanup all run bare `rm`. On a host whose `rm` resolves to a trash tool that refuses a delete, one non-zero rc killed the run before the manifest write. The session started with no manifest. The stranded `.init.lock` named a dead PID. The file carries the sanctioned spelling as one `_srm()` helper, so the spelling is defined once and every delete routes through it. The regression test is `scripts/tests/test_init_target_state_trash_shim.sh`, which runs init with a refuse-everything `rm` first on PATH and asserts the manifest lands.
 
 ### `hooks/worktree-remove.sh` (criterion b)
 

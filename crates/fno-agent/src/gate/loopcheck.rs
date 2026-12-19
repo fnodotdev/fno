@@ -32,108 +32,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 // ── public types ──────────────────────────────────────────────────────────────
 
-/// Why the loop terminated. Serialized as the exact string enum the spec names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TerminationReason {
-    DonePRGreen,
-    /// The PR merged (a human, the queue, or a worker) while checks at its
-    /// head had not passed: some pending, some failing. The merge IS the
-    /// delivery, so it ships, frees the claim and closes the node like
-    /// `DonePRGreen`, but it never reads as green and never arms a merge.
-    /// The message names the counts.
-    DoneMergedUnsettled,
-    DoneAdvisory,
-    DoneDelivery,
-    /// A batch-lane member (batch-lane Wave 2/3): its commits live on a shared
-    /// batch branch and ship via the batch PR, not its own, so there is no
-    /// per-node PR to go green. Terminal, but NOT a ship reason - the batch's
-    /// own `/fno:ship pr create` graduates the plan; a member must not.
-    DoneBatched,
-    /// Work complete (PR open, mergeable, reviewed, HEAD shipped) but `done()`
-    /// fails SOLELY on CI-green because main itself is red on the same checks,
-    /// and a bg agent cannot merge. Proven pre-existing main-red (strict
-    /// check-name subset against current main HEAD) terminates the loop with a
-    /// one-shot merge-recommendation notify instead of burning to NoProgress.
-    /// Terminal, but NOT a ship reason (like DoneBatched): never merges, never
-    /// marks the node done - a human merge then the out-of-band-merge reconcile
-    /// path closes it, and DonePRGreen always wins when observable.
-    DoneAwaitingMerge,
-    /// A PR is green, mergeable, and nothing objected - but nothing reviewed it
-    /// either (coverage 0 or Unknown; the old conjuncts all asked "did anyone
-    /// object", never "did anyone review", ). Terminal on the first
-    /// evaluation (no iteration spent waiting) and NOT a ship reason, shaped
-    /// like `DoneAwaitingMerge`: `should_arm_auto_merge` arms only on
-    /// `DonePRGreen`, so a human merge plus reconcile closes it. The
-    /// discriminator is coverage, NOT the `attended` manifest field (:
-    /// that field lies for spawned workers).
-    DoneUnreviewed,
-    /// Work complete (PR open, green, HEAD shipped) but `done()` fails because a
-    /// required review bot is rate-limited: it posted a usage-limit (quota)
-    /// comment instead of a review, so the gate cannot be auto-satisfied. The
-    /// agent cannot make a rate-limited bot recover, so holding would wedge to
-    /// budget death (the PR #214 shape); instead the loop terminates cleanly.
-    /// Terminal, but NOT a ship reason (like DoneAwaitingMerge): never merges,
-    /// never graduates - a human merges after a real review (or quota recovery
-    /// / a local review and a re-run), then the out-of-band-merge reconcile
-    /// path closes it. This is the fail-closed flip of the old "drop the bot
-    /// and proceed" behavior that let ~10 PRs (#890-#912) merge unreviewed
-    ///.
-    DoneAwaitingReview,
-    /// The question gate's second fire on a question that is still genuinely
-    /// open (ask row present, no close row on any substrate the gate folds):
-    /// the work sits complete but the only missing input is the user's
-    /// ruling, so the loop stops clean instead of classifying the wait as a
-    /// stuck abort. Shaped like `DoneAwaitingMerge`: NOT a ship reason, never
-    /// arms auto-merge, never closes the node - the user answers, a later
-    /// run ships. Kept apart from `HeldOnQuestion`, which stays the terminal
-    /// for the held-refusal and gh-auth parks (dispatch cap, unauthenticated
-    /// gh): those are refusals, not ruling waits.
-    DoneAwaitingRuling,
-    /// A plan-only thread reached the plan boundary cleanly (manifest `planned`
-    /// flag + a promise). It produced planning output, not a delivery, so it is
-    /// terminal but deliberately NOT a ship reason (out of finalize.SHIP_REASONS
-    /// -> no plan stamp/graduate) and NOT a postmortem reason (a plan is not
-    /// stuck). Benign like NoWork; distinct from DoneAdvisory, which DOES
-    /// graduate. The scoreboard's `planned` bucket is keyed on the phase set,
-    /// never on this terminal.
-    DonePlanned,
-    NoWork,
-    Budget,
-    NoProgress,
-    /// A run held by a refusal, not a ruling wait: the dispatch hold (every
-    /// dispatch refused on a cap - lead share, provider - while the node
-    /// reads undispatched blocks once naming the hold, then terminates here
-    /// instead of re-waking into the same refusal until budget) and the
-    /// gh-unauthenticated park. The question gate's ruling wait terminated
-    /// `DoneAwaitingRuling` instead, so a postmortem can tell a wait for the
-    /// user from a hold the fleet refused.
-    HeldOnQuestion,
-    Interrupted,
-    Aborted,
-}
-
-impl TerminationReason {
-    /// Whether a run ending on this reason counts as DELIVERED for telemetry.
-    /// The one vocabulary, so the ledger promotion gate and the scoreboard
-    /// fold cannot drift into two delivered sets. `DoneAwaitingMerge` is
-    /// deliberately absent: the work is complete but the PR is not merged
-    /// (human-gated), so counting it would inflate delivery metrics before
-    /// the work lands. `DoneUnreviewed` is absent for the same reason: it
-    /// means waiting, not landed. `DoneBatched` stays - it delivers via the
-    /// shared batch PR. Looser than the plan-graduate ship set
-    /// (DonePRGreen | DoneAdvisory): "delivered for telemetry" and "graduate
-    /// the plan" differ.
-    pub fn is_delivered(&self) -> bool {
-        matches!(
-            self,
-            TerminationReason::DonePRGreen
-                | TerminationReason::DoneMergedUnsettled
-                | TerminationReason::DoneAdvisory
-                | TerminationReason::DoneDelivery
-                | TerminationReason::DoneBatched
-        )
-    }
-}
+/// Why the loop terminated; defined in `fno-proto` so the `fno` contract build names the same enum.
+pub use fno_proto::termination::TerminationReason;
 
 /// The run-summary line for a merged PR whose head had checks that had not
 /// passed. `None` when everything passed, so the caller keeps `DonePRGreen`.
@@ -182,6 +82,12 @@ use attestation_journal::missing_global_attestations;
 use attestation_journal::missing_primary_attestations;
 pub use attestation_journal::unattested_reviewers_scan_text;
 mod args;
+
+/// The `--driver` value the loop code matches on. A retired spelling still
+/// works and warns once on stderr.
+pub fn canonical_driver(raw: &str) -> String {
+    crate::spawn::role_migration::warn_retired(raw).unwrap_or_else(|| raw.to_string())
+}
 mod block_reason;
 mod bot_nudge;
 mod bot_verdict;
@@ -255,12 +161,15 @@ use coverage_status::{
     coverage_unavailable_description, publish_coverage_status, COVERAGE_STATUS_CONTEXT,
     COVERAGE_UNAVAILABLE_STATUS_CONTEXT,
 };
-use findings::{blocking_severity, compute_unaddressed_findings, max_ts, ts_after, Finding};
+use findings::{
+    compute_unaddressed_findings, finding_severity, is_human_reviewer, is_lane_identity, max_ts,
+    ts_after, Finding,
+};
 #[cfg(test)]
 pub(crate) use fire_history::emit_to_both_checked;
 use fire_history::{
-    append_loop_event, loop_check_rows, make_fingerprint, min_fire_gap_secs, read_last_row_fields,
-    read_prior_fires, woke_since_last_fire,
+    append_loop_event, make_fingerprint, min_fire_gap_secs, read_last_row_fields, read_prior_fires,
+    read_session_fires, woke_since_last_fire,
 };
 pub(crate) use fire_history::{emit_to_both, now_rfc3339_utc, observe_shadow_transition};
 pub(crate) use gh_read::read_pr_view_fields;
@@ -306,16 +215,17 @@ pub(crate) use self_review_floor::is_documentation_path;
 pub(crate) use self_review_floor::reviewer_entry;
 pub(crate) use self_review_floor::self_review_floor_applies;
 use self_review_floor::{
-    classify_payload_for_floor, floor_self_review, reviewer_invocation_for, REVIEW_ORDER,
+    classify_payload_for_floor, floor_self_review, review_order, reviewer_invocation_for,
+    EMIT_SHAPE,
 };
-#[cfg(test)]
-pub(crate) use settings::parse_settings;
 use settings::{
     fail_closed_settings, normalize_reviewer, parse_manifest, parse_settings_result, Manifest,
     PeerEntry,
 };
+#[cfg(test)]
+pub(crate) use settings::{parse_settings, seed_run_rows};
 pub(crate) use settings::{
-    ledger_file_rows, scan_manifest_field, session_cost_from_ledger, Settings,
+    run_rows, scan_manifest_field, session_cost_from_runs, ReviewHuman, Settings,
 };
 #[cfg(test)]
 use settings::{MALFORMED_REVIEWERS_SENTINEL, UNPARSEABLE_SETTINGS_SENTINEL};
@@ -639,11 +549,6 @@ pub(crate) fn decide_with_payload(
     let optional_bots = inputs.optional_bots;
     let nudge_configs = inputs.nudge_configs;
 
-    let ledger_path = parsed
-        .ledger_path
-        .clone()
-        .unwrap_or_else(|| crate::paths_cli::ledger_json(&cwd));
-
     // Now timestamp
     let now: DateTime<Utc> = if let Some(ref s) = parsed.now_override {
         s.parse().unwrap_or_else(|_| Utc::now())
@@ -789,7 +694,7 @@ pub(crate) fn decide_with_payload(
         &manifest,
         &settings,
         &now,
-        &ledger_path,
+        &global_events,
         account_cap.as_ref(),
     ) {
         // The event names the cap axis with its numbers: the
@@ -896,15 +801,15 @@ pub(crate) fn decide_with_payload(
     // thing that can still time out - each timeout re-blocked the finished
     // session so it never went idle and never took its queued mail. Retire
     // the fire on the store's own stamp, before the probe and done() can pay
-    // for a read. A done node with no PR record uses the advisory
-    // terminal on a promise, after the same finding, local-work and probe
-    // holds. Batched, plan and explicitly advisory units have their own folds.
-    // A failed store read or an open node keeps the REST read (fail-open).
-    if !manifest.batched && !manifest.planned && !manifest.advisory && !manifest.no_ship {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()).filter(|t| {
-            matches!(t, DoneNodeTerminal::Merged(_))
-                || (matches!(t, DoneNodeTerminal::NoPr) && intent == Intent::Promise)
-        }) {
+    // for a read. A done node with no PR record uses the advisory terminal
+    // under any stopping intent: the node's own closure is the ruling, and a
+    // worker that never had a PR has no promise to make. The
+    // advisory and no_ship lanes take this fold too, whatever the done-when
+    // kind, after the same finding, local-work and probe holds. Batched and
+    // plan units keep their own folds. A failed store read or an open node
+    // keeps the REST read (fail-open).
+    if !manifest.batched && !manifest.planned {
+        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -950,14 +855,22 @@ pub(crate) fn decide_with_payload(
             if shortcut_holds {
                 let (reason, terminal_reason, terminal_name) = match node_terminal {
                     DoneNodeTerminal::Merged(pr_number) => {
-                        let unsettled = merged_unsettled_message(
+                        let counts = pr_read::merged_checks_counts(
+                            parsed.gh_bin.as_ref(),
+                            &cwd,
                             pr_number as i64,
-                            pr_read::merged_checks_counts(
-                                parsed.gh_bin.as_ref(),
-                                &cwd,
-                                pr_number as i64,
-                            ),
                         );
+                        // An unreadable read owes no green only where no CI is
+                        // configured; elsewhere it is no evidence of green.
+                        let ci_owed = !settings.ci_declared_none
+                            && crate::gate::verify_evidence::hosted_workflow_state(&cwd)
+                                != crate::gate::verify_evidence::WorkflowState::Absent;
+                        let unsettled = match counts {
+                            None if ci_owed => Some(format!(
+                                "PR #{pr_number} merged but its head checks could not be read; merged, not green"
+                            )),
+                            counts => merged_unsettled_message(pr_number as i64, counts),
+                        };
                         match unsettled {
                             Some(msg) => (
                                 msg,
@@ -976,7 +889,7 @@ pub(crate) fn decide_with_payload(
                     }
                     DoneNodeTerminal::NoPr => (
                         format!(
-                            "node {} done with no PR record; promise accepted as advisory without the REST read",
+                            "node {} done with no PR record; closed node accepted as advisory without the REST read",
                             node_id.as_deref().unwrap_or(""),
                         ),
                         TerminationReason::DoneAdvisory,
@@ -1147,10 +1060,9 @@ pub(crate) fn decide_with_payload(
     let no_pr_fp =
         || generic.delivery_fingerprint(make_fingerprint(&head_sha, "none", "none", "none"));
     let observed_fp = no_pr_fp();
-    let fire_rows = loop_check_rows(&project_events);
+    let fires = read_session_fires(&project_events, &session_id);
     let (prior_fires, journal_streak, last_recorded_fp, streak_window) = read_prior_fires(
-        fire_rows.as_deref(),
-        &session_id,
+        fires.as_ref(),
         if generic_observed {
             Some(&observed_fp)
         } else {
@@ -1172,7 +1084,7 @@ pub(crate) fn decide_with_payload(
     } else {
         journal_streak
     };
-    let (last_pr_state, last_ci) = read_last_row_fields(fire_rows.as_deref(), &session_id);
+    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
     // A fire that does not run done() inherits the last recorded fingerprint,
     // so its row stays comparable with its neighbors; only done() can move it.
     let fingerprint = if generic_observed {
@@ -1664,8 +1576,15 @@ pub(crate) fn decide_with_payload(
         // (gemini/agy) stays unfloored: the floor would demand an attestation no
         // command there produces, wedging the loop; route 3 (a spawned reviewer) is
         // those harnesses' path and is deferred.
-        let floor_applies =
-            self_review_floor_applies(author_harness.as_deref(), inputs.author_harness_pinned_none);
+        // A sandbox has no attest op, so a floor there would wedge the loop;
+        // its review comes from outside, and `review_required` below stays
+        // true so a green PR ends DoneUnreviewed, never DonePRGreen.
+        let sandboxed = crate::sandbox::origin().is_some();
+        let floor_applies = !sandboxed
+            && self_review_floor_applies(
+                author_harness.as_deref(),
+                inputs.author_harness_pinned_none,
+            );
         // The manifest node's own PR pins the terminal read (merged, deleted
         // and detached heads stay readable); an absent node or PR keeps the
         // branch-resolved read exactly as before. The chosen row's url also
@@ -1694,7 +1613,7 @@ pub(crate) fn decide_with_payload(
         // install that opts out (self_review_required=false AND no lane, or a
         // harness with no self-review command) has zero coverage as its configured
         // state, not a defect - those green PRs still reach DonePRGreen.
-        let review_required = lane_configured || self_review_floor.is_some();
+        let review_required = lane_configured || self_review_floor.is_some() || sandboxed;
 
         // Run done() for code units
         let done_gh_bin = if intent == Intent::Promise {
@@ -1723,6 +1642,7 @@ pub(crate) fn decide_with_payload(
             &repo_slug,
             manifest.harness_session_id.as_deref(),
             settings.github_approval_satisfies.unwrap_or(true),
+            ReviewHuman::owed(settings.human),
             settings.max_rounds.unwrap_or(2).max(1),
             carry_interdiff_lines_resolved(&settings),
             Some(&resolve_posture_config(&settings)),
@@ -1995,9 +1915,10 @@ pub(crate) fn decide_with_payload(
                     // PR - the coverage fix prevents the autonomous MERGE (arming),
                     // not the post-merge terminal.
                     let mut waived_green_description: Option<String> = None;
+                    let floor_shortfall = pr_info.coverage.min_reviewers_shortfall.clone();
                     if review_required
                         && pr_info.state != PrState::Merged
-                        && !pr_info.coverage.coverage.is_covered()
+                        && (!pr_info.coverage.coverage.is_covered() || floor_shortfall.is_some())
                     {
                         // The operator-law overlay, the same resolver the merge
                         // gate and the publisher apply: a waiver turns this
@@ -2037,6 +1958,11 @@ pub(crate) fn decide_with_payload(
                                 cov_line = format!(
                                     "{cov_line}; operator waiver authority unknown (decision probe)"
                                 );
+                            }
+                            // a covered-but-under-floor PR still holds,
+                            // and the receipt names the count gap, not just the state.
+                            if let Some(shortfall) = &floor_shortfall {
+                                cov_line = format!("{cov_line}; {shortfall}");
                             }
                             let done_msg = with_half_fails(footnotes.on_reason(format!(
                                 "PR #{} is green but UNREVIEWED - {}. Not mergeable by the autonomous path (DoneUnreviewed); merge by hand or after a review.",
@@ -2341,9 +2267,12 @@ pub(crate) fn decide_with_payload(
                             hold_journals.push(home_journal);
                         }
                     }
+                    // held_gate reads the joined session rows; the join is
+                    // bounded by the newest-200 window the history carries.
+                    let held_rows = fires.as_ref().map(|f| f.newest_first.join("\n"));
                     match held_refusal::held_gate(
                         &hold_journals,
-                        fire_rows.as_deref(),
+                        held_rows.as_deref(),
                         &session_id,
                         node,
                         now,
@@ -2797,8 +2726,7 @@ pub(crate) fn decide_with_payload(
                     && !remoteless_pr
                     && harness_can_idle(author_harness.as_deref(), is_loop_run_child)
                 {
-                    let streak =
-                        fire_history::failed_read_streak(fire_rows.as_deref(), &session_id);
+                    let streak = fire_history::failed_read_streak(fires.as_ref(), &session_id);
                     let park_ms = watch_lease::gh_read_park_ms(streak);
                     let expires_at_ms =
                         now.timestamp_millis() + park_ms + watch_lease::WATCH_SLACK_MS;
@@ -2849,7 +2777,9 @@ pub(crate) fn decide_with_payload(
                 // not label a killed child as a quota problem either.
                 let reason = if remoteless_pr {
                     remoteless_pr_read_reason(&failed_read, &failed_stderr)
-                } else if read_err.kind == ReadErrorKind::TimedOut {
+                } else if read_err.kind == ReadErrorKind::TimedOut
+                    || (read_err.kind == ReadErrorKind::BudgetRefused && failed_stderr.is_empty())
+                {
                     read_err.render()
                 } else if secondary {
                     format!(
@@ -2983,6 +2913,10 @@ fn run_done(
     repo_slug: &str,
     author_session: Option<&str>,
     github_approval_satisfies: bool,
+    // config.review.human = always: a person's GitHub approval is owed at the
+    // head, so the loop's reviewed conjunct ANDs the satisfier and the
+    // external review read stays on even with no login lane configured.
+    human_required: bool,
     max_rounds: i64,
     carry_interdiff_lines: usize,
     posture: Option<&PostureConfig>,
@@ -3022,6 +2956,7 @@ fn run_done(
             selector,
             None,
             github_approval_satisfies,
+            human_required,
             max_rounds,
             carry_interdiff_lines,
             posture,

@@ -3,6 +3,8 @@
 //! anywhere) and attaches raw `UnixStream` fake clients speaking the wire
 //! protocol via the sync codec.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::io::ErrorKind;
@@ -266,6 +268,8 @@ fn wait_for_raw_frame(
             | Ok(ServerMsg::AgentRowsReceipt { .. })
             // (v83) Launcher progress: asserted by the launcher suites.
             | Ok(ServerMsg::AgentLaunch(_))
+            // (v135) A card's `!` run: only the client that started one hears it.
+            | Ok(ServerMsg::ShellRun(_))
             // (v110) Desktop notice and its receipt: the notice rides to the
             // client's tty (asserted by the notify unit tests), the receipt
             // answers the one-shot notify connection.

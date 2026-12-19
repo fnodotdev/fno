@@ -8,6 +8,8 @@
 //! because its doors - the sweep's injected seams and the resume-hint
 //! resolver - are crate-private.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -337,19 +339,19 @@ fn assignment_recovery_joins_name_and_first_directive_against_the_graph() {
 
 // --- the build pin the audit keys on (x-d2ba) --------------------------------
 
-/// The DEPLOYED cohort, not the just-built one: resolve `fno-agent`,
-/// `fno-agent-daemon` and `fno-agent-worker` on `PATH` and compare their
-/// build pins. This is what `reap --verify` actually audits against on a
-/// live machine. A partial or empty cohort proves nothing about
-/// agreement - comparing only the binaries that happen to resolve would
-/// silently pass on a machine missing the very binary whose staleness
-/// this test exists to catch - so anything short of all three resolving
-/// is a loud, named skip, never a verified pass. A resolved binary
-/// predating the `build` field fails loudly too - `fno doctor update`
-/// deploys the current one.
+/// The DEPLOYED cohort, not the just-built one: resolve `fno-agent` and
+/// `fno` on `PATH` and compare the two spellings of the same crates/
+/// subtree rev (wave 4 folded the daemon and worker lanes into the `fno`
+/// image). This is what `reap --verify` audits against on a live machine.
+/// A partial or empty cohort proves nothing about agreement - comparing
+/// only the binaries that happen to resolve would silently pass on a
+/// machine missing the very binary whose staleness this test exists to
+/// catch - so anything short of both resolving is a loud, named skip,
+/// never a verified pass. A resolved binary predating its rev field fails
+/// loudly too - `fno doctor update` deploys the current one.
 #[test]
 fn the_deployed_cohort_agrees_on_the_build_pin() {
-    let names = ["fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+    let names = ["fno-agent", "fno"];
     let resolved: Vec<(&str, std::path::PathBuf)> = names
         .iter()
         .filter_map(|name| fno_agent::loop_dispatch::which_binary(name).map(|p| (*name, p)))
@@ -362,29 +364,43 @@ fn the_deployed_cohort_agrees_on_the_build_pin() {
         );
         return;
     }
-    // A resolved-but-unpinned binary (predates the `build` field entirely)
-    // panics out of `build_pin` below, naming the missing key and the raw
-    // JSON - the exact AC11-HP live shape this task exists to surface.
-    let pins: Vec<(&str, String)> = resolved
-        .iter()
-        .map(|(name, path)| (*name, build_pin(&path.to_string_lossy())))
-        .collect();
-    let first = &pins[0].1;
-    assert!(
-        first.contains(" rev "),
-        "the deployed pin names no build rev: {first:?}"
+    // A resolved-but-unpinned binary (predates the field entirely) fails
+    // loud below, naming the missing key and the raw JSON - the exact
+    // live shape this task exists to surface.
+    let by_name = |name: &str| -> String {
+        resolved
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, p)| p.to_string_lossy().into_owned())
+            .expect("the skip guard above admitted every name")
+    };
+    // Two spellings of one quantity: the client bakes the rev (with the
+    // dirty suffix inline) into its `build` pin; the front door carries the
+    // bare rev plus a separate `dirty` boolean.
+    let client_rev = version_field(&by_name("fno-agent"), "build")
+        .as_str()
+        .and_then(|pin| pin.split(" rev ").nth(1))
+        .expect("the client's build pin names a rev after ' rev '")
+        .to_string();
+    let front_rev = version_field(&by_name("fno"), "crates_rev")
+        .as_str()
+        .expect("the front door's crates_rev is a string")
+        .to_string();
+    let front_dirty = version_field(&by_name("fno"), "dirty")
+        .as_bool()
+        .expect("the front door's dirty flag is a boolean");
+    let suffix = if front_dirty { "-dirty" } else { "" };
+    assert_eq!(
+        client_rev,
+        format!("{front_rev}{suffix}"),
+        "the deployed pair disagrees on the crates/ subtree rev: client {client_rev:?} vs front {front_rev:?} dirty={front_dirty}"
     );
-    for (name, pin) in &pins[1..] {
-        assert_eq!(
-            pin, first,
-            "{name} disagrees with {} on the deployed build pin",
-            pins[0].0
-        );
-    }
 }
 
-/// Read one bin's own build pin out of `version --json`.
-fn build_pin(bin: &str) -> String {
+/// Read one field off a bin's `version --json`, failing loud on a missing
+/// field or a non-zero exit (a resolved-but-unpinned binary predates the
+/// pin entirely; `fno doctor update` deploys the current one).
+fn version_field(bin: &str, field: &str) -> serde_json::Value {
     let out = std::process::Command::new(bin)
         .args(["version", "--json"])
         .output()
@@ -396,8 +412,7 @@ fn build_pin(bin: &str) -> String {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|err| panic!("{bin} version --json is not json: {err}"));
-    v["build"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{bin} version --json carries no build field: {v}"))
-        .to_string()
+    v.get(field)
+        .cloned()
+        .unwrap_or_else(|| panic!("{bin} version --json carries no {field} field: {v}"))
 }

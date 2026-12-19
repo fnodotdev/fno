@@ -14,7 +14,7 @@
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
-use crate::identity::canonical_handle;
+use crate::lane::{runtime_lane, Lane, LaneLaunch, IMAGE_NAME};
 use crate::paths::{self, AgentsHome};
 use crate::protocol::{
     read_request, write_request, write_response, ErrorCode, Namespace, Request, Response,
@@ -29,6 +29,7 @@ use std::os::unix::fs::MetadataExt; // ino() for the bound-socket ownership chec
 mod blocking_bound;
 mod claude_stop;
 mod keeper_stop;
+mod late_bind;
 mod terminal_stop_sweep;
 pub(crate) use terminal_stop_sweep::terminal_stop_sweep;
 mod fleet_arms;
@@ -41,13 +42,14 @@ mod rm_refusal_detail;
 mod rm_teardown;
 pub(crate) mod roster_death;
 mod stop_by_session;
-mod stop_refusal_detail;
+pub mod stop_refusal_detail;
 pub(crate) mod store_socket_sweep;
 pub(crate) mod worktree_sweep;
 pub(crate) use self::blocking_bound::directory_bytes;
 use self::blocking_bound::{off_executor, resolve_reclaimed_bytes};
 use self::claude_stop::stop_claude;
 use self::keeper_stop::stop_keeper_row;
+use self::late_bind::late_bind_codex_sessions;
 use self::lifecycle::entry_for_lifecycle;
 use self::roster_death::claude_row_provably_absent;
 pub(crate) use self::roster_death::{claude_row_id, pid_is_gone, row_death_reason};
@@ -93,10 +95,11 @@ impl DaemonState {
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
     pub idle_exit: Duration,
-    /// Path to the `fno-agent-worker` binary. Resolved from the daemon's own
-    /// executable directory by default; overridable via `FNO_AGENT_WORKER_BIN`
-    /// (tests point this at the cargo-built binary).
-    pub worker_bin: PathBuf,
+    /// The worker lane the daemon launches for stream workers: the fno with the
+    /// nested `agent internal runtime worker` argv. Resolved once at
+    /// construction; `FNO_AGENT_WORKER_BIN` names the image directly (tests
+    /// point this at the cargo-built binary).
+    pub worker_launch: LaneLaunch,
     /// Run one bounded reconcile sweep on daemon startup, CONCURRENTLY with the
     /// accept loop (Architecture B, plan; concurrency per).
     /// It used to complete before the daemon served anything, which on a large
@@ -123,7 +126,7 @@ impl Default for DaemonOptions {
     fn default() -> Self {
         DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin: resolve_worker_bin(),
+            worker_launch: worker_lane_default(),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("."),
             notify_on_blocked: true,
@@ -132,15 +135,12 @@ impl Default for DaemonOptions {
     }
 }
 
-pub(crate) fn resolve_worker_bin() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
-        return PathBuf::from(v);
-    }
-    // Side-by-side with the daemon binary.
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fno-agent-worker")))
-        .unwrap_or_else(|| PathBuf::from("fno-agent-worker"))
+/// The worker lane for [`DaemonOptions::default`]. The shared resolver first; a
+/// machine with no resolvable lane still constructs (the options struct must be
+/// total), falling back to the legacy bare spelling for PATH lookup.
+fn worker_lane_default() -> LaneLaunch {
+    runtime_lane(Lane::Worker)
+        .unwrap_or_else(|| LaneLaunch::for_image(PathBuf::from(IMAGE_NAME), Lane::Worker))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1120,7 +1120,6 @@ pub async fn bind_supervisor_socket(
     };
 
     paths::set_file_mode_0600(&sock)?;
-    sandbox_host::publish_sandbox_sock(home);
 
     // fstat-verify the invariant; refuse to serve if either perm is wrong.
     #[cfg(unix)]
@@ -1191,7 +1190,6 @@ fn flock_self_test(home: &AgentsHome) -> Result<(), DaemonError> {
 /// lazy-forked it simply connects to the winner.
 pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonError> {
     let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
-
     // Startup row-count assertion (AC5), BEFORE the socket is bound: a
     // registry with rows on disk that the typed reader cannot fully decode must
     // refuse startup here -- exit nonzero, stderr naming the path and both
@@ -1210,10 +1208,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         Ok(pair) => pair,
         Err(DaemonError::AlreadyRunning(sock)) => {
             // Race loser: the winner serves. Say so, or a clean exit reads as a dead daemon.
-            eprintln!(
-                "fno-agent-daemon: another daemon serves {}; exiting",
-                sock.display()
-            );
+            eprintln!("daemon: another daemon serves {}; exiting", sock.display());
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -1600,7 +1595,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 }
 
 /// Daemon-wide context passed to handlers.
-struct Ctx {
+pub(super) struct Ctx {
     home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,
@@ -1647,7 +1642,6 @@ mod report;
 pub(crate) mod sandbox_host;
 mod status;
 mod thread_row_status;
-pub(crate) mod transcript_push;
 use codex_thread_lane::{lane_name_collision_verdict, spawn_codex_thread_lane};
 use codex_thread_resume::{ensure_codex_thread_handle, schedule_codex_thread_recovery};
 pub(crate) use report::{find_uuid_backfill_row, UuidBackfill};
@@ -1792,18 +1786,13 @@ where
 }
 
 async fn dispatch(ctx: &Arc<Ctx>, req: &Request) -> Response {
-    match Namespace::of(&req.method) {
-        Namespace::Agent => dispatch_agent(ctx, req).await,
-        Namespace::Channel => dispatch_channel(ctx, req).await,
-        Namespace::Unknown => Response::err(
-            req.id,
-            ErrorCode::UnknownMethod,
-            format!("unknown namespace for method `{}`", req.method),
-        ),
-    }
+    let started = std::time::Instant::now();
+    let response = super::daemon_debug::serve(ctx, req).await;
+    crate::runtime::daemon_debug::request_note(ctx.home.root(), req, started, &response);
+    response
 }
 
-async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
+pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
     // Async handlers (spawn/ask/stop) interleave worker-socket I/O and stay on
     // the async runtime; pure-sync handlers go to the blocking pool.
     match Namespace::command(&req.method) {
@@ -1820,9 +1809,7 @@ async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         // status reads the in-memory drive table for the active-drives count, so
         // it stays on the async runtime rather than the blocking pool.
         Some("status") => status::handle_status(ctx, req).await,
-        // The sandbox launch plan: mounts + env for one worktree under the
-        // configured provider (`none` answers the empty plan). Lived in
-        // sandbox_host; the dispatch line is paid by the handle_status move.
+        // The sandbox launch plan for one worktree: provider, image, pins.
         Some(crate::sandbox_launch::SANDBOX_PLAN_COMMAND) => {
             run_blocking(ctx, req, sandbox_host::handle_sandbox_plan).await
         }
@@ -1838,11 +1825,6 @@ async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         // Inside-leg state push (E3.2): a per-turn hook stores the latest
         // {working|blocked|done} on the matching claude row. Pure flock + CPU.
         Some("report") => run_blocking(ctx, req, handle_report).await,
-        // The sandboxed-session transcript lane: a turn hook pushes raw
-        // transcript lines; the store is judged and idempotent.
-        Some(transcript_push::TRANSCRIPT_APPEND_COMMAND) => {
-            run_blocking(ctx, req, transcript_push::handle_transcript_append).await
-        }
         // SessionStart report: a per-harness hook posts the raw payload.
         Some(crate::session_report::SESSION_REPORT_COMMAND) => {
             run_blocking(ctx, req, |ctx: &Ctx, req: &Request| {
@@ -1974,18 +1956,12 @@ async fn handle_spawn(ctx: &Ctx, req: &Request) -> Response {
             .and_then(|v| v.as_str())
             .unwrap_or(crate::state::CLAUDE_MODE_STREAM_JSON);
         if claude_mode != crate::state::CLAUDE_MODE_INTERACTIVE {
-            let explicit_argv = p.get("argv").and_then(|v| v.as_array()).map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect::<Vec<String>>()
-            });
             return spawn_claude_stream_lane(
                 ctx,
                 req,
                 &name,
                 &cwd,
                 resume_id.as_deref(),
-                explicit_argv,
                 provenance.as_ref(),
             )
             .await;
@@ -2244,7 +2220,6 @@ async fn spawn_claude_stream_lane(
     name: &str,
     cwd: &std::path::Path,
     resume_id: Option<&str>,
-    explicit_argv: Option<Vec<String>>,
     provenance: Option<&crate::spawn_contract::SpawnProvenance>,
 ) -> Response {
     // 1. Adoption requires a resume target. A fresh `host --provider claude`
@@ -2298,21 +2273,17 @@ async fn spawn_claude_stream_lane(
     // 2b. Build the child argv BEFORE the claim: an adopt of a session the
     //    lane cannot carry (a recorded route, a non-default account, or a
     //    model no default-endpoint resume serves) must refuse before any
-    //    claim or spawn, not strand a session:<uuid> hold. The explicit-argv
-    //    escape hatch lets tests substitute a fake stream emitter so CI never
-    //    spawns a real `claude -p` (Test discipline / Locked Decision 1).
-    let child_argv = match explicit_argv {
-        Some(argv) => argv,
-        None => match crate::claude_stream_entry::stream_child_argv(uuid, &registry) {
-            Ok(argv) => argv,
-            Err(reason) => {
-                let _ = ctx.emitter.emit(
-                    "agent_spawn_failed",
-                    &json!({"name": name, "reason": "resume_unpinned"}),
-                );
-                return Response::err(req.id, ErrorCode::InvalidParams, reason);
-            }
-        },
+    //    claim or spawn, not strand a session:<uuid> hold. No request field
+    //    names the argv: a socket client never chooses a host command.
+    let child_argv = match crate::claude_stream_entry::stream_child_argv(uuid, &registry) {
+        Ok(argv) => argv,
+        Err(reason) => {
+            let _ = ctx.emitter.emit(
+                "agent_spawn_failed",
+                &json!({"name": name, "reason": "resume_unpinned"}),
+            );
+            return Response::err(req.id, ErrorCode::InvalidParams, reason);
+        }
     };
 
     // 3. Acquire the single-writer claim BEFORE spawning (Locked Decision 5). A
@@ -2371,7 +2342,8 @@ async fn spawn_claude_stream_lane(
         &holder,
         &child_argv,
     );
-    let mut cmd = std::process::Command::new(&ctx.opts.worker_bin);
+    let mut cmd = std::process::Command::new(&ctx.opts.worker_launch.image);
+    cmd.args(ctx.opts.worker_launch.lane_argv);
     cmd.args(&worker_args);
     cmd.process_group(0);
     let child = match cmd.spawn() {
@@ -4546,162 +4518,6 @@ pub(crate) struct ReconcileSweepResult {
 /// the registry write fails (the registry is then unchanged, so callers degrade
 /// to serving last-recorded status rather than reporting a sweep that did not
 /// apply -- Codex P1). Shared by the `reconcile` RPC and the startup sweep.
-/// Late bind (task 2): resolve a pane-hosted codex row's session id on
-/// the reconcile tick, keyed on the PANE, not on cwd. `(harness, cwd)` is not
-/// a join key -- 43 of 49 registry rows share a `(harness, cwd)` bucket with
-/// a sibling on this machine, so joining on it would light every sibling
-/// alive off one live transcript. The pane-tree rollout probe already used at
-/// spawn time (`_codex_session_id_for_pid`) identifies a session down to the
-/// exact pane, because each pane's process tree holds a distinct rollout.
-///
-/// A codex spawn's 8-second bind window (`_BINDING_WINDOW_S`) is real and is
-/// NOT widened here: widening blocks the spawn caller longer, still loses the
-/// race whenever codex is slower than whatever number is picked, and does
-/// nothing for rows already on disk. This runs the same probe later instead,
-/// bounded to rows that still need it (a live pid, a mux ref, no session id
-/// yet -- a handful of rows, never the full registry), and NEVER from a
-/// render path: `fno agent list --json` already shells one Python
-/// subprocess per row and is not getting a second.
-///
-/// `probe` is injected so this is testable without shelling out.
-fn predecessor_reachability(session_id: &str) -> Option<bool> {
-    crate::truth_probe::family1_truth_probe(session_id).and_then(|probe| {
-        match probe.reachability.as_deref() {
-            Some("reachable") => Some(true),
-            Some("unreachable") => Some(false),
-            _ => None,
-        }
-    })
-}
-
-fn late_bind_codex_sessions(
-    home: &AgentsHome,
-    emitter: &EventEmitter,
-    probe: &dyn Fn(u32) -> Option<String>,
-) -> Result<(), String> {
-    late_bind_codex_sessions_with_transition(home, emitter, probe, &predecessor_reachability)
-}
-
-fn late_bind_codex_sessions_with_transition(
-    home: &AgentsHome,
-    emitter: &EventEmitter,
-    probe: &dyn Fn(u32) -> Option<String>,
-    transition_probe: &dyn Fn(&str) -> Option<bool>,
-) -> Result<(), String> {
-    let registry = state::load_registry(&home.registry_json()).unwrap_or_default();
-    let candidates: Vec<(String, u32, Option<String>)> = registry
-        .entries
-        .iter()
-        .filter(|e| {
-            e.harness_kind() == Harness::Codex
-                && e.mux.is_some()
-                && e.pid.is_some_and(|p| pid_is_ours(p, e.pid_start_time))
-        })
-        .filter_map(|e| {
-            e.pid
-                .map(|p| (e.name.clone(), p, e.harness_session_id.clone()))
-        })
-        .collect();
-    // A collision on one candidate must not starve the rest: every candidate
-    // in this tick gets attempted, and the first write failure is what's
-    // returned (code-review finding on this commit) -- returning early on the
-    // first `Err` left a persistently-colliding row at the front of the scan
-    // starving every sibling candidate's bind, forever, since candidates are
-    // rescanned in the same registry order on every subsequent sweep.
-    let mut first_error: Option<String> = None;
-    for (name, pid, predecessor) in candidates {
-        let Some(sid) = probe(pid) else { continue };
-        if predecessor.as_deref() == Some(sid.as_str()) {
-            continue;
-        }
-        let predecessor_reachable = predecessor.as_deref().and_then(transition_probe);
-        let classification = predecessor.as_deref().map(|previous| {
-            state::classify_session_transition(previous, &sid, predecessor_reachable)
-        });
-        if predecessor.is_some() && predecessor_reachable.is_none() {
-            continue;
-        }
-        let branch_name = format!("{name}-branch-{}", canonical_handle(&sid));
-        let mut applied_transition: Option<state::SessionTransition> = None;
-        let bound = match state::update_registry(&home.registry_json(), |r| {
-            // A concurrent writer may have bound this row (or reaped it) since
-            // the candidate scan above; never clobber a session id that
-            // arrived in between.
-            let current = r
-                .find(&name)
-                .and_then(|entry| entry.harness_session_id.clone());
-            match (
-                current.as_deref(),
-                predecessor.as_deref(),
-                classification,
-                predecessor_reachable,
-            ) {
-                (None, None, None, None) => {
-                    let Some(e) = r.find_mut(&name) else {
-                        return false;
-                    };
-                    e.harness_session_id = Some(sid.clone());
-                    true
-                }
-                (Some(previous), Some(sampled_predecessor), Some(_), Some(reachable))
-                    if previous == sampled_predecessor && previous != sid =>
-                {
-                    match apply_session_transition(r, &name, &sid, Some(reachable), &branch_name) {
-                        Ok(applied) => {
-                            applied_transition = Some(applied);
-                            true
-                        }
-                        Err(_) => false,
-                    }
-                }
-                _ => false,
-            }
-        }) {
-            Ok(bound) => bound,
-            Err(error) => {
-                let message = format!("late-bind registry write failed for {name}: {error}");
-                let _ = emitter.emit_fields(
-                    "agent_late_bind_failed",
-                    json_obj(&[
-                        ("name", Value::String(name)),
-                        ("pid", Value::Number(pid.into())),
-                        ("harness_session_id", Value::String(sid)),
-                        ("error", Value::String(error.to_string())),
-                    ]),
-                );
-                first_error.get_or_insert(message);
-                continue;
-            }
-        };
-        if bound {
-            let transition = applied_transition.map(|value| {
-                Value::String(
-                    match value {
-                        state::SessionTransition::Succession => "succession",
-                        state::SessionTransition::Branch => "branch",
-                        state::SessionTransition::Deferred => "deferred",
-                    }
-                    .to_string(),
-                )
-            });
-            let mut fields = vec![
-                ("name", Value::String(name)),
-                ("pid", Value::Number(pid.into())),
-                ("harness_session_id", Value::String(sid)),
-            ];
-            if let (Some(predecessor), Some(transition)) = (predecessor, transition) {
-                fields.push(("predecessor_session_id", Value::String(predecessor)));
-                fields.push(("transition", transition));
-            }
-            let _ = emitter.emit_fields("agent_late_bind", json_obj(&fields));
-        }
-    }
-    match first_error {
-        Some(message) => Err(message),
-        None => Ok(()),
-    }
-}
-
 /// Apply one classified full-session transition under the registry writer.
 /// Liveness is supplied by the existing family-1 truth probe; this function
 /// does not infer it from status, pid, pane metadata, or argv.
@@ -5505,7 +5321,7 @@ fn handle_reconcile(ctx: &Ctx, req: &Request) -> Response {
 // channel.* (Phase 5 integration point; minimal Wave 3 surface).
 // ---------------------------------------------------------------------------
 
-async fn dispatch_channel(ctx: &Arc<Ctx>, req: &Request) -> Response {
+pub(super) async fn dispatch_channel(ctx: &Arc<Ctx>, req: &Request) -> Response {
     // All channel handlers are pure flock + CPU; run on the blocking pool.
     match Namespace::command(&req.method) {
         Some("register_channel") => run_blocking(ctx, req, handle_register_channel).await,

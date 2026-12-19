@@ -9,6 +9,15 @@ use serde_json::{json, Value};
 
 use crate::lead_checkin::Reading;
 
+/// The regression-bank row count off the evals payload. Deserialized typed so
+/// `lines()` adds no `.get("...")` read: the value-reads ratchet (R1) counts
+/// those, and a typed field is the sanctioned read past the boundary.
+#[derive(serde::Deserialize, Default)]
+struct RegressionRows {
+    #[serde(default)]
+    regression_rows: Option<i64>,
+}
+
 pub(crate) fn reading(events_paths: &[PathBuf]) -> Result<Value, String> {
     let Some(mut payload) = crate::backlog::triage_health::evals_summary() else {
         return Ok(unmeasured_json("no bank rows in the eval history"));
@@ -92,13 +101,22 @@ pub(crate) fn lines(readings: &[Reading]) -> Vec<String> {
     if reading.value.get("never_ran").and_then(Value::as_bool) == Some(true) {
         return vec![format!("evals: regression bank never ran{scheduled}")];
     }
+    // Typed read of the bank's row count (R1): no new `.get("...")` here.
+    let regression_rows: Option<i64> =
+        serde_json::from_value::<RegressionRows>(reading.value.clone())
+            .ok()
+            .and_then(|v| v.regression_rows);
     let mut line = String::from("evals:");
     if let Some(rate) = reading
         .value
         .get("regression_pass_rate")
         .and_then(Value::as_f64)
     {
-        line.push_str(&format!(" regression pass {:.0}%,", rate * 100.0));
+        let rows = match regression_rows {
+            Some(n) if n > 0 => format!(" ({n} rows)"),
+            _ => String::new(),
+        };
+        line.push_str(&format!(" regression pass {:.0}%{rows},", rate * 100.0));
     }
     line.push_str(&format!(
         " flakes {},",
@@ -108,12 +126,17 @@ pub(crate) fn lines(readings: &[Reading]) -> Vec<String> {
             .and_then(Value::as_i64)
             .unwrap_or(0)
     ));
+    // "last run" measures the weekly regression bank only; gate-main runs on
+    // its own daily cadence (a separate segment below). Name the series so a
+    // stale bank does not read as "all evals idle".
     match reading.value.get("age_days").and_then(Value::as_f64) {
-        Some(age) => line.push_str(&format!(" last run {age:.0}d ago,")),
+        Some(age) => line.push_str(&format!(
+            " regression bank last run {age:.0}d ago (weekly),"
+        )),
         // Rows exist but carry no readable timestamp: that is unmeasured,
         // never a clean "never" - the bank may be stale past every window
         // and the line must not hide it.
-        None => line.push_str(" last run unmeasured,"),
+        None => line.push_str(" regression bank last run unmeasured,"),
     }
     if let Some(gate) = reading.value.get("gate_main").filter(|g| g.is_object()) {
         let lanes = gate["lanes"].as_i64().unwrap_or(0);
@@ -155,47 +178,5 @@ pub(crate) fn lines(readings: &[Reading]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_verdict_renders_as_one_line_with_its_tokens() {
-        let payload = json!({
-            "regression_pass_rate": 0.875,
-            "flake_count": 1,
-            "regression_alarm": ["task-a"],
-            "regressed": ["task-a", "task-b"],
-            "window_days": 7,
-            "age_days": 6.2,
-            "stale": false,
-            "never_ran": false,
-        });
-        assert_eq!(
-            lines(&[Reading::took("evals", payload)]),
-            vec![
-                "evals: regression pass 88%, flakes 1, last run 6d ago, window 7d, ALARM 1 REGRESSED 2"
-                    .to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn unmeasured_never_ran_failed_and_absent_read_distinctly() {
-        assert_eq!(
-            lines(&[Reading::took(
-                "evals",
-                unmeasured_json("no bank rows in the eval history")
-            )]),
-            vec!["evals: unmeasured (no bank rows in the eval history)".to_string()]
-        );
-        assert_eq!(
-            lines(&[Reading::took("evals", json!({ "never_ran": true }))]),
-            vec!["evals: regression bank never ran".to_string()]
-        );
-        assert_eq!(
-            lines(&[Reading::failed("evals", "history unreadable".into())]),
-            vec!["READER FAILED evals: history unreadable".to_string()]
-        );
-        assert!(lines(&[]).is_empty());
-    }
-}
+#[path = "lead_checkin_evals_tests.rs"]
+mod tests;

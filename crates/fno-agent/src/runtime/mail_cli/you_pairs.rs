@@ -30,6 +30,11 @@ pub(crate) fn run(json_out: bool) -> i32 {
     let lock = crate::gh_budget::FileLock::try_acquire(&crate::gh_budget::lock_path(&cache));
     let persist = lock.is_ok();
     let mut store = YouStore::open(cache, persist);
+    // The same seeded set the board walk uses: both readers share one cache,
+    // and an unseeded advance here would write an item the board keeps.
+    store.with_spawned(crate::you_threads::spawned_sessions(
+        &crate::mail_threads::registry_rows(),
+    ));
     let items = store.advance(&transcript, &sid, &bus);
     if persist {
         store.save();

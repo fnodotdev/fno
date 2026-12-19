@@ -9,6 +9,7 @@
 //! self-describing lines so every reader prints the same text without a
 //! second renderer.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -34,8 +35,10 @@ pub(crate) const DEAD_HOLDER_GRACE_S: i64 = 300;
 /// a missing exclusion shape is fixable from the page alone.
 const ARGV_CAP: usize = 120;
 
-/// The argv tokens that mark a long-lived shape: not hung, by design.
-const LONG_LIVED_TOKENS: [&str; 3] = ["daemon", "attach", "mux"];
+/// The argv tokens that mark a long-lived shape: not hung, by design. The
+/// lane prefix covers the folded runtime lanes (`agent internal runtime
+/// daemon|worker`), whose daemon and keepers run for days by design.
+const LONG_LIVED_TOKENS: [&str; 4] = ["daemon", "attach", "mux", "runtime"];
 
 /// One stuck thing, self-describing. `key` is the dedupe token part the
 /// arm_watch tick folds it into; `line` is the only text a reader prints.
@@ -51,12 +54,21 @@ pub struct Finding {
     pub claim_key: Option<String>,
 }
 
+/// One `ps` row: pid, age in seconds, whether the process sleeps in the
+/// foreground of a terminal (an interactive view waiting on a key), argv.
+pub(crate) type PsRow = (u32, u64, bool, String);
+
 /// A command is hung when its age passes three times its declared `--timeout`
 /// (else 1800 s). The command rule and the excluded shapes are the whole
-/// classifier; every shape here is pinned by a test.
-pub(crate) fn hung_commands(rows: &[(u32, u64, String)], now_unix: u64) -> Vec<Finding> {
+/// classifier; every shape here is pinned by a test. A command that sleeps in
+/// a terminal's foreground is an interactive view waiting on a key, never
+/// hung: `waiting_on_key` names those instead.
+pub(crate) fn hung_commands(rows: &[PsRow], now_unix: u64) -> Vec<Finding> {
     let mut findings = Vec::new();
-    for (pid, age_s, args) in rows {
+    for (pid, age_s, on_key, args) in rows {
+        if *on_key {
+            continue;
+        }
         let Some(finding) = hung_command(*pid, *age_s, args, now_unix) else {
             continue;
         };
@@ -65,9 +77,33 @@ pub(crate) fn hung_commands(rows: &[(u32, u64, String)], now_unix: u64) -> Vec<F
     findings
 }
 
+/// The commands past the hung floor that sleep in a terminal's foreground.
+/// They read as information, never as a finding: nothing pages and nothing
+/// offers them for a kill.
+pub(crate) fn waiting_on_key(rows: &[PsRow], now_unix: u64) -> Vec<String> {
+    rows.iter()
+        .filter(|(pid, age_s, on_key, args)| {
+            *on_key && hung_command_core(*pid, *age_s, args, now_unix, None).is_some()
+        })
+        .map(|(pid, age_s, _, args)| {
+            format!(
+                "waiting on a key pid {pid} {} {} (interactive view, not hung; do not kill)",
+                fmt_age(*age_s),
+                cut(args, ARGV_CAP)
+            )
+        })
+        .collect()
+}
+
+/// `ps` STAT for a process that sleeps (`S`, `I`) in the foreground (`+`) of
+/// its terminal: blocked on a read from the tty, the shape of a TUI.
+fn stat_waits_on_key(stat: &str) -> bool {
+    matches!(stat.chars().next(), Some('S') | Some('I')) && stat.contains('+')
+}
+
 fn hung_command(pid: u32, age_s: u64, args: &str, now_unix: u64) -> Option<Finding> {
     let progress = is_evals_run(args)
-        .then(|| evals_run_log_fresh(now_unix))
+        .then(|| evals_run_log_fresh(now_unix, args))
         .flatten();
     hung_command_core(pid, age_s, args, now_unix, progress)
 }
@@ -92,18 +128,47 @@ fn is_evals_run(args: &str) -> bool {
         && subcommand.contains(&"run")
 }
 
-/// The gate redirects a run's output to `<history>/evals-gate/main.log`, so
-/// that file's mtime is the run's progress signal. `None` says the file gave
-/// no signal (absent or unreadable): the caller falls back to the age rule.
-fn evals_run_log_fresh(now_unix: u64) -> Option<bool> {
+/// An evals run's progress signal is its own log's mtime: the gate's run
+/// writes `<history>/evals-gate/main.log`, the arm's scheduled run tees
+/// `<history>/evals-run/main.log`. `None` says the shape's log gave no
+/// signal (absent or unreadable): the caller falls back to the age rule.
+fn evals_run_log_fresh(now_unix: u64, args: &str) -> Option<bool> {
     let history = crate::evals::history_path();
-    let log = history.parent()?.join("evals-gate").join("main.log");
-    let modified = std::fs::metadata(&log).ok()?.modified().ok()?;
-    let mtime = modified
+    let parent = history.parent()?;
+    evals_run_log_fresh_at(now_unix, parent, args)
+}
+
+/// The parameterized seam `evals_run_log_fresh` resolves: the gate's run
+/// shapes carry --cohort gate-* and write the gate log; the arm's scheduled
+/// run tees its own beside it. A shape matching neither reads the run log,
+/// so an unknown shape still errs toward flagging, never toward silence.
+fn evals_run_log_fresh_at(now_unix: u64, hist_parent: &Path, args: &str) -> Option<bool> {
+    let dir = if is_gate_shape(args) {
+        "evals-gate"
+    } else {
+        "evals-run"
+    };
+    log_fresh(now_unix, &hist_parent.join(dir).join("main.log"))
+}
+
+/// A gate run's shape: the gate passes --cohort gate-<date>-<hash> on every
+/// launch, and exec carries the flag through the fno-agent rewrite.
+fn is_gate_shape(args: &str) -> bool {
+    args.split_whitespace().any(|t| t.starts_with("--cohort"))
+}
+
+/// Fresh = the log moved inside the window. Unreadable is no signal (None):
+/// the caller falls back to the age rule.
+fn log_fresh(now_unix: u64, log: &Path) -> Option<bool> {
+    let modified = match std::fs::metadata(log).ok().map(|m| m.modified()) {
+        Some(Ok(m)) => m,
+        _ => return None,
+    };
+    let aged = modified
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    Some(now_unix.saturating_sub(mtime) <= EVALS_PROGRESS_WINDOW_S)
+    Some(now_unix.saturating_sub(aged) <= EVALS_PROGRESS_WINDOW_S)
 }
 
 fn hung_command_core(
@@ -204,13 +269,13 @@ fn declared_timeout(tokens: &[&str]) -> Option<(String, u64)> {
     Some((raw.to_string(), secs))
 }
 
-/// One `ps -axo pid=,etime=,args=` pass, parsed to (pid, age_s, args). A
+/// One `ps -axo pid=,etime=,stat=,args=` pass, parsed to a `PsRow`. A
 /// non-zero exit or unreadable output is an Err, never an empty list: a
 /// blind read must not page as "nothing is stuck".
-fn ps_rows() -> Result<Vec<(u32, u64, String)>, String> {
+fn ps_rows() -> Result<Vec<PsRow>, String> {
     let out = std::process::Command::new("ps")
-        .args(["-axo", "pid=,etime=,args="])
-        .output()
+        .args(["-axo", "pid=,etime=,stat=,args="])
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("ps failed to run: {e}"))?;
     if !out.status.success() {
         return Err(format!(
@@ -233,14 +298,22 @@ fn ps_rows() -> Result<Vec<(u32, u64, String)>, String> {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        let (etime, args) = match rest.trim_start().split_once(' ') {
-            Some((etime, args)) => (etime, args.trim()),
+        let (etime, rest) = match rest.trim_start().split_once(' ') {
+            Some((etime, rest)) => (etime, rest.trim_start()),
             None => (rest.trim_start(), ""),
+        };
+        let (stat, args) = match rest.split_once(' ') {
+            Some((stat, args)) => (stat, args.trim()),
+            None => (rest, ""),
         };
         let Some(age) = crate::gc::parse_etime(etime) else {
             continue;
         };
-        rows.push((pid, age, args.to_string()));
+        // A declared --timeout marks a bounded batch command, never a view
+        // that waits for a person, so it stays on the age rule.
+        let on_key =
+            stat_waits_on_key(stat) && !args.split_whitespace().any(|a| a.starts_with("--timeout"));
+        rows.push((pid, age, on_key, args.to_string()));
     }
     Ok(rows)
 }
@@ -390,10 +463,7 @@ fn dead_sinks_from_health(path: &Path) -> Vec<Finding> {
 /// nothing and never fails the read, because an unconfigured sink list is
 /// quiet.
 pub fn collect(cwd: &Path) -> Result<Vec<Finding>, String> {
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let now_unix = unix_now();
     let mut findings = hung_commands(&ps_rows()?, now_unix);
     findings.extend(dead_holders(&claims_dirs(cwd))?);
     if let Some(path) = sink_health_file() {
@@ -402,10 +472,22 @@ pub fn collect(cwd: &Path) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// The `fno agent status` JSON shape: the two finding lists, or one error.
 pub fn status_value(cwd: &Path) -> Value {
     match collect(cwd) {
         Ok(findings) => {
+            // A blind second ps pass names no views, never an error: the
+            // findings read above already failed loud on an unreadable ps.
+            let waiting = ps_rows()
+                .map(|rows| waiting_on_key(&rows, unix_now()))
+                .unwrap_or_default();
             let hung: Vec<&str> = findings
                 .iter()
                 .filter(|f| f.kind == "hung_command")
@@ -421,61 +503,45 @@ pub fn status_value(cwd: &Path) -> Value {
                 .filter(|f| f.kind == "dead_sink")
                 .map(|f| f.line.as_str())
                 .collect();
-            json!({"hung_commands": hung, "dead_holders": holders, "dead_sinks": sinks})
+            json!({"hung_commands": hung, "dead_holders": holders, "dead_sinks": sinks, "waiting_on_key": waiting})
         }
         Err(e) => json!({"error": e}),
     }
 }
 
+/// The `fno agent status` stuck-work object, read once into typed fields.
+#[derive(serde::Deserialize, Default)]
+struct StuckStatus {
+    error: Option<String>,
+    #[serde(default)]
+    hung_commands: Vec<String>,
+    #[serde(default)]
+    dead_holders: Vec<String>,
+    #[serde(default)]
+    dead_sinks: Vec<String>,
+    #[serde(default)]
+    waiting_on_key: Vec<String>,
+}
+
 /// The `stuck work:` block the human status prints: nothing when the read is
 /// clean, one line per finding, the reason when the read failed.
 pub fn render_lines(value: &Value) -> Vec<String> {
-    if let Some(err) = value.get("error").and_then(Value::as_str) {
+    let status: StuckStatus = serde_json::from_value(value.clone()).unwrap_or_default();
+    if let Some(err) = status.error {
         return vec![format!("stuck work: unreadable ({err})")];
     }
-    let hung = value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let holders = value
-        .get("dead_holders")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    let sinks = value
-        .get("dead_sinks")
-        .and_then(Value::as_array)
-        .map(|a| a.len())
-        .unwrap_or(0);
-    if hung + holders + sinks == 0 {
-        return Vec::new();
+    let stuck: Vec<String> = status
+        .hung_commands
+        .into_iter()
+        .chain(status.dead_holders)
+        .chain(status.dead_sinks)
+        .collect();
+    if stuck.is_empty() {
+        return status.waiting_on_key;
     }
     let mut lines = vec!["stuck work:".to_string()];
-    for item in value
-        .get("hung_commands")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .chain(
-            value
-                .get("dead_holders")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-        .chain(
-            value
-                .get("dead_sinks")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten(),
-        )
-    {
-        if let Some(text) = item.as_str() {
-            lines.push(format!("  {text}"));
-        }
-    }
+    lines.extend(stuck.into_iter().map(|text| format!("  {text}")));
+    lines.extend(status.waiting_on_key);
     lines
 }
 
@@ -504,175 +570,5 @@ fn cut(text: &str, cap: usize) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::claims::{encode_key, hostname, machine_id, now_ms, SCHEMA_VERSION};
-    use crate::pid::Pid;
-    use tempfile::TempDir;
-
-    fn dead_pid() -> u32 {
-        let mut candidate = 999_999u32;
-        while Pid::new(candidate).is_some_and(|p| p.probe()) {
-            candidate += 1;
-        }
-        candidate
-    }
-
-    fn flight_rec(
-        key: &str,
-        holder: &str,
-        pid: Option<i32>,
-        acquired_s_ago: i64,
-    ) -> crate::claims::ClaimRecord {
-        crate::claims::ClaimRecord {
-            schema_version: SCHEMA_VERSION,
-            key: key.into(),
-            holder: holder.into(),
-            acquired_at: now_ms() - acquired_s_ago * 1000,
-            pid,
-            host: hostname(),
-            pid_unavailable: false,
-            expires_at: None,
-            reason: None,
-            harness: None,
-            session_id: None,
-            pid_provenance: None,
-            machine_id: Some(machine_id()),
-            metadata: Default::default(),
-        }
-    }
-
-    fn write_rec(dir: &Path, rec: &crate::claims::ClaimRecord) {
-        crate::claim_store::seed_at_path(&dir.join(format!("{}.lock", encode_key(&rec.key))), rec);
-    }
-
-    // AC2-HP: the measured hung advance is a finding.
-    #[test]
-    fn hung_advance_is_a_finding() {
-        let now = 1_800_000_000u64;
-        let rows = vec![(
-            66_853u32,
-            12_540u64,
-            "/x/fno backlog advance --loose --project fno --source ab --json".to_string(),
-        )];
-        let findings = hung_commands(&rows, now);
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        assert_eq!(f.kind, "hung_command");
-        assert_eq!(f.key, format!("hung:66853@{}", now - 12_540));
-        assert!(
-            f.line
-                .starts_with("hung command pid 66853 3h29m /x/fno backlog advance"),
-            "{}",
-            f.line
-        );
-        assert!(f.line.ends_with("(over 1800s)"), "{}", f.line);
-    }
-
-    // The daily baseline runs over an hour by design: output progress, not
-    // age, decides an evals run. A fresh main.log clears it; a stale one
-    // names the stall; no signal falls back to the age floor.
-    #[test]
-    fn an_evals_run_reads_by_progress_before_age() {
-        let args = "fno-agent evals run --tag golden --repeat 3 --workers 2";
-        let fresh = hung_command_core(49755, 6230, args, 1_800_000_000, Some(true));
-        assert!(
-            fresh.is_none(),
-            "a moving log is progress, not a hang: {:?}",
-            fresh.map(|f| f.line)
-        );
-        let stale = hung_command_core(49755, 6230, args, 1_800_000_000, Some(false))
-            .expect("a stale log is a finding");
-        assert!(
-            stale.line.contains("main.log stale over 900s"),
-            "{}",
-            stale.line
-        );
-        assert!(stale.line.contains("1h43m"), "{}", stale.line);
-        let silent = hung_command_core(49755, 6230, args, 1_800_000_000, None)
-            .expect("no signal falls back to age");
-        assert!(silent.line.contains("(over 1800s)"), "{}", silent.line);
-        // Under the floor there is no reading at all, whatever the log says.
-        assert!(hung_command_core(49755, 600, args, 1_800_000_000, Some(false)).is_none());
-    }
-
-    #[test]
-    fn bad_ps_is_an_error_not_an_empty_list() {
-        // A ps whose exit is non-zero is Err; this stub never runs, so the
-        // error kind is the spawn failure itself. The swap to a nonexistent
-        // dir rides the shared PATH guard: a concurrent git-spawning test
-        // must never inherit it.
-        let _path = crate::path_test_guard();
-        let prev = std::env::var_os("PATH");
-        std::env::set_var("PATH", "/nonexistent-for-stuck-work");
-        let result = ps_rows();
-        match prev {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
-        }
-        assert!(result.is_err(), "a failed ps is Err");
-    }
-
-    // The line carries the release command, and the release it names clears it.
-    #[test]
-    fn dead_holder_line_carries_a_release_command_that_releases() {
-        let td = TempDir::new().unwrap();
-        let claims_dir = td.path().join(".fno/claims");
-        write_rec(
-            &claims_dir,
-            &flight_rec(
-                "flight:k",
-                "single-flight:9:ab",
-                Some(dead_pid() as i32),
-                600,
-            ),
-        );
-        let findings = dead_holders(std::slice::from_ref(&claims_dir)).unwrap();
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        let command = format!(
-            "; repair: FNO_CLAIMS_ROOT={} fno agent claim release flight:k --holder single-flight:9:ab heal=auto",
-            td.path().display()
-        );
-        assert!(f.line.ends_with(&command), "{}", f.line);
-        assert_eq!(f.root.as_deref(), Some(td.path()));
-        assert_eq!(f.claim_key.as_deref(), Some("flight:k"));
-        assert_eq!(f.holder.as_deref(), Some("single-flight:9:ab"));
-        crate::claims::release("flight:k", "single-flight:9:ab", f.root.as_deref(), None).unwrap();
-        assert!(dead_holders(&[claims_dir]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn dead_sink_finding_from_health_file_and_missing_file_is_silent() {
-        use crate::attention_http::{SinkHealth, SinkHealthRow};
-        use std::collections::BTreeMap;
-        let td = TempDir::new().unwrap();
-        let path = crate::attention_http::sink_health_path(td.path());
-        assert!(dead_sinks_from_health(&path).is_empty());
-        let mut map: SinkHealth = BTreeMap::new();
-        map.insert(
-            "phone".into(),
-            SinkHealthRow {
-                url: "https://ntfy.example:8443".into(),
-                last_ok_at: None,
-                first_fail_at: Some(1793985830),
-                last_fail_at: Some(1793985831),
-                fail_streak: 5,
-                last_status: None,
-                last_error: Some("curl exited 6: Could not resolve host".into()),
-            },
-        );
-        std::fs::write(&path, serde_json::to_string(&map).unwrap()).unwrap();
-        let findings = dead_sinks_from_health(&path);
-        assert_eq!(findings.len(), 1);
-        let f = &findings[0];
-        assert_eq!(f.kind, "dead_sink");
-        assert_eq!(f.key, "dead_sink:phone@1793985830");
-        assert!(
-            f.line
-                .contains("attention sink phone dead since 1793985830: 5 posts failed"),
-            "{}",
-            f.line
-        );
-    }
-}
+#[path = "stuck_work_tests.rs"]
+mod tests;

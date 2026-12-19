@@ -14,6 +14,8 @@ use serde_json::{json, Map, Value};
 use crate::pr_park::Paths;
 
 const CACHE_RELPATH: &str = ".fno/branch-provenance.json";
+const SWEPT_RELPATH: &str = ".fno/stranded-swept-at";
+const CUT_STREAK_RELPATH: &str = ".fno/stranded-cut-streak";
 
 pub(crate) fn make_key(repo_slug: Option<&str>, pr: i64) -> Option<String> {
     let key = format!(
@@ -351,6 +353,60 @@ fn write_atomic(path: &Path, data: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// When the stranded leg last finished a root's sweep, in epoch seconds; 0
+/// for a root never swept. The tick orders roots oldest-first, so a root the
+/// slice cut leads the next tick.
+pub(crate) fn stranded_swept_at(repo: &Path) -> i64 {
+    std::fs::read_to_string(repo.join(SWEPT_RELPATH))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Consecutive ticks whose slice cut this root before it finished; 0 for a
+/// root that last finished or was never cut.
+pub(crate) fn stranded_cut_streak(repo: &Path) -> u32 {
+    std::fs::read_to_string(repo.join(CUT_STREAK_RELPATH))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Count one more cut of this root and return the new streak. A status hint
+/// never breaks the tick.
+pub(crate) fn bump_stranded_cut_streak(repo: &Path) -> u32 {
+    let streak = stranded_cut_streak(repo).saturating_add(1);
+    let target = repo.join(CUT_STREAK_RELPATH);
+    let written = target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&target, streak.to_string()));
+    if let Err(err) = written {
+        eprintln!(
+            "pr-watch: stranded cut-streak write failed for {}: {err}",
+            repo.display()
+        );
+    }
+    streak
+}
+
+/// Record a finished root sweep. A display-order hint never breaks the tick.
+pub(crate) fn mark_stranded_swept(repo: &Path, now: i64) {
+    // A finished sweep ends the root's cut streak.
+    std::fs::remove_file(repo.join(CUT_STREAK_RELPATH)).ok();
+    let target = repo.join(SWEPT_RELPATH);
+    let written = target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&target, now.to_string()));
+    if let Err(err) = written {
+        eprintln!(
+            "pr-watch: stranded swept-at write failed for {}: {err}",
+            repo.display()
+        );
+    }
+}
+
 /// Write the non-CLEAN stranded rows when they differ from the cache. The
 /// native graph.md render reads this file; `docs/state-root-inventory.md`
 /// holds its contract. A display cache never breaks the tick.
@@ -407,109 +463,5 @@ pub(crate) fn write_provenance_cache(repo: &Path, rows: &[Value]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_bare_key_moves_only_onto_a_single_twin() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        std::fs::write(
-            &path,
-            json!({
-                "7": {"merge_dispatched": true, "retries": 2, "last_seen_state": "OPEN"},
-                "a/b#7": {"retries": 1, "last_seen_state": "OPEN"},
-                "9": {"last_seen_state": "OPEN"},
-                "a/b#8": {}, "c/d#8": {}, "8": {},
-                "junk": {}, "a/b#1": 3
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut store = Store::load(path);
-        let n = store.normalize_keys(&BTreeMap::new());
-        let row = store.get("a/b#7").unwrap();
-        assert_eq!(row["merge_dispatched"], json!(true));
-        assert_eq!(row["retries"], json!(2));
-        assert!(store.get("7").is_none());
-        let reason = |key: &str| {
-            n.dropped
-                .iter()
-                .find(|d| d["key"] == json!(key))
-                .map(|d| d["reason"].as_str().unwrap().to_string())
-        };
-        assert_eq!(reason("9").as_deref(), Some("unresolvable-key"));
-        assert_eq!(reason("8").as_deref(), Some("ambiguous-key"));
-        assert_eq!(reason("junk").as_deref(), Some("invalid-key"));
-        assert_eq!(reason("a/b#1").as_deref(), Some("invalid-entry"));
-    }
-
-    #[test]
-    fn an_aliased_key_moves_onto_its_canonical_twin() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        std::fs::write(
-            &path,
-            json!({
-                "fnodotdev/fno-web#5": {
-                    "merge_dispatched": true, "retries": 2, "last_seen_state": "OPEN"
-                },
-                "footnote-sh/fno-web#5": {"retries": 1, "last_seen_state": "OPEN"},
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut store = Store::load(path);
-        let aliases = BTreeMap::from([(
-            "fnodotdev/fno-web".to_string(),
-            "footnote-sh/fno-web".to_string(),
-        )]);
-        let n = store.normalize_keys(&aliases);
-        let row = store.get("footnote-sh/fno-web#5").unwrap();
-        assert_eq!(row["merge_dispatched"], json!(true));
-        assert_eq!(row["retries"], json!(2), "the twins' facts merge");
-        assert!(store.get("fnodotdev/fno-web#5").is_none());
-        assert!(
-            n.normalized
-                .iter()
-                .any(|r| r["from"] == json!("fnodotdev/fno-web#5")),
-            "the rename is reported: {:?}",
-            n.normalized
-        );
-    }
-
-    #[test]
-    fn persist_merges_a_concurrent_writer_instead_of_clobbering_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        std::fs::write(&path, json!({"a/b#1": {"parked": null}}).to_string()).unwrap();
-        let mut store = Store::load(path.clone());
-        store.put("a/b#2", json!({"retries": 1}));
-        std::fs::write(
-            &path,
-            json!({"a/b#1": {"parked": "by-pr-park"}}).to_string(),
-        )
-        .unwrap();
-        store.persist().unwrap();
-        let disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(disk["a/b#1"]["parked"], json!("by-pr-park"));
-        assert_eq!(disk["a/b#2"]["retries"], json!(1));
-    }
-
-    #[test]
-    fn the_provenance_cache_drops_clean_and_reports_change_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let rows = vec![
-            json!({"class": "CLEAN", "facts": {"branch": "x"}}),
-            json!({"class": "STRANDED", "node": "n", "unpushed": 2, "age": "1d",
-                   "facts": {"branch": "b", "has_remote": true, "pr_number": 4, "live": false}}),
-        ];
-        assert!(write_provenance_cache(dir.path(), &rows));
-        assert!(!write_provenance_cache(dir.path(), &rows));
-        let text = std::fs::read_to_string(dir.path().join(CACHE_RELPATH)).unwrap();
-        let stored: Vec<Value> = serde_json::from_str(&text).unwrap();
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[0]["klass"], json!("STRANDED"));
-        assert_eq!(stored[0]["pr_number"], json!(4));
-    }
-}
+#[path = "state_tests.rs"]
+mod tests;

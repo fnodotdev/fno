@@ -54,7 +54,7 @@ case "$1 $2" in
     exit 0 ;;
   "agents list")
     echo '{"agents":[]}'; exit 0 ;;
-  "agents spawn"|"agents host")
+  "agents spawn")
     if [[ -n "${STUB_CLI_GUARD_REASON:-}" ]]; then
       node=""
       previous=""

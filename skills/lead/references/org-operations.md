@@ -23,10 +23,10 @@ the pane receipt before sending the next task.
 
 | Duty | Command | Notes |
 |---|---|---|
-| **Launch** a teammate | the native `claude --bg` line from [Control surfaces](#control-surfaces), or `fno agent spawn --name <n> "<payload>" --as thread --effort <e>` | A paneless worker has no placement; the graph and mail carry the mission. |
+| **Launch** a teammate | the native `claude --bg` line from [Control surfaces](#control-surfaces), or `fno agent spawn --name <n> --as thread --effort <e> "<payload>"` | A paneless worker has no placement; the graph and mail carry the mission. |
 | **Inject** the next phase into a live session | `fno agent mail send <handle> "<ruling + /fno:command>" --from-self` | A direct send to a live pane injects as a notification it acts on this turn. Receipt-gated - see delivery truth below. Auto-wrapped in the `<fno_mail>` envelope; a raw pane-layer prompt is not - see the envelope rule below. |
-| **Sweep** at a boundary (nonblocking) | `fno agent fleet top` + `fno agent session peek <handle>` | Push-first (the teammate's report mail); this is the backstop sweep, run at a named boundary while you are already awake, not on a repeating timer. `top` = who is alive; `peek` = is a quiet pane done/blocked/dead. Both return immediately and wake nobody. `fno-agent needs --json` is a separate loop-wedge signal, not pane completion. |
-| **Wait** on lifecycle (blocking) | ONE unreconciled teammate: `fno-agent wait --agent <name> --state done --timeout-ms <n>` · a fleet of them: `fno-agent subscribe` | The actual wake source, and the only duty here that is one. `wait` parses a single `--agent` and serves exactly one unreconciled teammate; with two or more in the wait set, arm one unfiltered `subscribe` instead - it streams registry state transitions and pane exits as NDJSON from EOF, so the first teammate to move wakes you whichever it is; on wake sweep, reconcile, re-arm. Launch each as its OWN harness-tracked task and never append `&` - a trailing `&` returns the call instantly, the harness marks it finished, and nothing is left waiting. Cover one wake per live teammate you have not yet reconciled - an expected report is not coverage, because the report is exactly what goes missing, but a reconciled row still reading `done` matches instantly and spins, so it leaves the set. Always `done`, never `idle`: `idle` is the default verdict (lapsed hook, unknown or absent screen state) so it can return instantly and spin the re-arm loop. No wake arm covers `blocked`: the inside-leg hook emits `working`/`done` only (`blocked` has no wired trigger), so a blocked teammate reaches you by its report mail or your sweep's `BlockedAnswerable` badge, never by this command. On a hookless pane (gemini/opencode/agy) `done` is a death detector plus a timeout rather than a completion signal - bounded, which is the point. On timeout with the teammate still live, re-arm. |
+| **Sweep** at a boundary (nonblocking) | `fno agent fleet top` + `fno agent session peek <handle>` | Push-first (the teammate's report mail); this is the backstop sweep, run at a named boundary while you are already awake, not on a repeating timer. `top` = who is alive; `peek` = is a quiet pane done/blocked/dead. Both return immediately and wake nobody. `fno agent fleet needs --json` is a separate loop-wedge signal, not pane completion. |
+| **Wait** on lifecycle (blocking) | ONE unreconciled teammate: `fno agent session wait --agent <name> --state done --timeout-ms <n>` · a fleet of them: `fno agent registry subscribe` | The actual wake source, and the only duty here that is one. `wait` parses a single `--agent` and serves exactly one unreconciled teammate; with two or more in the wait set, arm one unfiltered `subscribe` instead - it streams registry state transitions and pane exits as NDJSON from EOF, so the first teammate to move wakes you whichever it is; on wake sweep, reconcile, re-arm. Launch each as its OWN harness-tracked task and never append `&` - a trailing `&` returns the call instantly, the harness marks it finished, and nothing is left waiting. Cover one wake per live teammate you have not yet reconciled - an expected report is not coverage, because the report is exactly what goes missing, but a reconciled row still reading `done` matches instantly and spins, so it leaves the set. Always `done`, never `idle`: `idle` is the default verdict (lapsed hook, unknown or absent screen state) so it can return instantly and spin the re-arm loop. No wake arm covers `blocked`: the inside-leg hook emits `working`/`done` only (`blocked` has no wired trigger), so a blocked teammate reaches you by its report mail or your sweep's `BlockedAnswerable` badge, never by this command. On a hookless pane (gemini/opencode/agy) `done` is a death detector plus a timeout rather than a completion signal - bounded, which is the point. On timeout with the teammate still live, re-arm. |
 | **Read / triage** | `fno agent session peek <handle>` | Read-only. Full-screen agents render in the alternate screen, so scrolled-off rows are unrecoverable - reads are triage, results live in artifacts and the graph. |
 
 ## The `<fno_mail>` envelope, on every lane
@@ -48,31 +48,33 @@ Canonical implementation worker launch. Seat teammates paneless, never in panes.
 ```bash
 # Blueprints do NOT use this line; they run as native subagents on the planning session's own non-glm model.
 # 1. Print the lane's native line. This writes the route settings file and launches nothing.
-fno agent spawn --name <node-name> "$payload" --harness claude \
+fno agent spawn --name <node-name> --harness claude \
   --route 'zai/glm-5.3-flash[1m]' --effort xhigh \
-  --permission-mode bypassPermissions --cwd <checkout> --print
+  --permission-mode bypassPermissions --cwd <checkout> --print "$payload"
 # 2. From <checkout>, run the line it printed:
-#    claude --bg --settings <file> --model 'glm-5.3-flash[1m]' --effort xhigh \
-#      --permission-mode bypassPermissions --name <node-name> '<payload>'
+#    claude --bg --settings <file> --model 'glm-5.3-flash[1m]' --name <node-name> '<payload>'
+#    The printed line carries the route, not the posture flags: --effort and
+#    --permission-mode are shorthand spawn folds into the line it launches
+#    itself, so drop --print when the posture matters (see skills/agent/SKILL.md).
 ```
 
 Drop `--print` to have spawn run the same line. If you hold the node's claim, do that: a native line moves no claim, and spawn hands it to the child. Other harnesses and their pages: [Launch a worker](../../agent/SKILL.md#launch-a-worker).
 
 | Job | Command |
 |---|---|
-| Launch a teammate | the printed native line above, or `fno agent spawn --name <n> "<payload>" --as thread --effort <e>` |
+| Launch a teammate | the printed native line above, or `fno agent spawn --name <n> --as thread --effort <e> "<payload>"` |
 | Move a running pane into another workspace | `fno mux layout apply` rebinds a bound live pane into a target tab, PTY intact, but needs a full template (or a spec file) plus its whole slot set - see mux-layout-templates. No `fno mux pane` command does it (`break` only detaches to a new tab in place). A promotion-time move, not a mid-wave shuffle |
-| Arm a wake before you stop | ONE unreconciled teammate: `fno-agent wait --agent <name> --state done --timeout-ms <n>` · a fleet: `fno-agent subscribe` unfiltered, armed once (harness-tracked either way; never `idle`, never `&`) |
-| Anoint a sub-lead at spawn | `fno agent spawn "<payload>" --as thread --promote <scope>` (a lead running an org belongs in its own mission workspace). Leave out `--name`: spawn names the worker for the scope. Repeat `--promote` for a portfolio; the rung is derived from what you name |
+| Arm a wake before you stop | ONE unreconciled teammate: `fno agent session wait --agent <name> --state done --timeout-ms <n>` · a fleet: `fno agent registry subscribe` unfiltered, armed once (harness-tracked either way; never `idle`, never `&`) |
+| Anoint a sub-lead at spawn | `fno agent spawn --as thread --promote <scope> "<payload>"` (a lead running an org belongs in its own mission workspace). Leave out `--name`: spawn names the worker for the scope. Repeat `--promote` for a portfolio; the rung is derived from what you name |
 | Role an existing session in place | The target runs `fno agent registry register`; from another attended terminal run `fno agent hq promote <printed-handle> --scope <scope>`. A live level 0 lead may run it over any scope. A lower lead may run it only over a scope its own role strictly contains. It preserves the target's transcript and placement. A lead can also add an epic its own session created to its own role: `fno agent hq promote <own handle> --scope <each held epic> --scope <new epic>` |
 | Hand your role to a successor | Spawn the successor over your OWN scope with `--hand-off` and no `--name`: the machine draws the name. Accept it with `--name <drawn>`, or pass `--name redraw` for another. The hand-off refuses a hand-typed name. Without the explicit transfer flag the spawn is refused and you keep the role. The vacate and stamp are one registry write. Announce first: an outgoing lead that owes the team a handoff notice sends it BEFORE `--hand-off --name <drawn>`, while the role still answers for it; after the transfer the outgoing session holds no role and no send authority. Return it with `fno agent hq promote --reclaim`; that uses `role_grantor` and creates no session. The attended in-place command is a re-scope, not succession: it moves a role between two live rows (re-scope the incumbent first, then role the successor) but never creates a successor at spawn |
 | Read your own role | `fno whoami` (prints a `role:` line when your row holds one) |
 | Message a live teammate | `fno agent mail send <handle> "<msg>" --from-self` |
 | Steer a running teammate | `fno agent mail ask <name> "<instruction>"` pauses or redirects it WITHOUT ending it. `fno agent session stop` is teardown, never steering: on claude it ends the session and the worker reads Done |
-| Resolve a handle you lost | `fno agent internal discovered-json` · `fno agent fleet top` |
+| Resolve a handle you lost | `fno agent internal session discovered-json` · `fno agent fleet top` |
 | Is it alive? | `fno agent session peek <handle>` |
 | Who is actually running | `fno agent fleet top` |
-| The loop-wedge fold | `fno-agent needs --json` (review_wedged / budget_stop; NOT pane completion) |
+| The loop-wedge fold | `fno agent fleet needs --json` (review_wedged / budget_stop; NOT pane completion) |
 | Wake a blocked/stopped teammate | `fno agent session resume <handle>` (wakes it; re-send only after `fno agent mail admin withdraw <id>` retracts the queued copy, and stop when withdraw says it was claimed) |
 | Close a teammate pane | `fno mux pane kill` (a mux row's short_id is empty, so `fno agent session stop` refuses it) |
 | End a thread/daemon worker | `fno agent session stop <name>` |
@@ -86,7 +88,7 @@ Drop `--print` to have spawn run the same line. If you hold the node's claim, do
 
 What a thread sub-lead gives up is placement, not authority.
 
-The placement flags are mux geometry and refuse outside a pane, and `--at current` resolves the anchor from `FNO_PANE`, which a thread session does not have.
+On a thread the placement flags open a portal. `--at current` resolves the anchor from `FNO_PANE`, which a thread session does not have.
 So a thread sub-lead seats its own teammates in fresh tabs and never forms a co-located org.
 Anoint on thread for a sub-lead that will pass; anoint on a pane for one that will hold org.
 
@@ -100,7 +102,7 @@ The runtime serializes three teammate states. Read them precisely - the failure 
 
 - **working** - the pane has an active session doing its unit of work. No action.
 - **blocked** - the teammate hit something it cannot resolve from its own scope (an open dependency, a question). Surfaces as a `BlockedAnswerable` badge in the mux sideline; confirm with `fno agent session peek <handle>`. Your job: read the block, rule, mail the answer back into the same session.
-- **done** - finished and you have not looked at it yet, a `DoneUnseen` badge in the mux sideline (confirm with `peek`; `fno-agent needs` does NOT report it). Your job: reconcile (read the artifact, rule, route, encode).
+- **done** - finished and you have not looked at it yet, a `DoneUnseen` badge in the mux sideline (confirm with `peek`; `fno agent fleet needs` does NOT report it). Your job: reconcile (read the artifact, rule, route, encode).
 
 Two states that are **not** death and must never be treated as such:
 
@@ -141,7 +143,7 @@ read -r -d '' payload <<'CLAUSE' || true
 Continue node at /fno:blueprint. Prior /think artifact: <path>.
 <minion clause - paste verbatim from references/minion-clause.md>
 CLAUSE
-fno agent spawn --name node-x-aaaa-g2 "$payload" --substrate thread --effort high
+fno agent spawn --name node-x-aaaa-g2 --substrate thread --effort high "$payload"
 # ...only after the successor's session header prints, close the predecessor.
 fno agent session stop node-x-aaaa
 fno agent session rm node-x-aaaa
@@ -167,7 +169,7 @@ fno backlog update blocked_by+=<up>  # if a merge-order constraint applies
 ## Caveats
 
 - **`--workspace` is the canonical spelling.** A deprecated alias still resolves, which is the trap: a stale command runs clean in a manual test and teaches the wrong flag anyway. The migration note is in the [spawn guide](../../../docs/guides/fno-agent-spawn.md#place-a-pane-in-a-mux-workspace).
-- **Placement is pane-only.** `--workspace`/`-s`, `--split`/`-x`, and `--at` are refused for `thread` and `headless`, which have no mux geometry. A org teammate is a pane, so this never binds org; it binds a pass that dispatches unattended, which carries mission provenance in the graph instead.
+- **Org placement is for panes.** On `thread`, `--workspace`/`-s` and `--split`/`-x` open a portal, and `--at` refuses. `headless` refuses all three, because it has no mux geometry. An org teammate is a pane. An unattended pass carries its mission provenance in the graph instead.
 - **You never create a workspace first.** The first placement into a name creates it; there is no create command. A blank name is a CLI error, not a fallback to the default.
 - **Moving a running pane is a layout operation, not a pane command.** No `fno mux pane` command migrates one - `break` detaches a pane into a new tab in the same session. `fno mux layout apply` does relocate a bound live pane, PTY intact, but it applies a whole shape to the destination tab and needs that template's full slot set, so use it to shape a tab rather than to shuffle a worker. A human at the TUI also has lighter paths you do not: move-pane, move-tab, and recruiting a running agent into a named workspace as a watch-only member (create-if-absent, persisted). Default to adopting an already-running worker logically (claim + mail), and do not kill a healthy one for layout.
 - **Sweep at boundaries, not on a repeating clock.** A heartbeat poll re-reads context every pass. It surfaces nothing the teammate's projected events do not. But never stop with a live teammate and no armed wake. A report can land `queued (durable)`. A pane can die reporting nothing. So an expected report is not coverage. The teammate you counted on to write is the one that strands you. Cover every live teammate you have not yet reconciled, owed report or not. Use one `wait` each, or one `subscribe` stream for the whole fleet. A reconciled `done` row matches instantly and spins, so it leaves the set. One armed wake is a backstop. A timer that fires regardless is the poll.

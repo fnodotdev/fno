@@ -9,6 +9,7 @@
 //! Twin of `fno::git_paths` (this crate links `fno` as a dev-dependency only);
 //! `tests/git_paths_twin.rs` pins the two to the same answers.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -42,7 +43,7 @@ pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
             .arg(cwd)
             .arg("rev-parse")
             .args(args)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()?;
         out.status
             .success()

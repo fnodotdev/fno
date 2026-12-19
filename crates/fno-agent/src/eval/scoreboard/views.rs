@@ -12,6 +12,7 @@
 //! sorts that one object on both sides before comparing.
 
 use super::readers::{event_data, num, num_opt, parse_ts, pct, read_graph_nodes};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -82,7 +83,7 @@ pub(crate) fn is_planned_row(row: &Value) -> bool {
     )
 }
 
-fn in_window(
+pub(crate) fn in_window(
     ts_raw: Option<&Value>,
     cutoff: chrono::DateTime<chrono::Local>,
     now: chrono::DateTime<chrono::Local>,
@@ -116,18 +117,17 @@ pub(crate) fn classify_deliveries(
 /// One classify call per command run, shared by every view fold.
 pub(crate) struct RunInputs {
     pub rows: Vec<Value>,
-    pub graph_nodes: Vec<Value>,
+    pub graph_nodes: std::sync::Arc<Vec<Value>>,
     pub events_paths: Vec<std::path::PathBuf>,
     pub classified: Value,
     pub by_node: Value,
 }
 
 pub(crate) fn load_run(project: Option<&str>) -> Result<RunInputs, String> {
-    let ledger_path = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    let rows = match super::readers::load_ledger_rows(&ledger_path) {
-        Ok(rows) => rows,
-        Err(broken) => return Err(format!("BROKEN_LEDGER\u{1}{}", broken.message())),
-    };
+    let runs_journal =
+        crate::paths_cli::global_events_json(&std::env::current_dir().unwrap_or_default());
+    let rows = super::readers::load_ledger_rows(&runs_journal)
+        .map_err(|e| format!("run rows unreadable: {e}"))?;
     let graph_nodes = read_graph_nodes(&super::readers::graph_db_path());
     let classified = classify_deliveries(&graph_nodes, &rows, project, None, None)
         .map_err(|e| format!("classifier: {e}"))?;
@@ -136,9 +136,9 @@ pub(crate) fn load_run(project: Option<&str>) -> Result<RunInputs, String> {
         .cloned()
         .unwrap_or_else(|| json!({}));
     Ok(RunInputs {
-        events_paths: super::readers::events_paths(&ledger_path),
+        events_paths: super::readers::events_paths(&runs_journal),
         rows,
-        graph_nodes,
+        graph_nodes: std::sync::Arc::new(graph_nodes),
         classified,
         by_node,
     })
@@ -346,7 +346,7 @@ pub(crate) fn build_scoreboard(
     let mut wedge_cost = 0.0f64;
     let mut other_cost = 0.0f64;
     for r in &windowed {
-        let cost = num(r.get("cost_usd"));
+        let cost = num(crate::model_price::row_cost(|k| r.get(k)));
         let tr = r.get("termination_reason").and_then(Value::as_str);
         let nid = r
             .get("graph_node_id")
@@ -557,58 +557,6 @@ pub(crate) fn build_calibration(
 
 // ── skill-outcome attribution ─────────────────────────────────────────
 
-/// `_PHASE_TO_SKILL`: /target's phase names route to skill ids; "do" is the
-/// retired spelling whose key stays until the ledger rows age out.
-const PHASE_TO_SKILL: [(&str, &str); 8] = [
-    ("think", "fno:think"),
-    ("plan", "fno:blueprint"),
-    ("do", "fno:do"),
-    ("execute", "fno:execute"),
-    ("review", "fno:review"),
-    ("docs", "fno:ship-docs"),
-    ("ship", "fno:ship"),
-    ("external", "fno:ship"),
-];
-
-/// `_skills_from_transcript`: the `input.skill` id of each Skill tool_use
-/// block (duplicates kept).
-pub(crate) fn skills_from_transcript(lines: &[&str]) -> Vec<String> {
-    let mut found = Vec::new();
-    for line in lines {
-        let line = line.trim();
-        if line.is_empty() || !line.contains(crate::observer::SKILL_USE_MARKER) {
-            continue;
-        }
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let Some(content) = obj
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        for block in content {
-            let is_skill = block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("Skill");
-            if !is_skill {
-                continue;
-            }
-            if let Some(skill) = block
-                .get("input")
-                .and_then(|i| i.get("skill"))
-                .and_then(Value::as_str)
-            {
-                if !skill.is_empty() {
-                    found.push(skill.to_string());
-                }
-            }
-        }
-    }
-    found
-}
-
 /// `_default_read_transcript`: the session transcript across all project
 /// dirs, split into lines; None when it does not resolve.
 pub(crate) fn read_transcript(session_id: &str) -> Option<Vec<String>> {
@@ -645,11 +593,6 @@ fn is_uuid(s: &str) -> bool {
         })
 }
 
-/// The transcript lines as `&str` slices for the scanners.
-pub(crate) fn line_slices(lines: &[String]) -> Vec<&str> {
-    lines.iter().map(String::as_str).collect()
-}
-
 /// `_PHASE_TO_SKILL_DIR`: the ledger phase and the skill directory are
 /// separate vocabularies; old phase rows point at the renamed skill.
 const PHASE_TO_SKILL_DIR: [(&str, &str); 2] = [("do", "execute"), ("execute", "execute")];
@@ -677,7 +620,7 @@ pub(crate) fn skill_commit_history(
     if let Ok(out) = std::process::Command::new("git")
         .args(["log", "--follow", "--format=%h %aI", "--", rel])
         .current_dir(root)
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -729,53 +672,11 @@ pub(crate) fn default_skill_version(skill_id: &str, ts_raw: Option<&Value>) -> S
     best.unwrap_or_else(|| "unknown".to_string())
 }
 
-/// `_extract_skill_runs`: (distinct skill ids, method) for one row.
+/// `_extract_skill_runs`: (distinct skill ids, method) for one row. The
+/// observer fold is the one transcript reader, so this keeps the scoreboard's
+/// call shape and reads nothing of its own.
 pub(crate) fn extract_skill_runs(row: &Value) -> (Vec<String>, &'static str) {
-    let uuid_re_match = |s: &str| is_uuid(s);
-    let sessions: Vec<&str> = row
-        .get("sessions")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .filter(|s| uuid_re_match(s))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut found: Vec<String> = Vec::new();
-    for sid in sessions {
-        if let Some(lines) = read_transcript(sid) {
-            found.extend(skills_from_transcript(&line_slices(&lines)));
-        }
-    }
-    if !found.is_empty() {
-        found.sort();
-        found.dedup();
-        return (found, "transcript");
-    }
-    let phases: BTreeSet<&str> = row
-        .get("phases_completed")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .filter(|p| PHASE_TO_SKILL.iter().any(|(phase, _)| phase == p))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !phases.is_empty() {
-        let proxy: Vec<String> = phases
-            .into_iter()
-            .filter_map(|p| {
-                PHASE_TO_SKILL
-                    .iter()
-                    .find(|(phase, _)| *phase == p)
-                    .map(|(_, skill)| skill.to_string())
-            })
-            .collect();
-        return (proxy, "phase-proxy");
-    }
-    (Vec::new(), "unattributed")
+    crate::observer::extract_skill_runs(row, &crate::observer::default_read_transcript)
 }
 
 /// `_new_skill_bucket`.
@@ -821,7 +722,7 @@ pub(crate) fn build_skill_scoreboard(
             .get("graph_node_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let cost = num(r.get("cost_usd"));
+        let cost = num(crate::model_price::row_cost(|k| r.get(k)));
         let touches = nid
             .and_then(|nid| touches_by_node.get(nid))
             .copied()
@@ -1012,7 +913,7 @@ pub(crate) fn build_lanes(
         })
         .collect();
     let mut sizes: HashMap<String, String> = HashMap::new();
-    for node in &inputs.graph_nodes {
+    for node in inputs.graph_nodes.iter() {
         if let (Some(id), Some(size)) = (
             node.get("id").and_then(Value::as_str),
             node.get("size").and_then(Value::as_str),
@@ -1093,14 +994,13 @@ pub(crate) fn build_lanes(
         })
         .collect();
 
-    let active_statuses = ["live", "busy", "ready", "idle", "spawning"];
     let mut occupancy: BTreeMap<(String, String, String), i64> = BTreeMap::new();
     for row in registry_rows {
         let status = row
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if active_statuses.contains(&status) {
+        if crate::AgentStatus::LIVE_STATUSES.contains(&status) {
             *occupancy.entry(lane_key(row)).or_default() += 1;
         }
     }
@@ -1398,12 +1298,17 @@ pub(crate) fn build_efficiency(
                 class = "shipped_untracked";
             }
             if let Some(nid) = nid {
-                *build_cost_by_node.entry(nid.to_string()).or_default() += num(r.get("cost_usd"));
+                *build_cost_by_node.entry(nid.to_string()).or_default() +=
+                    num(crate::model_price::row_cost(|k| r.get(k)));
             }
         } else if is_planned_row(r) {
             class = "planned";
             if let Some(nid) = nid {
-                upsert_plan_cost(&mut plan_cost_by_node, nid, num(r.get("cost_usd")));
+                upsert_plan_cost(
+                    &mut plan_cost_by_node,
+                    nid,
+                    num(crate::model_price::row_cost(|k| r.get(k))),
+                );
             }
         } else if r.get("termination_reason").and_then(Value::as_str) == Some("delegated") {
             // A handed-off thread is not waste; keep it out of `unshipped`.
@@ -1429,7 +1334,7 @@ pub(crate) fn build_efficiency(
         });
         let b = &mut buckets[idx].1;
         b.n += 1;
-        b.spend_usd += num(r.get("cost_usd"));
+        b.spend_usd += num(crate::model_price::row_cost(|k| r.get(k)));
         if let Some(t) = tokens {
             b.tokens.push(Value::from(t));
         }

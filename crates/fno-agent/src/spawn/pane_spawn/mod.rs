@@ -32,6 +32,7 @@ pub mod placement;
 pub mod readiness;
 pub mod simple;
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -59,6 +60,9 @@ pub const EXIT_SPAWN_FAILED: i32 = 1;
 /// The per-agent lock timeout (`hold_agent_lock`'s default 30s) surfacing
 /// through `dispatch.py`'s handler: `DispatchAskError(..., exit_code=11)`.
 pub const EXIT_LOCK_TIMEOUT: i32 = 11;
+/// An automated (`--bounded-placement`) pane the mux refused at the tab cap.
+/// No pane exists, so the client may spawn the same worker as a thread.
+pub const EXIT_PANE_TAB_FULL: i32 = 96;
 /// `_run_mux`'s FileNotFoundError/OSError exits: the front door could not be
 /// The shell's command-not-found code, shared with heal's missing-`gh` exit: one allocation name for the one convention (`spawn_gate.rs:45`).
 pub const EXIT_CMD_NOT_FOUND: i32 = 127;
@@ -141,6 +145,11 @@ pub struct PaneContext {
     /// cross-host relay): the mint stamps it, because the child's own adopt
     /// ambient-captures nothing over an ssh hop.
     pub spawned_by_session: Option<String>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn. The row stamps it
+    /// beside the pinned model the fence carried.
+    pub model_basis: Option<String>,
 }
 
 impl PaneContext {
@@ -170,6 +179,7 @@ impl PaneContext {
             promoted: false,
             account_env: Map::new(),
             spawned_by_session: None,
+            model_basis: None,
         }
     }
 
@@ -258,6 +268,7 @@ impl PaneContext {
                 .cloned()
                 .unwrap_or_default(),
             spawned_by_session: opt_str("spawned_by_session"),
+            model_basis: None,
         })
     }
 }
@@ -272,6 +283,10 @@ pub struct ArmPlan {
     /// The seed held OUT of the argv for a post-bind turn/start (codex).
     /// `None` delivers the message inside the argv like every thread spawn.
     pub held_seed: Option<String>,
+    /// The exact first-turn text the arm delivers. The row records it as the
+    /// spawn payload so the attended guard's exact match holds; `None`
+    /// records the raw message.
+    pub delivered_seed: Option<String>,
     /// A `preassigned` binding harness starts with the id it minted, so the
     /// pane is addressable before its row exists: the id rides `--fno-id`.
     pub preassigned_id: Option<String>,
@@ -381,7 +396,17 @@ pub fn pane_refusal_for(provider: &str) -> Option<String> {
 /// ambient identity markers before the exec, so the inference half can only
 /// fire on a DIRECT binary call; a routed explicit-pane spawn without -H
 /// resolves to claude. Pass -H when the invoking seat is not claude.
-pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[String]) -> i32 {
+pub fn run_pane_spawn(
+    home: &AgentsHome,
+    params: &Value,
+    name: &str,
+    _args: &[String],
+    model_basis: Option<String>,
+) -> i32 {
+    let node = crate::spawn::spawn_gate_command::opt_str_of(params, "node");
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(name, "pane", node.as_deref()) {
+        return code;
+    }
     let mut params = params.clone();
     let provider = params
         .get("provider")
@@ -416,12 +441,23 @@ pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[St
         Ok(Some(applied)) => params["account_env"] = Value::Object(applied.env),
     }
     let ctx = match PaneContext::from_params(&params) {
-        Some(ctx) => ctx,
+        Some(mut ctx) => {
+            ctx.model_basis = model_basis;
+            ctx
+        }
         None => {
             eprintln!("run_pane_spawn reached with a non-pane substrate");
             return EXIT_REFUSAL;
         }
     };
+    // The pane door answers every harness arm itself, before the seed
+    // path's first sandbox leg ever runs: judge the launch dir's policy
+    // here. A required provider sandboxes only --as headless, so a pane
+    // on one refuses instead of opening.
+    if let Err((code, reason)) = crate::sandbox_launch::check(&ctx.cwd, &ctx.provider, "pane") {
+        eprintln!("fno-agent spawn: {reason}");
+        return code;
+    }
     if let Some(line) = pane_refusal_for(&ctx.provider) {
         eprintln!("{line}");
         return EXIT_REFUSAL;
@@ -608,9 +644,19 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
                 }
             }
             Err(detail) => {
+                let fall_back = ctx.bounded_placement && is_tab_cap_refusal(&detail);
+                let line = if fall_back {
+                    format!("fno agent spawn: tab cap reached ({detail}); falling back to a thread")
+                } else {
+                    pane_run_failure_line(&session, &detail)
+                };
                 return refuse(&PaneRefusal {
-                    line: pane_run_failure_line(&session, &detail),
-                    exit_code: EXIT_SPAWN_FAILED,
+                    line,
+                    exit_code: if fall_back {
+                        EXIT_PANE_TAB_FULL
+                    } else {
+                        EXIT_SPAWN_FAILED
+                    },
                     after_pane: None,
                 });
             }
@@ -646,7 +692,16 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         Err(refusal) => return refuse(&refusal),
     };
 
-    if let Err(exc) = write_pane_row(home, name, ctx, &pane, &bind, replacing, &spawn_trigger) {
+    if let Err(exc) = write_pane_row(
+        home,
+        name,
+        ctx,
+        &pane,
+        &bind,
+        replacing,
+        &spawn_trigger,
+        plan.delivered_seed.as_deref(),
+    ) {
         return refuse(&PaneRefusal {
             line: format!("registry row write failed: {exc}"),
             exit_code: 12,
@@ -824,7 +879,7 @@ impl MuxCli for FsMux {
         Command::new(fno_bin())
             .args(args)
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .output()
+            .output_bounded(LOCAL_SECS)
     }
 }
 
@@ -928,6 +983,12 @@ pub fn pane_run_env() -> Vec<(String, String)> {
         }
     }
     env
+}
+
+/// The mux server's tab-layout cap refusal (`admit_tab`), not a fleet or
+/// runaway refusal: only the tab cap has a lane left to try.
+pub fn is_tab_cap_refusal(detail: &str) -> bool {
+    detail.contains("process admission refused") && detail.contains("scope=tab")
 }
 
 /// The failed-`pane run` line: non-zero exit means no pane was created, so
@@ -1222,6 +1283,7 @@ pub fn write_pane_row(
     bind: &ArmBind,
     replacing: bool,
     spawn_trigger: &Option<String>,
+    delivered_seed: Option<&str>,
 ) -> Result<(), String> {
     let (status, session_id) = match bind {
         ArmBind::Bound { session_id } => (AgentStatus::Live, Some(session_id.clone())),
@@ -1234,12 +1296,38 @@ pub fn write_pane_row(
     let stamp: std::collections::BTreeMap<String, String> =
         crate::accounts::launch::pane_stamp().into_iter().collect();
     let launch_account = stamp.get(crate::state::LAUNCH_ACCOUNT_ENV_KEY).cloned();
+    // The route's model rides the row so consult lane resolution can match it
+    // against the declared rows; a row without a model never resolves a lane.
+    let requested = ctx
+        .route
+        .as_deref()
+        .and_then(|route| requested_model(route, &ctx.cwd));
+    // A compose pin's model rides the fence the route never names; the row
+    // records it with the tier that chose it, or it reads null while the
+    // pane runs that model.
+    let pinned = ctx
+        .model_basis
+        .as_deref()
+        .filter(|_| requested.is_none())
+        .and_then(|_| crate::claude_ask::passthrough_value(&ctx.passthrough, "--model", Some("-m")))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let basis = requested
+        .as_ref()
+        .map(|_| "requested".to_string())
+        .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
     let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
-        provider: None,
-        model: None,
-        model_basis: None,
+        // An opencode pane runs on the vendor its `--model` names, the lane
+        // `agents.provider_limits` counts; other harnesses stamp at adopt.
+        provider: (ctx.provider == "opencode")
+            .then(|| opencode_pane_vendor(&ctx.passthrough))
+            .flatten(),
+        // A compose pin's model rides the fence the route never names; the
+        // row records it with the tier that chose it.
+        model: requested.or(pinned),
+        model_basis: basis,
         effort: None,
         requested_model: None,
         requested_provider: None,
@@ -1248,7 +1336,10 @@ pub fn write_pane_row(
         requested_permission_mode: (ctx.provider.as_harness() == Harness::Claude)
             .then(|| crate::claude_ask::recorded_permission_mode(None, &ctx.passthrough))
             .flatten(),
-        spawn_payload: (!ctx.message.is_empty()).then(|| ctx.message.clone()),
+        spawn_payload: delivered_seed
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| (!ctx.message.is_empty()).then(|| ctx.message.clone())),
         cwd: ctx.cwd.to_string_lossy().into_owned(),
         log_path: entry_log_path,
         status,
@@ -1275,6 +1366,37 @@ pub fn write_pane_row(
     write_pane_row_txn(home, name, entry, replacing)
 }
 
+/// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
+fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
+    let model = crate::claude_adopt::opencode_model_flag(passthrough)
+        .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
+    crate::claude_adopt::opencode_model_vendor(model)
+}
+
+/// The declared-lane row's one field [`requested_model`] reads, parsed once
+/// at the boundary: the fold guarantees the key, empty when unnamed.
+#[derive(serde::Deserialize)]
+struct DeclaredLaneModel {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+/// The model a `--route` names, without credential reads (the model half of
+/// `route_vendor`): the pair form's model, else a declared lane's model.
+/// `None` for an absent route, a `--role` resolution, or an unknown name:
+/// the row stays model-less and consult lane resolution answers from what
+/// the config declares.
+pub(crate) fn requested_model(route: &str, cwd: &Path) -> Option<String> {
+    if let Some((_provider, model)) = crate::spawn_route::parse_target(route) {
+        return Some(model);
+    }
+    let row = crate::spawn_route::lane_row(route, cwd)?;
+    serde_json::from_value::<DeclaredLaneModel>(row)
+        .ok()
+        .and_then(|declared| declared.model)
+        .filter(|model| !model.is_empty())
+}
+
 /// Python's pid-start units note and the three-leg fallback, split out of
 /// [`write_pane_row`]: the minted row's `log_path` is set only when the touch
 /// produced a real file.
@@ -1289,7 +1411,15 @@ fn resolvable_handle_log_fallback(
     if leg1 || leg3 {
         return None;
     }
-    let log_path = home.root().join("logs").join(format!("{name}.log"));
+    // No session id exists yet, so a mint stamp keys the file: a reused
+    // name never reopens an earlier agent's log.
+    let minted = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let log_path = home
+        .root()
+        .join("logs")
+        .join(format!("{name}-{minted}.log"));
     let mut open = std::fs::OpenOptions::new();
     std::fs::create_dir_all(log_path.parent()?).ok()?;
     open.write(true).create(true).open(&log_path).ok()?;
@@ -1524,6 +1654,18 @@ impl PaneReceipt {
             }
             ArmBind::NotApplicable => {}
         }
+        crate::receipt_model::resolve(
+            &ctx.provider,
+            &ctx.passthrough,
+            ctx.route.as_deref(),
+            &ctx.cwd,
+            ctx.model_basis.as_deref(),
+            &ctx.account_env
+                .iter()
+                .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)))
+                .collect::<Vec<_>>(),
+        )
+        .stamp(&mut obj);
         PaneReceipt {
             obj,
             plain: format!(
@@ -1551,3 +1693,11 @@ impl PaneReceipt {
         format!("{{{}}}", body.join(", "))
     }
 }
+
+#[cfg(test)]
+#[path = "requested_model_tests.rs"]
+mod requested_model_tests;
+
+#[cfg(test)]
+#[path = "tab_cap_tests.rs"]
+mod tab_cap_tests;

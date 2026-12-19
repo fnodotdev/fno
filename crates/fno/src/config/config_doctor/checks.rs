@@ -201,6 +201,45 @@ fn check_worktree_policy() -> Vec<String> {
     dedup(worktree_policy_problems(&merged_from(&paths)))
 }
 
+/// A checkout whose `internal/` is a real folder while `obsidian.vault` is
+/// named: vault writes there miss Obsidian. Git tracks no `internal/`, so a
+/// real one is never repo content.
+fn check_vault_internal_link() -> Vec<String> {
+    let repo = crate::config_cli::repo_root();
+    let mut paths = settings_pair(&repo.join(".fno").join("settings.yaml"));
+    paths.extend(settings_pair(&crate::config_cli::global_settings_path()));
+    let real_dir = std::fs::symlink_metadata(repo.join("internal"))
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false);
+    vault_internal_problems(&merged_from(&paths), real_dir)
+}
+
+#[derive(serde::Deserialize, Default)]
+struct VaultConfig {
+    #[serde(default)]
+    obsidian: ObsidianConfig,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ObsidianConfig {
+    #[serde(default)]
+    vault: String,
+}
+
+/// `internal/` as a real directory, when one vault is named in config.
+pub(crate) fn vault_internal_problems(data: &Value, internal_is_real_dir: bool) -> Vec<String> {
+    let vault = serde_json::from_value::<VaultConfig>(data.clone())
+        .unwrap_or_default()
+        .obsidian
+        .vault;
+    if vault.is_empty() || !internal_is_real_dir {
+        return Vec::new();
+    }
+    vec![format!(
+        "internal/ is a real directory, not a link to the vault ({vault}); vault writes from this checkout miss Obsidian"
+    )]
+}
+
 /// The harness running this shell, for the remedy line only.
 fn detected_harness() -> &'static str {
     const MARKERS: [(&str, &str); 9] = [
@@ -333,14 +372,14 @@ fn check_agent_profiles(settings: &Settings) -> Vec<String> {
                 .unwrap_or_default()
             };
             let provider = pick("provider");
-            let substrate = pick("substrate");
-            if !provider.is_empty()
-                && !substrate.is_empty()
-                && !substrate_compatible(&substrate, &provider)
-            {
+            let lane = match pick("as") {
+                word if word.is_empty() => pick("substrate"),
+                word => word,
+            };
+            if !provider.is_empty() && !lane.is_empty() && !substrate_compatible(&lane, &provider) {
                 problems.push(format!(
-                    "{path}.substrate = {} is incompatible with resolved provider {}",
-                    super::py_repr_str(&substrate),
+                    "{path}.as = {} is incompatible with resolved provider {}",
+                    super::py_repr_str(&lane),
                     super::py_repr_str(&provider)
                 ));
             }
@@ -701,10 +740,9 @@ pub fn run_doctor(out: &mut String) -> i32 {
         super::worktree_space_dir(&settings).to_string_lossy()
     );
 
-    let accessors: [(&str, PathBuf); 8] = [
+    let accessors: [(&str, PathBuf); 7] = [
         ("state_dir", super::state_dir(&settings)),
         ("graph_json", super::graph_json(&settings)),
-        ("ledger_json", super::ledger_json(&settings)),
         (
             "briefs_dir",
             super::state_child(&settings, "briefs_dir", "briefs"),
@@ -765,7 +803,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
 
     let schema = settings.json_schema();
     let leaves = settings.leaves();
-    let reports: [(&str, Vec<String>, &str); 9] = [
+    let reports: [(&str, Vec<String>, &str); 10] = [
         (
             "unreadable settings file(s)",
             check_config_files_read(),
@@ -810,6 +848,11 @@ pub fn run_doctor(out: &mut String) -> i32 {
             "account / provider issue(s)",
             check_accounts(),
             "Fix the accounts or combos configuration in config.toml.",
+        ),
+        (
+            "vault link issue(s)",
+            check_vault_internal_link(),
+            "Move the folder aside, then relink it: mv internal internal.real-bak && ln -s <vault> internal. Copy anything you need out of internal.real-bak first.",
         ),
     ];
     let mut reported = false;

@@ -379,75 +379,45 @@ pub fn blocking_call(
     params: Value,
     budget: std::time::Duration,
 ) -> Option<Value> {
+    match blocking_response(sock, method, params, budget)
+        .ok()?
+        .payload
+    {
+        ResponsePayload::Ok(v) if !v.is_null() => Some(v),
+        _ => None,
+    }
+}
+
+/// The typed form of [`blocking_call`]: the daemon's whole response, or the
+/// io error that kept it from answering.
+pub fn blocking_response(
+    sock: &std::path::Path,
+    method: &str,
+    params: Value,
+    budget: std::time::Duration,
+) -> std::io::Result<Response> {
     use std::io::{Read, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(sock).ok()?;
-    stream.set_read_timeout(Some(budget)).ok()?;
-    stream.set_write_timeout(Some(budget)).ok()?;
-    let body = serde_json::to_vec(&Request::new(1, method, params)).ok()?;
-    stream.write_all(&(body.len() as u32).to_le_bytes()).ok()?;
-    stream.write_all(&body).ok()?;
+    let bad = |e: serde_json::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    let mut stream = std::os::unix::net::UnixStream::connect(sock)?;
+    stream.set_read_timeout(Some(budget))?;
+    stream.set_write_timeout(Some(budget))?;
+    let body = serde_json::to_vec(&Request::new(1, method, params)).map_err(bad)?;
+    stream.write_all(&(body.len() as u32).to_le_bytes())?;
+    stream.write_all(&body)?;
     let mut len = [0u8; 4];
-    stream.read_exact(&mut len).ok()?;
+    stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len);
     if len > MAX_FRAME_BYTES {
-        return None;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("reply frame of {len} bytes is over the cap"),
+        ));
     }
     let mut reply = vec![0u8; len as usize];
-    stream.read_exact(&mut reply).ok()?;
-    let reply: Value = serde_json::from_slice(&reply).ok()?;
-    if reply.get("error").is_some() {
-        return None;
-    }
-    reply.get("result").filter(|r| !r.is_null()).cloned()
+    stream.read_exact(&mut reply)?;
+    serde_json::from_slice(&reply).map_err(bad)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn frame_too_large_is_rejected_not_allocated() {
-        // Hand-write a length prefix exceeding the cap; the reader must reject
-        // it without trying to allocate gigabytes.
-        let (mut a, mut b) = tokio::io::duplex(64);
-        let writer = tokio::spawn(async move {
-            let bogus_len = (MAX_FRAME_BYTES + 1).to_le_bytes();
-            a.write_all(&bogus_len).await.unwrap();
-            a.flush().await.unwrap();
-            // keep `a` alive so the reader sees the prefix
-            a
-        });
-        let err = read_frame(&mut b).await.unwrap_err();
-        assert!(matches!(err, ProtocolError::FrameTooLarge(_)));
-        let _a = writer.await.unwrap();
-    }
-
-    #[test]
-    fn response_wire_shape_is_flat() {
-        // The sum-type refactor must not change the bytes on the wire: a success
-        // serializes to {id, result}, an error to {id, error}, nothing else.
-        let ok = Response::ok(7, json!({"status": "live"}));
-        assert_eq!(
-            serde_json::to_value(&ok).unwrap(),
-            json!({"id": 7, "result": {"status": "live"}})
-        );
-        let err = Response::err(8, ErrorCode::AgentNotFound, "no such agent");
-        assert_eq!(
-            serde_json::to_value(&err).unwrap(),
-            json!({"id": 8, "error": {"code": "agent_not_found", "message": "no such agent"}})
-        );
-    }
-
-    #[test]
-    fn response_rejects_both_or_neither_payload() {
-        // The exactly-one invariant is now enforced at deserialize time, so a
-        // malformed frame from a buggy/hostile peer is a parse error, not a
-        // half-populated Response.
-        let both = json!({"id": 1, "result": {}, "error": {"code": "internal", "message": "x"}});
-        assert!(serde_json::from_value::<Response>(both).is_err());
-        // Truly absent result AND error (not merely null) is the rejected case.
-        let neither = json!({"id": 1});
-        assert!(serde_json::from_value::<Response>(neither).is_err());
-    }
-}
+#[path = "protocol_tests.rs"]
+mod tests;

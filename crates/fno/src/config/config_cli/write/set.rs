@@ -6,8 +6,8 @@
 
 use super::{
     deep_set, final_value, is_merge_gating, locked_update, optout_release_command, parse_argv,
-    prepare_leases, resolve_parent_block, storage_parts, target_path, validate_block, Lease,
-    LeaseBook, Parsed, Refusal, Res,
+    prepare_leases, refuse_bad_lanes, resolve_parent_block, storage_parts, target_path,
+    validate_block, warn_retired_root, Lease, LeaseBook, Parsed, Refusal, Res,
 };
 use crate::config_cli::model::{self, py_repr, py_str};
 use crate::trusted_config::TrustedKey;
@@ -52,6 +52,7 @@ pub fn set_values(
     }
     let mut resolved = Vec::new();
     for key in &order {
+        warn_retired_root(key);
         let Some((owner, field)) = resolve_parent_block(key) else {
             return Err(Refusal::new(
                 format!(
@@ -67,6 +68,7 @@ pub fn set_values(
     if scope == "project" {
         refuse_project_grant(&order)?;
     }
+    refuse_without_tty(&order, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
     let target = target_path(scope)?;
     let touched = order.iter().any(|key| is_merge_gating(key));
     let mut finals: Vec<(String, Value)> = Vec::new();
@@ -77,6 +79,7 @@ pub fn set_values(
         for (key, owner, field) in &resolved {
             let (value, block) = final_value(key, &values[key], owner, field)?;
             deep_set(&mut data, &storage_parts(key), value.clone());
+            refuse_bad_lanes(&data, key)?;
             finals.push((key.clone(), value));
             if let Some((parts, owner)) = block {
                 match blocks.iter_mut().find(|(seen, _)| *seen == parts) {
@@ -131,6 +134,27 @@ fn refuse_project_grant(keys: &[String]) -> Res<()> {
     Err(Refusal::new(
         format!(
             "{key} grants access, so a project file cannot set it. Nothing was written. Set it for this machine: fno config set {key} '<value>'"
+        ),
+        1,
+    ))
+}
+
+/// Keys that widen what a worker may do without asking. A person sets them
+/// from an interactive terminal. An agent has no terminal, and an env var it
+/// strips cannot give it one.
+const OPERATOR_ONLY: [&str; 1] = ["user.auto_approve_routine"];
+
+fn refuse_without_tty(keys: &[String], tty: bool) -> Res<()> {
+    let Some(key) = keys
+        .iter()
+        .filter(|_| !tty)
+        .find(|key| OPERATOR_ONLY.contains(&key.as_str()))
+    else {
+        return Ok(());
+    };
+    Err(Refusal::new(
+        format!(
+            "{key} widens what workers do without asking, so it needs an interactive terminal. Nothing was written. Run `fno config set {key} true` yourself in a terminal."
         ),
         1,
     ))
@@ -497,6 +521,14 @@ fn couple_grant_observer() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_operator_only_key_needs_an_interactive_terminal() {
+        let keys = vec!["user.auto_approve_routine".to_string()];
+        assert!(refuse_without_tty(&keys, false).is_err());
+        assert!(refuse_without_tty(&keys, true).is_ok());
+        assert!(refuse_without_tty(&["user.name".to_string()], false).is_ok());
+    }
+
     /// The GitHub App token path (crates/fno-agent/src/gate/github_app.rs) reads
     /// github.app_id, github.app_installation_id and github.app_key_path from
     /// the global config; one `config set -g` batch must accept all three and
@@ -507,7 +539,7 @@ mod tests {
         let pin = dir.path().join("config.toml");
         // The pin routes the global write at a temp file so no real home is
         // touched; the env lock serializes against the other FNO_CONFIG pins.
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         let items = vec![
             ("github.app_id".to_string(), "1".to_string()),
@@ -524,6 +556,109 @@ mod tests {
         setup_rewrites_the_rows_the_writer_replaces(&pin);
         a_project_write_of_a_grant_changes_no_file(dir.path());
         std::env::remove_var("FNO_CONFIG");
+    }
+
+    /// The rustc wrapper reads `build.sccache` straight from the TOML.
+    /// `fno config set` takes the same key, and a miss still refuses.
+    #[test]
+    fn set_takes_the_sccache_key_and_a_miss_still_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pin = dir.path().join("config.toml");
+        // Same pin and env lock as the GitHub App keys above.
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", &pin);
+        let results = set_values(
+            &[("build.sccache".to_string(), "true".to_string())],
+            "global",
+            None,
+        )
+        .expect("set takes build.sccache");
+        let [first] = results.as_slice() else {
+            panic!("set returned {} results, expected 1", results.len());
+        };
+        assert_eq!(first.value, Value::Bool(true));
+        let written = std::fs::read_to_string(&pin).expect("config written");
+        assert!(written.contains("sccache = true"), "{written}");
+        let missed = set_values(
+            &[("build.sccache_no_such".to_string(), "true".to_string())],
+            "global",
+            None,
+        );
+        let Err(refusal) = missed else {
+            panic!("a miss must refuse");
+        };
+        assert_eq!(
+            refusal.message,
+            "unknown config key 'build.sccache_no_such'"
+        );
+        assert_eq!(refusal.code, 1);
+        std::env::remove_var("FNO_CONFIG");
+    }
+
+    /// `fno agent spawn` refuses an inline lane field outside its closed
+    /// vocabulary. The door refuses the same lane with the same line, and a
+    /// refused batch writes nothing.
+    #[test]
+    fn set_refuses_the_lane_fields_spawn_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pin = dir.path().join("config.toml");
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", &pin);
+        let set = |value: &str| {
+            set_values(
+                &[(
+                    "agents.profiles.target.lanes".to_string(),
+                    value.to_string(),
+                )],
+                "global",
+                None,
+            )
+        };
+        for (value, line) in [
+            (
+                r#"[{"name":"x","provider":"claude"}]"#,
+                "slot=config agents.profiles.target.lanes[0] has unknown field 'name'",
+            ),
+            (
+                r#"["claude-sonnet-5-5", {"provider":"claude","args":[]}]"#,
+                "slot=config agents.profiles.target.lanes[1] .args must be a non-empty list of strings; got []",
+            ),
+            (
+                r#"[{"utc_hours":"5-5"}]"#,
+                "slot=config agents.profiles.target.lanes[0] .utc_hours must be H-H with 0 <= H <= 23 and start != end; got \"5-5\"",
+            ),
+        ] {
+            let Err(refusal) = set(value) else {
+                panic!("{value} was accepted");
+            };
+            assert_eq!(refusal.message, line);
+            assert!(
+                std::fs::read_to_string(&pin).map_or(true, |text| !text.contains("lanes")),
+                "a refused set wrote {value}"
+            );
+        }
+        set(r#"[{"provider":"claude","route":"studio64/qwen4"}, "claude-sonnet-5-5"]"#)
+            .expect("lanes spawn accepts");
+        std::env::remove_var("FNO_CONFIG");
+    }
+
+    /// A dict-shaped write carries lanes too: `agents.profiles` whole, or a
+    /// profile's `by_difficulty`. The walk reaches them, and a lane list
+    /// outside `profiles` (the consult name list) stays out of scope.
+    #[test]
+    fn the_lane_check_walks_a_written_subtree() {
+        let data = serde_json::json!({"agents": {"profiles": {"target": {
+            "by_difficulty": {"low": {"lanes": [{"band": "b"}]}}
+        }}, "consult": {"lanes": [{"band": "b"}]}}});
+        let line = |key: &str| refuse_bad_lanes(&data, key).err().map(|r| r.message);
+        let want = "slot=config agents.profiles.target.by_difficulty.low.lanes[0] \
+                    has unknown field 'band'";
+        assert_eq!(line("agents.profiles").as_deref(), Some(want));
+        assert_eq!(
+            line("agents.profiles.target.by_difficulty").as_deref(),
+            Some(want)
+        );
+        assert_eq!(line("agents.consult"), None);
     }
 
     /// Setup reads what the global write replaces, so a pinned row survives
@@ -596,7 +731,7 @@ mod tests {
     fn set_accepts_keys_whose_blocks_shipped_late_model_specs() {
         let dir = tempfile::tempdir().expect("tempdir");
         let pin = dir.path().join("config.toml");
-        let _env = crate::digest_overlay::ENVIRONMENT_LOCK.lock();
+        let _env = crate::model_catalog::state_env_lock();
         std::env::set_var("FNO_CONFIG", &pin);
         set_values(
             &[(

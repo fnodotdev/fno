@@ -21,11 +21,11 @@ else
     exit 1
 fi
 
-# AC2.1-FR-2: contains "Two-checkpoint memory pass" section
-if grep -q "Two-checkpoint memory pass" "$DOC"; then
-    pass "contains 'Two-checkpoint memory pass'"
+# AC2.1-FR-2: contains "Pre-promise memory pass" section
+if grep -q "Pre-promise memory pass" "$DOC"; then
+    pass "contains 'Pre-promise memory pass'"
 else
-    fail "missing 'Two-checkpoint memory pass'"
+    fail "missing 'Pre-promise memory pass'"
 fi
 
 # AC2.1-FR-3: contains "Pre-promise pass" section
@@ -33,13 +33,6 @@ if grep -q "Pre-promise pass" "$DOC"; then
     pass "contains 'Pre-promise pass'"
 else
     fail "missing 'Pre-promise pass'"
-fi
-
-# AC2.1-FR-4: contains "Post-merge pass" section
-if grep -q "Post-merge pass" "$DOC"; then
-    pass "contains 'Post-merge pass'"
-else
-    fail "missing 'Post-merge pass'"
 fi
 
 # AC2.1-FR-5: mentions deprecated or deprecation

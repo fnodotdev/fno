@@ -11,6 +11,8 @@
 //! lands as `unknown`, and a stale attestation still lands as a `stale`
 //! verdict rather than `reviewed`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::make_script;
@@ -256,7 +258,6 @@ exit 1"#,
         data["head_sha"], "",
         "failed PR read must not use local HEAD"
     );
-    assert_ne!(data["head_sha"], HEAD);
     // Exit-4 stdout additionally carries the stdout-only quota diagnostic
     // (null here: the stub cannot answer `api rate_limit` either); the
     // persisted row keeps the bare schema, so compare with the keys stripped.

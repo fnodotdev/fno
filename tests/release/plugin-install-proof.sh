@@ -31,7 +31,9 @@ mkdir -p "$OUT_DIR"
 
 cat >"$OUT_DIR/proof.sh" <<'PROOF'
 set -euo pipefail
-apt-get update -qq && apt-get install -y -qq curl ca-certificates jq >/dev/null
+apt_opts="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 -o Dpkg::Lock::Timeout=60"
+timeout --kill-after=10 100 apt-get $apt_opts update -qq
+timeout --kill-after=10 150 apt-get $apt_opts install -y -qq curl ca-certificates jq >/dev/null
 export PATH="$HOME/.local/bin:$PATH"
 CLAUDE_PLUGIN_ROOT=/repo
 export CLAUDE_PLUGIN_ROOT

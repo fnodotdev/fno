@@ -4,6 +4,7 @@
 //! pin. Characterized by the `policy_*` and `dispatch_pin_*` goldens.
 
 use super::{expanduser, resolve_lenient, sorted_json, state_root};
+use crate::backlog::settings::PrefixError;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -577,17 +578,36 @@ pub(crate) fn events_journal() -> PathBuf {
     state_root().join("events.jsonl")
 }
 
-/// `config.backlog.id_prefix` or the legacy `ab-` fallback, fail-open.
-pub fn node_id_prefix(repo_root: &Path) -> String {
-    match merged_config(&resolve_lenient(repo_root)) {
-        Ok(merged) => merged
-            .get("backlog")
-            .and_then(Value::as_object)
-            .and_then(|b| b.get("id_prefix"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("ab-")
-            .to_string(),
-        Err(_) => "ab-".to_string(),
+/// `config.backlog.id_prefix` with the fail-closed split: a config that
+/// will not read or parse is an `Err` naming the file, so no caller guesses;
+/// an absent key or a bare fresh install answers the documented default.
+/// The trailing dash normalizes here, once.
+pub fn node_id_prefix(repo_root: &Path) -> Result<String, PrefixError> {
+    let merged = merged_config(&resolve_lenient(repo_root)).map_err(PrefixError)?;
+    let raw = match merged
+        .get("backlog")
+        .and_then(Value::as_object)
+        .and_then(|b| b.get("id_prefix"))
+    {
+        Some(Value::String(s)) if !s.is_empty() => s.as_str(),
+        // Absent, explicit null, or an explicit empty string: the key does
+        // not configure a prefix here; the documented default applies.
+        None | Some(Value::Null) | Some(Value::String(_)) => {
+            crate::backlog::settings::DEFAULT_NODE_ID_PREFIX
+        }
+        // A present value of any other type is a misconfiguration: refuse.
+        Some(_) => return Err(PrefixError("backlog.id_prefix is not a string".to_string())),
+    };
+    let trimmed = raw.trim_end_matches('-');
+    if !crate::backlog::node_ref::valid_prefix_word(trimmed) {
+        return Err(PrefixError(format!(
+            "backlog.id_prefix = {raw:?} is not a prefix word (a lowercase letter \
+             first, lowercase letters and digits, up to 7 chars)"
+        )));
     }
+    Ok(trimmed.to_string())
 }
+
+#[cfg(test)]
+#[path = "policy_tests.rs"]
+mod tests;

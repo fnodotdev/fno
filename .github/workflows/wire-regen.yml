@@ -1,0 +1,84 @@
+name: wire-regen
+
+# A wire bump copies one number into generated files (the schema, the
+# TypeScript bindings, four lockfile version lines). When main bumps first,
+# every open PR that bumps too conflicts in those files, and regenerating them
+# needed a local cargo run that agent sessions may not do.
+#
+# This job regenerates them on the PR branch and commits the result, so a
+# person settles only the PROTO_VERSION line and the crate version and runs
+# scripts/ci/resolve-wire-derived-conflict.sh for the rest.
+#
+# It needs a WIRE_REGEN_TOKEN secret with contents write. A push made with the
+# default token triggers no workflow, so the regenerated head would never get
+# its CI run. Without the secret the job exits with a notice and does nothing;
+# the schema drift job in rust-ci.yml still fails on stale files, as before.
+# Fork PRs are skipped: they hold no write token.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - crates/fno-proto/src/**
+      - crates/fno-proto/Cargo.toml
+      - crates/fno-proto/examples/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wire-regen-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  regen:
+    name: regenerate wire-derived files
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      REGEN_TOKEN: ${{ secrets.WIRE_REGEN_TOKEN }}
+    steps:
+      - name: Token present
+        id: token
+        run: |
+          if [ -z "$REGEN_TOKEN" ]; then
+            echo "::notice::WIRE_REGEN_TOKEN is not set; wire-derived files are not regenerated here"
+            echo "have=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the PR branch
+        if: steps.token.outputs.have == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.WIRE_REGEN_TOKEN }}
+
+      - name: Install stable Rust toolchain
+        if: steps.token.outputs.have == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Regenerate
+        if: steps.token.outputs.have == 'true'
+        run: bash scripts/ci/regen-wire-derived.sh
+
+      - name: Commit and push when anything moved
+        if: steps.token.outputs.have == 'true'
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          # Staged first: a new wire type emits a new .ts file, which neither
+          # `git diff` nor `commit -a` sees while it is untracked.
+          git add -A -- crates/fno-proto/schema crates/fno/Cargo.lock crates/fno-agent/Cargo.lock crates/fno-app/Cargo.lock crates/fno-proto/Cargo.lock
+          if git diff --cached --quiet; then
+            echo "wire-derived files already match"
+            exit 0
+          fi
+          git config user.name "fno-wire-regen"
+          git config user.email "fno-wire-regen@users.noreply.github.com"
+          git commit -m "chore(proto): regenerate wire-derived files"
+          # Plain push: a head that moved meanwhile refuses it, and the next
+          # synchronize run regenerates against the new head.
+          git push origin "HEAD:refs/heads/$HEAD_REF"

@@ -235,10 +235,16 @@ impl Core {
                 create_name = None;
             }
         } else if dest.is_none() {
-            let current = self.session.find_by_cwd(&squad_key);
-            if let Ok(now) = self.resolve_placement_target(&placement.target, current) {
-                dest = now;
-            }
+            // An anchored run whose cwd resolves to no workspace lands
+            // beside the anchor: a worktree --cwd matches no squad, and
+            // the anchor names the place (the same anchor-owns-dest rule
+            // the attach gesture applies). A dead anchor keeps dest None,
+            // so the refusal in place_with stands.
+            dest = resolve_run_dest_fallback(
+                &self.session,
+                self.session.find_by_cwd(&squad_key),
+                placement.at,
+            );
         }
         if claim {
             // Writer-claim ELIGIBILITY, set only at agent spawn (Locked 5).
@@ -381,5 +387,39 @@ impl Core {
         );
         let outcome = slot.lock().unwrap().take();
         outcome.expect("a test spawn runs inline")
+    }
+}
+
+/// The landing squad for a run whose cwd resolves to no workspace: an
+/// anchored run lands beside the anchor (a worktree `--cwd` matches no
+/// squad; the anchor names the place, the same anchor-owns-dest rule the
+/// attach gesture applies). A cwd hit wins as today, and a dead anchor
+/// keeps dest None so the refusal in `place_with` stands.
+fn resolve_run_dest_fallback(
+    session: &crate::squad::Session,
+    cwd_squad: Option<u64>,
+    at: Option<u64>,
+) -> Option<u64> {
+    cwd_squad.or_else(|| at.and_then(|a| session.find_pane(a).map(|(s, _)| s)))
+}
+
+#[cfg(test)]
+mod dest_fallback_tests {
+    use super::*;
+    use crate::mux::server::tests::leaf_tab;
+
+    /// The admit arm: an anchored run whose cwd resolves to nothing takes
+    /// the anchor's own squad. The cwd hit and the dead anchor keep
+    /// today's behavior.
+    #[test]
+    fn an_anchored_run_lands_beside_the_anchor_when_the_cwd_resolves_to_nothing() {
+        let mut session = Session::default();
+        session.add_squad(1, vec!["/a".into()], None, leaf_tab(10, 1));
+        assert_eq!(resolve_run_dest_fallback(&session, None, Some(1)), Some(1));
+        assert_eq!(
+            resolve_run_dest_fallback(&session, Some(1), Some(1)),
+            Some(1)
+        );
+        assert_eq!(resolve_run_dest_fallback(&session, None, Some(42)), None);
     }
 }

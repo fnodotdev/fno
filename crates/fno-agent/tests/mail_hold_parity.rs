@@ -9,6 +9,8 @@
 //!
 //! Every case runs the client binary on its own temp root under the freeze capture's env block. Normalization mirrors the freeze pipeline (drop setup noise, rstrip, the rename translate, a sorted-compact JSON re-dump, then the time / held_for_s / root scrubs) so a matching leg freezes to the same bytes the oracle froze to.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{assert_golden, Golden};

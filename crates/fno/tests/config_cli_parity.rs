@@ -21,6 +21,8 @@
 //! of comparing, so the capture stays reproducible while the base commit
 //! exists.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -450,7 +452,6 @@ fn leaf_help_answers_natively() {
     std::fs::create_dir_all(project.join(".fno")).unwrap();
     std::fs::create_dir_all(home.join(".fno")).unwrap();
     std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join(".path-migration-done"), b"").unwrap();
 
     for (args, usage) in [
         (

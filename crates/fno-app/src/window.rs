@@ -11,12 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Application,
-    Bounds, ClipboardEntry, ClipboardItem, Context, Div, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu,
-    MenuItem, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollWheelEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection,
-    Window, WindowBounds, WindowOptions,
+    actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
+    ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
+    FocusHandle, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Size,
+    Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowOptions,
 };
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +38,11 @@ use super::link::{Event, Layout, Link};
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
-use super::{find, hosts, left_pane, mods, orchestration, right_pane, settings, sheet, tabs, ui};
+use super::window_state::{initial_window_bounds, persist_window_state, record_ui_state, UiState};
+use super::{
+    find, hosts, left_pane, mods, orchestration, pane_seam, pr_sheet, right_pane, settings, sheet,
+    tabs, ui,
+};
 use fno::app_api::web_hq::Board;
 use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
@@ -60,6 +63,8 @@ pub enum MainView {
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
+    /// One session's working diff with its line comments.
+    Diff,
 }
 
 /// What a click or a key in the left pane, the strip, the board or the
@@ -90,6 +95,9 @@ pub enum Action {
     OpenAddMenu(u64),
     /// Cycle the Workspaces section's grouping: workspaces, state, machine.
     CycleGrouping,
+    /// A Machines row's click: group sessions by machine so that host's
+    /// sessions are the ones in view.
+    FocusMachine(String),
     /// Close the open context menu without acting.
     CloseWorkspaceMenu,
     /// Select a workspace, then open a shell tab in it.
@@ -152,6 +160,13 @@ pub enum Action {
     RestartForUpdate,
     /// The update card's Later or Dismiss: drop the card.
     DismissUpdate,
+    /// Open the focused session's working diff in the main column.
+    OpenDiff,
+    /// Open the one-line comment field on a diff line click: the path,
+    /// the line no, whether the line is a deleted one.
+    CommentLine(String, u64, bool),
+    /// The diff view's footer button: deliver the queued batch.
+    SendFeedback,
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -169,6 +184,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::NewWorkspace => "new_workspace",
         Action::ToggleWorkspace(_) => "toggle_workspace",
         Action::ToggleElsewhere => "toggle_elsewhere",
+        Action::FocusMachine(_) => "focus_machine",
         Action::OpenWorkspaceMenu(_) => "open_workspace_menu",
         Action::OpenAddMenu(_) => "open_add_menu",
         Action::CycleGrouping => "cycle_grouping",
@@ -200,6 +216,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::OpenLaunch(_) => "open_launch",
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
+        Action::OpenDiff => "open_diff",
+        Action::SendFeedback => "send_feedback",
+        Action::CommentLine(_, _, _) => "diff_comment_line",
     }
 }
 
@@ -233,6 +252,9 @@ pub enum MailState {
     Refused(String),
 }
 
+/// A menu action runs a local `fno-agent` state command; past this it is killed
+/// and the toast reads "did not start".
+const AGENT_TOOL_SECS: u64 = 30;
 /// How long a notice stays in the corner.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a question arrival toast stays top-right.
@@ -268,11 +290,11 @@ pub(super) struct SquadField {
 
 pub struct Root {
     pub(super) main: MainView,
-    link: Option<Link>,
+    pub(super) link: Option<Link>,
     pub(super) layout: Layout,
     frames: HashMap<u64, Arc<Frame>>,
     panes: HashMap<u64, Entity<PaneView>>,
-    modes: Modes,
+    pub(super) modes: Modes,
     /// The mux's own key scanner: claims the prefix (Ctrl+B by default)
     /// before any pane input, the same layer the terminal client claims it.
     scanner: fno::ui::keys::Scanner,
@@ -284,6 +306,9 @@ pub struct Root {
     /// A shot window paints the durable surface only: server notices are a
     /// transient corner toast that would photobomb a still frame.
     pub(super) shot: bool,
+    /// Frames applied so far: a shot that typed keys waits for it to hold
+    /// still before the capture.
+    pub(super) frame_count: u64,
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
@@ -297,7 +322,7 @@ pub struct Root {
     /// Whether the window appearance is light, and the project directory the
     /// palette was last resolved from.
     light: bool,
-    theme_cwd: PathBuf,
+    pub(super) theme_cwd: PathBuf,
     focus: FocusHandle,
     /// The content size (rows, cols) last sent to the server.
     sent_size: (u16, u16),
@@ -310,6 +335,8 @@ pub struct Root {
     /// A split drag: the pane pair under the grabbed hairline and the last
     /// position sent, so a move sends only on a cell crossing.
     seam_drag: Option<mouse::SeamDrag>,
+    /// A pane seam's live drag: which edge, where the grab happened.
+    edge_drag: Option<pane_seam::EdgeDrag>,
     wheel: f32,
     /// The pane the wheel remainder belongs to.
     wheel_pane: Option<u64>,
@@ -328,6 +355,10 @@ pub struct Root {
     pub(super) folds: HashSet<String>,
     /// The Workspaces section's grouping.
     pub(super) group_by: GroupBy,
+    /// The pane widths the user dragged; the constants are the defaults.
+    pub(super) left_w: f32,
+    pub(super) board_next_w: f32,
+    pub(super) board_feed_w: f32,
     /// The inline workspace-name field: it names a new workspace, or
     /// renames the workspace it carries.
     pub(super) squad_field: Option<SquadField>,
@@ -343,6 +374,8 @@ pub struct Root {
     pub(super) picking: bool,
     /// The key sheet (cmd-/) covers the window.
     pub(super) sheet: bool,
+    /// The read-only PR sheet an alt-click on a PR row opens.
+    pub(super) pr_sheet: Option<pr_sheet::PrSheet>,
     /// The answer sheet: the one question it holds, the choice the user
     /// picked, and the typed draft. Esc and Later close; Answer submits the
     /// typed words, else the pick.
@@ -351,6 +384,10 @@ pub struct Root {
     /// so only the newest toast's expiry clears it.
     question_toast: Option<(String, u64)>,
     question_toast_gen: u64,
+    /// Whether a shot holds the arrival toast for the capture. A diff
+    /// shot's frame is the diff itself, so it does not hold one: the held
+    /// toast would cover the demo content the shot exists to show.
+    shot_holds_question_toast: bool,
     /// The update card: a staged build waiting for Restart, or the notes of
     /// the build this launch just installed (shown once).
     update_card: Option<UpdateCard>,
@@ -386,9 +423,15 @@ pub struct Root {
     /// The session panel at the right edge (⌥⌘B).
     pub(super) right: right_pane::Panel,
     _right: Option<Task<()>>,
+    /// The diff view in the main column; None while closed.
+    pub(super) diff: Option<crate::diff_view::DiffView>,
+    pub(super) _diff: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
     pub(super) hosts: Option<hosts::HostsState>,
+    /// The remote-hosts probe states the door filled: the configured name
+    /// to its newest HostState. Lives on the Root so it survives the panel.
+    pub(super) host_states: HashMap<String, fno::app_api::client::remote_hosts::HostState>,
     /// The font face and size the terminal metrics should carry: the
     /// launch values, then a Settings write. Render moves the real
     /// `metrics` onto it, where the text system can measure.
@@ -443,15 +486,48 @@ fn wire_window(root: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
     }));
 }
 
-fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, right: Pixels) -> (u16, u16) {
-    let height = viewport.height - px(ui::TITLE_H);
-    let width = viewport.width - px(left_pane::WIDTH) - right;
+fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32, right: Pixels) -> (u16, u16) {
+    let height = viewport.height - px(ui::TITLE_H) - px(super::statusbar::BAR_H);
+    let width = viewport.width - px(left_w) - right;
     let rows = ((height / cell.height).floor() - 1.0).max(1.0);
     let cols = ((width / cell.width).floor() - 1.0).max(1.0);
     (
         rows.min(u16::MAX as f32) as u16,
         cols.min(u16::MAX as f32) as u16,
     )
+}
+
+/// Everything a new window installs before its first paint: the key layer
+/// (config.mux.prefix, [mux.keys] - the same loader the terminal client
+/// uses; a refused rebind surfaces as the startup notice rather than
+/// silently running the shipped default), the appearance-resolved palette,
+/// and the grid size the opened-with widths imply.
+struct WindowPrelude {
+    sent_size: (u16, u16),
+    light: bool,
+    palette: Palette,
+    warning: Option<String>,
+    font_want: (String, f32),
+    theme_cwd: std::path::PathBuf,
+}
+
+fn window_prelude(left_w: f32, metrics: &Metrics, window: &Window) -> WindowPrelude {
+    // The panel's column joins at the first paint, which resends the size.
+    let sent_size = grid_size(window.viewport_size(), metrics.cell, left_w, px(0.0));
+    let light = super::palette::appearance_is_light(window.appearance());
+    let font_want = (
+        metrics.font.family.to_string(),
+        f32::from(metrics.font_size),
+    );
+    let (theme_cwd, palette, warning) = Root::theme_and_keys(light);
+    WindowPrelude {
+        sent_size,
+        light,
+        palette,
+        warning,
+        font_want,
+        theme_cwd,
+    }
 }
 
 impl Root {
@@ -461,99 +537,56 @@ impl Root {
         pinned: Option<SessionKey>,
         folds: HashSet<String>,
         group_by: GroupBy,
+        left_w: Option<f32>,
+        board_next_w: Option<f32>,
+        board_feed_w: Option<f32>,
         metrics: Metrics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_link(
-            session, main, pinned, folds, group_by, metrics, None, window, cx,
+            session,
+            main,
+            pinned,
+            folds,
+            group_by,
+            left_w,
+            board_next_w,
+            board_feed_w,
+            metrics,
+            None,
+            window,
+            cx,
         )
     }
 
     /// The shot path's constructor: `prewarmed` hands a link already
     /// connected and drained to the world's first layout, so the one
     /// frame gpui paints synchronously at open carries the world's data.
+    // One struct literal; shorter means regrouping Root's fields.
+    #[allow(clippy::too_many_lines)]
     fn new_with_link(
         session: String,
         main: MainView,
         pinned: Option<SessionKey>,
         folds: HashSet<String>,
         group_by: GroupBy,
+        left_w: Option<f32>,
+        board_next_w: Option<f32>,
+        board_feed_w: Option<f32>,
         metrics: Metrics,
         prewarmed: Option<super::link::WarmedLink>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::write_pid_file(&session);
-        // The panel's column joins at the first paint, which resends the size.
-        let sent_size = grid_size(window.viewport_size(), metrics.cell, px(0.0));
-        let light = super::palette::appearance_is_light(window.appearance());
-        let font_want = (
-            metrics.font.family.to_string(),
-            f32::from(metrics.font_size),
-        );
-        let theme_cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
-        let (palette, theme_warning) = super::palette::for_appearance(light, &theme_cwd);
-        // The key layer (config.mux.prefix, [mux.keys]), installed before the
-        // scanner reads its first keystroke - the same loader the terminal
-        // client uses. A refused rebind surfaces as the startup notice rather
-        // than silently running the shipped default.
-        let (keymap, key_warnings) = fno::ui::digest_overlay::keymap(&theme_cwd);
-        fno::ui::keys::install(keymap);
-        let key_warning = key_warnings.first().map(|w| w.0.clone());
-        let mut root = Self::new_root(
-            main,
-            pinned,
-            folds,
-            group_by,
-            metrics,
-            palette,
-            key_warning.or(theme_warning),
-            light,
-            theme_cwd,
-            session.clone(),
-            font_want,
-            sent_size,
-            window,
-            cx,
-        );
-        wire_window(&mut root, window, cx);
-        Self::attach_link(&mut root, &session, sent_size, prewarmed, cx);
-        root.wire_alerts(cx);
-        root.start_board_poll(cx);
-        root.start_plugins(cx);
-        root._right = Some(right_pane::start(cx));
-        super::left_footer::prime();
-        // The control channel: the drain loop applies rows through the
-        // same paths clicks ride (focus, view switch, quit).
-        crate::control::spawn_poll(session.clone(), cx);
-        // `--mode mods` opens on the view without a switch, so read here.
-        if root.main == MainView::Mods {
-            root.ext.read();
-        }
-        root
-    }
-
-    /// The window's fresh state: every field at its launch value, built
-    /// away from `new_with_link` so the constructor stays readable.
-    #[allow(clippy::too_many_arguments)]
-    fn new_root(
-        main: MainView,
-        pinned: Option<SessionKey>,
-        folds: HashSet<String>,
-        group_by: GroupBy,
-        metrics: Metrics,
-        palette: super::palette::Palette,
-        notice: Option<String>,
-        light: bool,
-        theme_cwd: PathBuf,
-        session: String,
-        font_want: (String, f32),
-        sent_size: (u16, u16),
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Root {
-        Root {
+        // A drag from an earlier run resumes where it left off; the
+        // constants stand in when the state file carries no widths.
+        let left_w = left_w.unwrap_or(pane_seam::default_width(pane_seam::SeamKind::LeftPane));
+        let board_next_w = board_next_w.unwrap_or(orchestration::NEXT_W);
+        let board_feed_w = board_feed_w.unwrap_or(orchestration::QUESTIONS_W);
+        let prelude = window_prelude(left_w, &metrics, window);
+        let mut root = Root {
             main,
             link: None,
             layout: Layout::default(),
@@ -561,23 +594,25 @@ impl Root {
             panes: HashMap::new(),
             modes: Modes::default(),
             scanner: fno::ui::keys::Scanner::default(),
-            notice,
+            notice: prelude.warning,
             notice_failed: false,
             notice_gen: 0,
             shot: false,
+            frame_count: 0,
             shot_empty_chat: false,
             closed: None,
             offer: None,
             first_run: false,
             metrics,
-            palette,
+            palette: prelude.palette,
             focus: cx.focus_handle(),
-            sent_size,
+            sent_size: prelude.sent_size,
             board: Board::default(),
             poller: None,
             area: Rc::new(Cell::new(Bounds::default())),
             drag: None,
             seam_drag: None,
+            edge_drag: None,
             wheel: 0.0,
             wheel_pane: None,
             answers: HashMap::new(),
@@ -587,13 +622,16 @@ impl Root {
             mail_unread: None,
             folds,
             group_by,
+            left_w,
+            board_next_w,
+            board_feed_w,
             squad_field: None,
             workspace_menu: None,
             workspace_confirm: None,
             hosts: None,
-            light,
-            theme_cwd,
-            session,
+            light: prelude.light,
+            theme_cwd: prelude.theme_cwd,
+            session: session.clone(),
             ext: mods::Page::default(),
             adv: px(ui::BODY * 0.6),
             width: px(1360.0),
@@ -601,9 +639,11 @@ impl Root {
             pinned,
             picking: false,
             sheet: false,
+            pr_sheet: None,
             answer: None,
             question_toast: None,
             question_toast_gen: 0,
+            shot_holds_question_toast: true,
             update_card: None,
             held_update: None,
             seen_questions: HashSet::new(),
@@ -619,8 +659,11 @@ impl Root {
             launch: launch::Panel::default(),
             right: right_pane::Panel::default(),
             _right: None,
+            diff: None,
+            _diff: None,
             settings: None,
-            font_want,
+            host_states: HashMap::new(),
+            font_want: prelude.font_want,
             preedit: None,
             _reader: None,
             _chat: None,
@@ -639,6 +682,54 @@ impl Root {
             // app; the activation observer only reports changes, so the
             // first read happens here.
             window_active: window.is_window_active(),
+        };
+        Self::start(
+            &mut root,
+            &session,
+            prelude.sent_size,
+            prewarmed,
+            window,
+            cx,
+        );
+        root
+    }
+
+    /// The theme folder, its palette, and the startup notice. The key layer
+    /// (config.mux.prefix, [mux.keys]) installs before the scanner reads its
+    /// first keystroke, through the loader the terminal client uses. A
+    /// refused rebind surfaces as the notice rather than silently running the
+    /// shipped default.
+    fn theme_and_keys(light: bool) -> (PathBuf, Palette, Option<String>) {
+        let theme_cwd = std::env::current_dir().unwrap_or_else(|_| "/".into());
+        let (palette, theme_warning) = super::palette::for_appearance(light, &theme_cwd);
+        let (keymap, key_warnings) = fno::ui::digest_overlay::keymap(&theme_cwd);
+        fno::ui::keys::install(keymap);
+        let key_warning = key_warnings.first().map(|w| w.0.clone());
+        (theme_cwd, palette, key_warning.or(theme_warning))
+    }
+
+    /// Wire a built root to its window, session, board and plugins.
+    fn start(
+        root: &mut Root,
+        session: &str,
+        sent_size: (u16, u16),
+        prewarmed: Option<super::link::WarmedLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        wire_window(root, window, cx);
+        Self::attach_link(root, session, sent_size, prewarmed, cx);
+        root.wire_alerts(cx);
+        root.start_board_poll(cx);
+        root.start_plugins(cx);
+        root._right = Some(right_pane::start(cx));
+        super::left_footer::prime();
+        // The control channel: the drain loop applies rows through the
+        // same paths clicks ride (focus, view switch, quit).
+        crate::control::spawn_poll(session.to_string(), cx);
+        // `--mode mods` opens on the view without a switch, so read here.
+        if root.main == MainView::Mods {
+            root.ext.read();
         }
     }
 
@@ -772,8 +863,35 @@ impl Root {
         }));
     }
 
+    /// The usage poll: the provider windows the status bar shows, read once
+    /// a minute off the UI thread.
+    fn start_usage_poll(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            let usage = cx
+                .background_executor()
+                .spawn(async { super::statusbar::read_usage() })
+                .await;
+            let live = this
+                .update(cx, |_, cx| {
+                    if let Some(usage) = usage {
+                        super::statusbar::set_usage(usage);
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+            if !live {
+                break;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+        })
+        .detach();
+    }
+
     /// The board poll: fleet, questions and seats arrive here.
     fn start_board_poll(&mut self, cx: &mut Context<Self>) {
+        Self::start_usage_poll(cx);
         match Poller::start() {
             Ok((poller, mut rx)) => {
                 self.poller = Some(poller);
@@ -932,7 +1050,7 @@ impl Root {
         }
     }
 
-    fn send(&mut self, msg: ClientMsg) {
+    pub(super) fn send(&mut self, msg: ClientMsg) {
         if let Some(link) = &self.link {
             if let Err(e) = link.send(&msg) {
                 self.closed = Some(e.to_string());
@@ -1088,6 +1206,11 @@ impl Root {
     /// even before the timer does. The shot holds it: the capture wants
     /// the surface in frame, not a timed one.
     fn say_question(&mut self, id: String, cx: &mut Context<Self>) {
+        // A diff shot raises no toast at all: its frame is the diff, and
+        // even a held one would sit over the lines the shot shows.
+        if self.shot && !self.shot_holds_question_toast {
+            return;
+        }
         self.question_toast_gen += 1;
         let gen = self.question_toast_gen;
         self.question_toast = Some((id, gen));
@@ -1125,7 +1248,8 @@ impl Root {
                 let open = Action::OpenAnswer(item.id.clone());
                 div()
                     .absolute()
-                    .top(px(ui::TITLE_H + 24.0))
+                    // Below the Questions heading on the HQ board, never over it.
+                    .top(px(ui::TITLE_H + 44.0))
                     .right(px(12.0))
                     .w(px(420.0))
                     .flex()
@@ -1171,6 +1295,8 @@ impl Root {
             })
     }
 
+    // Dispatch over every pane action; each arm is three lines of glue.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         fno::ui_usage::click("app", click_id(&action));
         // Any other click ends an in-tab rename without sending it.
@@ -1192,7 +1318,10 @@ impl Root {
                 // refused one takes a retry.
                 Some(_) if answer::in_flight_or_done(self.answers.get(&id)) => {}
                 Some(poller) => {
-                    if poller.answer(id.clone(), fno::needs_overlay::AnswerPick::Option(option)) {
+                    if poller.answer(
+                        id.clone(),
+                        fno::needs_overlay::AnswerPick::Option(option, None),
+                    ) {
                         self.answers.insert(id, AnswerState::Sending(option));
                     } else {
                         self.say("the board poll stopped: cannot answer".into(), cx);
@@ -1219,6 +1348,7 @@ impl Root {
             Action::NewWorkspace
             | Action::ToggleWorkspace(_)
             | Action::ToggleElsewhere
+            | Action::FocusMachine(_)
             | Action::OpenWorkspaceMenu(_)
             | Action::OpenAddMenu(_)
             | Action::CycleGrouping
@@ -1299,6 +1429,17 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
+            Action::SendFeedback => self.send_feedback(cx),
+            Action::OpenDiff => match right_pane::diff_target(self) {
+                Some((key, cwd)) => crate::diff_view::open(self, key, cwd, cx),
+                None => self.say("no pane hosts this session: nothing to read".into(), cx),
+            },
+            Action::CommentLine(path, no, deleted) => {
+                if let Some(v) = self.diff.as_mut() {
+                    v.open_line = Some((path, no, deleted));
+                    v.draft = Draft::default();
+                }
+            }
         }
         cx.notify();
     }
@@ -1342,6 +1483,10 @@ impl Root {
                 if !self.folds.remove(&key) {
                     self.folds.insert(key);
                 }
+                record_ui_state(self, cx);
+            }
+            Action::FocusMachine(_) => {
+                self.group_by = GroupBy::Machine;
                 record_ui_state(self, cx);
             }
             Action::OpenWorkspaceMenu(id) => {
@@ -1458,6 +1603,10 @@ impl Root {
     /// launch), then the panel's in-place refusals, then the door. The
     /// draft stays until the verdict lands.
     fn submit_launch(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = launch::typed_project(&self.launch.state.draft) {
+            self.add_project_path(path, cx);
+            return;
+        }
         if let Some(cmd) = launch::shell_command(&self.launch.state.draft) {
             self.run_shell_from_composer(cmd, cx);
             return;
@@ -1551,7 +1700,7 @@ impl Root {
         cx.notify();
     }
 
-    fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
         self.main = view;
         if view == MainView::Mods {
             self.ext.read();
@@ -1641,7 +1790,8 @@ impl Root {
 
     /// Send the draft as the TUI reply path does: a paste addressed to the
     /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing.
+    /// taken it. Focus moving in between changes nothing. The draft leaves
+    /// the composer only after the pane resolved, so a refused send keeps it.
     fn submit_chat(&mut self, cx: &mut Context<Self>) {
         if self.chat.closed.is_some() {
             return;
@@ -1665,85 +1815,29 @@ impl Root {
             });
             return;
         }
-        let target = self
-            .chat
-            .key
-            .as_ref()
-            .and_then(|key| chat::target_pane(self, key));
-        let (Some((pane, identity)), Some(link)) = (target, self.link.clone()) else {
-            self.say(
-                "no pane on screen hosts this session: open its pane to send".into(),
-                cx,
-            );
+        let Some(key) = self.chat.key.clone() else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
+            return;
+        };
+        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
+        else {
+            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
             return;
         };
         let attachment = self.chat.draft.take_attachment();
-        let mut text = self.chat.draft.take();
-        // Unbracketed, each newline would type Enter and submit early.
-        if !self.modes.bracketed_paste {
-            text = text.replace('\n', " ");
-        }
-        let harness = self
-            .chat
-            .key
-            .as_ref()
-            .map(|k| k.harness.clone())
-            .unwrap_or_default();
-        let id = self.chat.next_request;
-        let mut next = id + 1;
-        self.chat.next_request += if attachment.is_some() { 3 } else { 2 };
-        let input = |request_id, bytes| {
-            ClientMsg::PaneInput(proto::pane_input::PaneInputRequest {
-                request_id,
-                pane,
-                expected_identity: identity.clone(),
-                bytes,
-            })
-        };
-        if !text.is_empty() {
-            self.send(input(id, keys::paste(&text, self.modes)));
-        }
-        // The image rides as a keystroke, never as pane bytes: the clipboard
-        // is restored on the main thread first, so the user's next copy never
-        // clobbers it mid-send. The stroke precedes Enter with its own settle,
-        // so the harness reads the clipboard before the submit lands.
-        let stroke = match (attachment.as_ref(), Self::image_paste_key(&harness)) {
-            (Some(att), Some(bytes)) => {
-                let image = gpui::Image::from_bytes(att.format, (*att.bytes).clone());
-                cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                let msg = input(next, bytes.to_vec());
-                next += 1;
-                Some(msg)
-            }
-            (Some(_), None) => {
-                self.say(
-                    format!("no verified image paste for {harness}; the text went alone"),
-                    cx,
-                );
-                None
-            }
-            (None, _) => None,
-        };
-        // Enter only when a turn exists to submit: text typed, or an image
-        // pasted onto the harness. An image-only draft on a harness with no
-        // verified stroke sends nothing, so a bare Enter never submits the
-        // pane's stale input.
-        let enter = (!text.is_empty() || stroke.is_some()).then(|| input(next, b"\r".to_vec()));
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            if let Some(msg) = stroke {
-                if link.send(&msg).is_err() {
-                    return; // the link died: an Enter would type into a dead pane
-                }
-                cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            }
-            if let Some(enter) = enter {
-                link.send(&enter).ok();
-            }
-        })
-        .detach();
-        if !text.is_empty() {
-            self.chat.pending.push(text);
+        let text = self.chat.draft.take();
+        let sent = text.clone();
+        self.deliver_feedback(
+            pane,
+            identity,
+            link,
+            text,
+            attachment,
+            key.harness.clone(),
+            cx,
+        );
+        if !sent.is_empty() {
+            self.chat.pending.push(sent);
         }
     }
 
@@ -1823,8 +1917,9 @@ impl Root {
     }
 
     /// One clipboard paste: text routes by view; a clipboard image with no
-    /// text attaches to the chat draft, and the send re-puts it and types
-    /// the harness's image-paste keystroke (submit_chat).
+    /// text attaches to the chat draft (an empty pane refuses with a notice),
+    /// and the send re-puts it and types the harness's image-paste keystroke
+    /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
@@ -1835,6 +1930,17 @@ impl Root {
                         _ => None,
                     })
                 }) {
+                    // The start view's composer is the launch draft, which
+                    // carries no image: say so rather than hide it in the
+                    // chat draft no pane shows.
+                    if crate::start::visible(self) {
+                        self.say(
+                            "open a session to paste an image: the start view takes text only"
+                                .into(),
+                            cx,
+                        );
+                        return;
+                    }
                     self.chat.draft.attach(Attachment {
                         format: image.format,
                         bytes: image.bytes.into(),
@@ -1863,21 +1969,18 @@ impl Root {
                 self.chat.draft.replace_selection(&text);
                 self.chat_moved(cx);
             }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
+            }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
                 self.send(ClientMsg::Input(bytes));
             }
-        }
-    }
-
-    /// The keystroke each harness TUI reads the clipboard image with, where
-    /// verified. All three read Ctrl+V: claude's `chat:imagePaste`, and
-    /// codex (0.166.0) plus opencode measured live on 2026-11-18 in a tmux
-    /// probe: the byte inserts the clipboard image into their composers.
-    fn image_paste_key(harness: &str) -> Option<&'static [u8]> {
-        match harness {
-            "claude" | "codex" | "opencode" => Some(b"\x16"),
-            _ => None,
         }
     }
 
@@ -1925,6 +2028,7 @@ impl Root {
                     }
                 }
                 self.board = *board;
+                self.follow_fleet();
                 // A question the read no longer lists needs no answer state;
                 // a refusal stays so the row keeps its reason.
                 let open: Vec<&str> = self
@@ -2061,9 +2165,17 @@ impl Root {
         for event in batch {
             match event {
                 Event::Frame(id, frame) => {
+                    self.frame_count += 1;
                     newest.insert(id, frame);
                 }
-                Event::Layout(l) => {
+                Event::Layout(mut l) => {
+                    if self.shot {
+                        let pin = self.pinned.as_ref().or(self.chat.key.as_ref());
+                        if let Some(key) = pin {
+                            right_pane::demo_seat(&mut l.agents, &key.session_id);
+                        }
+                    }
+                    pr_sheet::demo_stamp(&mut l.agents);
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
@@ -2412,61 +2524,6 @@ impl Root {
         true
     }
 
-    /// `--shot-ui`: open one overlay the way its click opens it.
-    pub(super) fn shot_ui(&mut self, ui: crate::UiShot, window: &Window, cx: &mut Context<Self>) {
-        match ui {
-            crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
-                // The row with a session id offers the full menu.
-                let name = self
-                    .layout
-                    .agents
-                    .iter()
-                    .find(|a| a.harness_session_id.is_some())
-                    .or_else(|| self.layout.agents.first())
-                    .map(|a| a.name.clone());
-                if let Some(name) = name {
-                    // The node variant binds one first, so the menu shows the
-                    // row a worker with a node gets.
-                    if ui == crate::UiShot::RowMenuNode {
-                        if let Some(a) = self.layout.agents.iter_mut().find(|a| a.name == name) {
-                            a.node = Some("node-demo".into());
-                        }
-                    }
-                    let at = gpui::point(gpui::px(150.0), gpui::px(150.0));
-                    self.agent_menu_open(&name, at, window, cx);
-                }
-            }
-            crate::UiShot::TabRename => {
-                let tab = self
-                    .layout
-                    .squads
-                    .iter()
-                    .find(|s| s.id == self.layout.active_squad)
-                    .and_then(|s| s.tabs.first())
-                    .map(|t| t.id);
-                if let Some(tab) = tab {
-                    self.rename_tab(tab, cx);
-                    // A named tab mid-edit: the field holds the name being typed.
-                    if let Some(r) = self.rename.as_mut() {
-                        r.field =
-                            crate::ui::LineField::seeded("api-server", fno::proto::MAX_TAB_NAME);
-                    }
-                }
-            }
-            // The shell prints enough lines to fill its history; the second
-            // phase scrolls the pane back through a real frame.
-            crate::UiShot::Scrolled => self.pane_input(b"seq 1 120\r".to_vec(), cx),
-        }
-    }
-
-    /// `--shot-ui`, after the first phase had time to land.
-    pub(super) fn shot_ui_after(&mut self, ui: crate::UiShot) {
-        if ui == crate::UiShot::Scrolled {
-            let pane = self.layout.focus;
-            self.send(ClientMsg::PaneScroll { pane, delta: 30 });
-        }
-    }
-
     /// prefix+PgUp: hold the keyboard for the focused pane's shared scroll.
     fn scroll_open(&mut self, cx: &mut Context<Self>) {
         self.scroll_mode = Some(self.layout.focus);
@@ -2498,12 +2555,11 @@ impl Root {
         }
     }
 
-    /// prefix+P: the row menu of the agent in the focused pane.
+    /// prefix+P opens the focused agent's menu beside the pane's own edge.
     fn row_menu_open(&mut self, cx: &mut Context<Self>) {
-        self.row_menu = Some(mux_modes::RowMenu::open(
-            &self.layout.agents,
-            self.layout.focus,
-        ));
+        let mut menu = mux_modes::RowMenu::open(&self.layout.agents, self.layout.focus);
+        menu.anchor = Some((self.left_w + 12.0, ui::TITLE_H + 8.0));
+        self.row_menu = Some(menu);
         cx.notify();
     }
 
@@ -2569,6 +2625,46 @@ impl Root {
         cx.notify();
     }
 
+    /// The composer's add-project row: register the picked folder in the
+    /// config off the UI loop, then open a workspace for it unless one already
+    /// roots there.
+    pub(super) fn add_project_path(&mut self, path: String, cx: &mut Context<Self>) {
+        let typed =
+            launch::typed_project(&self.launch.state.draft).as_deref() == Some(path.as_str());
+        let rooted = self.layout.squads.iter().any(|s| s.canonical_cwd == path);
+        cx.spawn(async move |this, cx| {
+            let added = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { fno::app_api::client::agent_launcher::add_project(&path) }
+                })
+                .await;
+            this.update(cx, |root, cx| match added {
+                Ok(project) => {
+                    // A refused add leaves the typed path in place to fix.
+                    if typed {
+                        root.launch.state.draft.select_all();
+                        root.launch.state.draft.replace_selection("");
+                    }
+                    if !rooted {
+                        root.send(ClientMsg::Command(Command::NewSquad {
+                            name: project.name.clone(),
+                            origin: Some(project.path.clone()),
+                            project: Some(project.id.clone()),
+                        }));
+                    }
+                    root.launch.state.refresh_config();
+                    root.launch.state.refresh_projects(&root.layout);
+                    root.say(format!("added project {}", project.name), cx);
+                }
+                Err(why) => root.say(format!("refused: {why}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Run `fno-agent` off the UI loop and say how it ended.
     fn run_agent_tool(&mut self, argv: Vec<String>, done: String, cx: &mut Context<Self>) {
         let bin = fno::app_api::digest_overlay::fno_agent_bin();
@@ -2576,13 +2672,9 @@ impl Root {
             let out = cx
                 .background_executor()
                 .spawn(async move {
-                    std::process::Command::new(bin)
-                        .args(&argv)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::piped())
-                        .spawn()
-                        .and_then(|child| child.wait_with_output())
+                    let mut cmd = std::process::Command::new(bin);
+                    cmd.args(&argv);
+                    fno::sessions::process_admission::output_bounded(&mut cmd, AGENT_TOOL_SECS)
                 })
                 .await;
             let text = match out {
@@ -2808,7 +2900,9 @@ impl Root {
                 }
             }
             "enter" => self.launch.state.draft.replace_selection("\n"),
-            "tab" if self.launch.state.complete_skill() => {}
+            "tab"
+                if self.launch.state.complete_skill()
+                    || self.launch.state.complete_typed_path() => {}
             "escape" if self.launch.state.skill_close() => {}
             "up" | "down" if self.launch.state.skill_step(key.key == "down") => {}
             "backspace" => self.launch.state.draft.backspace(),
@@ -2858,7 +2952,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let Some(at) = self.composer_point(ev.position, window) else {
             return;
         };
@@ -2900,7 +2994,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let Some(at) = launch::caret_at(self, ev.position, window) else {
             return;
         };
@@ -3019,6 +3113,9 @@ impl Root {
     /// The open sheet takes every key first: esc or `q` closes it, and a
     /// cmd key closes it and runs. ⌘/ never gets here; its action toggles.
     fn chord(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
+        if let Some(eaten) = self.pr_sheet_key(key, cx) {
+            return eaten;
+        }
         if !self.sheet {
             return false;
         }
@@ -3106,62 +3203,6 @@ impl Root {
         self.open_settings_with(fonts, cx);
     }
 
-    /// The footer's host button: open the connect-a-host step, or close
-    /// it. The connect work itself runs in the mux; this step picks a
-    /// known host or names the join line a new machine runs.
-    fn show_hosts(&mut self, _: &ShowHosts, _: &mut Window, cx: &mut Context<Self>) {
-        if self.hosts.take().is_some() {
-            cx.notify();
-            return;
-        }
-        self.open_hosts(cx);
-    }
-
-    /// The open half, shared with the shot path: every other overlay
-    /// closes, one step shows.
-    pub(super) fn open_hosts(&mut self, cx: &mut Context<Self>) {
-        fno::ui_usage::click("app", "hosts_open");
-        self.sheet = false;
-        self.goto = None;
-        self.settings = None;
-        self.hosts = Some(hosts::HostsState { note: None });
-        cx.notify();
-    }
-
-    pub(super) fn close_hosts(&mut self, cx: &mut Context<Self>) {
-        self.hosts = None;
-        cx.notify();
-    }
-
-    /// The connect-a-host step's keys: esc closes it; anything else falls
-    /// through to the shortcuts. True consumes the key.
-    fn hosts_key(&mut self, key: &keys::Key, cx: &mut Context<Self>) -> bool {
-        if self.hosts.is_none() || key.key != "escape" {
-            return false;
-        }
-        self.hosts = None;
-        cx.stop_propagation();
-        cx.notify();
-        true
-    }
-
-    /// A picked fleet host: its seats lead the list, grouped by machine.
-    pub(super) fn pick_host(&mut self, name: String, cx: &mut Context<Self>) {
-        self.hosts = None;
-        self.group_by = GroupBy::Machine;
-        self.say(format!("Picked {name}; the list groups by machine"), cx);
-        cx.notify();
-    }
-
-    /// Copy the join line a new machine runs into the clipboard.
-    pub(super) fn copy_join(&mut self, line: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line));
-        if let Some(st) = self.hosts.as_mut() {
-            st.note = Some("Copied".into());
-        }
-        cx.notify();
-    }
-
     /// The open half: rows from the live config, fleet and the given
     /// faces. The shot path calls it with pre-measured faces.
     pub(super) fn open_settings_with(&mut self, fonts: Vec<String>, cx: &mut Context<Self>) {
@@ -3174,9 +3215,21 @@ impl Root {
             .fleet()
             .map(|f| f.machines.clone())
             .unwrap_or_default();
-        let rows = settings::build_rows(config.as_ref(), &self.theme_cwd, &machines, &fonts);
+        let mut rows = settings::build_rows(
+            config.as_ref(),
+            &self.theme_cwd,
+            &machines,
+            &fonts,
+            &self.host_states,
+        );
+        if !self.board.read_yet() {
+            settings::lead_with_reading(&mut rows);
+        }
+        self.kick_host_probes(cx);
         self.settings = Some(settings::SettingsState {
             query: ui::LineField::new(64),
+            add_host: None,
+            add_refusal: None,
             selected: 0,
             page: None,
             note: None,
@@ -3193,50 +3246,10 @@ impl Root {
         cx.notify();
     }
 
-    /// One resolved settings write: spawn the bounded CLI door on a
-    /// background task. The apply half runs on the result.
-    fn spawn_settings_write(
-        &mut self,
-        set: bool,
-        id: String,
-        value: String,
-        cx: &mut Context<Self>,
-    ) {
-        // Detached: a second Enter must not drop the write still in flight.
-        cx.spawn(async move |this, cx| {
-            let id2 = id.clone();
-            let v2 = value.clone();
-            let out = cx
-                .background_executor()
-                .spawn(async move {
-                    settings::bounded_write(set, &id, if set { Some(&value) } else { None })
-                })
-                .await;
-            this.update(cx, |root, cx| root.on_settings_write(out, id2, v2, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    /// Rebuild the panel's rows from the live file and fleet, and set the
-    /// refusal line under them (None clears it).
-    fn rebuild_settings_rows(&mut self, note: Option<String>) {
-        let machines = self
-            .board
-            .fleet()
-            .map(|f| f.machines.clone())
-            .unwrap_or_default();
-        if let Some(st) = self.settings.as_mut() {
-            let config = crate::global_config_raw();
-            st.note = note;
-            st.rows = settings::build_rows(config.as_ref(), &self.theme_cwd, &machines, &st.fonts);
-        }
-    }
-
     /// A settings write landed: repaint the rows from the fresh global
     /// file and run the apply half - the theme restyles, the font keys
     /// move `font_want`, and render re-measures the panes there.
-    fn on_settings_write(
+    pub(super) fn on_settings_write(
         &mut self,
         out: Result<(), settings::Refusal>,
         id: String,
@@ -3329,7 +3342,11 @@ impl Root {
                         }
                         self.send(ClientMsg::Command(Command::RenameSquad { squad: id, name }))
                     }
-                    None => self.send(ClientMsg::Command(Command::NewSquad { name, origin: None })),
+                    None => self.send(ClientMsg::Command(Command::NewSquad {
+                        name,
+                        origin: None,
+                        project: None,
+                    })),
                 }
             }
             "escape" => self.squad_field = None,
@@ -3438,6 +3455,15 @@ impl Root {
         if self.view_key(&key, window, cx) {
             return;
         }
+        if self.main == MainView::Terminal {
+            if let Some(bytes) =
+                keys::alt_prefix_bytes(&key, fno::ui::keys::prefix(), fno::ui::keys::prefix_alt())
+            {
+                cx.stop_propagation();
+                self.mux_key(bytes, window, cx);
+                return;
+            }
+        }
         // The board takes no typing, and text keys reach the pane through the
         // input handler, which composes dead keys and IME drafts first.
         if self.main != MainView::Terminal || keys::is_text(&key) {
@@ -3482,6 +3508,7 @@ impl Root {
             Some(settings::Event::Unset { id }) => {
                 self.spawn_settings_write(false, id, String::new(), cx)
             }
+            Some(settings::Event::AddHost(text)) => self.submit_add_host(text, cx),
             None => {}
         }
         true
@@ -3496,6 +3523,10 @@ impl Root {
         }
         if self.main == MainView::Orchestration {
             orchestration::key(self, key, cx);
+            return true;
+        }
+        if self.main == MainView::Diff {
+            crate::diff_view::key(self, key, cx);
             return true;
         }
         if self.main == MainView::Mods && mods::key(self, key, cx) {
@@ -3555,6 +3586,7 @@ impl Root {
             keys::MuxAction::Rename => self.rename_open(cx),
             keys::MuxAction::RowMenu => self.row_menu_open(cx),
             keys::MuxAction::NextWaiting => self.focus_next_waiting(cx),
+            keys::MuxAction::Overlay(overlay) => self.open_overlay(overlay, window, cx),
             keys::MuxAction::Bell => {
                 alerts::beep();
                 let name = String::from_utf8_lossy(key).escape_debug().to_string();
@@ -3563,9 +3595,38 @@ impl Root {
         }
     }
 
+    /// A fleet overlay chord: close the key sheet and palette, then open the
+    /// app's surface. A second go-to chord leaves the palette open.
+    fn open_overlay(
+        &mut self,
+        overlay: keys::Overlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        match overlay {
+            keys::Overlay::GoTo => {
+                cx.notify();
+                if self.goto.is_none() {
+                    self.toggle_goto(&GoTo, window, cx);
+                }
+            }
+            keys::Overlay::Inbox | keys::Overlay::Board => {
+                self.goto = None;
+                self.sheet = false;
+                let view = match overlay {
+                    keys::Overlay::Inbox => MainView::Inbox,
+                    _ => MainView::Orchestration,
+                };
+                self.show(view, cx);
+                cx.notify();
+            }
+        }
+    }
+
     /// Bytes that reached no mux arm: pane input, and the notice a typing
     /// keystroke always dismissed before, exactly as the pre-prefix path did.
-    fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(super) fn pane_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         if self.notice.take().is_some() {
             cx.notify();
         }
@@ -3751,6 +3812,14 @@ impl Root {
                 self.board_draft.replace_selection(&text);
                 cx.notify();
             }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
+            }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
                 self.send(ClientMsg::Input(bytes));
@@ -3791,7 +3860,7 @@ impl Root {
     }
 
     fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         if self.rename.as_ref().is_some_and(|r| r.inline) {
             self.rename = None;
             cx.notify();
@@ -3806,6 +3875,9 @@ impl Root {
         // A seam drag whose release never reached the window ends here too;
         // its last crossed cell already holds on the server.
         self.seam_drag = None;
+        // A pane seam drag whose release never reached the window ends here
+        // too; the widths it last pointed at already hold on Root.
+        self.edge_drag = None;
         // A grab on a split's gap cell starts a seam drag, before any pane
         // hit test: the gap belongs to no pane's grid.
         if let Some(seam) = mouse::seam_at(x, y, self.cell(), &self.layout.panes) {
@@ -3820,6 +3892,9 @@ impl Root {
             return;
         }
         let panes = self.grids();
+        if let Some((pane, seq)) = mouse::gutter_block(x, y, self.cell(), &panes, &self.frames) {
+            return self.pick_block(pane, seq);
+        }
         if let Some(hit) = mouse::hit(x, y, self.cell(), &panes) {
             fno::ui_usage::click("app", "pane");
             let rect = panes.iter().find(|(id, _)| *id == hit.pane).map(|p| p.1);
@@ -3837,7 +3912,74 @@ impl Root {
         }
     }
 
+    /// Store a pane width on the field its seam's kind names.
+    fn set_pane_width(&mut self, kind: pane_seam::SeamKind, w: f32) {
+        match kind {
+            pane_seam::SeamKind::LeftPane => self.left_w = w,
+            pane_seam::SeamKind::BoardNext => self.board_next_w = w,
+            pane_seam::SeamKind::BoardFeed => self.board_feed_w = w,
+        }
+    }
+
+    /// The left pane and its drag seam: one flex row child of the page.
+    fn left_with_seam(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let now = fno::app_api::digest_overlay::now_secs();
+        let left = left_pane::render(self, now, self.adv, window, cx).text_size(px(ui::BODY));
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .child(left)
+            .child(
+                pane_seam::seam(pane_seam::SeamKind::LeftPane, &self.palette).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, ev, _, cx| {
+                        root.seam_down(pane_seam::SeamKind::LeftPane, ev, cx)
+                    }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// A seam's mouse-down: the second click of a double-click resets the
+    /// pane to its default; the first starts or restarts a drag.
+    pub(super) fn seam_down(
+        &mut self,
+        kind: pane_seam::SeamKind,
+        ev: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.click_count == 2 {
+            let w = pane_seam::default_width(kind);
+            self.set_pane_width(kind, w);
+            self.edge_drag = None;
+            record_ui_state(self, cx);
+            cx.notify();
+            return;
+        }
+        let start_w = match kind {
+            pane_seam::SeamKind::LeftPane => self.left_w,
+            pane_seam::SeamKind::BoardNext => self.board_next_w,
+            pane_seam::SeamKind::BoardFeed => self.board_feed_w,
+        };
+        self.edge_drag = Some(pane_seam::EdgeDrag {
+            kind,
+            grab_x: f32::from(ev.position.x),
+            start_w,
+        });
+        cx.notify();
+    }
+
     fn on_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        // A pane seam drag points a width at the cursor; the width lands
+        // on Root's field and the next paint reflows every reader.
+        if let Some(drag) = self.edge_drag {
+            if ev.pressed_button == Some(MouseButton::Left) {
+                let w = drag.width_now(f32::from(ev.position.x), f32::from(self.width));
+                self.set_pane_width(drag.kind, w);
+            }
+            return;
+        }
         // A seam drag streams the cursor's own coordinate along the seam's
         // axis; the cell crossing is what keeps the wire quiet.
         if let Some(drag) = self.seam_drag {
@@ -3875,7 +4017,15 @@ impl Root {
         );
     }
 
-    fn on_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_up(&mut self, ev: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // A pane seam drag commits the last width it pointed at and
+        // releases; the widths ride the state file at quit through the
+        // snapshot record_ui_state just refreshed.
+        if self.edge_drag.take().is_some() {
+            record_ui_state(self, cx);
+            cx.notify();
+            return;
+        }
         // A seam drag ends with no message: the server applied every cell
         // the drag crossed, and a dragged size holds for the session.
         if self.seam_drag.take().is_some() {
@@ -3893,7 +4043,7 @@ impl Root {
         );
     }
 
-    fn on_wheel(&mut self, ev: &ScrollWheelEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, ev: &ScrollEvent, _window: &mut Window, _cx: &mut Context<Self>) {
         let (x, y) = self.local(ev.position);
         let Some(hit) = mouse::hit(x, y, self.cell(), &self.grids()) else {
             return;
@@ -3929,7 +4079,7 @@ impl Root {
             .w_full()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_down))
-            .on_scroll_wheel(cx.listener(Self::on_wheel))
+            .on_scroll(cx.listener(Self::on_wheel))
             .child(
                 canvas(
                     move |bounds, _, _| area.set(bounds),
@@ -4167,7 +4317,7 @@ impl EntityInputHandler for Root {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The palette's query owns the keyboard while it shows.
@@ -4196,6 +4346,13 @@ impl EntityInputHandler for Root {
         }
         self.set_preedit(None, cx);
         if self.main != MainView::Terminal || text.is_empty() {
+            return;
+        }
+        // A prefix chord mid-flight owns the next text key: `c`, `%`, `d` and
+        // the tab digits arrive here, not through on_key, so they must reach
+        // the scanner or the prefix claims nothing.
+        if keys::chord_in_flight(&self.scanner) {
+            self.mux_key(text.as_bytes().to_vec(), window, cx);
             return;
         }
         if self.notice.take().is_some() {
@@ -4390,7 +4547,12 @@ impl Render for Root {
         } else {
             px(0.0)
         };
-        let size_now = grid_size(window.viewport_size(), self.metrics.cell, right);
+        let size_now = grid_size(
+            window.viewport_size(),
+            self.metrics.cell,
+            self.left_w,
+            right,
+        );
         if size_now != self.sent_size && self.link.is_some() {
             self.sent_size = size_now;
             self.send(ClientMsg::Resize {
@@ -4409,6 +4571,7 @@ impl Render for Root {
             MainView::Orchestration => mono_view(orchestration::render(self, cx)),
             MainView::Mods => mono_view(mods::render(self, cx)),
             MainView::Inbox => mono_view(crate::inbox::render(self, cx)),
+            MainView::Diff => mono_view(crate::diff_view::render(self, cx)),
         };
         // The bar floats over the target view's top right; find_gc keeps the
         // target and the view in step, so a live bar always sits over its
@@ -4425,8 +4588,6 @@ impl Render for Root {
                 .into_any_element(),
             _ => main,
         };
-        let now = fno::app_api::digest_overlay::now_secs();
-        let left = left_pane::render(self, now, self.adv, window, cx).text_size(px(ui::BODY));
         let strip = tabs::render(self, cx)
             .font_family(ui::MONO)
             .text_size(px(ui::BODY));
@@ -4443,39 +4604,81 @@ impl Render for Root {
             .on_action(cx.listener(Self::show_hosts))
             // A click on a row, a tab or a view name lands on no focusable
             // element and would leave the window with no key focus.
-            .on_any_mouse_down(cx.listener(|root, _, window, _| window.focus(&root.focus)))
+            .on_any_mouse_down(cx.listener(|root, _, window, cx| window.focus(&root.focus, cx)))
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
             .relative()
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(rgb(self.palette.bg))
             .text_color(rgb(self.palette.fg))
             .font_family(self.metrics.font.family.clone())
             .text_size(self.metrics.font_size)
-            .child(left)
+            .child(strip)
             .child(
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .child(strip)
-                    .child(main)
-                    .children(toast)
-                    .children(qtoast)
-                    .children(utoast),
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.left_with_seam(window, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(main)
+                            .children(toast)
+                            .children(qtoast)
+                            .children(utoast),
+                    )
+                    .when(right_pane::mounted(self), |d| {
+                        d.child(right_pane::render(self, cx))
+                    }),
             )
-            .when(right_pane::mounted(self), |d| {
-                d.child(right_pane::render(self, cx))
-            });
+            .child(super::statusbar::render(self));
         self.overlays(page, window, cx)
     }
 }
 
 impl Root {
+    /// The corner toast for a closed link or a notice, if either is set.
+    fn corner_toast(&self) -> Option<gpui::Div> {
+        // A closed link and a failed notice use the error color; a notice
+        // is muted and expires. Neither takes a row: the toast floats over the corner.
+        // In chat mode a closed stream's bar already carries the exit
+        // reason, so the corner toast would repeat it - unless a sheet
+        // covers that bar, where the toast is the only visible signal.
+        let bar_shows_reason =
+            self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
+        let (status, status_color) = match (&self.closed, &self.notice) {
+            (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
+            (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
+            (_, n) if self.notice_failed => (n.clone(), self.palette.error),
+            (_, n) => (n.clone(), self.palette.muted),
+        };
+        status.map(|text| {
+            div()
+                .absolute()
+                .right(px(12.0))
+                // Stacked above the chat status row (the empty-state line sits
+                // in the bottom 40px); a corner pin cut that line off.
+                .bottom(px(44.0))
+                .max_w(px(520.0))
+                .px_3()
+                .py_1()
+                .rounded(px(4.0))
+                .bg(rgb(self.palette.raised))
+                .text_color(rgb(status_color))
+                .font_family(ui::MONO)
+                .text_size(px(ui::BODY))
+                .child(text)
+        })
+    }
+
     /// The overlays over the window, in draw order: the launch composer,
     /// the key sheet, the go-to palette, the Settings panel.
     fn overlays(
@@ -4488,6 +4691,11 @@ impl Root {
             d.child(launch::render(self, window, cx))
         })
         .when(self.sheet, |d| d.child(sheet::render(self, cx)))
+        .children(
+            self.pr_sheet
+                .as_ref()
+                .map(|s| pr_sheet::render(s, self, cx)),
+        )
         .when(self.answer.is_some(), |d| d.child(answer::render(self, cx)))
         .when(self.goto.is_some(), |d| d.child(goto::render(self, cx)))
         .children(self.row_menu.as_ref().map(|m| m.view(self, cx)))
@@ -4519,144 +4727,32 @@ impl Root {
             d.child(left_pane::confirm_sheet(self, cx))
         })
     }
-
-    /// The corner toast. A closed link and a failed notice use the error
-    /// color; a notice is muted and expires. Neither takes a row: the
-    /// toast floats over the corner. In chat mode a closed stream's bar
-    /// already carries the exit reason, so the corner toast would repeat
-    /// it - unless a sheet covers that bar, where the toast is the only
-    /// visible signal.
-    fn corner_toast(&self) -> Option<Div> {
-        let bar_shows_reason =
-            self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
-        let (status, status_color) = match (&self.closed, &self.notice) {
-            (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
-            (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
-            (_, n) if self.notice_failed => (n.clone(), self.palette.error),
-            (_, n) => (n.clone(), self.palette.muted),
-        };
-        status.map(|text| {
-            div()
-                .absolute()
-                .right(px(12.0))
-                // Stacked above the chat status row (the empty-state line sits
-                // in the bottom 40px); a corner pin cut that line off.
-                .bottom(px(44.0))
-                .max_w(px(520.0))
-                .px_3()
-                .py_1()
-                .rounded(px(4.0))
-                .bg(rgb(self.palette.raised))
-                .text_color(rgb(status_color))
-                .font_family(ui::MONO)
-                .text_size(px(ui::BODY))
-                .child(text)
-        })
-    }
-}
-
-/// The UI state the exit paths persist. The mutation sites below keep it
-/// current, and both quit paths, the quit shortcut and the red close
-/// button, write it beside the window's live frame to the state file.
-struct UiState {
-    view: MainView,
-    folds: HashSet<String>,
-    group_by: GroupBy,
-    chat_key: Option<SessionKey>,
-    right: right_pane::Saved,
-    path: Option<PathBuf>,
-}
-
-impl Global for UiState {}
-
-/// Copy the live UI state into the global the exit paths read.
-fn record_ui_state(root: &Root, cx: &mut App) {
-    // The global is set when the window opens in the attach path, and
-    // every mutation site runs after that. The shot window sets none,
-    // so its chat mutations skip the snapshot: nothing persists a
-    // shot's state.
-    if cx.try_global::<UiState>().is_none() {
-        return;
-    }
-    let ui = cx.global_mut::<UiState>();
-    ui.view = root.main;
-    ui.folds = root.folds.clone();
-    ui.group_by = root.group_by;
-    ui.chat_key = root.chat.key.clone();
-    ui.right = root.right.saved.clone();
-}
-
-/// Write the state file from the global plus the window's live frame.
-/// Best-effort: a failed write never blocks quitting.
-fn persist_window_state(window: &Window, cx: &mut App) {
-    let Some(ui) = cx.try_global::<UiState>() else {
-        return;
-    };
-    let Some(path) = ui.path.as_ref() else {
-        return;
-    };
-    let (mode, bounds) = match window.window_bounds() {
-        WindowBounds::Windowed(b) => (super::app_state::SavedMode::Windowed, b),
-        WindowBounds::Maximized(b) => (super::app_state::SavedMode::Maximized, b),
-        WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
-    };
-    let state = super::app_state::AppState {
-        version: super::app_state::STATE_VERSION,
-        view: ui.view,
-        bounds: super::app_state::SavedBounds {
-            mode,
-            x: f32::from(bounds.origin.x),
-            y: f32::from(bounds.origin.y),
-            w: f32::from(bounds.size.width),
-            h: f32::from(bounds.size.height),
-        },
-        pinned: ui.chat_key.clone(),
-        folds: ui.folds.clone(),
-        group_by: ui.group_by,
-        right: ui.right.clone(),
-    };
-    if let Err(e) = super::app_state::save(path, &state) {
-        eprintln!("fno-app: window state save failed: {e}");
-    }
-}
-
-/// The frame the window opens at: the saved frame when it still intersects
-/// a display, else the centered default. A monitor unplugged since the last
-/// quit cannot park the window off-screen.
-fn initial_window_bounds(
-    restored: Option<&super::app_state::AppState>,
-    cx: &mut App,
-) -> WindowBounds {
-    let displays: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            )
-        })
-        .collect();
-    let restored_frame =
-        restored.and_then(|s| super::app_state::clamp_to_displays(&s.bounds, &displays));
-    let bounds = match restored_frame {
-        Some(b) => Bounds {
-            origin: point(px(b.x), px(b.y)),
-            size: size(px(b.w), px(b.h)),
-        },
-        None => Bounds::centered(None, size(px(1360.0), px(840.0)), cx),
-    };
-    match restored_frame.map(|b| b.mode) {
-        Some(super::app_state::SavedMode::Maximized) => WindowBounds::Maximized(bounds),
-        Some(super::app_state::SavedMode::Fullscreen) => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
-    }
 }
 
 /// Open the window and run the app until it quits.
+/// The app's key bindings and menus: the first menu is the app menu; Help
+/// lists the keys.
+fn install_menus(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
+    cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
+    cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
+    cx.set_menus(vec![
+        Menu {
+            name: "fno".into(),
+            items: vec![MenuItem::action("Settings…", OpenSettings)],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Go to…", GoTo),
+                MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+            ],
+            disabled: false,
+        },
+    ]);
+}
+
 pub fn run(
     session: String,
     main: MainView,
@@ -4665,24 +4761,8 @@ pub fn run(
     font_size: f32,
     restored: Option<super::app_state::AppState>,
 ) {
-    Application::new().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
-        cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
-        cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
-        // The first menu is the app menu; Help lists the keys.
-        cx.set_menus(vec![
-            Menu {
-                name: "fno".into(),
-                items: vec![MenuItem::action("Settings…", OpenSettings)],
-            },
-            Menu {
-                name: "Help".into(),
-                items: vec![
-                    MenuItem::action("Go to…", GoTo),
-                    MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
-                ],
-            },
-        ]);
+    gpui_platform::application().run(move |cx: &mut App| {
+        install_menus(cx);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
         // The fold a quit left behind seeds the left pane; the exit paths
         // read the rest from the UiState global.
@@ -4695,6 +4775,11 @@ pub fn run(
             .as_ref()
             .map(|s| s.right.clone())
             .unwrap_or_default();
+        // The widths a previous run dragged; the constants stand in when the
+        // state file carries none.
+        let left_w = restored.as_ref().and_then(|s| s.left_w);
+        let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
+        let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
         // Where the exit paths write; a HOME-less environment saves nothing.
         let state_path = super::app_state::state_path();
         let first_run = restored.is_none();
@@ -4735,6 +4820,9 @@ pub fn run(
                         pinned.clone(),
                         folds.clone(),
                         group_by,
+                        left_w,
+                        board_next_w,
+                        board_feed_w,
                         metrics,
                         window,
                         cx,
@@ -4746,6 +4834,9 @@ pub fn run(
                         view: main,
                         folds,
                         group_by,
+                        left_w: root.left_w,
+                        board_next_w: root.board_next_w,
+                        board_feed_w: root.board_feed_w,
                         chat_key: pinned,
                         right,
                         path: state_path,
@@ -4755,7 +4846,7 @@ pub fn run(
                         true
                     });
                     root.first_run = first_run;
-                    window.focus(&root.focus);
+                    window.focus(&root.focus, cx);
                     root.start_update(cx);
                     root
                 })
@@ -4766,9 +4857,46 @@ pub fn run(
             cx.quit();
             return;
         }
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
+}
+
+/// The --shot-settings script on a built root: the panel opens through
+/// its real path, then the script drives it; the refusal shot submits
+/// through the same door a typed Enter reaches.
+fn apply_settings_shot(
+    root: &gpui::Entity<Root>,
+    shot: crate::SettingsShot,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let fonts = settings::mono_fonts(window);
+    // The demo world pins its theme in a project file; the panel's
+    // rows read the global file alone, so the Theme row stays editable.
+    root.update(cx, |root, cx| {
+        root.theme_cwd = PathBuf::from("/");
+        // A shot never reaches ssh: each configured host answers no
+        // route, so the failed row reads the same on every run.
+        for name in settings::configured_hosts(crate::global_config_raw().as_ref()) {
+            let why = format!("could not reach {name}: no route");
+            root.host_states.insert(
+                name,
+                fno::app_api::client::remote_hosts::HostState::Unreachable(why),
+            );
+        }
+        root.open_settings_with(fonts, cx)
+    });
+    root.update(cx, |root, _| {
+        if let Some(st) = root.settings.as_mut() {
+            settings::apply_shot(st, shot);
+        }
+    });
+    if shot == crate::SettingsShot::AddRefused {
+        root.update(cx, |root, cx| {
+            root.submit_add_host(settings::SHOT_ADD_DUPLICATE.to_string(), cx)
+        });
+    }
 }
 
 /// The shot path's root builder: the same metrics run() derives, with
@@ -4793,6 +4921,7 @@ pub(super) fn root_for_shot(
     draft: Option<String>,
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
+    diff: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4818,6 +4947,9 @@ pub(super) fn root_for_shot(
             pinned,
             HashSet::new(),
             GroupBy::Workspaces,
+            None,
+            None,
+            None,
             metrics,
             warmed,
             window,
@@ -4826,6 +4958,9 @@ pub(super) fn root_for_shot(
     });
     root.update(cx, |root, _| {
         root.shot = true;
+        // The warmed driver attach carried a stub grid, not this window's:
+        // an unequal size makes the first render send the real Resize.
+        root.sent_size = (0, 0);
         root.toast_on_first_read = true;
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
@@ -4858,6 +4993,10 @@ pub(super) fn root_for_shot(
                 root.chat.draft.replace_selection(&text);
             }
         }
+        root.shot_holds_question_toast = !diff;
+        if diff {
+            crate::diff_view::demo(root, &session);
+        }
     });
     if let Some(find) = find {
         root.update(cx, |root, cx| {
@@ -4871,18 +5010,7 @@ pub(super) fn root_for_shot(
         });
     }
     if let Some(shot) = settings {
-        let fonts = settings::mono_fonts(window);
-        // The demo world pins its theme in a project file; the panel's
-        // rows read the global file alone, so the Theme row stays editable.
-        root.update(cx, |root, cx| {
-            root.theme_cwd = PathBuf::from("/");
-            root.open_settings_with(fonts, cx)
-        });
-        root.update(cx, |root, _| {
-            if let Some(st) = root.settings.as_mut() {
-                settings::apply_shot(st, shot);
-            }
-        });
+        apply_settings_shot(&root, shot, window, cx);
     }
     if hosts {
         root.update(cx, |root, cx| root.open_hosts(cx));

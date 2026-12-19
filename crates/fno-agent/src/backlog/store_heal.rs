@@ -502,6 +502,20 @@ deliberately.",
             RM_TOMBSTONE_GRACE_SECS / 3600
         )));
     }
+    // The law-D2402 gate: a persist needs a launch record or a law join
+    // trigger. Without one the caller still reaches the session through the
+    // synthesized row, and no adopted row lands.
+    let claimed = crate::launch_record::claimed_edge(
+        registry_path.parent().unwrap_or(Path::new(".")),
+        &hit.session_id,
+    );
+    let law_ok = claimed.is_some()
+        || crate::join_marker::adoption_trigger(
+            registry_path.parent().unwrap_or(Path::new(".")),
+            &hit.harness,
+            &hit.session_id,
+        )
+        .is_some();
     // claude's transport key is the 8-hex jobId, not the full UUID.
     let short_id: String = if hit.harness.as_harness() == Harness::Claude {
         hit.session_id.chars().take(8).collect()
@@ -513,6 +527,25 @@ deliberately.",
     let harness = hit.harness.to_string();
     let sid = hit.session_id.clone();
     let log_path: Option<String> = Some(log_path.to_string()).filter(|p| !p.is_empty());
+    if !law_ok {
+        eprintln!(
+            "fno: session {} ({}) joined fno by no law-D2402 cause (no /fno: skill, no \
+fno-me, no launch record); resolved without adopting a row",
+            sid, harness
+        );
+        let mut synthetic = RegistryEntry::new(
+            Some(sid.clone()),
+            crate::state::Lineage::unproven("resolved without adoption: no law-D2402 cause"),
+        );
+        synthetic.name = crate::identity::canonical_handle(&sid);
+        synthetic.harness = Some(harness.clone());
+        synthetic.cwd = hit.cwd.clone();
+        synthetic.status = crate::AgentStatus::Orphaned;
+        synthetic.short_id = short_id.clone();
+        synthetic.log_path = log_path.clone();
+        return serde_json::to_value(synthetic)
+            .map_err(|e| HealError::Unavailable(format!("resolved row did not serialize: {e}")));
+    }
     let written = crate::state::update_registry(registry_path, |registry| {
         let entries = &mut registry.entries;
         if let Some(index) = entries.iter().position(|e| {
@@ -545,7 +578,10 @@ deliberately.",
             if !short_id.is_empty() {
                 row.short_id = short_id.clone();
             }
-            if row.origin.is_none() {
+            // A refresh stamps adopted only under the law too: a row a bare
+            // command registered stays origin-less rather than reading as
+            // fleet work it never did.
+            if row.origin.is_none() && law_ok {
                 row.origin = Some("adopted".to_string());
             }
             if last_message_at.is_some() {
@@ -576,12 +612,11 @@ deliberately.",
         // A spawn names its worker in the launch record; an adopt that can
         // see the claimed edge stamps that name instead of the bare session
         // handle, so the row answers to the dispatch name the fleet types.
-        let spawn_named = crate::launch_record::claimed_edge(
-            registry_path.parent().unwrap_or(Path::new(".")),
-            &sid,
-        )
-        .and_then(|record| record.launch.name)
-        .filter(|name| !name.is_empty());
+        // `claimed` was resolved before the lock and is reused here.
+        let spawn_named = claimed
+            .as_ref()
+            .and_then(|record| record.launch.name.clone())
+            .filter(|name| !name.is_empty());
         let mut name = match spawn_named {
             Some(spawn_name) if !crate::register::address_taken(entries, &spawn_name, false) => {
                 spawn_name
@@ -880,53 +915,5 @@ pub fn run_heal_token(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn claude_hit(session_id: &str) -> StoreHit {
-        StoreHit {
-            harness: "claude",
-            session_id: session_id.to_string(),
-            cwd: "/work".to_string(),
-            transcript: None,
-        }
-    }
-
-    #[derive(serde::Deserialize)]
-    struct NamedRow {
-        name: String,
-    }
-
-    #[test]
-    fn an_adopt_stamps_the_launch_records_spawn_name() {
-        let _root = crate::paths::DeclaredRoot::declare("store_heal_spawn_name");
-        let dir = tempfile::TempDir::new().unwrap();
-        let registry_path = dir.path().join("registry.json");
-        let sid = "a1b2c3d4-1111-2222-3333-444455556666";
-        let child = crate::launch_record::Child {
-            harness: "claude".into(),
-            session_id: sid.to_string(),
-            cwd: "/work".into(),
-            name: Some("t-held-mail-release".into()),
-            started_at_ms: 1_002_000,
-            job_short: None,
-        };
-        crate::launch_record::record_command(
-            dir.path(),
-            "claude --bg -n t-held-mail-release do the work",
-            "/work",
-            Some("lead-1"),
-            Some("claude"),
-            1_000_000,
-        )
-        .unwrap();
-        crate::launch_record::claim(dir.path(), &child).unwrap();
-        let row = adopt(&claude_hit(sid), &registry_path, "a1b2c3d4", "").unwrap();
-        let parsed: NamedRow =
-            serde_json::from_value(row).expect("the adopted row parses as a named row");
-        assert_eq!(
-            parsed.name, "t-held-mail-release",
-            "the spawn name beats the bare session handle"
-        );
-    }
-}
+#[path = "store_heal_tests.rs"]
+mod tests;

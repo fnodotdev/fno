@@ -173,7 +173,7 @@ pub(crate) struct EscRow {
     pub(crate) state: Option<Value>,
 }
 
-/// The `fno doctor footprint --json` payload.
+/// The `fno doctor footprint --json --cause-only` payload.
 #[derive(Deserialize, Default)]
 pub(crate) struct FootprintPayload {
     #[serde(default, deserialize_with = "opt_struct")]
@@ -594,6 +594,8 @@ pub(crate) struct BeatData {
     pub(crate) coverage: Option<i64>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) posture_drifted: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) change_appended_to: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) harness: Option<String>,
     #[serde(default)]

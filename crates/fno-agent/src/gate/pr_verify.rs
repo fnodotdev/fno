@@ -77,6 +77,7 @@ pub fn run(argv: &[String]) -> i32 {
             &probe,
             gh_present,
             &journal_of,
+            &mut |secs: u64| std::thread::sleep(std::time::Duration::from_secs(secs)),
             &mut out,
             &mut err,
         ),
@@ -538,6 +539,7 @@ fn verify_reviews(
     run: RunProbe,
     gh_present: bool,
     journal_of: &dyn Fn(&Path) -> PathBuf,
+    sleep: &mut dyn FnMut(u64),
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -591,6 +593,7 @@ fn verify_reviews(
             "--jq",
             r#"[ .[] | select(.state != "PENDING") | {login: .user.login, submitted_at: .submitted_at} ]"#,
         ],
+        sleep,
     );
     let Some(reviews) = reviews else {
         let _ = writeln!(
@@ -651,30 +654,32 @@ fn verify_reviews(
         return 0;
     }
 
-    let issue_comments = gh_api_json(
-        run,
-        cwd,
-        &[
-            &format!("/repos/{repo_slug}/issues/{pr}/comments"),
-            "--jq",
-            r#"[ .[] | {login: .user.login, created_at: .created_at, body: .body} ]"#,
-        ],
-    )
-    .and_then(|v| v.as_array().cloned())
-    .unwrap_or_default();
-    let review_comments = gh_api_json(
-        run,
-        cwd,
-        &[
-            &format!("/repos/{repo_slug}/pulls/{pr}/comments"),
-            "--jq",
-            r#"[ .[] | {login: .user.login, created_at: .created_at, body: .body} ]"#,
-        ],
-    )
-    .and_then(|v| v.as_array().cloned())
-    .unwrap_or_default();
-    let mut all_comments = issue_comments;
-    all_comments.extend(review_comments);
+    // A comments read that still fails is absent, never "no replies": an
+    // empty list would flag every reviewer as un-replied-to.
+    let mut all_comments: Vec<Value> = Vec::new();
+    for endpoint in [
+        format!("/repos/{repo_slug}/issues/{pr}/comments"),
+        format!("/repos/{repo_slug}/pulls/{pr}/comments"),
+    ] {
+        let read = gh_api_json(
+            run,
+            cwd,
+            &[
+                &endpoint,
+                "--jq",
+                r#"[ .[] | {login: .user.login, created_at: .created_at, body: .body} ]"#,
+            ],
+            sleep,
+        );
+        let Some(Value::Array(rows)) = read else {
+            let _ = writeln!(
+                err,
+                "verify-review-replies: gh api comments failed; degrading open"
+            );
+            return 0;
+        };
+        all_comments.extend(rows);
+    }
 
     let mut missing: Vec<String> = Vec::new();
     for (login, last_at) in &reviewer_map {
@@ -727,14 +732,22 @@ fn verify_reviews(
     1
 }
 
-fn gh_api_json(run: RunProbe, cwd: &Path, args: &[&str]) -> Option<Value> {
+/// One `gh api` read, retried while GitHub itself is failing. `None` once
+/// the last attempt fails, or when the body is empty or not JSON: an
+/// absent result, never a verdict.
+fn gh_api_json(
+    run: RunProbe,
+    cwd: &Path,
+    args: &[&str],
+    sleep: &mut dyn FnMut(u64),
+) -> Option<Value> {
     let mut argv: Vec<&str> = vec!["gh", "api"];
     argv.extend_from_slice(args);
-    let out = run(&argv, cwd)?;
-    if !out.ok || out.stdout.trim().is_empty() {
+    let body = crate::gate_probes::gh_api_retried(run, cwd, &argv, sleep)?;
+    if body.trim().is_empty() {
         return None;
     }
-    serde_json::from_str(&out.stdout).ok()
+    serde_json::from_str(&body).ok()
 }
 
 /// The qualifying-reply predicate. A comment qualifies when (a) authored by

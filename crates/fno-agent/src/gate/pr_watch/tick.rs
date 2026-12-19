@@ -49,7 +49,9 @@ fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
         // The arm over every catch-up root: 23.1s measured over 12 roots.
         "notify_watch" => 30.0,
         "heal" => 10.0,
-        "stranded" => 60.0,
+        // 42s (244 worktrees) + 16s over the two roots, idle; a loaded host
+        // needs headroom past the 60s that cut every tick.
+        "stranded" => 90.0,
         "recovery" => 90.0,
         "watchdog" => 30.0,
         "merge" => merge_cap,
@@ -930,14 +932,34 @@ fn phase_merge(t: &mut Tick, slice: f64) -> Result<(), DoorError> {
     clock::note("merge", format!("queue={}", queue.len()));
     let mut counts = QueueCounts::default();
     let store = state::default_store_path(&t.cwd);
-    dispatch::run_execute_queue(
+    let drained = dispatch::run_execute_queue(
         &t.live,
         &queue,
         &store,
         t.retries,
         &chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         &mut counts,
-    )?;
+    );
+    match drained {
+        Ok(()) => {}
+        Err(DoorError::Cut) => {
+            let Some(token) = merge_cut_token(&counts) else {
+                return Err(DoorError::Cut);
+            };
+            // Rows landed before the slice ran out. The grant queue is read
+            // from durable state each tick, so the rest wait for the next one.
+            let done = counts.executed + counts.held + counts.failed + counts.skipped;
+            let detail = format!(
+                "{head} slice spent after {done} of {} queue row(s); remainder carries to next tick",
+                queue.len()
+            );
+            t.live
+                .emitter
+                .row("pr_watch_merge", interval, done, Some(token), Some(&detail));
+            return Ok(());
+        }
+        Err(other) => return Err(other),
+    }
     let starved = counts.budget > 0 && counts.executed + counts.held + counts.failed == 0;
     let verdicts = out.get("verdicts").cloned().unwrap_or(json!({}));
     let int = |v: Option<&Value>, d: i64| v.and_then(Value::as_i64).unwrap_or(d);
@@ -1174,12 +1196,34 @@ fn phase_heal(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Consecutive zero-completion cuts of one root before the cut reads as a
+/// wedge. Each cut leads the root on the next tick, so a root that only needs
+/// a longer slice finishes within a few ticks.
+const STRANDED_WEDGE_CUTS: u32 = 3;
+
 /// A cut after a completed root is the designed progressive slice (the
-/// rotate starts the next run one root later), so the row explains itself
-/// instead of reading starved. Zero completed roots is a wedge and keeps
-/// the starved cut row.
-fn stranded_cut_token(completed_roots: usize) -> Option<&'static str> {
-    (completed_roots > 0).then_some("progressing")
+/// carry starts the next run with the cut root). A cut that completed
+/// nothing reads the same way until the same root has been cut
+/// `STRANDED_WEDGE_CUTS` ticks running; then it is a wedge and keeps the
+/// starved cut row.
+fn stranded_cut_token(completed_roots: usize, cut_streak: u32) -> Option<&'static str> {
+    (completed_roots > 0 || cut_streak < STRANDED_WEDGE_CUTS).then_some("progressing")
+}
+
+/// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
+/// ties keep the configured order. The unhandled roots of a cut tick lead the
+/// next one, the way the merge queue's unhandled rows do.
+fn carry_order(mut roots: Vec<PathBuf>, swept_at: impl Fn(&Path) -> i64) -> Vec<PathBuf> {
+    roots.sort_by_cached_key(|root| swept_at(root));
+    roots
+}
+
+/// A merge cut after a queue row was handled is the designed carry: the next
+/// tick reads the queue again and resumes. A cut before any row was handled
+/// is a wedge and keeps the starved cut row.
+fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
+    let handled = counts.executed + counts.held + counts.failed + counts.skipped;
+    (handled > 0).then_some("progressing")
 }
 
 /// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
@@ -1197,14 +1241,9 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     if clock::left().unwrap_or(0.0) < STRANDED_FLOOR_S {
         return Ok(());
     }
-    let mut roots = t.roots();
-    if !roots.is_empty() {
-        // One run per three buckets, so consecutive RUNS start at consecutive
-        // roots and a cap cut never replays the same prefix.
-        let run = now_secs() as i64 / t.interval.max(1) / 3;
-        let start = run.rem_euclid(roots.len() as i64) as usize;
-        roots.rotate_left(start);
-    }
+    // Least recently swept first: a root the slice cut leads the next tick,
+    // so a cut never replays the root that already landed.
+    let roots = carry_order(t.roots(), state::stranded_swept_at);
     let (mut changed, mut stranded, mut unknown, mut acted, mut failed) = (false, 0, 0, 0, 0);
     let mut completed = 0usize;
     for root in &roots {
@@ -1228,10 +1267,16 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         let payload = match clock::door(&args, None, 120.0) {
             Ok(payload) => {
                 completed += 1;
+                state::mark_stranded_swept(root, now_secs() as i64);
                 payload
             }
             Err(DoorError::Cut) => {
-                if let Some(token) = stranded_cut_token(completed) {
+                let streak = if completed == 0 {
+                    state::bump_stranded_cut_streak(root)
+                } else {
+                    0
+                };
+                if let Some(token) = stranded_cut_token(completed, streak) {
                     // Name what landed and that the rotate resumes, so the
                     // status verdict stays healthy on routine slicing.
                     t.live.emitter.row(
@@ -1630,92 +1675,9 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_deadline_stays_under_the_interval_and_the_env_seam_is_unclamped() {
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        std::env::remove_var(ENV_TICK_TIMEOUT);
-        assert_eq!(resolve_deadline(600, None), 510);
-        assert_eq!(resolve_deadline(600, Some(9999)), 595);
-        assert_eq!(resolve_deadline(600, Some(100)), 100);
-        assert_eq!(resolve_deadline(30, None), 25);
-        std::env::set_var(ENV_TICK_TIMEOUT, "9000");
-        assert_eq!(resolve_deadline(600, Some(100)), 9000);
-        std::env::remove_var(ENV_TICK_TIMEOUT);
-    }
-
-    #[test]
-    fn a_cut_child_dies_and_reads_as_a_cut() {
-        clock::set_deadline(Some(Instant::now() + std::time::Duration::from_millis(100)));
-        let args = vec!["5".to_string()];
-        let answer = clock::run(Call {
-            program: std::ffi::OsStr::new("sleep"),
-            args: &args,
-            stdin: None,
-            cwd: None,
-            env: &[],
-            timeout_s: 30.0,
-        });
-        clock::set_deadline(None);
-        assert_eq!(answer.err(), Some(DoorError::Cut));
-        // The cut classifier rides the same semantics: work already landed
-        // reads progress; a wedge (zero completed roots) keeps the starved
-        // cut row.
-        assert_eq!(stranded_cut_token(0), None);
-        assert_eq!(stranded_cut_token(1), Some("progressing"));
-        assert_eq!(stranded_cut_token(7), Some("progressing"));
-    }
-}
+#[path = "tick_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod fold_tests {
-    use super::*;
-
-    #[test]
-    fn fold_catchup_roots_leads_with_the_registered_checkout() {
-        // Real dirs: the fold keeps only roots that exist on disk.
-        let tmp = tempfile::tempdir().unwrap();
-        let reg = tmp.path().join("reg");
-        let stale = tmp.path().join("stale");
-        let other = tmp.path().join("other");
-        for dir in [&reg, &stale, &other] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let cwds = vec![
-            reg.display().to_string(),
-            stale.display().to_string(),
-            other.display().to_string(),
-        ];
-        let origins = |p: &Path| {
-            if p == reg || p == stale {
-                Some("u1".to_string())
-            } else {
-                Some("u2".to_string())
-            }
-        };
-        let roots = fold_catchup_roots(cwds, Some(reg.clone()), &origins);
-        assert_eq!(roots, vec![reg.clone(), other.clone()]);
-    }
-
-    #[test]
-    fn registered_checkout_from_pin_walks_to_git_and_refuses_non_allow() {
-        let tmp = tempfile::tempdir().unwrap();
-        let checkout = tmp.path().join("checkout");
-        std::fs::create_dir_all(checkout.join("cli/deep")).unwrap();
-        std::fs::write(checkout.join(".git"), b"worktree").unwrap();
-        let pin = serde_json::json!({
-            "decision": "allow",
-            "path": checkout.join("cli/deep").display().to_string(),
-        });
-        let got = registered_checkout_from_pin(&pin.to_string());
-        assert_eq!(got, Some(checkout.clone()));
-        let denied = serde_json::json!({"decision": "refuse", "path": checkout.join("cli").display().to_string()});
-        assert_eq!(registered_checkout_from_pin(&denied.to_string()), None);
-        let absent = serde_json::json!({"decision": "allow", "path": tmp.path().join("nope")});
-        assert_eq!(registered_checkout_from_pin(&absent.to_string()), None);
-    }
-}
+#[path = "fold_tests.rs"]
+mod fold_tests;

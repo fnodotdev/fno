@@ -65,7 +65,6 @@ plans_dir = ".fno/plans/"   # the legacy default; unset it resolves to <space>/p
 # Per-resource overrides. TOML has no null: OMIT a key to derive it from
 # state_dir. Each line below names the default an omitted key resolves to.
 [paths]
-# ledger_json     = ...   # default: <state_dir>/db/history/ledger.json
 # briefs_dir      = ...   # default: <state_dir>/briefs/
 # postmortems_dir = ...   # default: <state_dir>/postmortems/
 # worktrees_base  = ...   # default: <state_dir>/spaces/worktrees/ (older checkouts under <state_dir>/worktrees/ stay readable)
@@ -88,7 +87,7 @@ enabled = false   # set true to use the {vault} template variable
 # <id_prefix><hex> (e.g. fno-a3f9). Resolution is format-agnostic, so any
 # node ID resolves regardless of the prefix/width it was minted under.
 # id_prefix = "fno-"   # e.g. fno-, xy-; lowercase, <=7 chars, not cv-/fu-/tgt-.
-                       # Set at `fno config setup`. An absent key falls back to ab-.
+                       # Set at `fno config setup`. An absent key defaults to x.
 id_hex_width = 8       # hex chars in a minted id, 4-8. `fno config setup` writes 4;
                        # an absent key resolves to 8.
 ```
@@ -109,10 +108,9 @@ The graph database also holds `fno_numbers` and `fno_number_outbox`. A question 
 | `FNO_CACHE_HOME` | The cache class home (cargo build base, gh-facts, pr-status, pages, hook budgets). Default macOS `~/Library/Caches/fno`, Linux `$XDG_CACHE_HOME/fno`. |
 | `FNO_DATA_HOME` | The data class home (binaries and installed release payloads). Default `~/.local/share/fno`. |
 | `FNO_STATE_HOME` | The state class home (logs and files that live outside the config home). Default `~/.local/state/fno`. |
-| `FNO_GLOBAL_SETTINGS_PATH` | Overrides the per-user global candidate (`~/.fno/config.toml`) without affecting the project-local candidate. Set to `/dev/null` to disable the global candidate entirely. Used by `cli/src/fno/conftest.py` to keep unit tests isolated from the developer's real global config. Empty-string value is treated as unset. |
+| `FNO_GLOBAL_SETTINGS_PATH` | Overrides the per-user global candidate (`~/.fno/config.toml`) without affecting the project-local candidate. Set to `/dev/null` to disable the global candidate entirely. Used by `tests/py/conftest.py` to keep unit tests isolated from the developer's real global config. Empty-string value is treated as unset. |
 | `HOME` | Determines `~` expansion in path values. Set by the OS; override in tests only. |
 | `FNO_REPO_ROOT` | Overrides `git rev-parse --show-toplevel` for tests and CI environments where git is unavailable. Scopes **project/config resolution only**, not events-schema resolution (the schema is compiled into `fno-agent`; see [architecture/schema-config-resolution.md](architecture/schema-config-resolution.md)). Do NOT export it from inside another repo: pinning it to the footnote checkout silently repoints `fno config get` at the wrong project. |
-| `FNO_SKIP_MIGRATION` | Set to `1` to skip the automatic startup migration check. Useful in CI. |
 
 ## Cache and logs homes
 
@@ -126,11 +124,11 @@ The daemon runs the mover at start. You can run it yourself.
 
 | Command | Effect |
 |---------|--------|
-| `fno-agent state migrate` | Dry run. It prints the moves and writes nothing. |
-| `fno-agent state migrate --apply` | Move what is ready. |
-| `fno-agent state migrate --reverse <stamp>` | Dry run of a reverse. |
-| `fno-agent state migrate --reverse <stamp> --apply` | Put back the moves of that stamp and hold those names. |
-| `fno-agent state migrate <name> --apply` | Clear the hold on a name, then run a full pass. |
+| `fno agent internal target state migrate` | Dry run. It prints the moves and writes nothing. |
+| `fno agent internal target state migrate --apply` | Move what is ready. |
+| `fno agent internal target state migrate --reverse <stamp>` | Dry run of a reverse. |
+| `fno agent internal target state migrate --reverse <stamp> --apply` | Put back the moves of that stamp and hold those names. |
+| `fno agent internal target state migrate <name> --apply` | Clear the hold on a name, then run a full pass. |
 
 Each run that changes a file gets a stamp under `~/.fno/backups/state-root-migration/`. Its `manifest.json` lists every step. A reverse reads that list from the last step to the first. It refuses to overwrite a file, and it names both paths. It also refuses a published SQLite store, because you must roll a store back by hand.
 

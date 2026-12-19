@@ -13,7 +13,6 @@
         {"id": "wheel-move-session-start", "argv": ["${PLUGIN_ROOT}/hooks/wheel-move-session-start.sh"]},
         {"id": "inject-fno-agent-whoami", "argv": ["${PLUGIN_ROOT}/hooks/inject-fno-agent-whoami.sh"]},
         {"id": "worktree-peers-session-start", "argv": ["${PLUGIN_ROOT}/hooks/worktree-peers-session-start.sh"]},
-        {"id": "cache-keepalive-inject", "argv": ["${PLUGIN_ROOT}/hooks/cache-keepalive-inject.sh"]},
         {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
         {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
         {"id": "reconcile-session-start", "argv": ["${PLUGIN_ROOT}/hooks/reconcile-session-start.sh"], "warning": true},

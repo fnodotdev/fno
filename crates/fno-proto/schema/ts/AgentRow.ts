@@ -4,6 +4,7 @@ import type { AgentBadge } from "./AgentBadge";
 import type { AgentNoPaneReason } from "./AgentNoPaneReason";
 import type { AnswerablePrompt } from "./AnswerablePrompt";
 import type { BuildMark } from "./BuildMark";
+import type { PrStatusFact } from "./PrStatusFact";
 import type { Reach } from "./Reach";
 import type { SessionBinding } from "./SessionBinding";
 import type { ShellActivity } from "./ShellActivity";
@@ -16,7 +17,15 @@ import type { ShellActivity } from "./ShellActivity";
  * (both `None`/`false` - a plain row). `squad` is the squad the row renders
  * under; `None` is the catch-all for rows whose cwd matches no squad.
  */
-export type AgentRow = { squad: number | null, name: string, 
+export type AgentRow = { squad: number | null, 
+/**
+ * (v135) The squads showing this row as a GUEST: a display
+ * reference rendered in a second workspace's sideline while `squad`
+ * stays the one canonical home. Membership never moves and a guest key
+ * is never a reap key. Empty (the default) serializes nothing, so an
+ * ungued row is byte-identical to today's wire.
+ */
+guest_of?: Array<number>, name: string, 
 /**
  * (v63) The harness axis, verbatim from the registry row
  * (`claude`, `codex`, ...). `None` for a bare pane. The lane-color
@@ -140,7 +149,7 @@ session_cost_cents?: number | null, session_tokens?: number | null,
  */
 compaction_count?: number | null, 
 /**
- * (v132) The raw token classes behind `session_tokens`: input, output,
+ * (v133) The raw token classes behind `session_tokens`: input, output,
  * cache read and cache write, summed over every model the session's
  * transcript recorded. `None` before the first measurement; never a
  * fabricated zero. `#[serde(default)]` keeps a v104 reader
@@ -422,4 +431,12 @@ bindings?: Array<SessionBinding>,
  * parent), which the new-workspace overlay offers as a folder. `None`
  * when the cwd sits in no git repo or the server has not resolved it yet.
  */
-project_root?: string | null, };
+project_root?: string | null, 
+/**
+ * (v137) The PR's CI and review fact, composed by the serve's bounded
+ * pr-status sweep from the shared `fno do pr status` door. `None` = no
+ * fact yet: no PR, a failed read, or gh absent. Never a fabricated
+ * verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant
+ * (defaults None, which paints no mark).
+ */
+pr_status?: PrStatusFact | null, };

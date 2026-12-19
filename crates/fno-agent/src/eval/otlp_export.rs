@@ -234,7 +234,37 @@ fn str_attr(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
+/// The OTLP severity for one feed row: WARN for a stall or a refusal, ERROR
+/// for a failed update, INFO for everything else. The failed update shares
+/// its kind with the installed one; only the failed row carries a reason.
+fn severity(row: &FeedRow) -> (u8, &'static str) {
+    match row.kind.as_str() {
+        "update_finished" if row.reason.is_some() => (17, "ERROR"),
+        "worker_stalled" | "session_spawn_refused" | "composer_shell_refused" | "wrong_path" => {
+            (13, "WARN")
+        }
+        _ => (9, "INFO"),
+    }
+}
+
+/// The record body when titles stay off: the kind as one sentence
+/// (`worker_stalled` reads `Worker stalled`).
+fn kind_sentence(kind: &str) -> String {
+    let words = kind.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn record(row: &FeedRow, log_content: bool, now_nanos: u128) -> Value {
+    let (severity_number, severity_text) = severity(row);
+    let body_text = if log_content {
+        row.title.clone()
+    } else {
+        kind_sentence(&row.kind)
+    };
     let time_nanos = crate::event_store::parse_rfc3339_ms(&row.ts)
         .map(|ms| (ms as u128) * 1_000_000)
         .map(|n| n.to_string())
@@ -284,10 +314,10 @@ fn record(row: &FeedRow, log_content: bool, now_nanos: u128) -> Value {
     json!({
         "timeUnixNano": time_nanos,
         "observedTimeUnixNano": now_nanos.to_string(),
-        "severityNumber": 9,
-        "severityText": "INFO",
+        "severityNumber": severity_number,
+        "severityText": severity_text,
         "eventName": format!("fno.{}", row.kind),
-        "body": {"stringValue": if log_content { row.title.as_str() } else { row.kind.as_str() }},
+        "body": {"stringValue": body_text},
         "attributes": attrs,
     })
 }
@@ -307,12 +337,17 @@ pub(crate) fn body(rows: &[&FeedRow], log_content: bool) -> String {
 }
 
 fn logs_doc(scope_name: &str, records: Vec<Value>) -> String {
+    let mut resource = vec![
+        str_attr("service.name", "fno"),
+        str_attr("service.version", env!("CARGO_PKG_VERSION")),
+    ];
+    let host = crate::claims::hostname();
+    if !host.is_empty() {
+        resource.push(str_attr("host.name", &host));
+    }
     let doc = json!({
         "resourceLogs": [{
-            "resource": {"attributes": [
-                str_attr("service.name", "fno"),
-                str_attr("service.version", env!("CARGO_PKG_VERSION")),
-            ]},
+            "resource": {"attributes": resource},
             "scopeLogs": [{
                 "scope": {"name": scope_name},
                 "logRecords": records,
@@ -956,160 +991,5 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    static ENV_LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
-        std::sync::LazyLock::new(crate::claims::test_env_lock);
-
-    /// Snapshot the vars the gate chain reads, so a test can set and restore
-    /// them without leaking state to a parallel test.
-    fn hermetic_env() -> Vec<(&'static str, Option<std::ffi::OsString>)> {
-        [
-            "FNO_CONFIG",
-            "FNO_NO_CANONICAL_CONFIG",
-            "FNO_GLOBAL_SETTINGS_PATH",
-            "FNO_OTLP_HEADERS",
-            "FNO_TEST_OTLP_HEADERS",
-            "OTEL_SDK_DISABLED",
-            "DO_NOT_TRACK",
-        ]
-        .iter()
-        .map(|k| (*k, std::env::var_os(k)))
-        .collect()
-    }
-
-    fn restore_env(saved: &[(&'static str, Option<std::ffi::OsString>)]) {
-        for (k, v) in saved {
-            match v {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-    }
-
-    /// Write a config file and point $FNO_CONFIG at it: the sole candidate
-    /// when set, read as-is.
-    fn write_cfg(dir: &Path, toml: &str) {
-        std::fs::write(dir.join("config.toml"), toml).unwrap();
-        std::env::set_var("FNO_CONFIG", dir.join("config.toml"));
-    }
-
-    /// The gate chain decides in a fixed order: kill switches first, then
-    /// the enabled flag, then endpoint shape, then headers. Every refusal
-    /// names what it read; every kill switch outranks the config file.
-    #[test]
-    fn resolve_gates() {
-        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = hermetic_env();
-        std::env::set_var("FNO_NO_CANONICAL_CONFIG", "1");
-        std::env::remove_var("FNO_CONFIG");
-        std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
-        std::env::remove_var("OTEL_SDK_DISABLED");
-        std::env::remove_var("DO_NOT_TRACK");
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path();
-
-        // No config: off, with no switch to blame.
-        assert!(
-            matches!(
-                resolve(cwd),
-                Resolved::Off {
-                    forced_off_by: None
-                }
-            ),
-            "no config reads off with no switch named"
-        );
-
-        // enabled = true: past the enabled gate; headers unset refuses
-        // rather than shipping an unauthenticated export.
-        write_cfg(
-            cwd,
-            "[telemetry.otlp]\nenabled = true\nendpoint = \"https://collector.example/v1/logs\"\n",
-        );
-        assert!(
-            matches!(resolve(cwd), Resolved::Refused(ref msg) if msg.contains("FNO_OTLP_HEADERS")),
-            "unset headers refuse the unauthenticated export"
-        );
-
-        // A kill switch outranks the enabled config and names itself.
-        std::env::set_var("DO_NOT_TRACK", "1");
-        assert!(
-            matches!(
-                resolve(cwd),
-                Resolved::Off {
-                    forced_off_by: Some("DO_NOT_TRACK")
-                }
-            ),
-            "DO_NOT_TRACK outranks the enabled config"
-        );
-        std::env::set_var("OTEL_SDK_DISABLED", "true");
-        std::env::remove_var("DO_NOT_TRACK");
-        assert!(
-            matches!(
-                resolve(cwd),
-                Resolved::Off {
-                    forced_off_by: Some("OTEL_SDK_DISABLED")
-                }
-            ),
-            "OTEL_SDK_DISABLED outranks the enabled config"
-        );
-
-        // The full chain passes: endpoint, host, headers, content gate.
-        std::env::remove_var("OTEL_SDK_DISABLED");
-        std::env::set_var("FNO_OTLP_HEADERS", "Authorization=Bearer t, X-One=1");
-        match resolve(cwd) {
-            Resolved::On(cfg) => {
-                assert_eq!(cfg.endpoint, "https://collector.example/v1/logs");
-                assert_eq!(cfg.host, "collector.example");
-                assert!(!cfg.log_content);
-                assert_eq!(
-                    cfg.headers,
-                    vec![
-                        ("Authorization".to_string(), "Bearer t".to_string()),
-                        ("X-One".to_string(), "1".to_string())
-                    ]
-                );
-            }
-            Resolved::Off { .. } | Resolved::Refused(_) => {
-                panic!("enabled with headers resolves on")
-            }
-        }
-
-        // A non-http endpoint refuses.
-        write_cfg(
-            cwd,
-            "[telemetry.otlp]\nenabled = true\nendpoint = \"ftp://collector.example\"\n",
-        );
-        assert!(
-            matches!(resolve(cwd), Resolved::Refused(_)),
-            "a non-http endpoint refuses"
-        );
-
-        // A header entry with no '=' refuses.
-        write_cfg(
-            cwd,
-            "[telemetry.otlp]\nenabled = true\nendpoint = \"https://collector.example/v1/logs\"\n",
-        );
-        std::env::set_var("FNO_OTLP_HEADERS", "novalue");
-        assert!(
-            matches!(resolve(cwd), Resolved::Refused(ref msg) if msg.contains("novalue")),
-            "a header entry without '=' refuses"
-        );
-
-        // A headers_env override reroutes where headers come from.
-        write_cfg(
-            cwd,
-            "[telemetry.otlp]\nenabled = true\nendpoint = \"https://collector.example/v1/logs\"\nheaders_env = \"FNO_TEST_OTLP_HEADERS\"\n",
-        );
-        std::env::remove_var("FNO_OTLP_HEADERS");
-        assert!(
-            matches!(resolve(cwd), Resolved::Refused(ref msg) if msg.contains("FNO_TEST_OTLP_HEADERS")),
-            "the override env is the one that gets read"
-        );
-        std::env::set_var("FNO_TEST_OTLP_HEADERS", "a=b");
-        assert!(matches!(resolve(cwd), Resolved::On(_)));
-
-        restore_env(&saved);
-    }
-}
+#[path = "otlp_export_tests.rs"]
+mod tests;

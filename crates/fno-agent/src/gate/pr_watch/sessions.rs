@@ -1,5 +1,5 @@
-//! The `pr-watch pr-sessions` arm: JSON in, JSON out. The ledger join's
-//! transport door; the logic lives in `crate::ledger_axes::pr_sessions`.
+//! The `pr-watch pr-sessions` arm: JSON in, JSON out. The PR -> sessions
+//! join's transport door; the logic lives in `crate::ledger_axes::pr_sessions`.
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -25,15 +25,16 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("pr-watch pr-sessions: pr (int) is required");
         return 2;
     };
-    let ledger = payload
-        .get("ledger")
+    let runs_journal = payload
+        .get("runs_journal")
         .and_then(Value::as_str)
         .map(PathBuf::from);
     let repo_slug = payload
         .get("repo_slug")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    let (sessions, reason) = crate::ledger_axes::pr_sessions(ledger.as_deref(), pr, repo_slug);
+    let (sessions, reason) =
+        crate::ledger_axes::pr_sessions(runs_journal.as_deref(), pr, repo_slug);
     let out = json!({
         "infra": crate::ledger_axes::reason_is_infra_failure(reason.as_deref()),
         "reason": reason,

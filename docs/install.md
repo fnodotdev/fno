@@ -46,7 +46,7 @@ Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.
 
 ### The CLI alone
 
-`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the three `fno-agent` binaries. The macOS tarball also carries `fno-app`, so `fno mux app` resolves it on a fresh install. At the end of an install from a real terminal, the setup wizard opens. The installer hands it the terminal through `/dev/tty`, because the script's own stdin is the install pipe. Ctrl-C skips the wizard, and the install still succeeds. The next bare `fno` then offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno`, `fno-agent` and `fno-proto` on crates.io hold only the 0.0.0 name reservation, so `cargo install fno fno-agent` does not install fno yet. To build from source, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the three `fno-agent` binaries into the cargo bin dir with your Rust toolchain.
+`curl -fsSL fno.sh | sh` installs the release tarball into `~/.fno/install/bin`. The tarball holds the Rust binaries: the `fno` front door and the three `fno-agent` binaries. The tarball does not carry `fno-app`. The desktop app ships only on its own `fno-app-v*` release line (`release-app.yml`). On a real terminal of a machine fno has not set up, the install stops after the binaries and prints `next: run fno`. The first bare `fno` opens the setup wizard. Its first screen lists the agent CLIs on PATH, and Enter wires them all with the recommended settings. The second choice walks through setup and wires the CLIs at its end. Ctrl-X skips the questions, still wires the CLIs, and marks the wizard done. Ctrl-C cancels it, and the next bare `fno` offers the wizard again. An agent install (`sh -s -- --yes`, or `FNO_YES`/`FNO_NO_WIRE` set) and CI keep the non-interactive setup. A wizard that already finished or was skipped never runs twice. Its marker at `~/.fno/db/sidecar/wizard-done` proves it. The first bare `fno` after a Homebrew or `--yes` install is where a person answers the questions. After that, bare `fno` opens the mux straight away. On macOS, `brew install fnodotdev/fno/fno` installs the same tarball. The formula refuses Linux. The PyPI wheel (`uv tool install fno` or `pip install fno`) is a bridge for old installs. It is frozen at 0.4.8: PyPI no longer takes new releases. An update moves the wheel install to the tarball install. The crates `fno` and `fno-agent` are on crates.io, so `cargo install fno fno-agent` installs them. Never repair a dev or cargo install with the wheel. `uv tool install fno` installs the frozen 0.4.8 binary again. Use `fno doctor update`, or rebuild with `cargo install fno fno-agent`. To build from source instead, clone the repo and run `cargo install --path crates/fno` and `cargo install --path crates/fno-agent`. They put the front door and the three `fno-agent` binaries into the cargo bin dir with your Rust toolchain.
 
 ### Local clone
 
@@ -108,7 +108,7 @@ fno config setup run --list --json # the step table (global, project, contributo
 fno config setup plan --advanced   # the advanced config tier, as JSON
 ```
 
-Both walk the same schema-derived question plan and write through the validated config writer, so a typo or an out-of-range value is rejected, not silently stored.
+Both walk the same schema-derived question plan and write through the validated config writer. A typo or an out-of-range value is rejected, not silently stored.
 
 To wire fno's SessionStart context into Codex and Gemini user config, run `fno config setup cli-hooks`. The wizard does not do this step.
 
@@ -124,7 +124,7 @@ fno config doctor                                    # what resolved, and any su
 
 `fno config set` also takes a whole block as JSON: `fno config set config.review '{"github_apps":["chatgpt-codex-connector"]}'`.
 
-### The settings you'll touch first
+### The settings to touch first
 
 These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno config schema --markdown` for the complete reference:
 
@@ -136,7 +136,7 @@ These are real keys in `config.toml`. Run `fno config get <key>` to read any of 
 | `config.review.external_reviewers` | Which reviewer(s) `pr check` waits on (e.g. `gemini`, `codex`) | `[]` |
 | `config.auto_merge.enabled` | Let `target` merge a PR itself once review passes | `false` |
 | `config.target.defaults.max_iterations` | How many times `target` retries before stopping | `40` |
-| `config.backlog.id_prefix` | The prefix for minted backlog node ids (e.g. `fno-a3f9`); unset falls back to `ab-` | none |
+| `config.backlog.id_prefix` | The prefix for minted backlog node ids (e.g. `fno-a3f9`); unset defaults to `x` | `x` |
 | `config.obsidian.enabled` + `.vault` | Store plans and design docs in an Obsidian vault | `false` |
 | `config.project.vision` | One line: what this codebase is and why (project-scoped) | none |
 
@@ -160,7 +160,7 @@ On the new machine, pick the join that fits who is present:
 | A person, in a session | `/fno:setup join fno-profile.toml` |
 | A script, no person | `fno config setup run --yes --only join --join fno-profile.toml` |
 
-The join prints the diff first, then applies. The previous global config is backed up to `~/.fno/sidecar/setup-backup/`. Later, `fno config setup run --check --json` shows how the machine has drifted, each row with its fix.
+The join prints the diff first, then applies. The previous global config is backed up to `~/.fno/db/sidecar/setup-backup/`. Later, `fno config setup run --check --json` shows how the machine has drifted, each row with its fix.
 
 What travels is decided per key, once, by `classify` in `crates/fno/src/setup/setup_profile.rs`:
 
@@ -182,7 +182,7 @@ When a person runs the wizard, a preset sets the pace. The preset screen opens w
 
 ## Keeping fno on the machine: codesign and updates
 
-On macOS, `fno update` signs each binary it places with the Developer ID identity in your keychain. The identifiers are fixed (dev.fno.fno, dev.fno.fno-agent, and so on), so your macOS permission grants survive every update. Login Items then stops reporting fno as an item from an unidentified developer. Without a Developer ID certificate, fno skips the signing and says so. The real identity checks are `codesign --verify --strict` and the Authority chain in `codesign -dv`. An `spctl -a` rejection on a bare CLI binary comments on the file shape, never on the identity. The Python `fno` console script cannot carry this signature: it is a script, not a Mach-O binary. If the repository holds the two certificate secrets below, CI signs the macOS release binaries. If it also holds the three App Store Connect secrets, CI notarizes them. Without the certificate secrets, CI prints one notice and ships binaries without a Developer ID signature.
+On macOS, `fno update` signs each binary it places, and the signature sets what every launch costs. A notarized binary from a CI release keeps its signature, since a local re-sign strips the notarization. The `fno` image (launchd launches it for the daemon lane) takes the Developer ID identity in your keychain. Its grants and its Login Items label survive every update. Every other binary is signed ad-hoc under a fixed identifier (dev.fno.fno, dev.fno.fno-agent, and so on). The fleet launches those several times a second. Under load, an un-notarized Developer ID copy of `fno` started in 9.7 s on average, against 7.3 s ad-hoc. An ad-hoc signature is keyed to the file hash. A permission granted to `fno` or `fno-agent` itself resets on update. A command run from a terminal uses the terminal's grants. Notarized release binaries remove the tradeoff. The real identity checks are `codesign --verify --strict` and the Authority chain in `codesign -dv`. An `spctl -a` rejection on a bare CLI binary comments on the file shape, never on the identity. The Python `fno` console script cannot carry this signature: it is a script, not a Mach-O binary. If the repository holds the two certificate secrets below, CI signs the macOS release binaries. If it also holds the three App Store Connect secrets, CI notarizes them. Without the certificate secrets, CI prints one notice and ships binaries without a Developer ID signature.
 
 | Secret | Holds |
 |---|---|
@@ -193,6 +193,25 @@ On macOS, `fno update` signs each binary it places with the Developer ID identit
 | `APPLE_NOTARY_ISSUER_ID` | The issuer ID of the App Store Connect team |
 
 The same secrets sign and notarize `fno-app.app` in the desktop app release job. The two certificate secrets alone give a Developer ID signature with the hardened runtime. macOS keys privacy grants to the team, so they stay put across releases even before notarization. Notarization and stapling need the three App Store Connect secrets as well. If those are missing, CI signs, skips notarization, and prints one notice that names what it skipped. A bare binary cannot carry a stapled notarization ticket, so Gatekeeper checks the notarization online.
+
+### Creating the notary key and setting the three secrets
+
+Only the Account Holder or an Admin can create a Team API key. The key is a `.p8` file that Apple lets you download once.
+
+1. Sign in to [App Store Connect](https://appstoreconnect.apple.com) with the team that owns the Developer ID certificate (GQHC8CPYGZ).
+2. Open Users and Access, then the Integrations tab, then App Store Connect API, then Team Keys.
+3. Click the plus button. Name the key (for example `fno-notary`) and give it the Developer role. Developer is enough for `notarytool`.
+4. Click Generate, then Download API Key. Save the `AuthKey_<KEYID>.p8` file now, since Apple offers it once.
+5. Note the Key ID in the key's row. Note the Issuer ID at the top of the Team Keys page.
+6. Set the three secrets from the repository (run `gh auth status` first to confirm the account can write secrets):
+
+```bash
+gh secret set APPLE_NOTARY_KEY_P8 --repo fnodotdev/fno < AuthKey_<KEYID>.p8
+gh secret set APPLE_NOTARY_KEY_ID --repo fnodotdev/fno --body "<KEYID>"
+gh secret set APPLE_NOTARY_ISSUER_ID --repo fnodotdev/fno --body "<issuer-uuid>"
+```
+
+7. Delete the local `.p8` or move it to a password manager. The next release run notarizes with no further change. Check `gh run view <run> --log` for the notarization step instead of the skip notice.
 
 ## Keeping fno up to date
 

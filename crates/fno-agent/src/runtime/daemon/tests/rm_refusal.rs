@@ -25,7 +25,7 @@ async fn rm_refuses_the_registry_row_for_its_own_session_before_teardown() {
     );
     row.status = AgentStatus::Live;
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "self-worker"}));
     let response = handle_rm_with(
         &ctx,
@@ -58,7 +58,7 @@ async fn rm_absence_is_not_proof_on_a_warning_carrying_list() {
     );
     row.status = AgentStatus::Live;
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "done-worker"}));
     let response = handle_rm_with(
         &ctx,
@@ -103,7 +103,7 @@ async fn a_machine_rm_holds_on_a_pinned_row_even_forced() {
         "pinned-worker",
     )
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(
         1,
         "agent.rm",

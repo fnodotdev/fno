@@ -3,6 +3,8 @@
 //! server respawn, the two-client cold-start race, and the client-side
 //! version-skew refusal - all through the client-under-portable-pty harness.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use std::sync::Mutex;
@@ -501,6 +503,7 @@ fn persistence_malformed_frame_is_rejected_not_panicked() {
                 cursor_visible: true,
                 scroll_offset: 0,
                 history_lines: 0,
+                blocks: Vec::new(),
             };
             let _ = write_msg_sync(
                 &mut conn,

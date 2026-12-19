@@ -205,4 +205,46 @@ fn brake_refusal_roundtrip() {
         admitted.iter().all(|r| r["status"] == "graded"),
         "{admitted:?}"
     );
+
+    // The dashboard read over the same journal: graded rows alone carry the
+    // headline, refused rows stay in the unscored panel.
+    let stall = serde_json::json!({
+        "task_id": "golden-stall", "tier": "capability", "pass": false,
+        "status": "graded", "failure_type": "gate-bypass",
+        "obs": {"worker_started": true, "worker_timed_out": true, "grader_ran": false},
+        "requested_lane": "test-lane", "ts": "2026-01-01T00:00:00Z"
+    });
+    let wrong_answer = serde_json::json!({
+        "task_id": "golden-stall", "tier": "capability", "pass": false,
+        "status": "graded", "failure_type": "wrong-answer",
+        "obs": {"worker_started": true, "worker_timed_out": false, "grader_ran": true},
+        "requested_lane": "test-lane", "ts": "2026-01-01T00:00:01Z"
+    });
+    std::fs::write(
+        &history,
+        format!(
+            "{}{}\n{}\n",
+            std::fs::read_to_string(&history).unwrap(),
+            stall,
+            wrong_answer
+        ),
+    )
+    .unwrap();
+    let dash = Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+        .args(["evals", "report", "--dashboard", "--history"])
+        .arg(&history)
+        .envs(fno_agent::test_run::self_owner_env())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    let dash_out = String::from_utf8_lossy(&dash.stdout).into_owned();
+    assert_eq!(dash.status.code(), Some(0), "{dash_out}");
+    let expect = format!("unavailable or unscored: {} rows", refused.len());
+    assert!(dash_out.contains("60.0% (3/5)"), "{dash_out}");
+    assert!(dash_out.contains("timeout stalls: 1"), "{dash_out}");
+    assert!(dash_out.contains("wrong-answer: 1"), "{dash_out}");
+    assert!(dash_out.contains(expect.as_str()), "{dash_out}");
 }

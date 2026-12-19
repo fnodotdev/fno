@@ -18,14 +18,23 @@
 //! `hooks/session-start.sh` runs `cli-hooks --no-codex --no-gemini --claude
 //! --repair-only` when the plugin root moves, so that path must stay quiet.
 
+use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use jsonc_parser::ParseOptions;
 use serde_json::{json, Map, Value};
 
 /// Footnote's SessionStart entry script, relative to the plugin root.
 const SESSION_START_SCRIPT: &str = "hooks/session-start.sh";
+/// The per-harness session-report adapters this door installs. Each harness
+/// reads its own config surface, so each carries its own thin sender (see
+/// hooks/cursor-session-report.sh and hooks/grok-session-report.sh).
+const CURSOR_SCRIPT: &str = "hooks/cursor-session-report.sh";
+const CURSOR_STOP_SCRIPT: &str = "hooks/cursor-session-state-stop.sh";
+const GROK_SCRIPT: &str = "hooks/grok-session-report.sh";
 /// The script Claude's WorktreeRemove hook runs, relative to the plugin root.
 const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
 /// A file only the plugin ships: its presence proves a directory is the root.
@@ -45,8 +54,10 @@ const AUTO_MODE_RULES: [(&str, &str); 3] = [
 ];
 
 const CLI_HOOKS_USAGE: &str = "usage: fno config setup cli-hooks [--codex/--no-codex] \
-[--gemini/--no-gemini] [--claude/--no-claude] [--codex-config PATH] \
-[--gemini-settings PATH] [--claude-settings PATH] [--repair-only]";
+[--gemini/--no-gemini] [--claude/--no-claude] [--cursor/--no-cursor] \
+[--grok/--no-grok] [--codex-config PATH] [--gemini-settings PATH] \
+[--claude-settings PATH] [--cursor-hooks-json PATH] [--grok-hooks-dir PATH] \
+[--repair-only]";
 const CODEX_USAGE: &str = "usage: fno config setup cli-hooks-codex [--codex-config PATH] \
 [--codex-hooks-json PATH] [--migrate-legacy-hooks-json]";
 
@@ -113,7 +124,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !text.is_empty()).then_some(text)
@@ -123,11 +134,7 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 /// path persisted into user settings dies when the worktree is archived. A
 /// non-git root (a release tarball) and any git failure return it unchanged.
 fn canonical_plugin_root(root: &Path) -> PathBuf {
-    let common = git_line(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    );
-    if let Some(common) = common.map(PathBuf::from) {
+    if let Some(common) = crate::git_paths::common_dir(root) {
         if common.is_absolute() && common.file_name().is_some_and(|n| n == ".git") {
             if let Some(canon) = common.parent() {
                 if canon.join(".claude-plugin/plugin.json").is_file() {
@@ -199,13 +206,21 @@ fn backup(path: &Path) -> std::io::Result<Option<PathBuf>> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".fno-bak");
     let bak = path.with_file_name(name);
-    std::fs::copy(path, &bak)?;
+    // The first copy is the user's original; a rerun must not replace it
+    // with a file this installer already edited.
+    if !bak.exists() {
+        std::fs::copy(path, &bak)?;
+    }
     Ok(Some(bak))
 }
 
 /// Temp file plus rename, keeping the old file's mode: a fresh temp file is
 /// 0600, which would tighten a 0644 user config.
 pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    // A symlinked config is written through to its target: renaming over the
+    // link would replace the link with a regular file.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
@@ -218,11 +233,121 @@ pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Back up, then write `data` as indented JSON.
+/// The JSON dialect a harness settings file may hold: no comments and no
+/// loose syntax, so a CST edit and a serde parse always agree.
+pub(crate) fn strict_json() -> ParseOptions {
+    ParseOptions {
+        allow_comments: false,
+        allow_loose_object_property_names: false,
+        allow_trailing_commas: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+    }
+}
+
+fn to_input(v: &Value) -> CstInputValue {
+    match v {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(b) => CstInputValue::Bool(*b),
+        Value::Number(n) => CstInputValue::Number(n.to_string()),
+        Value::String(s) => CstInputValue::String(s.clone()),
+        Value::Array(a) => CstInputValue::Array(a.iter().map(to_input).collect()),
+        Value::Object(o) => {
+            CstInputValue::Object(o.iter().map(|(k, v)| (k.clone(), to_input(v))).collect())
+        }
+    }
+}
+
+/// Make the CST object read as `new`, touching only what differs from `old`:
+/// equal values stay byte for byte, a grown array gets its tail appended, a
+/// nested object recurses, anything else is replaced where it stands.
+fn sync_object(obj: &CstObject, old: &Map<String, Value>, new: &Map<String, Value>) {
+    for key in old.keys().filter(|k| !new.contains_key(*k)) {
+        if let Some(prop) = obj.get(key) {
+            prop.remove();
+        }
+    }
+    for (key, nv) in new {
+        let Some(prop) = obj.get(key) else {
+            obj.append(key, to_input(nv));
+            continue;
+        };
+        match (old.get(key), nv) {
+            (Some(ov), nv) if ov == nv => {}
+            (Some(Value::Object(oo)), Value::Object(no)) => match prop.object_value() {
+                Some(child) => sync_object(&child, oo, no),
+                None => prop.set_value(to_input(nv)),
+            },
+            (Some(Value::Array(oa)), Value::Array(na))
+                if na.len() > oa.len() && na.starts_with(oa) =>
+            {
+                match prop.array_value() {
+                    Some(arr) => {
+                        for item in na.iter().skip(oa.len()) {
+                            arr.append(to_input(item));
+                        }
+                    }
+                    None => prop.set_value(to_input(nv)),
+                }
+            }
+            _ => prop.set_value(to_input(nv)),
+        }
+    }
+}
+
+/// `existing` edited so it reads as `data`, with every untouched byte kept
+/// (indentation, key order, spacing). `None` when the text is not a strict
+/// JSON object or the edit does not re-parse to `data`; the caller then
+/// writes `data` pretty-printed.
+fn sync_json_text(existing: &str, data: &Value) -> Option<String> {
+    let old: Value = serde_json::from_str(existing).ok()?;
+    let (Value::Object(old), Value::Object(new)) = (&old, data) else {
+        return None;
+    };
+    let root = CstRootNode::parse(existing, &strict_json()).ok()?;
+    sync_object(&root.value()?.as_object()?, old, new);
+    let out = root.to_string();
+    (serde_json::from_str::<Value>(&out).ok().as_ref() == Some(data)).then_some(out)
+}
+
+/// The text to write for `data` over whatever `path` holds now. A missing or
+/// blank file gets a fresh pretty-printed document. A file with content the
+/// CST edit cannot reproduce is refused, never reformatted.
+fn render_json(path: &Path, data: &Value) -> std::io::Result<String> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if existing.trim().is_empty() {
+        let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
+        return Ok(text + "\n");
+    }
+    sync_json_text(&existing, data).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} cannot be edited without reformatting it",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// Back up once, then write `data` into the file, keeping its layout. A file
+/// that already parses to `data` is left alone: no backup, no rewrite.
 pub(crate) fn write_json(path: &Path, data: &Value) -> std::io::Result<Option<PathBuf>> {
+    let unchanged = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|existing| &existing == data);
+    if unchanged {
+        return Ok(None);
+    }
     let bak = backup(path)?;
-    let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
-    atomic_write(path, &(text + "\n"))?;
+    atomic_write(path, &render_json(path, data)?)?;
     Ok(bak)
 }
 
@@ -544,6 +669,122 @@ pub fn install_gemini(command: &str, settings: &Path) -> InstallResult {
     }
 }
 
+/// One cursor hook definition, typed for the dedupe read (R1: deserialize at
+/// the boundary instead of string-keying the tree). Unknown fields ride
+/// through untouched because only the write side rebuilds the tree.
+#[derive(serde::Deserialize)]
+struct CursorHookEntry {
+    #[serde(default)]
+    command: Option<String>,
+}
+
+/// Merge footnote's cursor hooks into a cursor hooks.json: sessionStart (the
+/// presence report) and stop (the turn-end session-state push).
+///
+/// cursor's schema (cursor.com/docs/hooks): a `hooks` object keyed by
+/// lowercase event names, each mapping to an array of definitions that carry
+/// `command` directly - no nested `hooks` array, no matcher needed for a
+/// session-level event. Merge-with-backup, idempotent per event on the script
+/// token.
+pub fn install_cursor(start_command: &str, stop_command: &str, hooks_json: &Path) -> InstallResult {
+    let mut data = match load_settings(hooks_json) {
+        Ok(d) => d,
+        Err(note) => return InstallResult::refused(hooks_json, &note),
+    };
+    let Some(hooks) = data
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    else {
+        return InstallResult::refused(hooks_json, "`hooks` is not an object; left unchanged");
+    };
+    let mut added = false;
+    for (event, command, script) in [
+        ("sessionStart", start_command, CURSOR_SCRIPT),
+        ("stop", stop_command, CURSOR_STOP_SCRIPT),
+    ] {
+        let Some(entries) = child_array(hooks, event) else {
+            return InstallResult::refused(
+                hooks_json,
+                &format!("`hooks.{event}` is not an array; left unchanged"),
+            );
+        };
+        let parsed: Vec<CursorHookEntry> =
+            serde_json::from_value(Value::Array(entries.clone())).unwrap_or_default();
+        if !parsed
+            .iter()
+            .any(|e| e.command.as_deref().is_some_and(|c| c.ends_with(script)))
+        {
+            entries.push(json!({
+                "command": wrapped_command(command, "cursor"),
+            }));
+            added = true;
+        }
+    }
+    if !added {
+        return InstallResult {
+            already_present: true,
+            ..InstallResult::at(hooks_json)
+        };
+    }
+    match write_json(hooks_json, &Value::Object(data)) {
+        Ok(backup) => InstallResult {
+            changed: true,
+            backup,
+            ..InstallResult::at(hooks_json)
+        },
+        Err(e) => {
+            InstallResult::refused(hooks_json, &format!("write failed ({e}); left unchanged"))
+        }
+    }
+}
+
+/// Write footnote's SessionStart config into grok's per-file hooks directory.
+///
+/// grok reads every `*.json` under `~/.grok/hooks/` with the claude-compatible
+/// nested schema (xai-org/grok-build custom-hooks.md), and each file is one
+/// standalone config - so this writes its own `fno-session.json` instead of
+/// merging a user file. Idempotent: the file is footnote's own output.
+pub fn install_grok(command: &str, hooks_dir: &Path) -> InstallResult {
+    let path = hooks_dir.join("fno-session.json");
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return InstallResult::refused(&path, &format!("mkdir failed ({e}); left unchanged"));
+        }
+    }
+    let data = json!({
+        "hooks": {
+            "SessionStart": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": wrapped_command(command, "grok"),
+                        }
+                    ]
+                }
+            ]
+        }
+    });
+    if std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|existing| existing == data)
+    {
+        return InstallResult {
+            already_present: true,
+            ..InstallResult::at(&path)
+        };
+    }
+    match write_json(&path, &data) {
+        Ok(_) => InstallResult {
+            changed: true,
+            ..InstallResult::at(&path)
+        },
+        Err(e) => InstallResult::refused(&path, &format!("write failed ({e}); left unchanged")),
+    }
+}
+
 /// The worktree-remove script a WorktreeRemove command runs, by token, so a
 /// quoted path or a trailing argument still matches.
 fn worktree_script(command: &str) -> Option<String> {
@@ -733,6 +974,114 @@ pub(crate) fn install_claude_auto_mode_allow(settings: &Path) -> InstallResult {
     }
 }
 
+pub(crate) fn telemetry_claude_otel_enabled() -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::digest_overlay::section_bool(&cwd, "telemetry", "claude_otel", true)
+}
+
+pub(crate) fn otel_port_file() -> PathBuf {
+    crate::agents_view::runtime_home().join("otel").join("port")
+}
+
+const ENV_BLOCK: &str = "env";
+
+/// Why the settings telemetry env could not be judged or written.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SettingsError(pub String);
+
+impl From<String> for SettingsError {
+    fn from(note: String) -> Self {
+        SettingsError(note)
+    }
+}
+
+impl From<crate::claude_otel_env::PortRecordError> for SettingsError {
+    fn from(error: crate::claude_otel_env::PortRecordError) -> Self {
+        SettingsError(error.0)
+    }
+}
+
+/// The telemetry env pairs Claude settings still owe, or `None` when nothing
+/// is owed: no published receiver port (4318 may be another collector), or
+/// an env block that already points telemetry somewhere else.
+fn claude_otel_env_owed(
+    data: &Map<String, Value>,
+    port_file: &Path,
+) -> Result<Option<Vec<(String, String)>>, SettingsError> {
+    let Some(port) = crate::claude_otel_env::published_port(port_file)? else {
+        return Ok(None);
+    };
+    let empty = Map::new();
+    let env = match data.get(ENV_BLOCK) {
+        None => &empty,
+        Some(Value::Object(env)) => env,
+        Some(_) => {
+            return Err(SettingsError(
+                "`env` is not an object; left unchanged".into(),
+            ))
+        }
+    };
+    let ours = env
+        .get(crate::claude_otel_env::LOGS_ENDPOINT)
+        .and_then(Value::as_str)
+        .is_some_and(|url| url.starts_with("http://127.0.0.1:") && url.ends_with("/v1/logs"));
+    let operator_owned = [
+        "CLAUDE_CODE_ENABLE_TELEMETRY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    ]
+    .iter()
+    .any(|key| env.contains_key(*key));
+    if operator_owned && !ours {
+        return Ok(None);
+    }
+    let desired = crate::claude_otel_env::receiver_env(port);
+    let in_place = desired
+        .iter()
+        .all(|(key, value)| env.get(key).and_then(Value::as_str) == Some(value));
+    Ok((!in_place).then_some(desired))
+}
+
+pub(crate) fn claude_otel_env_status(
+    settings: &Path,
+    port_file: &Path,
+) -> Result<bool, SettingsError> {
+    claude_otel_env_owed(&load_settings(settings)?, port_file).map(|owed| owed.is_none())
+}
+
+pub(crate) fn install_claude_otel_env(settings: &Path, port_file: &Path) -> InstallResult {
+    let mut data = match load_settings(settings) {
+        Ok(data) => data,
+        Err(note) => return InstallResult::refused(settings, &note),
+    };
+    let pairs = match claude_otel_env_owed(&data, port_file) {
+        Ok(Some(pairs)) => pairs,
+        Ok(None) => {
+            return InstallResult {
+                already_present: true,
+                ..InstallResult::at(settings)
+            }
+        }
+        Err(note) => return InstallResult::refused(settings, &note.0),
+    };
+    let env = data
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("env type checked above");
+    for (key, value) in pairs {
+        env.insert(key, Value::String(value));
+    }
+    match write_json(settings, &Value::Object(data)) {
+        Ok(backup) => InstallResult {
+            changed: true,
+            backup,
+            ..InstallResult::at(settings)
+        },
+        Err(e) => InstallResult::refused(settings, &format!("write failed ({e}); left unchanged")),
+    }
+}
+
 fn codex_hook_present(text: &str) -> bool {
     match parse_toml(text).and_then(|v| session_start_commands(&v, "config.toml")) {
         Ok(commands) => commands.iter().any(|c| is_footnote_codex_command(c)),
@@ -802,8 +1151,7 @@ fn migrate_legacy_codex(path: &Path) -> std::io::Result<(Option<PathBuf>, usize,
     if only_ours {
         std::fs::remove_file(path)?;
     } else {
-        let text = serde_json::to_string_pretty(&migrated).map_err(std::io::Error::other)?;
-        atomic_write(path, &(text + "\n"))?;
+        atomic_write(path, &render_json(path, &migrated)?)?;
     }
     Ok((bak, removed, foreign(&migrated)))
 }
@@ -896,10 +1244,14 @@ pub struct Opts {
     pub codex: bool,
     pub gemini: bool,
     pub claude: bool,
+    pub cursor: bool,
+    pub grok: bool,
     pub gemini_settings: Option<PathBuf>,
     pub codex_config: Option<PathBuf>,
     pub codex_hooks_json: Option<PathBuf>,
     pub claude_settings: Option<PathBuf>,
+    pub cursor_hooks_json: Option<PathBuf>,
+    pub grok_hooks_dir: Option<PathBuf>,
     pub migrate_legacy_hooks_json: bool,
     pub repair_only: bool,
 }
@@ -911,10 +1263,14 @@ pub fn parse_opts(tail: &[OsString], codex_only: bool) -> Result<Option<Opts>, S
         codex: true,
         gemini: !codex_only,
         claude: !codex_only,
+        cursor: !codex_only,
+        grok: !codex_only,
         gemini_settings: None,
         codex_config: None,
         codex_hooks_json: None,
         claude_settings: None,
+        cursor_hooks_json: None,
+        grok_hooks_dir: None,
         migrate_legacy_hooks_json: false,
         repair_only: false,
     };
@@ -928,7 +1284,12 @@ pub fn parse_opts(tail: &[OsString], codex_only: bool) -> Result<Option<Opts>, S
         // `--codex=false` must refuse, not read as `--codex`.
         let takes_value = matches!(
             flag,
-            "--codex-config" | "--codex-hooks-json" | "--gemini-settings" | "--claude-settings"
+            "--codex-config"
+                | "--codex-hooks-json"
+                | "--gemini-settings"
+                | "--claude-settings"
+                | "--cursor-hooks-json"
+                | "--grok-hooks-dir"
         );
         if inline.is_some() && !takes_value {
             return Err(format!("{flag} takes no value"));
@@ -953,8 +1314,14 @@ pub fn parse_opts(tail: &[OsString], codex_only: bool) -> Result<Option<Opts>, S
             ("--no-gemini", false) => o.gemini = false,
             ("--claude", false) => o.claude = true,
             ("--no-claude", false) => o.claude = false,
+            ("--cursor", false) => o.cursor = true,
+            ("--no-cursor", false) => o.cursor = false,
+            ("--grok", false) => o.grok = true,
+            ("--no-grok", false) => o.grok = false,
             ("--gemini-settings", false) => o.gemini_settings = Some(value()?),
             ("--claude-settings", false) => o.claude_settings = Some(value()?),
+            ("--cursor-hooks-json", false) => o.cursor_hooks_json = Some(value()?),
+            ("--grok-hooks-dir", false) => o.grok_hooks_dir = Some(value()?),
             ("--repair-only", false) => o.repair_only = true,
             _ => return Err(format!("unknown option: {arg}")),
         }
@@ -1047,6 +1414,72 @@ pub fn run_opts(o: &Opts) -> i32 {
         }
     }
 
+    if o.cursor && !o.repair_only {
+        let script = plugin_script(CURSOR_SCRIPT);
+        let stop_script = plugin_script(CURSOR_STOP_SCRIPT);
+        if !script.is_file() || !stop_script.is_file() {
+            eprintln!(
+                "cursor: error: could not locate cursor-session-report.sh or cursor-session-state-stop.sh ({})",
+                script.display()
+            );
+            failed = true;
+        } else {
+            let path = o
+                .cursor_hooks_json
+                .as_deref()
+                .map(expand_tilde)
+                .unwrap_or_else(|| home().join(".cursor/hooks.json"));
+            let res = install_cursor(
+                &script.display().to_string(),
+                &stop_script.display().to_string(),
+                &path,
+            );
+            any_change |= res.changed;
+            let shown = path.display();
+            if let Some(note) = &res.note {
+                eprintln!("cursor: error: {note} ({shown})");
+                failed = true;
+            } else if res.already_present {
+                println!("cursor: already wired ({shown})");
+            } else {
+                println!(
+                    "cursor: wired sessionStart + stop -> {} ({shown}{})",
+                    script.display(),
+                    bak_suffix(&res.backup)
+                );
+            }
+        }
+    }
+
+    if o.grok && !o.repair_only {
+        let script = plugin_script(GROK_SCRIPT);
+        if !script.is_file() {
+            eprintln!(
+                "grok: error: could not locate grok-session-report.sh ({})",
+                script.display()
+            );
+            failed = true;
+        } else {
+            let dir = o
+                .grok_hooks_dir
+                .as_deref()
+                .map(expand_tilde)
+                .unwrap_or_else(|| home().join(".grok/hooks"));
+            let res = install_grok(&script.display().to_string(), &dir);
+            any_change |= res.changed;
+            let shown_path = dir.join("fno-session.json");
+            let shown = shown_path.display();
+            if let Some(note) = &res.note {
+                eprintln!("grok: error: {note} ({shown})");
+                failed = true;
+            } else if res.already_present {
+                println!("grok: already wired ({shown})");
+            } else {
+                println!("grok: wired SessionStart -> {} ({shown})", script.display());
+            }
+        }
+    }
+
     if o.claude {
         let script = plugin_script_durable(WORKTREE_REMOVE_SCRIPT);
         if !script.is_file() {
@@ -1083,6 +1516,16 @@ pub fn run_opts(o: &Opts) -> i32 {
                     script.display(),
                     bak_suffix(&res.backup)
                 );
+            }
+            if !o.repair_only && telemetry_claude_otel_enabled() {
+                let otel = install_claude_otel_env(&path, &otel_port_file());
+                any_change |= otel.changed;
+                if let Some(error) = &otel.error {
+                    eprintln!("claude: error: telemetry env: {error} ({})", path.display());
+                    failed = true;
+                } else if otel.changed {
+                    println!("claude: wired telemetry env ({})", path.display());
+                }
             }
         }
     }

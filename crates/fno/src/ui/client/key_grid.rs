@@ -102,6 +102,7 @@ pub(crate) fn hints(view: KeyView) -> Vec<KeyHint> {
             ("x", "exchanges"),
             ("m", "id"),
             ("y", "copy"),
+            ("t", "thread"),
             ("q", "close"),
         ]),
         KeyView::Org => fixed(&[
@@ -326,7 +327,7 @@ mod tests {
     #[test]
     fn grid_is_four_wide_and_ends_in_the_full_overlay_cell() {
         let rows = grid_rows(KeyView::Messages, 100);
-        assert_eq!(rows.len(), 4, "12 keys + the closing cell = 13 cells");
+        assert_eq!(rows.len(), 4, "13 keys + the closing cell = 14 cells");
         assert!(rows[0].text.starts_with("h/l columns"));
         assert!(rows
             .last()

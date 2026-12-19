@@ -12,7 +12,9 @@
 //!
 //! Every refusal, verdict and reason string is byte-for-byte the Python
 //! module's, asserted against goldens captured from the live leg
-//! (`tests/review_capability_parity.rs`) before the leg deletes. The built-in
+//! (`tests/review_capability_parity.rs`) before the leg deletes. The skill
+//! arms moved past frozen parity once the probe read every harness's own
+//! roots; the committed goldens are the contract there. The built-in
 //! reviewer descriptors stay single-sourced in Python config
 //! (`_RESOLVABLE_REVIEWERS`) and ride the door payload; the Rust
 //! `reviewer_entry` table feeds only the invocation renderer's base spelling.
@@ -26,6 +28,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::claude_ask::py_repr;
+use crate::gate::loopcheck::self_review_floor::EMIT_SHAPE;
 
 /// The statuses a verdict can carry. A plain string, not an enum, on purpose:
 /// `blocks_autonomy` is the fail-closed default ("not in the non-blocking
@@ -449,12 +452,11 @@ fn reviewers_refusal_message(
     if blocked.iter().any(|v| v.status == "unavailable")
         && unavailable_requires != BTreeSet::from(["skill"])
     {
-        remedies.push(
+        remedies.push(format!(
             "run on a harness that dispatches subagents, or run the review by \
              hand and attest with `bash skills/review/scripts/emit-attestation.sh \
-             <reviewer>`"
-                .to_string(),
-        );
+             <reviewer>` ({EMIT_SHAPE})"
+        ));
     }
     lines.push(String::new());
     lines.push(
@@ -978,7 +980,7 @@ fn lit(v: bool) -> &'static str {
 // ── the door ──────────────────────────────────────────────────────────
 
 const USAGE: &str =
-    "usage: fno-agent review-level capability <reviewers|github-apps|invocation|skill-presence>";
+    "usage: fno-agent review-level capability <reviewers|github-apps|invocation|skill-presence|skill-list>";
 
 fn read_stdin_json() -> Result<Value, String> {
     let mut text = String::new();
@@ -1145,6 +1147,40 @@ fn action_skill_presence(args: &[String]) -> (String, String, i32) {
     )
 }
 
+/// The one-listing-per-harness door: every skill name the harness can run,
+/// plugin skills included, as one JSON object. The fno side of "fno lists
+/// the skills each harness can run".
+fn action_skill_list(args: &[String]) -> (String, String, i32) {
+    let mut harness: Option<String> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--harness" => harness = it.next().cloned(),
+            other => {
+                return (String::new(), format!("unknown flag: {other}\n"), 2);
+            }
+        }
+    }
+    let Some(harness) = harness.filter(|value| !value.is_empty()) else {
+        return (
+            String::new(),
+            "usage: capability skill-list --harness H\n".to_string(),
+            2,
+        );
+    };
+    let skills = crate::backlog::dispatch_resolve::skills_for_harness(&harness);
+    let rows: Vec<String> = skills.iter().map(|skill| esc(skill)).collect();
+    (
+        format!(
+            "{{\"harness\": {}, \"skills\": [{}]}}",
+            esc(&harness),
+            rows.join(", ")
+        ),
+        String::new(),
+        0,
+    )
+}
+
 /// The `review-level capability <action>` door: one JSON object on stdout,
 /// exit 0 unless the action refuses. Routed by `review_doors::dispatch`
 /// before the level parser, so no valid level call changes.
@@ -1190,6 +1226,16 @@ pub fn run(args: &[String]) -> i32 {
             }
             code
         }
+        "skill-list" => {
+            let (out, err, code) = action_skill_list(args.get(1..).unwrap_or(&[]));
+            if !err.is_empty() {
+                eprint!("{err}");
+            }
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            code
+        }
         other => {
             eprintln!("{USAGE} (unknown action: {other})");
             2
@@ -1198,18 +1244,5 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The fail-closed default a golden cannot show: a status the resolver
-    /// does not know blocks, because the allowlist is the enumerated half.
-    #[test]
-    fn unknown_status_blocks_autonomy() {
-        assert!(blocks_autonomy("needs-human-eyes"));
-        assert!(blocks_autonomy("retired-lane"));
-        assert!(!blocks_autonomy("satisfiable"));
-        assert!(!blocks_autonomy("unverifiable"));
-        assert!(blocks_autonomy("unavailable"));
-        assert!(blocks_autonomy("needs-operator"));
-    }
-}
+#[path = "review_capability_tests.rs"]
+mod tests;

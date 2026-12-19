@@ -12,9 +12,9 @@ use serde_json::Value;
 use super::workflows::text_at;
 
 /// The parsed find invocation. `None` is the usage-error shape (an unknown
-/// flag, a second positional, or no query).
+/// flag or no query). Several positionals join into one query.
 struct FindArgs<'a> {
-    query: &'a str,
+    query: String,
     domain: Option<&'a str>,
     project: Option<&'a str>,
     status: Option<&'a str>,
@@ -32,7 +32,7 @@ struct FindArgs<'a> {
 
 impl FindArgs<'_> {
     fn parse<'a>(tail: &'a [String]) -> Option<FindArgs<'a>> {
-        let mut query: Option<&'a str> = None;
+        let mut words: Vec<&'a str> = Vec::new();
         let mut domain: Option<&'a str> = None;
         let mut project: Option<&'a str> = None;
         let mut status: Option<&'a str> = None;
@@ -86,14 +86,12 @@ impl FindArgs<'_> {
                     if other.starts_with('-') {
                         return None;
                     }
-                    if query.is_some() {
-                        return None;
-                    }
-                    query = Some(other);
+                    words.push(other);
                 }
             }
             i += 1;
         }
+        let query = (!words.is_empty()).then(|| words.join(" "));
         // A `--tag` or `--related` read needs no query; `--related` takes
         // none beside its id.
         if ((related.is_some() || notes.is_some()) && query.is_some())
@@ -102,7 +100,7 @@ impl FindArgs<'_> {
             return None;
         }
         Some(FindArgs {
-            query: query.unwrap_or(""),
+            query: query.unwrap_or_default(),
             domain,
             project,
             status,
@@ -204,11 +202,10 @@ fn exact_tier(entries: &[Value], query: &str) -> Option<Vec<Value>> {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     if bare_hex {
-        let mut prefixes = vec![super::settings::node_id_prefix()];
-        prefixes.push("ab-".to_string());
+        let mut prefixes = vec![super::settings::node_id_prefix(), "ab".to_string()];
         prefixes.dedup();
         for p in &prefixes {
-            let cand = format!("{p}{query}");
+            let cand = format!("{p}-{query}");
             if let Some(hit) = entries
                 .iter()
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(cand.as_str()))
@@ -666,11 +663,11 @@ fn resolve_against(
             .partition(|e| text_at(e, "status") != Some("done"));
         return open.into_iter().chain(done).cloned().collect();
     }
-    if let Some(candidates) = exact_tier(pool, args.query) {
+    if let Some(candidates) = exact_tier(pool, &args.query) {
         return candidates;
     }
     if args.query.starts_with("ab-") {
-        return ab_prefix_hits(pool, args.query);
+        return ab_prefix_hits(pool, &args.query);
     }
     if let Some(ids) = fts_ids {
         let mut out = Vec::new();
@@ -686,7 +683,7 @@ fn resolve_against(
             return out;
         }
     }
-    search_entries(pool, args.query)
+    search_entries(pool, &args.query)
 }
 
 /// The JSON row's display order: the typed model dump order the Python
@@ -885,55 +882,5 @@ fn model_order(row: &Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_search_orders_non_done_first_and_matches_every_token() {
-        let pool = vec![
-            json!({"id": "x-1", "title": "beta done node", "status": "done"}),
-            json!({"id": "x-2", "title": "alpha live node", "status": "ready"}),
-        ];
-        let hits = search_entries(&pool, "node");
-        assert_eq!(hits[0]["id"], json!("x-2"));
-        assert_eq!(hits.len(), 2);
-        assert!(!search_entries(&pool, "alpha live").is_empty());
-        let no = search_entries(&pool, "");
-        assert!(no.is_empty());
-    }
-
-    #[test]
-    fn the_ab_prefix_tier_matches_partial_hex_never_full_or_malformed() {
-        let pool = vec![json!({"id": "ab-bbbbbbbb", "title": "Beta"})];
-        assert_eq!(ab_prefix_hits(&pool, "ab-bbbb").len(), 1);
-        assert!(ab_prefix_hits(&pool, "ab-bbbbbbbb").is_empty());
-        assert!(ab_prefix_hits(&pool, "ab-nothex").is_empty());
-    }
-
-    #[test]
-    fn prior_work_tokens_dedup_cap_and_the_or_merge_dedups() {
-        let tokens = prior_work_tokens("Before building or filing, an agent searches prior work");
-        assert_eq!(
-            tokens,
-            vec!["before", "building", "filing", "agent", "searches", "prior"]
-        );
-        let capped = prior_work_tokens("alpha bravo charlie delta foxtrot golf hotel india");
-        assert_eq!(capped.len(), PRIOR_WORK_TOKEN_CAP);
-        assert_eq!(capped[0], "alpha");
-        assert_eq!(capped[5], "hotel");
-        let pool = vec![
-            json!({"id": "x-1", "title": "boarding the plane", "status": "ready"}),
-            json!({"id": "x-2", "title": "the search plan", "status": "done"}),
-            json!({"id": "x-3", "title": "plane search landing", "status": "done"}),
-        ];
-        let mut merged = search_entries(&pool, "boarding");
-        or_merge(
-            &mut merged,
-            &pool,
-            &["plane".to_string(), "search".to_string()],
-        );
-        let ids: Vec<&str> = merged.iter().map(|e| e["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, vec!["x-1", "x-3", "x-2"]);
-    }
-}
+#[path = "find_cli_tests.rs"]
+mod tests;

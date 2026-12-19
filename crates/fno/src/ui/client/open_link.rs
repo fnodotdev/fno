@@ -7,7 +7,7 @@
 //! is pure ([`route`]); [`start`] only dispatches, so a new pseudo scheme is
 //! one arm here and never a fourth inline branch in the select loop.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -22,6 +22,9 @@ pub enum Route {
     Sender(String),
     Handle(String),
     File(PathBuf, Option<u32>),
+    /// A pasted image, and the number its placeholder shows.
+    Pasted(PathBuf, u64),
+    Link(crate::fno_link::FnoLink),
     Web,
 }
 
@@ -43,6 +46,12 @@ pub fn route(url: &str) -> Route {
     }
     if let Some((path, line)) = crate::link::file_uri_parts(url) {
         return Route::File(path, line);
+    }
+    if let Some((path, number)) = crate::link::pasted_uri_parts(url) {
+        return Route::Pasted(path, number);
+    }
+    if let Ok(link) = crate::fno_link::parse(url) {
+        return Route::Link(link);
     }
     Route::Web
 }
@@ -91,6 +100,8 @@ pub enum RoutedKind {
     /// The sender handle a `fno-sender:` URI named; the open-session
     /// chooser lands on the row carrying it.
     Sender(String),
+    /// A valid `fno://` link: detail or an unsent launch prefill.
+    Link(crate::fno_link::FnoLink),
 }
 
 pub struct Routed {
@@ -105,18 +116,17 @@ pub fn start(url: &str, link_tx: LinkTx) -> Option<Routed> {
         Route::Message(id) => RoutedKind::Message(id),
         Route::Handle(name) => RoutedKind::Handle(name),
         Route::Sender(handle) => RoutedKind::Sender(handle),
+        Route::Link(link) => RoutedKind::Link(link),
         r => {
             let url = url.to_string();
             tokio::task::spawn_blocking(move || {
                 let outcome = match r {
-                    Route::File(path, line) => match crate::open_router::resolve(&path, line) {
-                        Target::Viewer { path, line, shape } => Ok(LinkDone::View(Box::new(
-                            super::file_viewer::load(path, line, shape),
-                        ))),
-                        outside => crate::open_router::launch(&outside).map(LinkDone::Opened),
-                    },
+                    Route::File(path, line) => open_file(&path, line, None),
+                    Route::Pasted(path, number) => {
+                        open_file(&path, None, Some(format!("Image #{number}")))
+                    }
                     Route::Web => crate::link::open_url_for_session(&url).map(LinkDone::Opened),
-                    _ => unreachable!("message, handle and sender routes return early"),
+                    _ => unreachable!("message, handle, sender and link routes return early"),
                 };
                 let _ = link_tx.send((url, outcome));
             });
@@ -126,13 +136,28 @@ pub fn start(url: &str, link_tx: LinkTx) -> Option<Routed> {
     Some(Routed { kind })
 }
 
+/// Open one file where the router says. Blocking: call it off the UI loop.
+fn open_file(path: &Path, line: Option<u32>, title: Option<String>) -> LinkOutcome {
+    match crate::open_router::resolve(path, line) {
+        Target::Viewer { path, line, shape } => Ok(LinkDone::View(Box::new(
+            super::file_viewer::load(path, line, shape).titled(title),
+        ))),
+        outside => crate::open_router::launch(&outside).map(LinkDone::Opened),
+    }
+}
+
 /// Land a routed UI-loop leg: open the message, filter Messages to the
 /// clicked handle, or open the sender's session chooser. The caller repaints.
-pub fn finish(routed: Routed, view: &mut super::View) {
+pub async fn finish(
+    routed: Routed,
+    view: &mut super::View,
+    sock_w: &mut (impl tokio::io::AsyncWrite + Unpin),
+) {
     match routed.kind {
         RoutedKind::Message(id) => super::messages_view::open_message(view, id),
         RoutedKind::Handle(name) => super::messages_view::open_handle(view, name),
         RoutedKind::Sender(handle) => super::open_chooser::open_for_session(view, &handle),
+        RoutedKind::Link(link) => super::node_link::open_fno_link(view, link, sock_w).await,
     }
 }
 
@@ -158,8 +183,27 @@ mod tests {
             ),
             ("fno-file:relative/path.md", Route::Web),
             ("fno-file:/has space.md", Route::Web),
+            (
+                "fno-file:/tmp/Screen Shot.png",
+                Route::File(PathBuf::from("/tmp/Screen Shot.png"), None),
+            ),
             ("fno-file:", Route::Web),
+            (
+                "fno-image:3:fno-file:/tmp/0a1b.png",
+                Route::Pasted(PathBuf::from("/tmp/0a1b.png"), 3),
+            ),
+            ("fno-image:3:fno-file:relative.png", Route::Web),
             ("https://example.com/a", Route::Web),
+            (
+                "fno://node/fno-a3f9?launch=target",
+                Route::Link(crate::fno_link::FnoLink::Node(crate::fno_link::NodeLink {
+                    id: "fno-a3f9".into(),
+                    launch: Some(crate::fno_link::Launch::Target),
+                    machine: None,
+                })),
+            ),
+            ("fno://node/x-1?cwd=/tmp", Route::Web),
+            ("fno-remote://pair/abc", Route::Web),
         ] {
             assert_eq!(route(url), want, "{url}");
         }

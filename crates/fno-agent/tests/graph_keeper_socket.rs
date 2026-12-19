@@ -7,10 +7,25 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 const TAG_REQUEST: u8 = 1;
 const TAG_SHUTDOWN: u8 = 2;
@@ -47,8 +62,9 @@ fn short_home(tag: &str) -> PathBuf {
 }
 
 fn spawn_keeper(tag: &str, graph: &Path, sock: &Path) -> Keeper {
-    let child = Command::new(WORKER_BIN)
-        .args([
+    let child = common::lane_child_command(
+        "worker",
+        &[
             "--store-keeper",
             "--sock",
             sock.to_str().unwrap(),
@@ -56,20 +72,22 @@ fn spawn_keeper(tag: &str, graph: &Path, sock: &Path) -> Keeper {
             graph.to_str().unwrap(),
             "--session",
             tag,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("spawn store keeper");
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .process_group(0)
+    .spawn()
+    .expect("spawn store keeper");
     Keeper { child }
 }
 
 /// Like [`spawn_keeper`], plus one env var the keeper process reads at
 /// startup (the claims-root override the refusal test needs).
 fn spawn_keeper_with_env(tag: &str, graph: &Path, sock: &Path, key: &str, val: &str) -> Keeper {
-    let child = Command::new(WORKER_BIN)
-        .args([
+    let child = common::lane_child_command(
+        "worker",
+        &[
             "--store-keeper",
             "--sock",
             sock.to_str().unwrap(),
@@ -77,13 +95,14 @@ fn spawn_keeper_with_env(tag: &str, graph: &Path, sock: &Path, key: &str, val: &
             graph.to_str().unwrap(),
             "--session",
             tag,
-        ])
-        .env(key, val)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("spawn store keeper");
+        ],
+    )
+    .env(key, val)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .process_group(0)
+    .spawn()
+    .expect("spawn store keeper");
     Keeper { child }
 }
 
@@ -217,8 +236,9 @@ fn concurrent_spawns_settle_on_one_keeper_and_losers_exit_three() {
     let stderr_of = |i: usize| home.join(format!("racer-{i}.stderr"));
     let mut keepers: Vec<Child> = (0..4)
         .map(|i| {
-            Command::new(WORKER_BIN)
-                .args([
+            common::lane_child_command(
+                "worker",
+                &[
                     "--store-keeper",
                     "--sock",
                     sock.to_str().unwrap(),
@@ -226,11 +246,12 @@ fn concurrent_spawns_settle_on_one_keeper_and_losers_exit_three() {
                     graph.to_str().unwrap(),
                     "--session",
                     "seat-race",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::from(std::fs::File::create(stderr_of(i)).unwrap()))
-                .spawn()
-                .expect("spawn racing keeper")
+                ],
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(stderr_of(i)).unwrap()))
+            .spawn()
+            .expect("spawn racing keeper")
         })
         .collect();
     let explain =

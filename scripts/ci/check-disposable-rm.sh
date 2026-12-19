@@ -5,7 +5,7 @@
 # On a machine whose `rm` is wrapped to a trash tool (a common safety setup), a
 # bare `rm` MOVES the path instead of unlinking it. Almost every `rm` in this
 # repo tolerates that: the path leaves its old location either way, so the
-# script's own logic is unaffected and the cost is disk on that host. Two files
+# script's own logic is unaffected and the cost is disk on that host. Four files
 # do not, and they are this gate's ALLOWLIST:
 #
 #   scripts/ci/preflight.sh
@@ -14,6 +14,11 @@
 #     becomes a move adds non-atomic, unbounded-latency work inside that
 #     section, next to a rename-based steal protocol the comments there
 #     document as already once-bitten.
+#   hooks/helpers/init-target-state.sh
+#     (a) concurrency-critical. The init lock protocol and the manifest write
+#     run bare rm under `set -e`: on a refusing host one non-zero rc killed
+#     the run before the manifest write, stranding the init lock and leaving
+#     the session no manifest.
 #   hooks/worktree-remove.sh
 #     (b) potentially large. A worktree with a built cargo target dir runs to
 #     gigabytes and git already holds every byte. Trashing one relocates the
@@ -51,6 +56,7 @@ ALLOWLIST=(
   "scripts/ci/preflight.sh|criterion (a) concurrency-critical: preflight lock protocol and teardown"
   "hooks/worktree-remove.sh|criterion (b) potentially large: worktree removal must unlink, not trash-move"
   "scripts/lib/worktree-lifecycle.sh|criterion (b) potentially large: cargo sweep deletes gigabyte-scale build-base hash dirs; a trash move reclaims nothing"
+  "hooks/helpers/init-target-state.sh|criterion (a) concurrency-critical: init lock protocol and manifest-adjacent cleanup run under set -e; one trash refusal kills the run before the manifest write"
 )
 
 VIOLATIONS=0

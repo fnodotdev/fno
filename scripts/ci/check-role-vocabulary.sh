@@ -10,7 +10,8 @@ table = source.split('const WORDS:', 1)[1].split('];', 1)[0]
 banned = {old.lower() for old in re.findall(r'\("([A-Za-z]+)",\s*"[a-z_]+"\)', table)}
 if len(banned) < 20:
     raise SystemExit('role vocabulary: migration vocabulary is missing or truncated')
-allowed = {str(owner), 'crates/fno/src/role_migration.rs'}
+allowed = {str(owner), 'crates/fno/src/role_migration.rs',
+           'crates/fno-agent/src/spawn/role_migration_tests.rs'}  # tests exercise the legacy names
 files = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).decode().split('\0')
 failures = []
 suspect = re.compile("|".join(re.escape(word) for word in sorted(banned)), re.I)

@@ -18,6 +18,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::bounded_cmd::OutputBounded;
 use crate::paths::{dirs_home, worktree_repo_root};
 
 /// A catalog read above this bound reports unknown rather than a wrong
@@ -31,10 +32,23 @@ const MANIFEST_FILE_PREFIX: &str = "opencode-install-";
 /// One manifest per config dir, keyed by a short hash of its canonical path:
 /// two `OPENCODE_CONFIG_DIR` values on one machine must never share install
 /// records, or uninstalling one config dir would orphan the other's files.
+/// The manifest lives in `install/opencode/`; older builds wrote it at the
+/// state root's top, which [`legacy_manifest_path`] still reads.
 pub fn manifest_path(conf: &Path) -> PathBuf {
+    crate::plugin_install::state_root()
+        .join("install")
+        .join("opencode")
+        .join(format!("{}.json", manifest_key(conf)))
+}
+
+fn legacy_manifest_path(conf: &Path) -> PathBuf {
+    crate::plugin_install::state_root()
+        .join(format!("{MANIFEST_FILE_PREFIX}{}.json", manifest_key(conf)))
+}
+
+fn manifest_key(conf: &Path) -> String {
     let key = std::fs::canonicalize(conf).unwrap_or_else(|_| conf.to_path_buf());
-    let hash = blake3::hash(key.display().to_string().as_bytes()).to_hex();
-    crate::plugin_install::state_root().join(format!("{MANIFEST_FILE_PREFIX}{}.json", &hash[..12]))
+    blake3::hash(key.display().to_string().as_bytes()).to_hex()[..12].to_string()
 }
 
 /// OpenCode scans the config dir for commands, agents and skills;
@@ -140,6 +154,46 @@ fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
     ))
 }
 
+const SOURCE_REPO_URL: &str = "https://github.com/fnodotdev/fno";
+
+/// A package install ships binaries only, so a clean machine has no footnote
+/// tree. Install-time only (the read-only status callers never touch the
+/// network): shallow-clone the release tag matching this build, else the
+/// default branch, into `install/opencode-src`, replaced wholesale each run so
+/// it never goes stale.
+fn fetch_source() -> std::io::Result<PathBuf> {
+    let dest = crate::plugin_install::state_root()
+        .join("install")
+        .join("opencode-src");
+    let url = std::env::var("FNO_SOURCE_REPO_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| SOURCE_REPO_URL.to_string());
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let mut last = String::new();
+    for branch in [Some(tag.as_str()), None] {
+        std::fs::remove_dir_all(&dest).ok();
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut cmd = Command::new("git");
+        cmd.args(["clone", "--depth", "1", "--quiet"]);
+        if let Some(b) = branch {
+            cmd.args(["--branch", b]);
+        }
+        cmd.arg(&url).arg(&dest);
+        match cmd.output_bounded(crate::bounded_cmd::NET_SECS) {
+            Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
+            Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(std::io::Error::other(format!(
+        "fetching {url} into {} failed: {last}",
+        dest.display()
+    )))
+}
+
 fn plugin_version(root: &Path) -> String {
     std::fs::read_to_string(root.join(".claude-plugin/plugin.json"))
         .ok()
@@ -243,7 +297,10 @@ impl OpencodeContract {
 }
 
 pub(crate) fn classify_contract(bin: &str) -> (OpencodeContract, Option<String>) {
-    match Command::new(bin).arg("--version").output() {
+    match Command::new(bin)
+        .arg("--version")
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
+    {
         Ok(out) if out.status.success() => {
             let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let contract = if crate::opencode_serve::version_at_least(
@@ -548,8 +605,9 @@ struct Manifest {
 }
 
 fn read_manifest(conf: &Path) -> Option<Manifest> {
-    let path = manifest_path(conf);
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = std::fs::read_to_string(manifest_path(conf))
+        .or_else(|_| std::fs::read_to_string(legacy_manifest_path(conf)))
+        .ok()?;
     serde_json::from_str(&text).ok()
 }
 
@@ -559,11 +617,17 @@ fn write_manifest(conf: &Path, manifest: &Manifest) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("opencode install: {e}"))?;
     }
     let text = serde_json::to_string_pretty(manifest).unwrap_or_default() + "\n";
-    std::fs::write(&path, text).map_err(|e| format!("opencode install: {e}"))
+    std::fs::write(&path, text).map_err(|e| format!("opencode install: {e}"))?;
+    // The new copy now carries every record the legacy one held.
+    std::fs::remove_file(legacy_manifest_path(conf)).ok();
+    Ok(())
 }
 
 pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
-    let root = resolve_source(cwd)?;
+    let root = match resolve_source(cwd) {
+        Ok(root) => root,
+        Err(missing) => fetch_source().map_err(|fetch| format!("{missing}; {fetch}"))?,
+    };
     let version = plugin_version(&root);
     let bin = opencode_bin();
     let (contract, opencode_version) = classify_contract(&bin);
@@ -707,7 +771,13 @@ pub fn uninstall() -> Result<UninstallReceipt, String> {
         prune_empty_parents(&dest, &conf);
     }
     // The manifest is removed last so an interrupted uninstall is resumable.
-    std::fs::remove_file(manifest_path(&conf)).map_err(|e| format!("opencode uninstall: {e}"))?;
+    std::fs::remove_file(legacy_manifest_path(&conf)).ok();
+    std::fs::remove_file(manifest_path(&conf))
+        .or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        })
+        .map_err(|e| format!("opencode uninstall: {e}"))?;
     Ok(UninstallReceipt {
         action: "uninstall",
         status: if kept.is_empty() {
@@ -770,7 +840,10 @@ struct LoadedCatalog {
 }
 
 fn run_bounded(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new(cmd).args(args).output().ok()?;
+    let out = Command::new(cmd)
+        .args(args)
+        .output_bounded(crate::bounded_cmd::NET_SECS)
+        .ok()?;
     if !out.status.success() || out.stdout.len() > MAX_CATALOG_BYTES {
         return None;
     }

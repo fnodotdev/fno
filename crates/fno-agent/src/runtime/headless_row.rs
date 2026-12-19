@@ -14,11 +14,14 @@ use crate::AgentStatus;
 /// no row holds the name yet (the child's report has not landed). The child
 /// pid plus its start time give the sweep a positive death proof; the
 /// substrate stamp is what makes every later arm read the row as one-shot.
+/// Every caller stamps under the `fno agent spawn --mux` opt-in, so the row
+/// is one a person asked to watch and keeps its sideline place.
 pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid: u32) {
     let start = crate::process_probe::process_start_time(pid);
     let updated = state::update_registry(&home.registry_json(), |reg| {
         if let Some(entry) = row_named(&mut reg.entries, name) {
             entry.substrate = Some("headless".to_string());
+            entry.watch = true;
             entry.pid = Some(pid);
             entry.pid_start_time = start;
             // A repeat name is a new incarnation: re-open a terminal row so
@@ -35,6 +38,7 @@ pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid:
         entry.name = name.to_string();
         entry.harness = Some(harness.to_string());
         entry.substrate = Some("headless".to_string());
+        entry.watch = true;
         entry.cwd = cwd.to_string();
         entry.status = AgentStatus::Spawning;
         entry.pid = Some(pid);
@@ -83,67 +87,5 @@ fn row_named<'a>(entries: &'a mut [RegistryEntry], name: &'a str) -> Option<&'a 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::paths::AgentsHome;
-
-    fn tmp_home(tag: &str) -> AgentsHome {
-        let dir = std::env::temp_dir().join(format!(
-            "fno-headless-row-{tag}-{}-{}",
-            std::process::id(),
-            crate::claims::now_ms()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        AgentsHome::at(dir)
-    }
-
-    fn live_claude_row(name: &str) -> RegistryEntry {
-        let mut entry = RegistryEntry::default();
-        entry.name = name.to_string();
-        entry.harness = Some("claude".to_string());
-        entry.status = AgentStatus::Live;
-        entry
-    }
-
-    #[test]
-    fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
-        let home = tmp_home("roundtrip");
-        stamp_spawn(&home, "t-once", "claude", "/w", 42);
-        let reg = state::load_registry(&home.registry_json()).unwrap();
-        let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
-        assert_eq!(row.substrate.as_deref(), Some("headless"));
-        assert_eq!(row.pid, Some(42));
-        assert_eq!(row.status, AgentStatus::Spawning);
-
-        stamp_exit(&home, "t-once", Some(2));
-        let reg = state::load_registry(&home.registry_json()).unwrap();
-        let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
-        assert_eq!(row.status, AgentStatus::Exited);
-        assert_eq!(row.result, Some(HeadlessResult::Failed));
-        std::fs::remove_dir_all(home.root()).ok();
-    }
-
-    #[test]
-    fn exit_stamp_refuses_a_row_without_the_headless_stamp() {
-        let home = tmp_home("interactive-guard");
-        {
-            let mut reg = state::Registry::default();
-            reg.entries.push(live_claude_row("t-live"));
-            let json = serde_json::to_string(&reg).unwrap();
-            std::fs::write(home.registry_json(), json).unwrap();
-        }
-        stamp_exit(&home, "t-live", Some(0));
-        let reg = state::load_registry(&home.registry_json()).unwrap();
-        let row = reg.entries.iter().find(|e| e.name == "t-live").unwrap();
-        assert_eq!(row.status, AgentStatus::Live);
-        assert_eq!(row.result, None);
-        // An unknown name writes nothing at all.
-        stamp_exit(&home, "t-never-was", Some(0));
-        assert!(state::load_registry(&home.registry_json())
-            .unwrap()
-            .entries
-            .iter()
-            .all(|e| e.name != "t-never-was"));
-        std::fs::remove_dir_all(home.root()).ok();
-    }
-}
+#[path = "headless_row_tests.rs"]
+mod tests;

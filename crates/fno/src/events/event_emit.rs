@@ -179,7 +179,8 @@ fn blocked_marker(parent: &str, node: &str) -> Option<PathBuf> {
 }
 
 /// True when the lead already got this exact (parent, node, reason) notice and no
-/// lifting event cleared it.
+/// lifting event cleared it. A notice with no node (a PR hold, a filed ask)
+/// keys on the parent alone, so a second run id never re-sends it.
 fn blocked_already_sent(parent: &str, node: &str, reason: &str) -> bool {
     blocked_marker(parent, node)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -209,15 +210,10 @@ fn push(
     node: Option<&str>,
     reason: Option<&str>,
 ) -> bool {
-    if kind == "blocked" {
-        if let Some(node) = node.filter(|v| !v.is_empty()) {
-            if blocked_already_sent(parent, node, reason.unwrap_or("")) {
-                eprintln!(
-                    "push: note: blocked notice already sent for this node and reason; skipped"
-                );
-                return false;
-            }
-        }
+    let hold_key = node.unwrap_or("");
+    if kind == "blocked" && blocked_already_sent(parent, hold_key, reason.unwrap_or("")) {
+        eprintln!("push: note: blocked notice already sent for this hold and reason; skipped");
+        return false;
     }
     let mut msg = format!(
         "[fno:{kind}] run={}",
@@ -252,9 +248,7 @@ fn push(
                 eprintln!("push: note: {}", err.trim());
             }
             if kind == "blocked" {
-                if let Some(node) = node.filter(|v| !v.is_empty()) {
-                    blocked_record(parent, node, reason.unwrap_or(""));
-                }
+                blocked_record(parent, hold_key, reason.unwrap_or(""));
             }
             true
         }
@@ -263,6 +257,22 @@ fn push(
             false
         }
     }
+}
+
+/// A clean `code-review` pass needs a receipt from `fno do review read`: the
+/// same session served the round's whole diff at this head, and the emit's own
+/// `head_sha` and `branch` must match that receipt. The rest of the emit's data
+/// (round, flags, counts, execution context) relaxes nothing.
+fn missing_receipt(data: &Map<String, Value>, session: &str) -> Option<String> {
+    let text = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
+    if text("reviewer") != "code-review" || text("verdict") != "pass" {
+        return None;
+    }
+    let claim = crate::backlog::review_read::Claim {
+        head: text("head_sha"),
+        branch: text("branch"),
+    };
+    crate::backlog::review_read::emit_refusal(session, &claim)
 }
 
 pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
@@ -341,6 +351,10 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
         let supplied = supplied_string(data.get("attester_session_id"));
         if !supplied.is_empty() && supplied != resolved {
             eprintln!("error: attester_session_id supplied as '{supplied}' but this process resolves to '{resolved}'. Drop the field; the emitter stamps it. No event emitted.");
+            return 1;
+        }
+        if let Some(refusal) = missing_receipt(&data, resolved) {
+            eprintln!("error: {refusal} No event emitted.");
             return 1;
         }
         data.insert("attester_session_id".into(), json!(resolved));

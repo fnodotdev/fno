@@ -5,15 +5,30 @@
 //! the CHILD's pid, and a keeper whose child exits unlinks its socket and
 //! exits. Every assertion names a pid; a survivor count proves nothing.
 
-use fno::pty::KEEPER_PROTOCOL_VERSION;
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
+use fno_agent::runtime::pane_keeper::PROTOCOL_VERSION as KEEPER_PROTOCOL_VERSION;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn keeper_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_fno-agent-worker")
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
 }
 
 fn scratch_sock(tag: &str) -> PathBuf {
@@ -57,9 +72,12 @@ fn spawn_via_launcher(cfg_args: &str) -> u32 {
 /// The same launcher, naming the lane token: `--pane` (the mux server's
 /// spelling) or `--keeper` (the lane-B thread spawn's).
 fn spawn_via_launcher_lane(lane: &str, cfg_args: &str) -> u32 {
+    let shim_dir = std::env::temp_dir().join(format!("fno-keeper-shim-{}", std::process::id()));
+    std::fs::create_dir_all(&shim_dir).unwrap();
+    let shim = common::write_lane_shim(&shim_dir, "worker");
     let script = format!(
         "{} {} {} >/dev/null 2>&1 & echo $!",
-        keeper_bin(),
+        shim.display(),
         lane,
         cfg_args
     );
@@ -328,12 +346,21 @@ fn identify_reports_drift_and_the_pane_survives_a_rewritten_binary() {
     let dir = std::env::temp_dir().join(format!("fno-pane-drift-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let copy = dir.join("worker-copy");
-    std::fs::copy(keeper_bin(), &copy).unwrap();
+    std::fs::copy(
+        std::env::current_exe().expect("test binary resolves"),
+        &copy,
+    )
+    .unwrap();
     let sock = dir.join("drift.sock");
     let script = format!(
-        "{} --pane --sock {} --session t2 --pane-key 22 --cwd /tmp -- sleep 300 >/dev/null 2>&1 & echo $!",
+        "argv=\"$(printf '%s\\037' --pane --sock {} --session t2 --pane-key 22 --cwd /tmp -- sleep 300)\"; \
+         export {}='worker' {}=\"$argv\"; \
+         {} {} >/dev/null 2>&1 & echo $!",
+        sock.display(),
+        common::LANE_CHILD_ENTRY_ENV,
+        common::LANE_CHILD_ARGV_ENV,
         copy.display(),
-        sock.display()
+        common::LANE_CHILD_ARGS.join(" "),
     );
     let out = Command::new("/bin/sh")
         .arg("-c")
@@ -393,20 +420,24 @@ fn keeper_ends_itself_on_sigterm_dir_gone_or_seat_idle_past_the_bound() {
         pane_key: u32,
         idle_ms: Option<&str>,
     ) -> std::process::Child {
-        let mut cmd = Command::new(keeper_bin());
-        cmd.arg("--pane")
-            .arg("--sock")
-            .arg(sock)
-            .arg("--session")
-            .arg("t")
-            .arg("--pane-key")
-            .arg(pane_key.to_string())
-            .arg("--cwd")
-            .arg("/tmp")
-            .arg("--")
-            .arg("sleep")
-            .arg("300")
-            .env("FNO_KEEPER_ORPHAN_POLL_MS", "200")
+        let mut cmd = common::lane_child_command(
+            "worker",
+            &[
+                "--pane",
+                "--sock",
+                sock.to_str().unwrap(),
+                "--session",
+                "t",
+                "--pane-key",
+                &pane_key.to_string(),
+                "--cwd",
+                "/tmp",
+                "--",
+                "sleep",
+                "300",
+            ],
+        );
+        cmd.env("FNO_KEEPER_ORPHAN_POLL_MS", "200")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(ms) = idle_ms {

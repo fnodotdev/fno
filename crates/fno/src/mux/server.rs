@@ -37,13 +37,15 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use crate::agents_view::{self, RegistryAgent};
 use crate::backlog_view;
 use crate::mux_log::server_breadcrumb as e2e_log;
+#[cfg(test)]
+use crate::proto::MouseButton;
 use crate::proto::{
     bind_or_probe, check_attach_version, err_code, read_msg, write_msg, AgentBadge,
     AgentNoPaneReason, AnchoredLayoutSpec, BacklogCard, BindOutcome, BlockDir, BlockSel, CardState,
     ClientMsg, Command, ControlCommand, Frame, LayoutBinding, LayoutScope, LayoutSlot, LayoutSpec,
-    LayoutTreeChild, LayoutTreeSpec, MouseButton, MouseEvent, MouseKind, PaneInfo, PanePlacement,
-    PaneTarget, PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow,
-    ServerMsg, SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
+    LayoutTreeChild, LayoutTreeSpec, MouseEvent, MouseKind, PaneInfo, PanePlacement, PaneTarget,
+    PlacementFallback, PortalSlot, ProtoError, Reach, ResolvedPlacement, RestoreRow, ServerMsg,
+    SlotBinding, SlotOutcome, SlotResult, SquadLayout, SquadMeta, TabInfo, TabLayout,
     TabPaneOccupant, TabSel, WaitOutcome, MAX_SQUAD_NAME, MAX_TAB_NAME,
 };
 use crate::pty::{shell_candidates, PaneChunk, PtyShell};
@@ -63,7 +65,6 @@ use self::mouse_route::{route_mouse, sgr_mouse_bytes, MouseAction};
 use self::slot_capture::SlotCapture;
 use crate::thread_viewer::Portal;
 use crate::tree::{self, Axis, Dir, Node, Rect, Tab, TabId};
-use crate::vt::BlockJumpOutcome;
 use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
@@ -71,6 +72,7 @@ pub(crate) mod agent_launch;
 mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
+mod block_nav;
 mod chat_stream;
 mod client_input;
 mod client_read;
@@ -83,6 +85,7 @@ mod focus_recall;
 mod fresh_attach;
 mod grid_reconcile;
 mod human_input;
+pub(crate) mod image_refs;
 mod input_echo;
 mod keeper_adopt;
 pub(crate) mod lifecycle_target;
@@ -92,6 +95,8 @@ mod pane_anchors;
 mod pane_scroll;
 mod search_nav;
 mod serve_attach;
+mod shell_run;
+mod template_restore;
 use pane_scroll::{wheel_gate, WheelGateState};
 mod link_drive;
 pub(crate) mod links;
@@ -108,11 +113,13 @@ mod pane_release;
 mod pane_reseat;
 mod pane_run;
 mod pane_spawn;
+pub(crate) mod pasted_images;
 mod place;
 use pane_spawn::{SpawnOrder, KEEPER_ROAD};
 pub(crate) mod placement_fit;
 mod portal_journal;
 mod portal_reach;
+mod reach_landing;
 mod reflow;
 mod restore_route_gate;
 mod resume_argv;
@@ -134,8 +141,11 @@ mod workspace_origin;
 mod workspace_restore;
 use self::session_guard::{ConnAlive, SocketGuard};
 
-use self::agent_actions::{run_mail_send, run_reap, run_reentry_plan, sanitize_mail_text};
-use self::keeper_adopt::{keeper_worker_bin, AdoptedKeeper};
+use self::agent_actions::{
+    run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
+    sanitize_mail_text,
+};
+use self::keeper_adopt::{keeper_worker_launch, AdoptedKeeper};
 use self::resume_argv::{
     declared_resume_form, resume_argv_for, resume_target_from_argv, ResumeReplay,
 };
@@ -368,6 +378,8 @@ fn reap_plain_child(pid: u32) {
 pub(crate) enum BlockNavOp {
     Jump(BlockDir),
     Select(BlockDir),
+    /// (v139) Select one block by seq: a click on its gutter.
+    Pick(u64),
     Rerun,
 }
 
@@ -612,7 +624,7 @@ pub(crate) enum CoreMsg {
     },
     /// The off-loop dispatch task's outcome, routed back so the notice is sent
     /// from the core loop (which owns `clients`). `notice` phrases carry over
-    /// from the retired porcelain (see `dispatch_launch::dispatch_notice`).
+    /// from the retired porcelain (see `dispatch_launch::dispatch_report`).
     DispatchResult {
         id: u64,
         notice: String,
@@ -634,6 +646,8 @@ pub(crate) enum CoreMsg {
         id: u64,
         request: crate::proto::AgentLaunchRequest,
     },
+    /// (v135) One client's one-shot `!` run, see [`shell_run`].
+    ShellRun(u64, crate::proto::shell_run::ShellRunRequest),
     /// (v116) A passive client tags itself as an observer of one pane.
     Observe(u64, crate::proto::ObserverHello),
     /// (v121) A passive client takes the link role for one pane.
@@ -647,6 +661,7 @@ pub(crate) enum CoreMsg {
         id: u64,
         update: crate::proto::AgentLaunchUpdate,
         retry: u8,
+        agents: Option<Vec<RegistryAgent>>,
     },
     /// (v29) The off-loop peek task's transcript, routed back so the
     /// `PeekBody` is sent from the core loop (which owns `clients`) to the
@@ -910,6 +925,7 @@ pub(crate) enum CoreMsg {
         name: String,
         portal: u8,
         placement: PanePlacement,
+        origin: Option<crate::proto::ThreadOrigin>,
         agents: Option<Vec<RegistryAgent>>,
         reply: ControlReply,
     },
@@ -1608,13 +1624,9 @@ pub(crate) struct Core {
     /// Code, Codex) reads "too big, too fast" - the gate clips the flood
     /// instead of forwarding every tick the app then multiplies.
     wheel_passthrough_rate: u32,
-    /// Per-pane claimed fno-token click pair `(row, col, client)`; see
-    /// [`Core::claim_fno_token_click`]. Purged with the pane, `wheel_gate`'s
-    /// pattern.
-    fno_token_claims: HashMap<u64, (u16, u16, u64)>,
-    /// Per-pane claimed alt-click link pair `(row, col, client)`; see
-    /// [`Core::claim_link_click`]. Purged with the pane, same pattern.
-    link_click_claims: HashMap<u64, (u16, u16, u64)>,
+    /// Per-pane claimed click pair; see [`Core::claim_click`]. Purged with
+    /// the pane, `wheel_gate`'s pattern.
+    click_claims: HashMap<u64, open_link::ClickClaim>,
     /// Failed `human_touch` emits (AC4-ERR): counted, never raised to the
     /// steering path; read by the scoreboard stats answer (v78).
     touch_emit_failures: Arc<AtomicU64>,
@@ -1634,23 +1646,19 @@ pub(crate) struct Core {
     /// cold-scrape non-goal, Locked Decision 7). Orphan ids from reaped
     /// panes are inert (never re-matched); no GC.
     seen: HashSet<u64>,
-    /// Live attach panes: `attach_id -> pane`. Lifetime = pane
-    /// lifetime, never persisted (server death kills panes; the bg agent
-    /// re-surfaces watch-only next session). Lets `AttachAgent` reconcile
-    /// row-to-tab identity: a second attach for a mapped id focuses the
-    /// existing pane instead of minting a duplicate tab, and `agent_rows()`
-    /// presents the mapped watch-only row pane-hosted. Swept eagerly on pane
-    /// teardown; `agent_rows()` also checks `panes` liveness lazily so a stale
-    /// entry can never present a dead pane.
+    /// Live attach panes: `attach_id -> pane`. Never persisted; lets
+    /// `AttachAgent` focus an existing pane instead of minting a duplicate,
+    /// and `agent_rows()` present the mapped watch-only row pane-hosted.
+    /// Swept on pane teardown; `agent_rows()` re-checks pane liveness lazily.
     attached: HashMap<String, u64>,
-    /// Live resumed worker panes: `registry name -> pane`. The
-    /// worker twin of [`Self::attached`]: a resume spawn cannot go through
-    /// the porcelain (`fno agent spawn --resume` is claude-bg-only), so the
-    /// server binds the row to its new pane HERE - a second Resume for a
-    /// mapped name focuses the existing pane instead of minting a second
-    /// session on the same rollout, and `agent_rows()` presents the row
-    /// pane-hosted while it lives. Lifetime = pane lifetime, swept on reap,
-    /// never persisted.
+    /// (v135) Guest display refs: reach_key -> squads showing the row
+    /// as a guest. Persisted via StoredSquad.guests; never a reap key.
+    guests: HashMap<String, Vec<u64>>,
+    /// Live resumed worker panes: `registry name -> pane`, the worker twin
+    /// of [`Self::attached`]: a second Resume for a mapped name focuses the
+    /// existing pane instead of minting a second session, and `agent_rows()`
+    /// presents the row pane-hosted while it lives. Swept on reap, never
+    /// persisted.
     worker_pane: HashMap<String, Vec<u64>>,
     /// Full `(harness, harness session id)` -> resumed pane. This is the durable
     /// join when registry cleanup rewrites the display name after process death.
@@ -1675,6 +1683,7 @@ pub(crate) struct Core {
     /// (v124) Focus-recall state behind the tmux parity commands; runtime
     /// only, see [`focus_recall::FocusRecall`].
     recall: focus_recall::FocusRecall,
+    shell_runs: shell_run::ShellRuns,
     /// The open PORTALS under the TV model: index -> entry (channel,
     /// screen pane, tab). A portal is never a pane and never a tab: it is
     /// the index plus the placement (which tab, which leaf) plus the
@@ -2069,83 +2078,6 @@ async fn run_backlog_command(node: &str, command: crate::proto::BacklogCommand) 
         Ok(Ok(notice)) => notice,
         Ok(Err(e)) => format!("{label} {node}: {e}"),
         Err(_) => format!("{label} {node}: unavailable"),
-    }
-}
-
-/// Shell `fno agent session peek <name> -n 20` for the sideline peek overlay,
-/// bounded + fail-open: the captured lines (stdout, else stderr, else a
-/// synthesized one-liner) become the overlay body verbatim. `fno agent session peek`
-/// reads the peer's on-disk transcript, so it works on a suspended/watch-only
-/// worker without spawning anything; it is read-only (never writes what the peer
-/// reads). Every failure path yields a visible body line, never an empty result:
-/// the overlay renders whatever comes back and never closes on a fetch error
-/// (AC1-ERR, AC2-FR). `name` was resolved from the client's own `Layout`; the
-/// argv is never a shell string, so the value can only be `peek`'s positional.
-async fn run_agent_peek(name: &str) -> Vec<String> {
-    // A transcript read crosses a subprocess (disk tail); a hung read (locked
-    // file, dead NFS) is killed at the timeout and surfaces a timeout line
-    // rather than wedging the overlay on "loading…" forever.
-    const PEEK_TIMEOUT: Duration = Duration::from_secs(5);
-    const PEEK_LINES: &str = "20";
-    let mut command = crate::process_admission::tokio_command(fno_bin());
-    command
-        .args(["agents", "session", "peek", name, "-n", PEEK_LINES])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let body = match tokio::time::timeout(PEEK_TIMEOUT, fut).await {
-        Err(_) => format!("peek timed out ({}s)", PEEK_TIMEOUT.as_secs()),
-        Ok(Err(_)) => "peek unavailable (fno not on server PATH?)".to_string(),
-        Ok(Ok(o)) => {
-            // Exit 13 (unknown peer) / exit 1 (no reader) print their reason to
-            // stderr; a clean read prints the transcript (or "no activity yet")
-            // to stdout. Prefer stdout when non-empty, else stderr, so an error
-            // reason is never dropped for a blank body.
-            let out = String::from_utf8_lossy(&o.stdout);
-            if out.trim().is_empty() {
-                let err = String::from_utf8_lossy(&o.stderr);
-                if err.trim().is_empty() {
-                    "no activity yet".to_string()
-                } else {
-                    err.into_owned()
-                }
-            } else {
-                out.into_owned()
-            }
-        }
-    };
-    body.lines().map(str::to_string).collect()
-}
-
-/// Shell `claude <command> <attach_id>` for an external lifecycle action:
-/// `stop` preserves the conversation, `rm` deletes the session + worktree
-/// (Domain Pitfall 2 - they are not interchangeable). Bounded + argv-safe (the
-/// id is 8-hex validated at load, never a shell string). Returns `(ok, reason)`:
-/// the caller's `complete_external` maps `ok` to stopped/removed vs failed.
-async fn run_claude_lifecycle(
-    command: &'static str,
-    attach_id: &str,
-    config_dir: Option<std::path::PathBuf>,
-) -> (bool, Option<String>) {
-    const CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
-    let mut cmd = crate::process_admission::tokio_command("claude");
-    cmd.args([command, attach_id]);
-    // Route the lifecycle action at the row's own daemon: an isolated
-    // account lives in its own CLAUDE_CONFIG_DIR, so a bare `claude stop|rm`
-    // under the default dir would miss it or hit a colliding id (codex P1).
-    if let Some(dir) = config_dir {
-        cmd.env("CLAUDE_CONFIG_DIR", dir);
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_status(&mut cmd);
-    match tokio::time::timeout(CLAUDE_TIMEOUT, fut).await {
-        Err(_) => (false, Some(format!("{command} timed out"))),
-        Ok(Err(_)) => (false, Some("claude unavailable".to_string())),
-        Ok(Ok(status)) if status.success() => (true, None),
-        Ok(Ok(_)) => (false, Some(format!("{command} failed"))),
     }
 }
 
@@ -2751,143 +2683,6 @@ impl Core {
         sq.resolve_tab(sel)
     }
 
-    /// Placement that honors `placement.tab` / `placement.at` (v41), reaping
-    /// `pid` on any hard error so a bad anchor never orphans a pane. The
-    /// pre-v41 no-tab/no-anchor path delegates to [`Self::place_spawned_pane`]
-    /// unchanged.
-    fn place_with(
-        &mut self,
-        dest: Option<u64>,
-        squad_key: &str,
-        pid: u64,
-        placement: &PanePlacement,
-    ) -> Result<(u64, TabId, bool), (u32, String)> {
-        if placement.fit {
-            // Server-chosen tab; the tab/at/split combination is
-            // refused in run_pane, so the strict-anchor branch is unreachable.
-            return self.place_with_fit(dest, squad_key, pid, placement);
-        }
-        // Strict origin placement (--at current, fallback=Refuse): locate the
-        // anchor pane, infer its squad+tab, refuse a conflicting explicit
-        // selector, and never fall back to a new tab. Handled before the
-        // selector-resolved path, which assumes the active tab rather than the
-        // anchor's real location.
-        if placement.at.is_some() && placement.fallback == PlacementFallback::Refuse {
-            return self.place_strict_at_anchor(pid, placement);
-        }
-        if placement.tab.is_none() && placement.at.is_none() {
-            return self
-                .place_spawned_pane(dest, squad_key, pid, placement.split)
-                .map_err(|e| (err_code::SPAWN_FAILED, e));
-        }
-        let Some(sid) = dest else {
-            self.reap_pane(pid);
-            return Err((
-                err_code::BAD_REQUEST,
-                "a --tab/--at placement needs a resolved workspace".into(),
-            ));
-        };
-        let Some(si) = self.session.squads.iter().position(|s| s.id == sid) else {
-            self.reap_pane(pid);
-            return Err((err_code::SPAWN_FAILED, "selected workspace vanished".into()));
-        };
-        // An explicit `New` tab ignores any anchor - it is born with this pane.
-        if matches!(placement.tab, Some(TabSel::New)) {
-            let tid = self.session.mint_tab_id();
-            self.session.squads[si].tabs.push(Tab {
-                name: None,
-                id: tid,
-                root: Node::Leaf(pid),
-                focus: pid,
-            });
-            return Ok((sid, tid, false));
-        }
-        let ti = match &placement.tab {
-            Some(sel) => match self.resolve_tab_index(sid, sel) {
-                Ok(ti) => ti,
-                Err(e) => {
-                    self.reap_pane(pid);
-                    return Err((err_code::BAD_REQUEST, e));
-                }
-            },
-            None => {
-                let sq = &self.session.squads[si];
-                sq.active_tab.min(sq.tabs.len().saturating_sub(1))
-            }
-        };
-        let tid = self.session.squads[si].tabs[ti].id;
-        // Same pane cap as the strict path: a numeric anchor or explicit
-        // --tab resolves here instead, and the cap the caller believes in
-        // must not silently stop at one spelling of --at. The New-tab branch
-        // above is born with a single pane and needs no check.
-        if let Some(cap) = placement.max_panes {
-            let pane_count = tree::leaves(&self.session.squads[si].tabs[ti].root).len();
-            if pane_count >= cap {
-                self.reap_pane(pid);
-                return Err((
-                    err_code::BAD_REQUEST,
-                    format!(
-                        "placement refused: target tab has {pane_count} panes and the cap is {cap}. Use --workspace <name> to place this worker elsewhere"
-                    ),
-                ));
-            }
-        }
-        let vp = self.tab_rect(tid);
-        let anchor = placement
-            .at
-            .unwrap_or(self.session.squads[si].tabs[ti].focus);
-        let dir = placement.split.unwrap_or(Dir::Down);
-        if !tree::leaves(&self.session.squads[si].tabs[ti].root).contains(&anchor) {
-            self.reap_pane(pid);
-            return Err((
-                err_code::BAD_REQUEST,
-                format!("anchor pane {anchor} is not in the target tab"),
-            ));
-        }
-        let res = {
-            let tab = &mut self.session.squads[si].tabs[ti];
-            tree::split_at(tab, vp, anchor, dir, pid)
-        };
-        match res {
-            Ok(()) => {
-                self.maybe_reflow(sid, tid);
-                Ok((sid, tid, false))
-            }
-            // Min-size refusal falls back to a fresh tab, never a dead-end -
-            // mirroring place_spawned_pane. Strict placement never reaches here
-            // (it routes through place_strict_at_anchor), but a Refuse policy on
-            // any selector-resolved path still fails closed rather than minting.
-            Err(tree::SplitError::TooSmall { .. }) => {
-                if placement.fallback == PlacementFallback::Refuse {
-                    self.reap_pane(pid);
-                    return Err((
-                        err_code::BAD_REQUEST,
-                        "placement cannot fit: a resulting pane would be below the minimum size"
-                            .into(),
-                    ));
-                }
-                let ntid = self.session.mint_tab_id();
-                self.session.squads[si].tabs.push(Tab {
-                    name: None,
-                    id: ntid,
-                    root: Node::Leaf(pid),
-                    focus: pid,
-                });
-                Ok((sid, ntid, true))
-            }
-            Err(e) => {
-                self.reap_pane(pid);
-                Err((err_code::BAD_REQUEST, e.to_string()))
-            }
-        }
-    }
-
-    /// Strict origin placement for `--at current` (v44): the anchor is
-    /// pinned to the calling pane id, so focus races cannot redirect it. The
-    /// server locates the anchor once inside this (serialized) turn, infers its
-    /// squad+tab, refuses a conflicting explicit selector, splits beside it, and
-    /// never creates a tab or moves focus. Any failure reaps the pre-spawned
-    /// child and leaves the tree, focus, and registry untouched.
     /// Split an ARBITRARY pane (not just the focus) into a fresh shell pane on
     /// `direction`'s side. `no_focus` (default true on the wire) keeps every
     /// viewer's focus put (Locked Decision 3); focus moves only on the opt-in.
@@ -4014,7 +3809,7 @@ impl Core {
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
         let sid = self.resolve_squad(squad)?;
-        self.apply_spec(sid, tab_sel, spec, focus)
+        self.apply_spec_with(sid, tab_sel, spec, focus, true)
     }
 
     /// Realize an [`AnchoredLayoutSpec`] as a local subtree at `anchor`
@@ -4179,6 +3974,19 @@ impl Core {
         spec: &LayoutSpec,
         focus: bool,
     ) -> Result<Vec<SlotResult>, (u32, String)> {
+        self.apply_spec_with(sid, tab_sel, spec, focus, false)
+    }
+
+    /// `run_cmds` types each `ShellAt` command into its fresh shell: true only
+    /// for a hand-run apply, never for a restore replaying a stored spec.
+    fn apply_spec_with(
+        &mut self,
+        sid: u64,
+        tab_sel: &TabSel,
+        spec: &LayoutSpec,
+        focus: bool,
+        run_cmds: bool,
+    ) -> Result<Vec<SlotResult>, (u32, String)> {
         let k = spec.slots.len();
 
         // 1. Topology + arity (pure, pre-mutation).
@@ -4252,6 +4060,7 @@ impl Core {
         enum Plan {
             Reuse(u64),
             Shell,   // explicit `-`
+            ShellAt, // explicit cwd and/or command: always a fresh shell
             Unbound, // an fno that resolved to no live pane -> shell, reported
         }
         let plans: Vec<Plan> = spec
@@ -4259,6 +4068,7 @@ impl Core {
             .iter()
             .map(|b| match b {
                 SlotBinding::Shell => Plan::Shell,
+                SlotBinding::ShellAt { .. } => Plan::ShellAt,
                 SlotBinding::Fno(id) => match self.resolve_local_pane(id) {
                     Some(p) => Plan::Reuse(p),
                     None => Plan::Unbound,
@@ -4332,14 +4142,21 @@ impl Core {
         for (i, plan) in plans.into_iter().enumerate() {
             let (pane, outcome) = match plan {
                 Plan::Reuse(p) => (Some(p), SlotOutcome::Reused),
-                Plan::Shell | Plan::Unbound => {
+                Plan::Shell | Plan::Unbound | Plan::ShellAt => {
                     // An fno slot that reached here resolved to no live pane -> shell,
                     // reported Unbound; an explicit `-` slot is a plain Shell.
                     let is_unbound = matches!(spec.slots[i], SlotBinding::Fno(_));
-                    let pane = spare.pop_front().or_else(|| {
-                        self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
-                            .ok()
-                    });
+                    // A `ShellAt` never recycles a spare: its cwd and command
+                    // are part of what the slot is.
+                    let pane = match spec.slots.get(i) {
+                        Some(SlotBinding::ShellAt { cwd: at, cmd }) => {
+                            self.spawn_shell_slot(at.as_deref(), cmd.as_deref(), &cwd, run_cmds)
+                        }
+                        _ => spare.pop_front().or_else(|| {
+                            self.spawn_pane(vt::DEFAULT_ROWS, vt::DEFAULT_COLS, &cwd)
+                                .ok()
+                        }),
+                    };
                     match pane {
                         Some(p) => (
                             Some(p),
@@ -4477,88 +4294,6 @@ impl Core {
             root: Node::Leaf(p),
             focus: p,
         });
-    }
-
-    /// Rebuild squad `sid`'s template-managed tabs from their stored specs (US8),
-    /// returning how many tabs were created. Each spec gets a fresh named tab
-    /// addressed by id (so a member tab of the same name never makes the target
-    /// ambiguous), then a re-apply that pulls the restored members' panes into
-    /// the template topology and empties their member tabs. Per-tab failure is a
-    /// notice, never a crash (restore isolation).
-    fn restore_template_tabs(
-        &mut self,
-        sid: u64,
-        specs: &[crate::squad_store::StoredTabSpec],
-    ) -> usize {
-        let mut created = 0;
-        for st in specs {
-            let tid = match self.create_tab_in(sid, Some(st.tab_name.clone())) {
-                Ok(t) => t,
-                Err((_, e)) => {
-                    self.notice_all(format!("restore: template tab {}: {e}", st.tab_name));
-                    continue;
-                }
-            };
-            created += 1;
-            if let Err((_, e)) = self.apply_spec(sid, &TabSel::Id(tid), &st.spec, false) {
-                self.notice_all(format!("restore: template apply {}: {e}", st.tab_name));
-            }
-        }
-        created
-    }
-
-    /// Drain queued US8 template restores, called on every AgentRows
-    /// tick. A pending restore applies once every fno slot resolves (so live
-    /// sessions bind rather than restore as shells), or after
-    /// [`MAX_RESTORE_ATTEMPTS`] ticks (degrading unresolved slots to shells). On
-    /// apply it removes the zero-live-member fallback tab it superseded.
-    fn drain_template_restores(&mut self) {
-        if self.pending_template_restores.is_empty() {
-            return;
-        }
-        let mut keep = Vec::new();
-        for mut pr in std::mem::take(&mut self.pending_template_restores) {
-            pr.attempts += 1;
-            let all_resolve = pr.specs.iter().all(|st| {
-                st.spec.slots.iter().all(|s| match s {
-                    SlotBinding::Fno(id) => self.resolve_local_pane(id).is_some(),
-                    SlotBinding::Shell => true,
-                })
-            });
-            if !all_resolve && pr.attempts < MAX_RESTORE_ATTEMPTS {
-                keep.push(pr);
-                continue;
-            }
-            let created = self.restore_template_tabs(pr.sid, &pr.specs);
-            if created > 0 {
-                if let Some(tid) = pr.fallback_tid {
-                    self.remove_fallback_tab(pr.sid, tid);
-                }
-            }
-        }
-        self.pending_template_restores = keep;
-        self.push_layout(true);
-    }
-
-    /// Remove the zero-live-member fallback shell tab once real template tabs
-    /// have landed. No-op if it is the squad's only remaining tab (the
-    /// >=1-tab invariant wins) or already gone.
-    fn remove_fallback_tab(&mut self, sid: u64, tid: TabId) {
-        let Some(sq) = self.session.squad(sid) else {
-            return;
-        };
-        if sq.tabs.len() < 2 {
-            return;
-        }
-        let Some(ti) = sq.tabs.iter().position(|t| t.id == tid) else {
-            return;
-        };
-        for p in tree::leaves(&self.session.squad(sid).expect("live").tabs[ti].root) {
-            self.reap_pane(p);
-        }
-        self.session.remove_tab(sid, ti);
-        self.sizing.areas.remove(&tid);
-        self.reanchor_views();
     }
 
     /// Resolve a [`PaneTarget`] to a squad id, defaulting `CurrentRoute` to the
@@ -5268,13 +5003,12 @@ impl Core {
         let name = sq.name.clone().unwrap_or_default();
         let mut key = sq.key.clone();
         let origins = sq.origins.clone();
+        let project = sq.project.clone();
         if name.is_empty() && key.is_empty() {
-            // First persist of an unnamed squad: derive its durable identity from
-            // its origins when it has any (stable across restarts, so a repo's
-            // home squad upserts onto one row forever -), else mint a
-            // random key (an originless squad has no stable identity). Recording
-            // it on the live squad makes every later persist in this process
-            // reuse it.
+            // First persist of an unnamed squad: derive its durable identity
+            // from its origins (stable across restarts), else mint a random
+            // key. Recording it on the live squad makes every later persist
+            // in this process reuse it.
             key = if origins.is_empty() {
                 crate::squad_store::mint_key()
             } else {
@@ -5284,8 +5018,8 @@ impl Core {
                 s.key = key.clone();
             }
         }
-        // A pre-restore bootstrap shell must not overwrite an existing
-        // same-origin squad that contains keeper-backed members.
+        // A pre-restore bootstrap shell must not overwrite a keeper-backed
+        // same-origin squad.
         if self.shared_identity_write_skipped(sid, &name, &key)
             || !self.restored
                 && self.pre_restore_squads.contains(&sid)
@@ -5296,12 +5030,9 @@ impl Core {
         {
             return None;
         }
-        // (US4) Re-derive each member's hosting tab name and write it back
-        // into the AUTHORITATIVE in-memory list, not just the store copy. Other
-        // write paths (RenameSquad, a churned member's `persist_stored`) persist
-        // `squad_members` verbatim; refreshing here keeps them from erasing a
-        // freshly-renamed tab name on the next write (codex review). A tombstone
-        // (no live pane) resolves to None.
+        // (US4) Re-derive each member's hosting tab name into the
+        // AUTHORITATIVE list: verbatim persisters elsewhere must not erase a
+        // fresh rename; a tombstone resolves to None (codex review).
         let member_panes: Vec<Option<u64>> = self
             .squad_members
             .get(&sid)
@@ -5390,13 +5121,16 @@ impl Core {
         }
         let members = self.squad_members.get(&sid).cloned().unwrap_or_default();
         let (tab_trees, active_tab) = self.stored_tab_trees(sid)?;
+        let guests = Self::squad_guest_keys(&self.guests, sid);
         Some(SquadSnapshot {
             name,
             key,
             origins,
             members,
+            guests,
             tab_trees,
             active_tab: Some(active_tab),
+            project,
         })
     }
 
@@ -6918,6 +6652,7 @@ impl Core {
                 // Adopt the persisted key so the rebuilt squad keeps its identity.
                 if let Some(s) = self.session.squad_mut(sid) {
                     s.key = restore_key;
+                    s.project = ps.project.clone();
                     // The active tab is part of the captured shape; a
                     // stored index is clamped, never trusted to be in range.
                     if !ps.tab_trees.is_empty() {
@@ -6937,6 +6672,7 @@ impl Core {
                 self.squad_members.insert(sid, members);
                 sid
             };
+            Self::restore_guest_keys(&mut self.guests, &ps.guests, sid);
             for (pane, member) in detached_adoptions {
                 if let Some(detached) = DetachedPane::from_member(
                     &member,
@@ -7618,6 +7354,7 @@ impl Core {
         if reemit {
             self.mark_topology_dirty();
         }
+        self.shell_runs_rehome();
         // Geometry pass: each distinct viewed tab, once, at its view-scoped
         // smallest-client clamp (Locked 1/5). The applied area is cached so
         // the tab keeps it when its last viewer leaves.
@@ -7782,6 +7519,7 @@ impl Core {
             self.push_layout(true);
         }
         self.publish_visible_panes();
+        self.shell_runs_reseed();
     }
 
     /// One client's `Layout`: the shared squad/tab catalog, with the
@@ -7812,6 +7550,7 @@ impl Core {
                 // back to the origin-basename label (disambiguated).
                 name: s.name.clone().unwrap_or(derived),
                 canonical_cwd: s.canonical_cwd().to_string(),
+                project: s.project.clone(),
                 tabs: s
                     .tabs
                     .iter()
@@ -7968,8 +7707,8 @@ impl Core {
     /// watch-only row whose `attach_id` reconciles to it (attach map) -
     /// else it is a bare pane labelled from its `PaneEntry` (Discretion 5). One
     /// row per entity: a registry agent merged onto a pane never also renders
-    /// watch-only. Truly paneless registry rows (bg/headless/daemon/roster)
-    /// append AFTER the pane rows, matched to a squad by cwd (exact or child) or
+    /// watch-only. Truly paneless registry rows (bg/daemon/roster, a watched
+    /// headless run) append AFTER the pane rows, matched to a squad by cwd (exact or child) or
     /// the `squad: None` catch-all. The fact-badge lattice is unchanged: a dead
     /// pane forces `exited` over any live-TTL badge (fact beats report).
     /// (US4) Compose a row's dim line-2 subline from the off-loop
@@ -8079,9 +7818,8 @@ impl Core {
     /// Route a client's pane-rect mouse event (brief Locked 2, US1/US2/US3).
     /// An app that negotiated SGR mouse reporting owns its mouse: the event is
     /// SGR-encoded onto its PTY and the mux consumes nothing (AC3-HP) - except
-    /// a click pair on an fno token cell (see [`Core::claim_fno_token_click`])
-    /// and an alt-click pair over a link (see [`Core::claim_link_click`]),
-    /// which the mux claims and answers itself. Otherwise the mux
+    /// the click pairs [`Core::claim_click`] claims (a token, an image, an
+    /// alt-click on a link). Otherwise the mux
     /// interprets it - wheel scrolls the pane's history (US1), a left drag
     /// paints a server-side selection all viewers see (US2), and release
     /// auto-copies (Warp behavior). Selection is per-pane, independent of
@@ -8095,14 +7833,9 @@ impl Core {
                 // Rate-gate ONLY wheel ticks (brief Locked 2): drop stale ticks
                 // beyond the budget before the PTY; everything else forwards
                 // byte-identical. The gate runs before the pane borrow; the
-                // top-of-fn return proved the pane live. An fno-token click
-                // pair is claimed first (the helper below owns the why), then
-                // an alt-click pair over a link (the v112 link-open gesture on
-                // a pane the app owns).
-                if self.claim_fno_token_click(client_id, pane, &event) {
-                    return;
-                }
-                if self.claim_link_click(client_id, pane, &event) {
+                // top-of-fn return proved the pane live. A click the mux
+                // owns is claimed first (the helper owns the why).
+                if self.claim_click(client_id, pane, &event) {
                     return;
                 }
                 let forward = match event.kind {
@@ -8161,13 +7894,7 @@ impl Core {
                             .and_then(|c| c.last_press.take())
                             == Some((pane, event.row, event.col));
                         if clicked {
-                            let url = self.panes.get(&pane).and_then(|e| {
-                                let cwd = crate::pane_cwd::live_or_spawn(e.pty.child_pid(), &e.cwd);
-                                e.vt.link_at(event.row, event.col, &cwd)
-                            });
-                            if let Some(url) = url {
-                                self.send_open_link(client_id, url);
-                            }
+                            self.open_click(client_id, pane, event.row, event.col);
                         }
                         if let Some(e) = self.panes.get_mut(&pane) {
                             e.vt.selection_clear();
@@ -8194,116 +7921,6 @@ impl Core {
             crate::mux_log!(error; "fno mux: client {client_id} reliable channel wedged on Copy; dropping it");
             self.clients.retain(|c| c.id != client_id);
             self.push_layout(true);
-        }
-    }
-
-    /// (v56, hover affordance) One link-span lookup for the requesting client
-    /// only: resolve the link under pane-local `(row, col)` and reply with its
-    /// visible cells. The guards mirror the click path's ownership rule: the
-    /// pane must be in the requester's live view, and a plain left click must
-    /// be MUX-owned - a pane whose app negotiated mouse reporting gets no
-    /// hover affordance, because its grid interaction belongs to the app.
-    /// Coordinates only, never text; every miss (non-link cell, invisible
-    /// pane, app-owned click) answers an EMPTY cell list so the client clears
-    /// the underline instead of waiting. No pane state changes, no broadcast:
-    /// co-viewers never see another viewer's hover.
-    fn link_hover(&mut self, client_id: u64, pane: u64, row: u16, col: u16, seq: u64) {
-        // Bind the requester once: the visibility check and the reply send
-        // name the same client, and two independent finds are two places to
-        // drift. The wedge path mutates `clients`, so it runs after the
-        // borrows drop.
-        let wedged = {
-            let Some(c) = self.clients.iter().find(|c| c.id == client_id) else {
-                return;
-            };
-            let cells = match self.panes.get(&pane) {
-                Some(e)
-                    if route_mouse(e.vt.modes(), MouseKind::Release(MouseButton::Left))
-                        == MouseAction::SelectRelease
-                        && c.visible.contains(&pane) =>
-                {
-                    self.pane_link_span(pane, row, col)
-                        .map(|span| span.cells)
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            };
-            c.reliable_tx
-                .try_send(ServerMsg::LinkHover {
-                    pane_id: pane,
-                    seq,
-                    cells,
-                })
-                .is_err()
-        };
-        if wedged {
-            crate::mux_log!(error;
-                "fno mux: client {client_id} reliable channel wedged on LinkHover; dropping it"
-            );
-            self.clients.retain(|c| c.id != client_id);
-            self.push_layout(true);
-        }
-    }
-
-    /// Apply one block-navigation op to `pane` (v8). Jump moves the
-    /// shared scroll and select moves the shared block selection - both broadcast
-    /// so every co-viewer tracks (tmux precedent, brief). Rerun re-sends the
-    /// selected block's command line, guarded idle. A pane with no blocks / no
-    /// command / a busy pane gets a one-line notice to the requester, never a
-    /// silent no-op.
-    fn block_nav(&mut self, client_id: u64, pane: u64, op: BlockNavOp) {
-        // One pane lookup per branch; a missing pane (client focus raced a pane
-        // close) is a visible "pane not found", never a silent drop.
-        match op {
-            BlockNavOp::Jump(dir) => {
-                match self.panes.get_mut(&pane).map(|e| e.vt.block_jump(dir)) {
-                    Some(BlockJumpOutcome::Moved { .. }) | Some(BlockJumpOutcome::AtLive) => {
-                        self.broadcast_pane(pane)
-                    }
-                    Some(BlockJumpOutcome::NoBlocks) => self.notice(client_id, "no command blocks"),
-                    None => self.notice(client_id, "pane not found"),
-                }
-            }
-            BlockNavOp::Select(dir) => {
-                match self.panes.get_mut(&pane).map(|e| e.vt.block_select(dir)) {
-                    Some(Some(_)) => self.broadcast_pane(pane),
-                    Some(None) => self.notice(client_id, "no command blocks"),
-                    None => self.notice(client_id, "pane not found"),
-                }
-            }
-            BlockNavOp::Rerun => {
-                if !self.panes.contains_key(&pane) {
-                    self.notice(client_id, "pane not found");
-                    return;
-                }
-                // Idle guard FIRST (false-ready is the forbidden direction):
-                // refuse an agent pane that is not provably idle before the PTY.
-                if let Err(reason) = self.pane_rerun_allowed(pane) {
-                    self.notice(client_id, reason);
-                    return;
-                }
-                // Rerun is human input, so honor the writer-claim interlock the
-                // same as CoreMsg::Input: a live relay holder bounces with the
-                // `busy: relay` notice (never inject into its in-flight write); a
-                // dead holder releases here (AC3-FR), so rerun resumes.
-                if let Some(&holder) = self.claims.get(&pane) {
-                    if pid_alive(holder) {
-                        self.notice(client_id, "busy: relay");
-                        return;
-                    }
-                    self.claims.remove(&pane);
-                }
-                let cmd = self.panes.get(&pane).and_then(|e| e.vt.rerun_command());
-                match cmd {
-                    Some(mut line) => {
-                        line.push('\r');
-                        if let Some(entry) = self.panes.get(&pane) {
-                            let _ = entry.pty.write_input(line.as_bytes());
-                        }
-                    }
-                    None => self.notice(client_id, "block has no command to rerun"),
-                }
-            }
         }
     }
 
@@ -9583,9 +9200,11 @@ impl Core {
             Command::DispatchPlan { node, account } => {
                 self.dispatch_card(client_id, node, account, true)
             }
-            Command::NewSquad { name, origin } => {
-                self.handle_new_squad(client_id, view, vp, &name, origin)
-            }
+            Command::NewSquad {
+                name,
+                origin,
+                project,
+            } => self.handle_new_squad(client_id, view, vp, &name, origin, project),
             Command::PinThread {
                 squad,
                 harness,
@@ -9595,9 +9214,8 @@ impl Core {
                 self.handle_add_workspace_folder(client_id, squad, &path)
             }
             Command::RenameTab { tab, name } => {
-                // Explicit tab rename. A stale/unknown id (the tab
-                // closed racing the overlay) is refused fail-closed with a
-                // notice, like SelectTab - no mutation.
+                // A stale tab id (closed racing the overlay) is refused with a
+                // notice, like SelectTab; nothing mutates.
                 match self.session.find_tab(tab) {
                     Some((sid, ti)) => {
                         let clean = sanitize_tab_name(&name);
@@ -9607,18 +9225,15 @@ impl Core {
                             .expect("find_tab live squad")
                             .tabs[ti];
                         let tid = t.id;
-                        // Blank-after-sanitize CLEARS the rename back to the
-                        // derived label (Locked 2: "reset to auto" is a
-                        // meaningful rename target).
+                        // A blank name clears the rename back to the derived label.
                         t.name = (!clean.is_empty()).then_some(clean);
                         // (US4) Persist before the push: a client that sees the
                         // name knows it survives a restart. No-op when untracked.
                         self.persist_squad(sid);
-                        // persist_squad preserves tab_specs byte-for-byte,
-                        // so a template tab's stored spec would keep the OLD name
-                        // key across this overlay rename - the same re-persist
-                        // tab_rename does for the wire-API path. Guarded so a
-                        // non-template tab causes no store churn.
+                        // persist_squad keeps tab_specs byte-for-byte, so a
+                        // template tab's stored spec would keep the OLD name key;
+                        // re-persist it, as tab_rename does. Guarded: no churn
+                        // for a non-template tab.
                         if self.template_specs.contains_key(&tid) {
                             self.persist_template_specs(sid);
                         }
@@ -9769,9 +9384,8 @@ impl Core {
                 Flow::Continue
             }
             Command::MoveSquad { squad, delta } => {
-                // Reorder the sideline. Pure presentation move: clamp
-                // to the list bounds; an already-at-edge move is a silent no-op
-                // (holding a reorder key at the top must not bell).
+                // Sideline reorder: clamp to bounds; an at-edge move is a
+                // silent no-op (holding the key at the top must not bell).
                 let Some(idx) = self.session.squads.iter().position(|s| s.id == squad) else {
                     self.notice(client_id, "no such workspace");
                     return Flow::Continue;
@@ -9785,6 +9399,8 @@ impl Core {
                 }
                 Flow::Continue
             }
+            Command::GuestAgent { key, squad } => self.guest_agent(client_id, key, squad),
+            Command::UnguestAgent { key, squad } => self.unguest_agent(client_id, key, squad),
             Command::MoveTab { tab, squad } => {
                 // Re-home a whole tab into another squad. move_tab does
                 // the pure data surgery; the view fixup lives here.
@@ -10474,9 +10090,18 @@ impl Core {
                 self.agent_launch(id, request);
                 Flow::Continue
             }
+            CoreMsg::ShellRun(id, request) => self.shell_run(id, request),
             CoreMsg::Observe(id, hello) => self.observe(id, hello),
             CoreMsg::Link(id, hello) => self.link(id, hello),
-            CoreMsg::AgentLaunchUpdate { id, update, retry } => {
+            CoreMsg::AgentLaunchUpdate {
+                id,
+                update,
+                retry,
+                agents,
+            } => {
+                if let Some(rows) = agents {
+                    self.set_agent_rows(rows);
+                }
                 self.agent_launch_update(id, update, retry);
                 Flow::Continue
             }
@@ -10489,12 +10114,9 @@ impl Core {
                 request,
                 verdict,
             } => {
-                // A parked control-door reach finishes with its own
-                // verdict: take it first, let the replay run on the observer
-                // that stayed registered, then answer the held reply. Taken
-                // with a restore, not a drop: a verdict for a DIFFERENT
-                // client (a TUI gesture resolving while a reach is parked)
-                // puts the park back.
+                // A parked control-door reach finishes with its own verdict:
+                // take it first, replay, then answer the held reply. A verdict
+                // for a DIFFERENT client puts the park back.
                 let parked = self.pending_thread_reply.take().and_then(|p| {
                     if p.client == id {
                         Some(p)
@@ -10506,10 +10128,8 @@ impl Core {
                 match verdict {
                     Err(reason) => self.notice(id, reason),
                     Ok(verdict) => {
-                        // Stage exactly one verdict; the receiving arm takes
-                        // it at its argv construction. A vanished client
-                        // (detached mid-resolution) drops the replay - the
-                        // re-dispatch's command read refuses it.
+                        // Stage one verdict for the receiving arm to take. A
+                        // client gone mid-resolution drops the replay.
                         self.reentry_verdict = Some(verdict);
                         match *request {
                             ReentrySpawnRequest::Attach {
@@ -10529,6 +10149,9 @@ impl Core {
                             }
                             ReentrySpawnRequest::FocusHeld { pid } => {
                                 self.command(id, Command::FocusPane(pid));
+                            }
+                            ReentrySpawnRequest::ReviveSeat { pid } => {
+                                self.finish_seat_revive(id, pid)
                             }
                         }
                         self.reentry_verdict = None;
@@ -10661,7 +10284,7 @@ impl Core {
                     session: self.session_name.clone(),
                     clients: self.clients.len() as u32,
                     squads: self.session.squads.len() as u32,
-                    panes: self.panes.len() as u32,
+                    panes: self.session.layout_pane_count() as u32,
                 });
                 Flow::Continue
             }
@@ -10741,6 +10364,7 @@ impl Core {
                 self.sizing.forget(id);
                 self.link_gone(id);
                 self.clients.retain(|c| c.id != id);
+                self.shell_runs_client_gone(id);
                 if self.clients.is_empty() {
                     // The last client just left: the push_layout below
                     // must flush the topology unconditionally, not on the
@@ -11128,10 +10752,11 @@ impl Core {
                 name,
                 portal,
                 placement,
+                origin,
                 agents,
                 reply,
             } => {
-                self.portal_ctl(&name, portal, placement, agents, reply);
+                self.thread_door(&name, portal, placement, origin, agents, reply);
                 Flow::Continue
             }
             CoreMsg::ReseatPane {
@@ -11936,6 +11561,7 @@ async fn handle_control(
             name,
             portal,
             placement,
+            origin,
         } => {
             let agents = read_guard_agents().await;
             core_tx
@@ -11945,6 +11571,7 @@ async fn handle_control(
                     // pre-v64 caller landed.
                     portal: portal.unwrap_or(0),
                     placement,
+                    origin,
                     agents,
                     reply: reply_tx,
                 })

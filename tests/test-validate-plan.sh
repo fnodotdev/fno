@@ -339,9 +339,6 @@ status: ready
 created: 2026-07-25
 project: fno
 node: x-a11b003
-code_index:
-  main_sha: 9817805bf5e
-  providers: []
 ---
 
 # Semantic plan
@@ -375,6 +372,9 @@ tasks:
 ## Gate records
 
 ```yaml
+code_index:
+  main_sha: 9817805bf5e
+  providers: []
 consolidation:
   outcome: proceed_alone
   proceed_alone_against: []
@@ -884,8 +884,10 @@ mkdir -p "$WALK_DIR/src" "$WALK_DIR/crates/x/src"
 printf 'def row_ref_valid(row):\n    return bool(row)\n' > "$WALK_DIR/src/reader.py"
 printf 'fn go(row: i32) -> bool {\n    row_ref_valid(row)\n}\n' > "$WALK_DIR/crates/x/src/reader.rs"
 git -C "$WALK_DIR" init -q
+git -C "$WALK_DIR" config user.name t
+git -C "$WALK_DIR" config user.email t@t
 git -C "$WALK_DIR" add .
-git -C "$WALK_DIR" -c user.name=t -c user.email=t@t commit -qm init
+git -C "$WALK_DIR" commit -qm init
 
 PLAN_WALK="$WALK_DIR/plan.md"
 cat > "$PLAN_WALK" <<'HEREDOC'
@@ -1179,7 +1181,7 @@ fi
 sed -e '/^code_index:$/,/^      fresh: yes$/d' "$PLAN_CIA_A" > "$CIA_REPO/cia_c.md"
 OUTPUT=$(bash "$VALIDATE" "$CIA_REPO/cia_c.md" 2>&1) && EXIT_CODE=0 || EXIT_CODE=$?
 CIA_OUT=$(cia "$OUTPUT")
-if grep -q "frontmatter carries no code_index: block" <<< "$CIA_OUT" \
+if grep -q "the plan carries no code_index: block in ## Gate records" <<< "$CIA_OUT" \
     && grep -q "ERROR" <<< "$CIA_OUT"; then
     pass "AC13c: a missing block errors on a post-gate plan"
 else
@@ -1243,7 +1245,7 @@ fi
 sed -e '/^created: 2099-01-01$/d' -e '/^code_index:$/,/^      fresh: yes$/d' "$PLAN_CIA_A" > "$CIA_REPO/cia_g.md"
 OUTPUT=$(bash "$VALIDATE" "$CIA_REPO/cia_g.md" 2>&1) && EXIT_CODE=0 || EXIT_CODE=$?
 CIA_OUT=$(cia "$OUTPUT")
-if grep -q "frontmatter carries no code_index: block" <<< "$CIA_OUT" \
+if grep -q "the plan carries no code_index: block in ## Gate records" <<< "$CIA_OUT" \
     && ! grep -q "ERROR" <<< "$CIA_OUT"; then
     pass "AC13g: an undated fixture warns and adds no error"
 else
@@ -1281,6 +1283,8 @@ chmod +x "$CIA_STUB/fno"
 CIA_VAULT="$TMPDIR_BASE/cia-vault"
 mkdir -p "$CIA_VAULT"
 git -C "$CIA_VAULT" init -q
+git -C "$CIA_VAULT" config user.name t
+git -C "$CIA_VAULT" config user.email t@t
 CIA_NODE_REPO="$TMPDIR_BASE/cia-node-repo"
 mkdir -p "$CIA_NODE_REPO/.codegraph"
 printf 'stub\n' > "$CIA_NODE_REPO/.codegraph/db"

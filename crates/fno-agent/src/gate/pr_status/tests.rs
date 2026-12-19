@@ -251,6 +251,7 @@ fn composer_replays_the_goldens() {
             platform_incident: Value::Null,
             ci_tier_keeper: Value::Null,
             ci_unmeasured: Value::Null,
+            runs_fingerprint: Value::Null,
         };
         let (code, payload, stderr) = crate::pr_status::compose::compose_payload(&inputs);
         assert_eq!(
@@ -266,6 +267,100 @@ fn composer_replays_the_goldens() {
             .map(|v| v.as_str().unwrap().to_string())
             .collect();
         assert_eq!(stderr, expected_lines, "{name}: stderr");
+    }
+
+    // A failed StatusContext is a real red; the docs-pair shape a hand-rolled
+    // jq conclusion read misreports as green. The row shape is the
+    // projection's (context key, uppercased state, no conclusion key). A
+    // non-coverage failure reads red; a failed fno/review-coverage status
+    // drops out of the generic CI filter, and zero real check-runs never
+    // reads green.
+    for (rollup, expected) in [
+        (
+            vec![
+                json!({"context": "docs-build", "state": "FAILURE"}),
+                json!({"context": "vercel", "state": "SUCCESS"}),
+            ],
+            ("red", 1),
+        ),
+        (
+            vec![json!({"context": "fno/review-coverage", "state": "FAILURE"})],
+            ("unknown", 3),
+        ),
+    ] {
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
+    }
+}
+
+/// The ci-required aggregate is GitHub's own AND of the required set, so a
+/// settled-success aggregate anchors green while a sibling row still reads
+/// pending. The REST-shaped rows carry the workflow key and the GraphQL-shaped
+/// rows do not (premise P5): the anchor keys on the name arm either way.
+/// Absent, pending, or failed aggregates keep today's verdict, and a failing
+/// sibling still reads red.
+#[test]
+fn the_ci_required_aggregate_anchors_green_over_pending_siblings() {
+    let rest_aggregate = json!({
+        "name": "ci-required",
+        "workflow": ".github/workflows/ci-required.yml",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+    });
+    let graphql_aggregate = json!({
+        "name": "ci-required",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-09T23:41:53Z",
+        "detailsUrl": "https://github.com/fnodotdev/fno/actions/runs/1",
+    });
+    let pending_sibling = json!({
+        "name": "docs",
+        "workflow": ".github/workflows/docs.yml",
+        "status": "IN_PROGRESS",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    let graphql_sibling = json!({
+        "name": "docs",
+        "status": "QUEUED",
+        "startedAt": "2026-12-09T23:40:00Z",
+    });
+    for (rollup, expected) in [
+        (
+            vec![rest_aggregate.clone(), pending_sibling.clone()],
+            ("green", 0, true),
+        ),
+        (vec![pending_sibling.clone()], ("pending", 2, false)),
+        (
+            vec![
+                rest_aggregate.clone(),
+                json!({"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-09T23:39:00Z"}),
+            ],
+            ("red", 1, false),
+        ),
+        (
+            vec![
+                json!({"name": "ci-required", "status": "IN_PROGRESS", "startedAt": "2026-12-09T23:41:00Z"}),
+                pending_sibling.clone(),
+            ],
+            ("pending", 2, false),
+        ),
+        (vec![graphql_aggregate, graphql_sibling], ("green", 0, true)),
+    ] {
+        let (verdict, code, counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            (expected.0, expected.1),
+            "aggregate anchor verdict"
+        );
+        assert_eq!(
+            counts
+                .pointer("/aggregate_anchored")
+                .and_then(Value::as_bool),
+            Some(expected.2),
+            "aggregate anchor flag"
+        );
     }
 }
 
@@ -307,6 +402,7 @@ fn a_cancelled_run_never_kicks_a_passing_run_off_the_slot() {
         platform_incident: Value::Null,
         ci_tier_keeper: Value::Null,
         ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
     };
     let (code, payload, stderr) = crate::pr_status::compose::compose_payload(&inputs);
     assert_eq!(code, 0);
@@ -359,6 +455,7 @@ fn an_in_flight_rerun_reads_ready_false_even_before_the_merge_state_arrives() {
         platform_incident: Value::Null,
         ci_tier_keeper: Value::Null,
         ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
     };
     let (code, payload, _stderr) = crate::pr_status::compose::compose_payload(&inputs);
     assert_eq!(code, 2, "an in-flight rerun reads pending");
@@ -398,9 +495,10 @@ fn composer_replays_the_refusal() {
 
 /// The 2026-11-09 iMac refusal: a keyless `gh` reads GitHub's anonymous
 /// 60-request bucket. It must classify as a local auth fault with no
-/// rate-limit class, so no caller writes the shared fleet hold.
+/// rate-limit class, so no caller writes the shared fleet hold. The same
+/// classifier words a 404 by the read that answered it.
 #[test]
-fn a_keyless_refusal_is_an_auth_fault_not_a_fleet_hold() {
+fn a_refusal_is_classed_by_its_cause_and_its_read() {
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -414,6 +512,36 @@ fn a_keyless_refusal_is_an_auth_fault_not_a_fleet_hold() {
     std::env::remove_var("FNO_STATE_DIR");
     assert_eq!(reason.rate_limit_class, "", "no class, so no hold");
     assert!(reason.text.contains("no token here"), "{}", reason.text);
+
+    // A 404 on a read other than the PR itself names that read and stops
+    // telling the caller to check the PR number: the PR read already answered.
+    let not_found = "gh: Not Found (HTTP 404)";
+    for (path, label) in [
+        (
+            "repos/o/r/commits/abc/check-runs?per_page=100&page=1",
+            "check-runs",
+        ),
+        ("repos/o/r/commits/abc/status", "status"),
+    ] {
+        let named = rest_reason_for(&probe, Path::new("/tmp"), not_found, read_label(path));
+        assert!(
+            named.text.contains(&format!("on the {label} read")),
+            "{}",
+            named.text
+        );
+        assert!(
+            !named.text.contains("Check the PR number"),
+            "{}",
+            named.text
+        );
+    }
+    let pr = rest_reason_for(
+        &probe,
+        Path::new("/tmp"),
+        not_found,
+        read_label("repos/o/r/pulls/7"),
+    );
+    assert!(pr.text.contains("Check the PR number"), "{}", pr.text);
 }
 
 /// The pinned read: `--expect-head` turns a settled answer about another
@@ -501,6 +629,38 @@ fn the_pinned_read_refuses_any_answer_about_another_head() {
     assert!(note.contains("names no head"), "{note}");
 }
 
+/// A secondary refusal on a REST read opens the fleet backoff, so the other
+/// sessions on the bucket park. The local `gh budget:` line carries no HTTP
+/// marker and opens nothing.
+#[test]
+fn a_secondary_refusal_opens_the_fleet_backoff() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("FNO_GH_BUDGET_TEST_ARMED", "1");
+    let healthy = r#"{"resources":{"core":{"limit":5000,"remaining":4900,"reset":1794300000}}}"#;
+    let read = |stderr: &str| {
+        let state = tempfile::tempdir().unwrap();
+        std::env::set_var("FNO_STATE_DIR", state.path());
+        let probe = FakeGh::refusing(healthy);
+        let reason = crate::pr_status::rest_reason(&probe, Path::new("/tmp"), stderr);
+        let snap = crate::gh_budget::snapshot(
+            &crate::gh_budget::ledger_path(),
+            crate::gh_budget::now_ms(),
+        );
+        std::env::remove_var("FNO_STATE_DIR");
+        (reason, snap)
+    };
+    let (reason, snap) = read("gh: You have exceeded a secondary rate limit. (HTTP 403)");
+    let (local, local_snap) = read("gh budget: rate limit hold, retry later");
+    std::env::remove_var("FNO_GH_BUDGET_TEST_ARMED");
+    assert_eq!(reason.rate_limit_class, "secondary");
+    assert!(snap.backoff_remaining_s > 0, "the refusal opens a backoff");
+    assert_eq!(snap.refusal_kind, "secondary");
+    assert_eq!(local.rate_limit_class, "secondary");
+    assert_eq!(local_snap.backoff_remaining_s, 0, "no HTTP marker, no hold");
+}
+
 /// A rate-limited REST read answers through the GraphQL route inside the
 /// same call: the rollup query maps to the pr_json shape and the verdict
 /// reads off it. Tonight's specimen: `pr status` printed a backoff stale
@@ -557,4 +717,66 @@ fn a_rate_limited_read_answers_through_the_graphql_route() {
             .any(|a| a.contains(&"api".to_string()) && a.contains(&"graphql".to_string())),
         "the graphql route ran: {calls:?}"
     );
+}
+
+/// A red made only of the ci-required aggregate under a live owner hold reads
+/// code green plus the hold; a real failing row beside it stays a bare red.
+#[test]
+fn a_hold_only_red_reports_code_green_and_the_hold() {
+    let compose = |rollup: Value, blockers: Value| {
+        let inputs = crate::pr_status::compose::ComposeInputs {
+            pr: "1346".to_string(),
+            pr_json: json!({
+                "number": 1346,
+                "state": "OPEN",
+                "headRefOid": "9d52b776efb6ff12bed70be16ed4e4617a394be2",
+                "statusCheckRollup": rollup,
+            }),
+            rerun_recovery: Value::Null,
+            branch_history: Value::Null,
+            optional_reviews: Value::Null,
+            coverage_row: Value::Null,
+            hold_reason: Value::Null,
+            review_activity: Value::Null,
+            receipt: json!({"blockers": blockers}),
+            github_merge_blockers: Value::Null,
+            merge_authority: Value::Null,
+            merge_execution: Value::Null,
+            failures: Value::Null,
+            review_lane: false,
+            platform_incident: Value::Null,
+            ci_tier_keeper: Value::Null,
+            ci_unmeasured: Value::Null,
+            runs_fingerprint: Value::Null,
+        };
+        crate::pr_status::compose::compose_payload(&inputs)
+    };
+    let code_ok = json!({"name": "build", "workflow": "ci", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-17T08:00:00Z", "completedAt": "2026-12-17T08:05:00Z"});
+    let aggregate = json!({"name": "ci-required", "workflow": "ci-required", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-17T08:06:00Z", "completedAt": "2026-12-17T08:06:05Z"});
+    let code_bad = json!({"name": "build", "workflow": "ci", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-17T08:00:00Z", "completedAt": "2026-12-17T08:05:00Z"});
+    let hold = json!([{"code": "pr_hold", "class": "held", "detail": "the owner holds PR #1346"}]);
+
+    let (exit, payload, stderr) = compose(json!([code_ok, aggregate]), hold.clone());
+    assert_eq!(exit, 1, "the CI exit code is untouched");
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("red")));
+    assert_eq!(payload.pointer("/code_verdict"), Some(&json!("green")));
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        Some(&json!("the owner holds PR #1346"))
+    );
+    assert!(
+        stderr
+            .first()
+            .is_some_and(|line| line.contains("red(code green, HELD by pr-hold)")),
+        "{stderr:?}"
+    );
+
+    let (_, payload, _) = compose(json!([code_bad, aggregate]), hold);
+    assert_eq!(
+        payload.pointer("/ci_hold"),
+        None,
+        "a real failure stays a bare red"
+    );
+    let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
+    assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
 }

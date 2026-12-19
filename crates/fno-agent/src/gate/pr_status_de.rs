@@ -73,9 +73,11 @@ pub(crate) struct CheckRunTail {
 }
 
 /// The row shape `read_checks_rows` builds, cut to the hold gate's fields:
-/// the verdict bucket and the workflow file that keys the aggregate.
+/// the verdict bucket, the job name and the workflow file that key the aggregate.
 #[derive(Deserialize, Default)]
 pub(crate) struct RowTail {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) name: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) bucket: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -173,6 +175,8 @@ pub(crate) struct StatusParkTail {
     pub(crate) pr_state: Option<String>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) draft: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) title: Option<String>,
 }
 
 /// The assembled pr_json projection every downstream reader consumes. The
@@ -317,6 +321,28 @@ pub(crate) struct ReceiptTail {
     pub(crate) blockers: Option<Value>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) detail: Option<String>,
+}
+
+/// The receipt's blocker rows, cut to the code and detail the hold-only read keys on.
+#[derive(Deserialize, Default)]
+pub(crate) struct ReceiptBlockersTail {
+    #[serde(default)]
+    pub(crate) blockers: Vec<BlockerTail>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct BlockerTail {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) code: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) detail: Option<String>,
+}
+
+/// The hold fact a composed payload carries beside a red verdict.
+#[derive(Deserialize, Default)]
+pub(crate) struct CiHoldTail {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) ci_hold: Option<String>,
 }
 
 /// The composed status payload the green memo writes from.

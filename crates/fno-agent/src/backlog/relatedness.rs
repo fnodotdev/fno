@@ -41,6 +41,11 @@ const TAG_BONUS_CAP: usize = 3;
 /// Filing-time dedup floor: above this an existing node is surfaced as a
 /// likely duplicate when a new node is born.
 const DEDUP_MIN_SCORE: f64 = 0.30;
+/// Filing-time refusal floor: above this the filing is the same outcome as an
+/// existing node, so the id is not minted until the filer says otherwise.
+pub const DEDUP_REFUSE_SCORE: f64 = 0.45;
+/// A node done longer ago than this no longer answers a duplicate filing.
+const DONE_ANSWER_WINDOW_S: i64 = 30 * 86_400;
 /// Batch floor: above this two open, planless nodes in one scope read as one
 /// subject, and the check-in names them as one PR's worth of work.
 pub const BATCH_MIN_SCORE: f64 = 0.30;
@@ -272,6 +277,38 @@ pub fn similar_nodes(
     scored
 }
 
+/// The pre-mint refusal pool for a filing: every live node plus nodes done
+/// within the last 30 days (a fresh shipped fix answers the filing), scored
+/// at the refusal floor. `now_s` is unix seconds.
+pub fn duplicate_candidates(
+    entry: &Value,
+    entries: &[Value],
+    k: usize,
+    now_s: i64,
+) -> Vec<(String, f64, String)> {
+    let pool: Vec<Value> = entries
+        .iter()
+        .filter(|e| {
+            let done_at = super::workflows::text_at(e, "completed_at")
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .map(|t| t.timestamp());
+            done_at.is_none_or(|t| now_s - t <= DONE_ANSWER_WINDOW_S)
+        })
+        .cloned()
+        .collect();
+    similar_nodes(entry, &pool, k, Some(DEDUP_REFUSE_SCORE))
+}
+
+/// Tokens of free text under the same stopword and length rules as node
+/// scoring, for readers that score a node against something that is not a node.
+pub(crate) fn text_tokens(text: &str) -> BTreeSet<String> {
+    token_re()
+        .find_iter(&text.to_lowercase())
+        .map(|m| m.as_str().to_string())
+        .filter(|t| keep(t))
+        .collect()
+}
+
 /// `fno backlog find --related <id>`: every live node ranked against
 /// `entry` on the rollup score (shared terms, domain, tags, same epic),
 /// across epics, best first, top-K. Self, lineage and superseded rows drop.
@@ -432,36 +469,5 @@ pub fn filing_candidates(entries: &[Value], sidecar: &Path) -> (Vec<Value>, Stri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn row(id: &str, title: &str, extra: Value) -> Value {
-        let mut v = json!({"id": id, "title": title, "domain": "code"});
-        if let (Some(a), Some(b)) = (v.as_object_mut(), extra.as_object()) {
-            for (k, val) in b {
-                a.insert(k.clone(), val.clone());
-            }
-        }
-        v
-    }
-
-    #[test]
-    fn dedup_excludes_the_epic_bonus_and_the_own_lineage() {
-        let child = row(
-            "ab-child",
-            "Fix deployment pipeline flake",
-            json!({"parent": "x-epic"}),
-        );
-        let parent = row(
-            "x-epic",
-            "Deployment pipeline flake",
-            json!({"type": "epic"}),
-        );
-        let other = row("x-dedp0001", "Fix deployment pipeline flake", json!({}));
-        let entries = vec![child.clone(), parent, other];
-        let scored = similar_nodes(&child, &entries, 3, None);
-        assert_eq!(scored.len(), 1, "{scored:?}");
-        assert_eq!(scored[0].0, "x-dedp0001");
-    }
-}
+#[path = "relatedness_tests.rs"]
+mod tests;

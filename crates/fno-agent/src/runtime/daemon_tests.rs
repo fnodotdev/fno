@@ -3,13 +3,14 @@ mod blocking_bound_tests;
 #[path = "daemon/tests/store_socket_sweep_tests.rs"]
 mod store_socket_sweep_tests;
 use super::blocking_bound::directory_bytes_within;
+use super::late_bind::late_bind_codex_sessions_with_transition;
 use super::*;
 use crate::client_commands::RowLiveness;
 
 fn tmp_home(tag: &str) -> AgentsHome {
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "fno-agent-daemon-{}-{}-{}",
+        "fno-daemon-{}-{}-{}",
         tag,
         std::process::id(),
         std::time::SystemTime::now()
@@ -177,7 +178,7 @@ async fn rm_requires_the_post_list_to_prove_the_claude_row_is_gone() {
         "aaabbb11-1111-2222-3333-444444444444",
     );
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "stopped-worker"}));
 
     let response = handle_rm_with(
@@ -239,37 +240,6 @@ fn output_with_timeout_bounds_a_stalled_subprocess() {
         !stalled.status.success(),
         "the killed child reads as a failed call"
     );
-}
-
-#[test]
-fn stop_refusal_names_a_pane_kill_the_mux_parser_accepts() {
-    // The refusal string and the parser drift independently: the refusal
-    // once printed `main:76` while the parser demanded a bare number, so
-    // the instrument named a way out that errored with EXIT_USAGE. Hold
-    // both sides in one test: build the refusal through the same renderer
-    // handle_stop prints (its probe-unanswered branch) and feed the
-    // command to the real parse_pane_args, no hardcoded expected string
-    // anywhere. Kept off handle_stop itself: the mux pane probe shells
-    // bare `fno` from PATH, so on a machine whose live mux runs a session
-    // named `main` the probe answers Absent and the pid branch, which
-    // names no kill command, replaces this one.
-    let printed =
-        stop_refusal_detail::pane_row_refusal("pane-worker", "main", 76, PaneProbe::Unknown, None);
-    let selector = printed
-        .split("Kill the pane: `")
-        .nth(1)
-        .expect("refusal names the kill command")
-        .split('`')
-        .next()
-        .expect("the printed command is backtick-closed")
-        .strip_prefix("fno mux pane kill ")
-        .expect("the printed command is the pane kill command");
-    let op = fno::cli_args::PaneOp::Kill(fno::cli_args::MuxTail { tail: Vec::new() });
-    let parsed = fno::mux_cli::parse_pane_args(&op, &[selector.into()])
-        .expect("the refusal's own command must parse");
-    let cmd = parsed.cmd;
-    assert_eq!(parsed.session.as_deref(), Some("main"));
-    assert!(matches!(cmd, fno::mux_cli::PaneCmd::Kill { pane: 76, .. }));
 }
 
 #[test]
@@ -736,6 +706,7 @@ fn late_bind_does_not_apply_liveness_sampled_from_a_stale_predecessor() {
             Some("session-b".to_string())
         },
         &|session| (session == "session-a").then_some(false),
+        &|_, _| {},
     )
     .unwrap();
 
@@ -744,6 +715,46 @@ fn late_bind_does_not_apply_liveness_sampled_from_a_stale_predecessor() {
     assert_eq!(
         reg.find("pane-a").unwrap().harness_session_id.as_deref(),
         Some("session-c")
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn late_bind_assigns_the_bound_thread_to_its_project_once() {
+    let home = tmp_home("late-bind-project-assign");
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let me = std::process::id();
+    let Some(my_start) = process_start_time(me) else {
+        return;
+    };
+    state::update_registry(&home.registry_json(), |r| {
+        let mut entry = codex_pane_row("pane-a");
+        entry.pid = Some(me);
+        entry.pid_start_time = Some(my_start);
+        entry.cwd = "/work/repo".into();
+        r.entries.push(entry);
+    })
+    .unwrap();
+
+    let calls = std::cell::RefCell::new(Vec::new());
+    for _ in 0..2 {
+        late_bind_codex_sessions_with_transition(
+            &home,
+            &emitter,
+            &|_| Some("thread-1".to_string()),
+            &|_| None,
+            &|cwd, thread| {
+                calls
+                    .borrow_mut()
+                    .push((cwd.to_string(), thread.to_string()))
+            },
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        *calls.borrow(),
+        vec![("/work/repo".to_string(), "thread-1".to_string())]
     );
     std::fs::remove_dir_all(home.root()).ok();
 }
@@ -959,7 +970,10 @@ pub(super) fn test_ctx(home: AgentsHome, worker_bin: PathBuf) -> Ctx {
         home,
         opts: DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin,
+            worker_launch: crate::lane::LaneLaunch::for_image(
+                worker_bin,
+                crate::lane::Lane::Worker,
+            ),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("/dev/null"),
             // Off in tests: a unit test must never spawn a real `fno inbox notify`.
@@ -1057,7 +1071,38 @@ pub(super) fn seed_stream_row(home: &AgentsHome, name: &str, short_id: &str) {
 }
 
 #[test]
+fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
+    let home = short_home("headlessexit");
+    seed_stream_row(&home, "once-run", "abc12346");
+    state::update_registry(&home.registry_json(), |r| {
+        let e = &mut r.entries[0];
+        e.substrate = Some("headless".into());
+        e.status = AgentStatus::Exited;
+        e.result = Some(state::HeadlessResult::Finished);
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+    let req = Request::new(1, "agent.list", json!({}));
+    let response = list_rows::handle_list_with_truth(
+        &ctx,
+        &req,
+        per_handle(|_handle| {
+            let mut p = probe("working").unwrap();
+            p.reachability = Some("unreachable".into());
+            p.basis = Some("process-gone".into());
+            Some(p)
+        }),
+    );
+    let result = response.result().unwrap();
+    let row = &result["agents"][0];
+    assert_eq!(row["status"], "exited");
+    assert_eq!(row["result"], "finished");
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
 fn list_row_key_set_matches_shared_contract() {
+    assert_dnd_follows_the_hold_store();
     const CONTRACT: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../schemas/agents-list-row.json"
@@ -1117,7 +1162,7 @@ fn list_row_key_set_matches_shared_contract() {
         e.substrate = Some("thread".into());
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
 
     let response =
@@ -1303,7 +1348,7 @@ fn list_renders_family1_truth_instead_of_stored_registry_status() {
         registry.entries[0].status = AgentStatus::Orphaned;
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({"status": "writing"}));
 
     let response = list_rows::handle_list_with_truth(
@@ -1425,7 +1470,7 @@ async fn await_driving_turn(ctx: &Ctx, name: &str) -> String {
 fn handle_report_stores_on_matching_row() {
     let home = tmp_home("report-store");
     seed_stream_row(&home, "worker-A", "repA"); // claude_session_uuid = uuid-repA
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(
         1,
         "agent.report",
@@ -1465,4 +1510,80 @@ fn handle_report_stores_on_matching_row() {
         "one inside_leg_report per state change: {events:?}"
     );
     std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// The list row says DND only for a live user hold or the mail-only
+/// capability. A machine-armed conversation hold is its own key, and a
+/// nonzero `mail_held` queue count alone reads as neither.
+fn assert_dnd_follows_the_hold_store() {
+    use fno_mail::hold::{Hold, SetBy};
+    const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
+    let list = |home: &AgentsHome| {
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let req = Request::new(1, "agent.list", json!({}));
+        let response =
+            list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));
+        let result = response.result().unwrap();
+        let key = |k: &str| {
+            result
+                .pointer(&format!("/agents/0/{k}"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        (key("dnd"), key("held_conversation"), key("dnd_until"))
+    };
+    let put = |set_by: SetBy| {
+        let hold = Hold::new(
+            fno_mail::session::SessionId::parse(SID).unwrap(),
+            chrono::Duration::minutes(30),
+            false,
+            chrono::Utc::now(),
+            chrono::Duration::hours(8),
+            set_by,
+            "test",
+        );
+        crate::mail_hold::hold_store().put(&hold).unwrap();
+    };
+    crate::mail_hold::tests::with_hold_env(|_dir| {
+        let home = short_home("dndrow");
+        seed_stream_row(&home, "worker-dnd", "abc12345");
+        state::update_registry(&home.registry_json(), |r| {
+            for e in r.entries.iter_mut() {
+                e.harness_session_id = Some(SID.into());
+                e.mail_held = Some(2);
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            list(&home),
+            (json!(false), json!(false), Value::Null),
+            "a queue count is not DND"
+        );
+        put(SetBy::User);
+        let (dnd, conversation, until) = list(&home);
+        assert_eq!((dnd, conversation), (json!(true), json!(false)));
+        assert!(
+            until.as_str().is_some_and(|s| s.ends_with('Z')),
+            "until: {until}"
+        );
+        put(SetBy::Conversation);
+        let (dnd, conversation, until) = list(&home);
+        assert_eq!((dnd, conversation), (json!(false), json!(true)));
+        assert!(until.is_string());
+        crate::mail_hold::hold_store()
+            .clear(&fno_mail::session::SessionId::parse(SID).unwrap())
+            .unwrap();
+        state::update_registry(&home.registry_json(), |r| {
+            for e in r.entries.iter_mut() {
+                e.delivery_policy = Some("bus-only".into());
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            list(&home),
+            (json!(true), json!(false), Value::Null),
+            "bus-only never ends"
+        );
+        std::fs::remove_dir_all(home.root()).ok();
+    });
 }

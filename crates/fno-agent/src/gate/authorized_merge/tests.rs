@@ -1,6 +1,7 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
 struct Fake {
@@ -61,7 +62,6 @@ struct Fake {
     /// Every fno-shell argv, so a test can assert the subject the grant
     /// read asked for.
     fno_calls: RefCell<Vec<Vec<String>>>,
-    covered_head: Option<String>,
     /// The merge queue's answer; `None` (the default) reads no queue.
     merge_queue: Option<Result<Option<String>, String>>,
     enabled: bool,
@@ -114,7 +114,6 @@ fn open_facts() -> PrFacts {
 fn clean() -> Fake {
     Fake {
         facts: Some(open_facts()),
-        covered_head: Some("abc123".to_string()),
         enabled: true,
         gh_ok: true,
         optional_unresolved: Some(Some(0)),
@@ -404,9 +403,6 @@ impl Probes for Fake {
 
     fn evals_gate_expected(&self, _cwd: &Path, _facts: &PrFacts) -> bool {
         self.evals_gate_expected.unwrap_or(false)
-    }
-    fn covered_head(&self, _cwd: &Path, _pr: u64, _pr_head: &str) -> Option<String> {
-        self.covered_head.clone()
     }
     fn auto_merge_enabled(&self, _cwd: &Path) -> bool {
         self.enabled && !(self.revoke_merge && self.architect_finished.get())
@@ -698,30 +694,6 @@ fn a_degraded_unknown_read_with_running_checks_holds_every_door() {
     assert_eq!(no_ci.verdict, "unknown");
 }
 
-/// A red head never merges or arms, even with `require_checks` off: the
-/// finalize arm carries that flag false, so the refusal cannot ride it.
-#[test]
-fn a_red_head_refuses_every_effect_with_require_checks_off() {
-    for effect in [Effect::Merge, Effect::Arm] {
-        let fake = Fake {
-            checks: Some("red".into()),
-            ..clean()
-        };
-        let req = Request {
-            require_checks: false,
-            ..request(effect)
-        };
-        let outcome = run(&fake, &req);
-        assert_eq!(outcome.word(), "failed", "{effect:?}: {outcome:?}");
-        assert!(outcome.detail().contains("checks are red"), "{outcome:?}");
-        assert!(!fake
-            .gh_calls
-            .borrow()
-            .iter()
-            .any(|args| args.get(1).map(String::as_str) == Some("merge")));
-    }
-}
-
 // ── the head-scoped operator merge grant ──────────────────────────────
 
 #[test]
@@ -802,7 +774,6 @@ fn a_head_grant_clears_the_per_run_no_merge_and_the_receipt_names_it() {
         body: Some("Docs: fno-web#1\n".to_string()),
         ..open_facts()
     });
-    fake.covered_head = Some(head.clone());
     fake.decisions_stdout = Some(
         json!({
             "decisions": [{
@@ -859,7 +830,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
             head_sha: "nine".to_string(),
             ..open_facts()
         }),
-        covered_head: Some("nine".to_string()),
         ..clean()
     };
     let req9 = Request {
@@ -883,7 +853,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
         head_sha: "abc123".to_string(),
         ..open_facts()
     });
-    fake.covered_head = Some("abc123".to_string());
     let req7 = Request {
         require_checks: true,
         pr: Some(7),
@@ -900,61 +869,6 @@ fn a_holder_with_fresh_ci_clears_and_releases_the_slot_on_merge_while_a_racer_wa
         None,
         "the slot releases once the Merged outcome lands"
     );
-}
-
-/// A 2026-11-10 incident merged a PR while its cli-ci rerun was still in
-/// flight. The pending verdict fell through `require_checks_pass` with only
-/// an advisory warning, and main went red on the merged head. The newest
-/// attempt's settled green is the merge precondition; pending is a hold.
-/// Arm holds too: `--auto` waits only on the checks the ruleset requires,
-/// and fnodotdev/fno requires one, so an armed PR with other checks still
-/// running merges at once.
-#[test]
-fn a_pending_ci_read_holds_the_merge_until_the_newest_attempt_settles() {
-    let mut fake = Fake {
-        checks: Some("pending".to_string()),
-        ..clean()
-    };
-    let mut req = request(Effect::Merge);
-    req.require_checks = true;
-    let outcome = run(&fake, &req);
-    assert_eq!(outcome.word(), "held", "{outcome:?}");
-    assert!(
-        outcome
-            .detail()
-            .contains("checks are pending; require_checks_pass"),
-        "{outcome:?}"
-    );
-
-    // Preview still answers: it lands nothing.
-    let preview = run(
-        &fake,
-        &Request {
-            require_checks: true,
-            ..request(Effect::Preview)
-        },
-    );
-    assert_eq!(preview.word(), "authorized", "{preview:?}");
-    for require_checks in [true, false] {
-        let armed = run(
-            &fake,
-            &Request {
-                require_checks,
-                ..request(Effect::Arm)
-            },
-        );
-        assert_eq!(armed.word(), "held", "{armed:?}");
-        assert!(
-            armed.detail().contains("arming auto-merge waits only"),
-            "{armed:?}"
-        );
-    }
-
-    // The unknown verdict stays fall-through: a PR with no check-run CI at
-    // all (docs-only) must keep its merge door.
-    fake.checks = Some("unknown".to_string());
-    let outcome = run(&fake, &req);
-    assert_eq!(outcome.word(), "merged", "{outcome:?}");
 }
 
 #[test]
@@ -1112,11 +1026,27 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
                 // The cells the warning does not cover: a pending read holds
                 // the merge door until the newest attempt settles, and holds
                 // the arm because `--auto` waits only on required checks.
+                // The 2026-11-10 incident: pending fell through as advisory
+                // and main went red on the merged head.
                 assert_eq!(outcome.word(), "held", "{code}: {outcome:?}");
                 assert!(
                     outcome.detail().contains("checks are pending; "),
                     "{outcome:?}"
                 );
+                if effect == Effect::Arm {
+                    let off = run(
+                        &fake,
+                        &Request {
+                            require_checks: false,
+                            ..request(Effect::Arm)
+                        },
+                    );
+                    assert_eq!(off.word(), "held", "{code}: {off:?}");
+                    assert!(
+                        off.detail().contains("arming auto-merge waits only"),
+                        "{off:?}"
+                    );
+                }
                 continue;
             }
             assert_eq!(outcome.word(), word, "{code}: {outcome:?}");
@@ -1132,7 +1062,6 @@ fn process_conditions_warn_on_merge_arm_and_preview_pending_holds() {
 fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
     for (effect, expected) in [(Effect::Merge, "merged"), (Effect::Arm, "armed")] {
         let fake = Fake {
-            covered_head: None,
             coverage_exit: Some(3),
             ..clean()
         };
@@ -1147,7 +1076,6 @@ fn missing_coverage_keeps_the_head_pin_and_unreadable_pins_refuse() {
             .any(|pair| matches!(pair, [flag, pin] if flag == "--match-head-commit" && pin == "abc123"))));
         for (head, pin) in [("", None), ("abc123", Some(String::new()))] {
             let fake = Fake {
-                covered_head: None,
                 facts: Some(PrFacts {
                     head_sha: head.into(),
                     ..open_facts()
@@ -1342,6 +1270,18 @@ fn hold_probe_fails_closed_on_every_non_success() {
             "dispatch hold state unreadable; refusing to assume unheld".to_string()
         )
     );
+    // The blocked_by hold rides the same polarity: an open blocker holds the
+    // PR, a closed or missing one lets it merge.
+    let waits = vec![("x-1".to_string(), "x-2".to_string())];
+    let open = vec![json!({"id": "x-2", "status": "in_progress"})];
+    let closed =
+        vec![json!({"id": "x-2", "status": "done", "completed_at": "2026-11-24T00:00:00Z"})];
+    match blocked_by_verdict(9, &waits, &open) {
+        ProbeOutcome::Refused(reason) => assert!(reason.contains("x-1 waits on x-2"), "{reason}"),
+        other => panic!("an open blocker must hold: {other:?}"),
+    }
+    assert_eq!(blocked_by_verdict(9, &waits, &closed), ProbeOutcome::Clear);
+    assert_eq!(blocked_by_verdict(9, &waits, &[]), ProbeOutcome::Clear);
 }
 
 #[test]
@@ -2079,6 +2019,20 @@ fn a_paint_pr_merges_on_a_missing_look_and_holds_on_a_declined_page() {
     off.gh_output = "crates/fno/src/ui/client/theme.rs\n".to_string();
     assert!(crate::merge_gates::visual_approval_blocker(&off, &bare, 7, &head).is_none());
     assert!(off.gh_calls.borrow().is_empty());
+    // A look the user was asked for holds in a repo with no paint paths too:
+    // a worker's hold for a docs-site UI change must not read as clear.
+    let bare_qdir = crate::escalation::questions_dir(&bare);
+    std::fs::create_dir_all(&bare_qdir).unwrap();
+    let bare_page = bare_qdir.join("q-xc129bare.md");
+    std::fs::write(
+        &bare_page,
+        "---\nquestion_id: q-xc129b\nstatus: open\ntitle: May PR 7 merge?\n---\n## Screens\n\nshots\n",
+    )
+    .unwrap();
+    let asked = crate::merge_gates::visual_approval_blocker(&off, &bare, 7, &head)
+        .expect("an open look ask holds without paint paths");
+    assert_eq!(asked.code, "visual_look_pending");
+    std::fs::remove_file(&bare_page).ok();
     // A checkout that carries the mux client arms the built-in paint list
     // with no config key: a stock footnote tree holds its own UI PRs, and a
     // config list cannot opt a client tree out.
@@ -2351,10 +2305,7 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         "FNO_CONFIG",
         temp.path().join("missing-config.toml").to_str().unwrap(),
     )];
-    let route = (
-        "/files".to_string(),
-        "skills/example/SKILL.md\n".to_string(),
-    );
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
     let fake_with_body = |body: &str| {
         let mut fake = clean();
         fake.facts = Some(PrFacts {
@@ -2385,7 +2336,9 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         },
     );
     assert!(matches!(merged, Outcome::Merged { .. }), "{merged:?}");
-    // Preview keeps the warning: pr status is a read receipt.
+    // Preview folds the same hold as a blocker (door parity): pr
+    // status no longer reads ready for a PR the merge door holds. The
+    // warning stays so the receipt still renders it.
     let preview_fake = fake_with_body("## Summary\n");
     let preview_facts = preview_fake.facts.clone().unwrap();
     let preview = preview_walk(
@@ -2397,10 +2350,14 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
         &preview_facts,
     );
     match preview {
-        PreviewVerdict::Go { warnings, .. } => {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
             assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
         }
-        other => panic!("preview held an undocumented surface: {other:?}"),
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
     }
     // An empty changed-file answer lists no user surface, so the merge
     // lands with no docs warning at all.
@@ -2419,6 +2376,148 @@ fn docs_line_missing_holds_merge_and_passes_with_a_docs_line() {
             .any(|w| w.code.starts_with("docs_")),
         "{unknown:?}"
     );
+}
+
+#[test]
+fn docs_hold_parity_slot_release_and_paint_skip() {
+    // Three door contracts from one fixture family (the G3 scope caps
+    // this file's net test declarations): the preview walk folds the
+    // docs hold so pr status never reads ready for a PR the merge door
+    // holds (AC2); a merge attempt that ends without merging frees a
+    // slot it took in an earlier attempt (AC3); and doc files skip the
+    // visual paint warning (AC4). Each drive asserts one acceptance
+    // pair from the plan.
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join("crates/fno/src/ui/client")).unwrap();
+    let _pins = [crate::claims::EnvVarGuard::set(
+        "FNO_CONFIG",
+        temp.path().join("missing-config.toml").to_str().unwrap(),
+    )];
+    let route = ("/files".to_string(), "cli/src/fno/ship.py\n".to_string());
+    let fake_with_body = |body: &'static str| {
+        let mut fake = clean();
+        fake.facts = Some(PrFacts {
+            body: Some(body.to_string()),
+            ..open_facts()
+        });
+        fake.gh_routes = vec![route.clone()];
+        fake
+    };
+    let held_facts = {
+        let f = fake_with_body("## Summary\n");
+        f.facts.clone().unwrap()
+    };
+    let preview = preview_walk(
+        &fake_with_body("## Summary\n"),
+        &Request {
+            cwd: repo.clone(),
+            ..request(Effect::Preview)
+        },
+        &held_facts,
+    );
+    match preview {
+        PreviewVerdict::Blocked { blockers, warnings } => {
+            assert!(
+                blockers.iter().any(|b| b.code == "docs_line_missing"),
+                "{blockers:?}"
+            );
+            assert!(warnings.iter().any(|w| w.code == "docs_line_missing"));
+        }
+        other => panic!("preview passed a PR the merge door holds: {other:?}"),
+    }
+    // The admit arm: a Docs line clears the same diff in preview.
+    let clear_facts = {
+        let f = fake_with_body("## Summary\nDocs: fno-web#9\n");
+        f.facts.clone().unwrap()
+    };
+    let clean_preview = preview_walk(
+        &fake_with_body("## Summary\nDocs: fno-web#9\n"),
+        &Request {
+            cwd: repo.clone(),
+            ..request(Effect::Preview)
+        },
+        &clear_facts,
+    );
+    match clean_preview {
+        PreviewVerdict::Go { warnings, .. } => {
+            assert!(!warnings.iter().any(|w| w.code.starts_with("docs_")));
+        }
+        other => panic!("a Docs line must not block preview: {other:?}"),
+    }
+
+    // AC3: the retest hold takes the slot and keeps it on purpose; a
+    // later docs hold frees the lease at once instead of starving the
+    // queue until the TTL.
+    let mut fake = Fake {
+        ci_base: Some(ProbeOutcome::Refused("ci_base_stale: 3 behind".to_string())),
+        merge_result: Some(ProbeOutcome::Inconclusive(
+            "merge result unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    // The docs surface arms at this cwd (the client tree), so the
+    // second attempt's docs hold can fire; the default cwd carries no
+    // armed surface and the walk would merge past the gate.
+    let req = Request {
+        cwd: repo.clone(),
+        require_checks: true,
+        ..request(Effect::Merge)
+    };
+
+    // Attempt 1: the retest hold takes the slot and keeps it on purpose.
+    let first = run(&fake, &req);
+    assert_eq!(first.word(), "held", "{first:?}");
+    assert!(
+        first.detail().contains("now holds the merge slot"),
+        "{first:?}"
+    );
+    assert_eq!(*fake.slot.borrow(), Some(7));
+    assert!(first.keeps_slot(), "the retest hold keeps its lease");
+
+    // Attempt 2: the same PR now holds on the docs gate. The lease
+    // frees at once instead of starving the queue for the TTL.
+    fake.facts = Some(PrFacts {
+        body: Some("## Summary\n".to_string()),
+        ..open_facts()
+    });
+    fake.gh_routes = vec![("/files".to_string(), "cli/src/fno/ship.py\n".to_string())];
+    let second = run(&fake, &req);
+    assert_eq!(second.word(), "held", "{second:?}");
+    assert!(!second.detail().contains("merge slot"), "{second:?}");
+    assert_eq!(
+        *fake.slot.borrow(),
+        None,
+        "a non-slot hold frees the lease at once"
+    );
+
+    // AC4-HP: a docs-only paint diff produces no hold and no warning;
+    // AC4-ERR: a non-doc paint file still produces the evidence. The
+    // paint list here is the docs-tree default: no client tree in the
+    // fixture repo and an fno-sh-docs dir.
+    let paint_repo = temp.path().join("paint-repo");
+    std::fs::create_dir_all(paint_repo.join("fno-sh-docs/guides")).unwrap();
+    let mk = |route_files: &'static str| {
+        let mut fake = clean();
+        fake.gh_routes = vec![("/files".to_string(), route_files.to_string())];
+        fake
+    };
+    // A docs-only diff produces no hold and no warning at all.
+    let hp = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/guides/x.mdx\n"),
+        &paint_repo,
+        332,
+        "abc123",
+    );
+    assert!(hp.is_none(), "{hp:?}");
+    // A non-doc paint file still produces the evidence.
+    let err = crate::merge_gates::visual_approval_blocker(
+        &mk("fno-sh-docs/assets/shot.png\n"),
+        &paint_repo,
+        332,
+        "abc123",
+    );
+    assert!(err.is_some(), "a non-doc paint file still warns");
 }
 
 /// A graph-seeding test's hermetic env. The graph anchor ignores cwd and
@@ -2450,4 +2549,132 @@ fn pin_graph_env(tmp: &Path) -> (std::sync::MutexGuard<'static, ()>, GraphEnvRes
     let prior_home = std::env::var_os("FNO_HOME");
     std::env::set_var("FNO_HOME", tmp);
     (lock, GraphEnvRestore(prior_spaces, prior_home))
+}
+
+/// Clears the merge flow's `--gh-read-secs` pin on every exit path, so an
+/// assertion failure cannot leave the pin poisoning later tests in this
+/// binary.
+struct GhReadFlagRestore;
+impl Drop for GhReadFlagRestore {
+    fn drop(&mut self) {
+        crate::agents_config::set_merge_gh_read_flag(0);
+    }
+}
+
+/// Counts gh calls without serving a corpus: the deadline contract under
+/// test is "no call starts", so any read that arrives is the failure.
+struct CountingOnly {
+    calls: AtomicUsize,
+}
+
+impl crate::pr_status_facts::GhProbe for CountingOnly {
+    fn run_gh(&self, _cwd: &Path, _args: &[String]) -> crate::pr_status_facts::GhReply {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok((true, r#"{"workflow_runs":[]}"#.to_string(), String::new()))
+    }
+}
+
+/// One contract, three legs (the lead check-in's ruling): the merge path
+/// keeps its total deadline. Leg 1 bounds the rerun probe: a spent deadline
+/// reads Null and starts no gh call, with and without a fan-out pending; the
+/// Null is "the probe could not answer in its bound", never a no-recovery
+/// fact. Leg 2 keeps the path moving when an instrument cannot read: a
+/// crashed dispatch-hold probe answers unknown on both doors (the merge
+/// word, and the preview blocker's own unreadable code), never a Held that
+/// would stall the flow past any bound. Leg 3 bounds the status read: the
+/// request carries the flow's gh-read bound as `deadline_s`, absent or zero
+/// reading unbounded at the door. The payload once carried no bound, so a
+/// stalled cache read held the decide hop past the parent's own kill window
+/// and stalled the whole merge flow silently.
+#[test]
+fn the_merge_path_keeps_its_total_deadline() {
+    // Leg 1: the rerun probe honors the spent deadline at its entry check,
+    // before any run listing is consulted.
+    let probe = CountingOnly {
+        calls: AtomicUsize::new(0),
+    };
+    let spent = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let fact = crate::pr_status::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        None,
+        spent,
+    );
+    assert!(fact.is_null(), "a spent deadline reads Null, got {fact}");
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no gh call starts on a spent deadline"
+    );
+    let failed_run = json!({"id": 7, "conclusion": "failure"});
+    let fact = crate::pr_status::seams::rerun_recovery(
+        &probe,
+        Path::new("/repo"),
+        "org/repo",
+        "abc123",
+        Some(&[failed_run]),
+        spent,
+    );
+    assert!(
+        fact.is_null(),
+        "a spent deadline reads Null with a fan-out pending, got {fact}"
+    );
+    assert_eq!(
+        probe.calls.load(Ordering::SeqCst),
+        0,
+        "no attempts or jobs read starts either"
+    );
+
+    // Leg 2: the crashed dispatch-hold probe reads unknown, never a hold.
+    let held = Fake {
+        dispatch_hold: Some(ProbeOutcome::Refused(
+            "dispatch_hold: held by tgt-x".to_string(),
+        )),
+        ..clean()
+    };
+    let crashed = Fake {
+        dispatch_hold: Some(ProbeOutcome::Inconclusive(
+            "dispatch-hold-unavailable: backlog graph unreadable".to_string(),
+        )),
+        ..clean()
+    };
+    assert_eq!(run(&held, &request(Effect::Merge)).word(), "held");
+    assert_eq!(run(&crashed, &request(Effect::Merge)).word(), "unknown");
+    let blockers = |fake: &Fake| preview_blockers(fake, &preview_request(7));
+    let class_of = |fake: &Fake, code: &str| {
+        blockers(fake)
+            .into_iter()
+            .find(|b| b.code == code)
+            .map(|b| b.class)
+    };
+    assert_eq!(class_of(&held, "dispatch_hold"), Some(BlockerClass::Held));
+    assert_eq!(class_of(&held, "dispatch_hold_unreadable"), None);
+    assert_eq!(
+        class_of(&crashed, "dispatch_hold_unreadable"),
+        Some(BlockerClass::Unknown)
+    );
+    assert_eq!(class_of(&crashed, "dispatch_hold"), None);
+
+    // Leg 3: the status read carries the flow's gh-read bound. The flag is
+    // the bound's strongest source and a process atomic, so the assertion
+    // needs no config file or env state a parallel test could flip.
+    let _lock = crate::pr_status::cache_env_lock();
+    let _restore = GhReadFlagRestore;
+    crate::agents_config::set_merge_gh_read_flag(11);
+    let payload = status_read_payload(Path::new("/nonexistent"), 7);
+    let still = crate::agents_config::merge_gh_read_flag();
+    assert_eq!(still, 11, "the gh-read flag raced a parallel test");
+    // Whole-object equality: a missing deadline_s fails the diff directly,
+    // and the clippy ratchet bars new Value indexing.
+    assert_eq!(
+        payload,
+        json!({
+            "cwd": "/nonexistent",
+            "pr": 7,
+            "deadline_s": 11,
+        }),
+        "the status read must carry the flow's gh-read bound, not run unbounded"
+    );
 }

@@ -17,6 +17,7 @@
 //! cancellation, gate-blocked; retryable),
 //! `ungraded` (worker ran, no grader result; retryable),
 //! `legacy` (no structured evidence; never guessed, never retryable).
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde_json::json;
 use serde_json::Map;
@@ -182,6 +183,14 @@ fn classify_obs(obs: &Map<String, Value>) -> Verdict {
     if bool_field(obs, "gate_blocked") == Some(true) {
         return retry("unavailable");
     }
+    // A grader verdict outranks a stall: the sealed artifact is what the
+    // eval grades, and the sanctioned answer itself arms a background
+    // watcher that holds the run to its wall.
+    if bool_field(obs, "grader_ran") == Some(true) {
+        if let Some(passed) = bool_field(obs, "grader_passed") {
+            return graded(passed);
+        }
+    }
     // A worker that started and ran out its budget is a stall, scored as a
     // failed grade. Rows from before this rule carry worker_started=false.
     if bool_field(obs, "worker_timed_out") == Some(true)
@@ -289,7 +298,7 @@ fn bank_unchanged(dir: &str, rev: &str) -> bool {
             &format!("{rev}^{{commit}}"),
         ])
         .current_dir(dir)
-        .output();
+        .output_bounded(LOCAL_SECS);
     match verify {
         Ok(o) if o.status.success() => {}
         _ => return false,
@@ -319,7 +328,7 @@ pub(crate) fn bank_same(dir: &str, a: &str, b: &str) -> bool {
             ":(exclude)evals/bank/failure-types.yaml",
         ])
         .current_dir(dir)
-        .output();
+        .output_bounded(LOCAL_SECS);
     matches!(diff, Ok(o) if o.status.success())
 }
 

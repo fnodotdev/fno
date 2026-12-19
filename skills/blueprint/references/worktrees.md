@@ -76,7 +76,9 @@ uv sync
 Persist state across worktrees by symlinking to main repo:
 
 ```bash
-MAIN_REPO=$(git rev-parse --path-format=absolute --git-common-dir | sed 's/\/.git$//')
+# git under 2.31 echoes --path-format=absolute back as stdout's first line,
+# so the plain read joined to the dir is the safe form on every git here.
+MAIN_REPO="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)"
 
 if [[ -d "$MAIN_REPO/.fno" ]]; then
   if [[ ! -e "$WORKTREE_PATH/.fno" ]]; then
@@ -94,7 +96,7 @@ fi
 
 **Why symlink:**
 - Shared `target-state.md` for pipeline continuity across worktrees
-- Shared `ledger.json` for complete feature history
+- Shared run rows in the event store for complete feature history
 - Shared `STATE.md` for wave progress tracking
 
 ### 4. Verify Clean Baseline

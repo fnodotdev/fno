@@ -242,6 +242,7 @@ impl Http for Curl {
         if let Some(b) = body {
             config.push_str(&format!("data = \"{}\"\n", quoted(b)));
         }
+        // unbounded wait is safe: the stdin config carries max-time
         let out = std::process::Command::new("curl")
             .args(["--config", "-"])
             .stdin(std::process::Stdio::piped())

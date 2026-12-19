@@ -9,10 +9,25 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 const TAG_REQUEST: u8 = 1;
 const TAG_RESPONSE: u8 = 4;
@@ -37,8 +52,9 @@ fn temp_home(tag: &str) -> PathBuf {
 }
 
 fn spawn_keeper(tag: &str, graph: &Path, sock: &Path) -> Keeper {
-    let child = Command::new(WORKER_BIN)
-        .args([
+    let child = common::lane_child_command(
+        "worker",
+        &[
             "--store-keeper",
             "--sock",
             sock.to_str().unwrap(),
@@ -46,11 +62,12 @@ fn spawn_keeper(tag: &str, graph: &Path, sock: &Path) -> Keeper {
             graph.to_str().unwrap(),
             "--session",
             tag,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn store keeper");
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn store keeper");
     Keeper { child }
 }
 

@@ -20,11 +20,11 @@ Set the targets. Your agents do the rest. Say F[no] to mostly done.
 - fno runs as a plugin on any harness that accepts plugins and hooks. Claude Code, Codex, OpenCode, and agy are wired today, with a standalone CLI underneath.
 - Point it at a feature description or a backlog node. It plans, builds with TDD, reviews its own diff, and opens the PR.
 
-![The fno mux with four agent panes working fno tasks, a sideline roster, and a live status row](docs/images/ux-shot-live-fleet.png)
+![The fno mux with three agent panes working fno tasks, a sideline roster, and a live status row](docs/images/ux-shot-live-fleet.png)
 
 ## Install
 
-The line at the top installs the `fno` binaries into `~/.fno/install/bin`. It wires the plugin into every agent CLI it finds and runs the one-time setup with defaults. `FNO_NO_WIRE=1` skips the wiring and the setup. `fno config setup run --check` names anything the machine still lacks. Keep it current with `fno update`.
+The line at the top installs the `fno` binaries into `~/.fno/install/bin`. On a terminal, run `fno` next: its first screen wires the plugin into every agent CLI it finds with one keypress. Without a terminal (an agent or CI), or with `--yes`, the installer wires the CLIs and runs the one-time setup with defaults itself. `FNO_NO_WIRE=1` skips the wiring and the setup. `fno config setup run --check` names anything the machine still lacks. Keep it current with `fno update`.
 
 [docs/install.md](docs/install.md) covers the other routes: plugin marketplaces, Homebrew, a source build from a clone, and each harness.
 

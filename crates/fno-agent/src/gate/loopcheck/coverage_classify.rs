@@ -536,6 +536,7 @@ pub fn classify_coverage_tiled(
         verdicts,
         github_approval_satisfies,
         fail_at_head,
+        min_reviewers_shortfall: None,
     }
 }
 
@@ -617,6 +618,12 @@ pub(super) fn coverage_event_data_full(
     // spent (review_count). The coverage word and the count answer different
     // questions; a fail round moves the count while the word stays red.
     data["reviewed_count"] = serde_json::json!(review_count::reviewed_count(rep, tiling));
+    // the reviewer-count floor verdict rides every row it fails, so
+    // the loop gate's terminal, the published status, and the merge gate's
+    // event read all see one stamp instead of re-deriving the floor.
+    if let Some(shortfall) = &rep.min_reviewers_shortfall {
+        data["min_reviewers_shortfall"] = serde_json::json!(shortfall);
+    }
     if let Coverage::Covered(_) = &rep.coverage {
         // How much of that count is the author reviewing its own diff. Nothing
         // gates on it: self-review is the DEFAULT path (`self_review_required`

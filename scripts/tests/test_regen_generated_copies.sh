@@ -63,6 +63,18 @@ run_regen() {
     pass "$name"
 }
 
+# run_check NAME WANT_EXIT DIR [NEEDLE...] - same harness, --check mode.
+run_check() {
+    local name="$1" want="$2" dir="$3" needle out rc
+    shift 3
+    out="$(cd "$dir" && "${PYRUN[@]}" "$SCRIPT" --check 2>&1)"; rc=$?
+    if [[ $rc -ne $want ]]; then fail "$name: want exit $want got $rc ($out)"; return 1; fi
+    for needle in "$@"; do
+        if [[ "$out" != *"$needle"* ]]; then fail "$name: output lacks '$needle' ($out)"; return 1; fi
+    done
+    pass "$name"
+}
+
 # AC1: the spliced twin is refused by name, and a twin newer than its source
 # that a rebuild would change is refused with no write. Both twins keep their
 # bytes and the run fails.
@@ -104,6 +116,60 @@ fi
 run_regen \
     "AC2: a second run finds the fresh bytes" 0 "$TMP/forward" \
     "fresh: crates/fno/src/generic.rs"
+
+# AC3: --check refuses a drifted copy before a push, naming
+# the source and the regen command, and writes nothing. The specimen: a
+# worker rewrote the events_schema.json twins through a python script the
+# PreToolUse gate cannot see, and the drift surfaced as red CI build jobs.
+fixture_check() {
+    local dir="$1"
+    mkdir -p "$dir/crates/fno/src" "$dir/crates/fno-agent/src/runtime/event_store"
+    printf 'event_types: []\n' > "$dir/crates/fno-agent/src/runtime/event_store/schema.yaml"
+    {
+        printf 'crates/fno-agent/src/runtime/event_store/events_schema.json\tcrates/fno-agent/src/runtime/event_store/schema.yaml\tFNO_SYNC_EVENTS_SCHEMA=1 cargo build --manifest-path crates/fno-agent/Cargo.toml\n'
+        printf 'crates/fno/src/generic.rs\tcrates/fno-agent/src/generic.rs\t%s\n' "$REGEN"
+    } > "$dir/generated-artifacts.tsv"
+    printf 'fn a() {}\n\n#[cfg(test)]\nmod tests {\n}\n' > "$dir/crates/fno-agent/src/generic.rs"
+}
+
+fixture_check "$TMP/check"
+run_regen "AC3: the fixture regens forward" 0 "$TMP/check" "rebuilt:"
+run_check "AC3: --check passes a fresh tree" 0 "$TMP/check" "check: clean"
+
+# The specimen class: the copy was rewritten after its source's last edit,
+# so the newer-copy guard fires; the refusal still names source schema.yaml.
+printf '{"drifted": true}\n' > "$TMP/check/crates/fno-agent/src/runtime/event_store/events_schema.json"
+touch -t 202001010000 "$TMP/check/crates/fno-agent/src/runtime/event_store/schema.yaml"
+touch -t 202101010000 "$TMP/check/crates/fno-agent/src/runtime/event_store/events_schema.json"
+BEFORE_EVENTS="$(cat "$TMP/check/crates/fno-agent/src/runtime/event_store/events_schema.json")"
+BEFORE_GENERIC="$(cat "$TMP/check/crates/fno/src/generic.rs")"
+run_check \
+    "AC3: --check refuses a script-rewritten events copy, naming schema.yaml" 1 "$TMP/check" \
+    "schema.yaml"
+# The stale-twin class: the source moved on and the twin never regenerated;
+# the refusal names the source and the manifest's regen command. The new
+# function goes before the test module: the shaped split discards anything
+# after it, so an append would rebuild identical bytes.
+printf 'fn a() {}\nfn b() {}\n\n#[cfg(test)]\nmod tests {\n}\n' > "$TMP/check/crates/fno-agent/src/generic.rs"
+touch -t 202101010000 "$TMP/check/crates/fno-agent/src/generic.rs"
+touch -t 202001010000 "$TMP/check/crates/fno/src/generic.rs"
+run_check \
+    "AC3: --check refuses a stale twin with source and regen command" 1 "$TMP/check" \
+    "source crates/fno-agent/src/generic.rs" \
+    "$REGEN"
+AFTER_EVENTS="$(cat "$TMP/check/crates/fno-agent/src/runtime/event_store/events_schema.json")"
+AFTER_GENERIC="$(cat "$TMP/check/crates/fno/src/generic.rs")"
+if [[ "$BEFORE_EVENTS" == "$AFTER_EVENTS" && "$BEFORE_GENERIC" == "$AFTER_GENERIC" ]]; then
+    pass "AC3: --check wrote nothing"
+else
+    fail "AC3: --check wrote nothing"
+fi
+out="$(cd "$TMP/check" && "${PYRUN[@]}" "$SCRIPT" --bogus 2>&1)"; rc=$?
+if [[ $rc -ne 0 && "$out" == *"usage"* ]]; then
+    pass "AC3: an unknown argument is refused by name"
+else
+    fail "AC3: an unknown argument is refused by name (exit $rc: $out)"
+fi
 
 printf '[rgc] RESULTS: %d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

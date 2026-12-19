@@ -184,3 +184,30 @@ fn a_beat_samples_an_activity_ring_and_the_card_wins() {
     let s3 = sessions3.iter().find(|s| s.name == "a").unwrap();
     assert_eq!(s3.activity, Some(json!([[1, 1], [2, 2]])));
 }
+
+#[test]
+fn fleet_beacon_demo_host_renames_only_the_local_machine_row() {
+    let machines = [
+        machine("mac-a", "studio-a", 1000),
+        machine("mac-b", "laptop-b", 1000),
+    ];
+    let map = map_json_as(
+        &machines,
+        &[],
+        "mac-a",
+        1010,
+        DEFAULT_FRESH_S,
+        Some("demo-host".into()),
+    );
+    let hosts = |map: &Value| -> Vec<String> {
+        map.get("machines")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|m| m.get("host").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(hosts(&map), ["demo-host", "laptop-b"]);
+    let plain = map_json_as(&machines, &[], "mac-a", 1010, DEFAULT_FRESH_S, None);
+    assert_eq!(hosts(&plain), ["studio-a", "laptop-b"]);
+}

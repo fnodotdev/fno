@@ -13,7 +13,7 @@ use crate::provenance::{
 use crate::state::RegistryEntry;
 use serde_json::Value;
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How recent a typed turn must be to hold a session: 15 minutes.
 pub(crate) const WINDOW_SECS: i64 = 15 * 60;
@@ -32,7 +32,7 @@ fn typed(p: Provenance) -> bool {
 }
 
 /// First `open`..`close` block body in `text`, trimmed.
-fn xml_block<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+pub(crate) fn xml_block<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
     let rest = &text[start..];
     let body = match rest.find(close) {
@@ -50,7 +50,7 @@ fn xml_block<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
 /// Compared on the reminder-stripped text the classifier reads; anything
 /// subtler fails open, keeping today's hold rather than exempting a turn a
 /// person typed.
-fn is_spawn_seed_turn(text: &str, seed: &str) -> bool {
+pub(crate) fn is_spawn_seed_turn(text: &str, seed: &str) -> bool {
     let text = crate::provenance::system_reminder_re()
         .replace_all(text, "")
         .to_string();
@@ -69,7 +69,14 @@ fn is_spawn_seed_turn(text: &str, seed: &str) -> bool {
     let mut seed_parts = seed.splitn(2, char::is_whitespace);
     let command = seed_parts.next().unwrap_or("");
     let rest = seed_parts.next().unwrap_or("").trim();
-    name == command && args == rest
+    bare_command(name) == bare_command(command) && args == rest
+}
+
+/// A command token without its slash or `fno:` namespace: the pane door
+/// delivers `/target` and claude renders `/fno:target`, one command.
+fn bare_command(token: &str) -> &str {
+    let token = token.trim_start_matches(['/', '$']);
+    token.strip_prefix("fno:").unwrap_or(token)
 }
 
 /// The bus index both arms classify with, read off the state root the way
@@ -78,6 +85,20 @@ fn bus_for(home: &crate::paths::AgentsHome) -> BusIndex {
     BusIndex::load(&crate::mail_paths::bus_log_path(
         home.root().parent().unwrap_or(home.root()),
     ))
+}
+
+/// True when the mux witnessed a human Enter for `session` within the bind
+/// window of the turn at `turn_epoch`: an `operator_submit` row from
+/// `SUBMIT_WINDOW_AFTER_MS` before the turn to `SUBMIT_WINDOW_BEFORE_MS`
+/// after it. The same window the intel fold binds a turn to its submit with.
+fn witnessed_submit(journal: &Path, session: &str, turn_epoch: f64) -> bool {
+    let turn_ms = (turn_epoch * 1000.0) as i64;
+    crate::operator_witness::submitted_since(
+        journal,
+        session,
+        turn_ms - crate::operator_witness::SUBMIT_WINDOW_AFTER_MS,
+        turn_ms,
+    )
 }
 
 /// The newest typed turn in ONE transcript, as an age in seconds; `None`
@@ -91,6 +112,7 @@ fn typed_age_in_file(
     session: &str,
     now: i64,
     spawn_payload: Option<&str>,
+    witness: Option<&Path>,
 ) -> Option<i64> {
     let Ok(file) = std::fs::File::open(path) else {
         return None;
@@ -118,6 +140,13 @@ fn typed_age_in_file(
         let Some(ts) = turn_ts_epoch(&obj) else {
             continue;
         };
+        // A row footnote minted counts only turns the mux witnessed. Its
+        // first turn is a spawn payload no recorded seed need match (enriched
+        // after the row was written, or a lead's own wording), and a person
+        // typing into a worker pane always leaves an operator_submit row.
+        if witness.is_some_and(|journal| !witnessed_submit(journal, session, ts)) {
+            continue;
+        }
         let age = (now - ts as i64).max(0);
         newest = Some(newest.map_or(age, |n: i64| n.min(age)));
     }
@@ -128,13 +157,16 @@ fn typed_age_in_file(
 /// when no transcript holds one. A row without a parseable timestamp
 /// cannot testify; a future stamp reads as now. `spawn_payload` is the
 /// row's recorded seed: a typed turn matching it is the machine's spawn
-/// payload, never a person, and never holds.
+/// payload, never a person, and never holds. `witness` is the events journal
+/// a footnote-minted row must find an `operator_submit` in; `None` keeps the
+/// unwitnessed read for rows a person started by hand.
 pub(crate) fn newest_typed_turn_age_s(
     paths: &[PathBuf],
     bus: &BusIndex,
     session: &str,
     now: i64,
     spawn_payload: Option<&str>,
+    witness: Option<&Path>,
 ) -> Option<i64> {
     let mut newest: Option<i64> = None;
     for path in paths {
@@ -149,11 +181,17 @@ pub(crate) fn newest_typed_turn_age_s(
                 continue;
             }
         }
-        if let Some(age) = typed_age_in_file(path, bus, session, now, spawn_payload) {
+        if let Some(age) = typed_age_in_file(path, bus, session, now, spawn_payload, witness) {
             newest = Some(newest.map_or(age, |n: i64| n.min(age)));
         }
     }
     newest
+}
+
+/// The journal a row's typed turns must be witnessed in: footnote minted a
+/// `spawn` row, so only a witnessed human Enter can be a person's turn.
+fn witness_journal(home: &crate::paths::AgentsHome, origin: Option<&str>) -> Option<PathBuf> {
+    (origin == Some("spawn")).then(|| home.events_jsonl())
 }
 
 /// The sweep's one-row gate: `Some(hold)` when the row's transcript
@@ -172,13 +210,21 @@ pub(crate) fn sweep_hold(
     hold_age_s: Option<i64>,
     hold_age_basis: &'static str,
     spawn_payload: Option<&str>,
+    origin: Option<&str>,
 ) -> Option<crate::gc_sweep::Hold> {
     if quiet {
         return None;
     }
     let hits = hits?;
     let bus = bus.get_or_init(|| bus_for(home));
-    let typed_age = newest_typed_turn_age_s(&hits, bus, sid, now, spawn_payload)?;
+    let typed_age = newest_typed_turn_age_s(
+        &hits,
+        bus,
+        sid,
+        now,
+        spawn_payload,
+        witness_journal(home, origin).as_deref(),
+    )?;
     (typed_age <= WINDOW_SECS).then(|| crate::gc_sweep::Hold {
         id: id.to_string(),
         reason: "attended",
@@ -199,185 +245,17 @@ pub(crate) fn stop_refusal(home: &crate::paths::AgentsHome, e: &RegistryEntry) -
     let now = crate::daemon::now_epoch_secs();
     let sid = e.harness_session_id.as_deref().unwrap_or("");
     let bus = bus_for(home);
-    let typed_age = newest_typed_turn_age_s(&hits, &bus, sid, now, e.spawn_payload.as_deref())?;
+    let typed_age = newest_typed_turn_age_s(
+        &hits,
+        &bus,
+        sid,
+        now,
+        e.spawn_payload.as_deref(),
+        witness_journal(home, e.origin.as_deref()).as_deref(),
+    )?;
     (typed_age <= WINDOW_SECS).then(|| format!("typed user turn {typed_age}s ago"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn typed_turn_age_reads_the_person_and_skips_the_machines() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = crate::daemon::now_epoch_secs();
-        let ts = |age: i64| {
-            chrono::DateTime::from_timestamp(now - age, 0)
-                .unwrap()
-                .to_rfc3339()
-        };
-        let path = dir.path().join("s1.jsonl");
-        std::fs::write(
-            &path,
-            format!(
-                "{}\n{}\n{}\n",
-                json!({"type":"user","timestamp":ts(60),"message":{"role":"user","content":"[cache-keepalive] Ping 1/4"}}),
-                json!({"type":"user","timestamp":ts(30),"message":{"role":"user","content":"<fno_mail from=\"a\" to=\"b\" id=\"m\">run the sweep</fno_mail>"}}),
-                json!({"type":"user","timestamp":ts(120),"message":{"role":"user","content":"keep the notes coming"}}),
-            ),
-        )
-        .unwrap();
-        let bus = BusIndex::empty();
-        assert_eq!(
-            newest_typed_turn_age_s(&[path.clone()], &bus, "s1", now, None),
-            Some(120),
-            "the newest TYPED turn decides; the keepalive and the mail never hold"
-        );
-        assert_eq!(newest_typed_turn_age_s(&[], &bus, "s1", now, None), None);
-        let machine_only = dir.path().join("s2.jsonl");
-        std::fs::write(
-            &machine_only,
-            format!(
-                "{}\n",
-                json!({"type":"user","timestamp":ts(10),"message":{"role":"user","content":"[cache-keepalive] Ping 2/4"}}),
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            newest_typed_turn_age_s(&[machine_only], &bus, "s2", now, None),
-            None,
-            "machine-only transcript: nothing testifies"
-        );
-        // The append-only short-circuit: a file quiet past the window is
-        // skipped even when its rows carry an in-window stamp.
-        let aged = dir.path().join("s3.jsonl");
-        std::fs::write(
-            &aged,
-            format!(
-                "{}\n",
-                json!({"type":"user","timestamp":ts(120),"message":{"role":"user","content":"typing now"}})
-            ),
-        )
-        .unwrap();
-        let old =
-            std::time::SystemTime::now() - std::time::Duration::from_secs(WINDOW_SECS as u64 + 600);
-        std::fs::File::options()
-            .write(true)
-            .open(&aged)
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(old))
-            .unwrap();
-        assert_eq!(
-            newest_typed_turn_age_s(&[aged], &bus, "s3", now, None),
-            None,
-            "a file quiet past the window is skipped"
-        );
-    }
-
-    #[test]
-    fn the_spawn_seed_command_never_holds_but_another_command_still_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let now = crate::daemon::now_epoch_secs();
-        let ts = |age: i64| {
-            chrono::DateTime::from_timestamp(now - age, 0)
-                .unwrap()
-                .to_rfc3339()
-        };
-        // A spawn seeded with a slash command renders one user turn of
-        // claude command XML, the args swallowing the brevity block that
-        // trailed the payload.
-        let seed =
-            "/fno:target 42\n\n<fno_relay_compression>\nkeep it short\n</fno_relay_compression>";
-        let rendered = format!(
-            "{}\n",
-            json!({"type":"user","timestamp":ts(60),"message":{"role":"user","content":
-                "<command-message>fno:target</command-message>\n<command-name>/fno:target</command-name>\n<command-args>42\n\n<fno_relay_compression>\nkeep it short\n</fno_relay_compression>"}})
-        );
-        let path = dir.path().join("seeded.jsonl");
-        std::fs::write(&path, &rendered).unwrap();
-        let bus = BusIndex::empty();
-        assert_eq!(
-            newest_typed_turn_age_s(&[path.clone()], &bus, "w", now, Some(seed)),
-            None,
-            "the recorded seed's own command turn is the machine's, never a person"
-        );
-        // The brevity trailer marks machine input on its own, seed or not:
-        // no person types it, so the command turn is never a person's.
-        assert_eq!(
-            newest_typed_turn_age_s(&[path.clone()], &bus, "w", now, None),
-            None,
-            "a turn carrying the relay-compression trailer is machine input without a seed too"
-        );
-        // A raw (unrendered) single-line transcript row matches by exact
-        // text: a bare command is the one shape that classifies
-        // CommandInvocation on a harness that logs the prompt verbatim.
-        let raw_path = dir.path().join("raw.jsonl");
-        std::fs::write(
-            &raw_path,
-            format!(
-                "{}\n",
-                json!({"type":"user","timestamp":ts(45),"message":{"role":"user","content":"/fno:target 42"}})
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            newest_typed_turn_age_s(&[raw_path], &bus, "w", now, Some("/fno:target 42")),
-            None,
-            "the raw seed row is the same machine turn"
-        );
-        // A DIFFERENT command a person typed later still holds the row.
-        let person_path = dir.path().join("person.jsonl");
-        std::fs::write(
-            &person_path,
-            format!(
-                "{}\n{}\n",
-                rendered.trim_end(),
-                json!({"type":"user","timestamp":ts(30),"message":{"role":"user","content":"<command-message>fno:review</command-message>\n<command-name>/fno:review</command-name>\n<command-args>medium</command-args>"}})
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            newest_typed_turn_age_s(&[person_path], &bus, "w", now, Some(seed)),
-            Some(30),
-            "a hand-run command that is not the seed still counts as the operator"
-        );
-    }
-
-    #[test]
-    fn a_prose_seed_never_holds_once_the_row_records_it() {
-        // A thread worker seeded with a prose brief classifies Unknown, not
-        // CommandInvocation: the exemption must ride the recorded payload's
-        // exact match, not the classified kind. Unrecorded, the same turn
-        // keeps today's hold - the honest residual for a row that cannot
-        // prove which turns were the machine's.
-        let dir = tempfile::tempdir().unwrap();
-        let now = crate::daemon::now_epoch_secs();
-        let ts = |age: i64| {
-            chrono::DateTime::from_timestamp(now - age, 0)
-                .unwrap()
-                .to_rfc3339()
-        };
-        let seed = "Build the node from its details in one PR; report when blocked.";
-        let path = dir.path().join("seeded.jsonl");
-        std::fs::write(
-            &path,
-            format!(
-                "{}\n",
-                json!({"type":"user","timestamp":ts(60),"message":{"role":"user","content":seed}})
-            ),
-        )
-        .unwrap();
-        let bus = BusIndex::empty();
-        assert_eq!(
-            newest_typed_turn_age_s(&[path.clone()], &bus, "w", now, Some(seed)),
-            None,
-            "the recorded prose seed is the machine's own turn"
-        );
-        assert_eq!(
-            newest_typed_turn_age_s(&[path], &bus, "w", now, None),
-            Some(60),
-            "with no recorded seed the prose turn still holds"
-        );
-    }
-}
+#[path = "attended_tests.rs"]
+mod tests;

@@ -29,7 +29,7 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 TMP_BASE="$(mktemp -d -t target-init-loc-XXXXXX)"
 trap 'rm -rf "$TMP_BASE"' EXIT
 
-# The mint stub: init mints its run id through `fno-agent state mint-id`, so
+# The mint stub: init mints its run id through the agent client's `state mint-id`, so
 # the test double rides the same PATH install the 20 hook tests use.
 # FNO_TEST_SPACE pins the manifest at "<repo>/.fno", the file the assertions
 # read; without it the stub delegates to any real binary on PATH. The env pin

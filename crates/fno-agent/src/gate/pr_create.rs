@@ -3,7 +3,8 @@
 //! hour: the graph was down, so no claim or fold check could see the others.
 //! This command reads open PRs from the GitHub REST API (no graph read: the
 //! outage is exactly when the guard must work) and refuses when an open PR
-//! touches the same changed files with an overlapping subject. The refusal
+//! touches the same changed files with an overlapping subject, or the same
+//! Rust test-module file whatever its subject. The refusal
 //! names the PR, its branch and its author; an explicit `--not-duplicate <n>`
 //! passes it. On pass it execs `gh pr create --title --body-file`.
 //! `--check-only` runs the scan and the gates without creating (exit 0 clean,
@@ -41,7 +42,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Open-PR pages read before the scan gives up expanding (a warning names the
 /// bound); 100 rows per page.
 const MAX_PAGES: usize = 3;
-const USAGE: &str = "usage: fno do pr create --title <t> --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only --title <t> [--base <branch>]";
+const USAGE: &str = "usage: fno do pr create [--title <t>] --body-file <path> [--base <branch>] [--not-duplicate <pr>]... | --check-only [--title <t>] [--base <branch>]";
 
 #[derive(Debug)]
 struct Args {
@@ -51,6 +52,11 @@ struct Args {
     not_duplicates: Vec<i64>,
     check_only: bool,
     cwd: PathBuf,
+    /// The commit every diff reads. `HEAD` from the command line; a host
+    /// caller binds a sandbox's exported head here.
+    head: String,
+    /// A host caller's bound branch, read in place of the checkout's.
+    bound_branch: Option<String>,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -61,6 +67,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         not_duplicates: Vec::new(),
         check_only: false,
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        head: "HEAD".to_string(),
+        bound_branch: None,
     };
     let mut i = 0;
     while i < argv.len() {
@@ -106,7 +114,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         i += 1;
     }
     if a.title.is_empty() {
-        return Err(format!("--title is required\n{USAGE}"));
+        a.title = git(&a.cwd, &["log", "-1", "--format=%s", &a.head]).unwrap_or_default();
+    }
+    if a.title.is_empty() {
+        return Err(format!(
+            "--title is required (no HEAD commit subject to default from)\n{USAGE}"
+        ));
     }
     if !a.check_only && a.body_file.is_empty() {
         return Err(format!("--body-file is required\n{USAGE}"));
@@ -236,8 +249,20 @@ fn open_prs(slug: &str, gh: Gh) -> Result<Vec<OpenPr>, String> {
     Ok(rows)
 }
 
+/// A Rust test-module file: a `tests.rs` or `*_tests.rs` sibling, or any file
+/// under a `tests/` directory. Two cut PRs rarely share a subject, yet each
+/// edits the same module, so a shared one collides whatever the titles say.
+fn is_rust_test_path(path: &str) -> bool {
+    path.ends_with(".rs")
+        && (path.ends_with("/tests.rs")
+            || path.ends_with("_tests.rs")
+            || path.starts_with("tests/")
+            || path.contains("/tests/"))
+}
+
 /// The first open PR that shares changed files with an overlapping subject,
-/// or None when the create may proceed.
+/// or shares a Rust test-module file whatever its subject. None lets the
+/// create go on.
 fn find_duplicate(
     title: &str,
     my_files: &[String],
@@ -247,11 +272,13 @@ fn find_duplicate(
     slug: &str,
     cwd: &Path,
 ) -> Result<Option<(OpenPr, Vec<String>)>, String> {
+    let owns_test_file = my_files.iter().any(|f| is_rust_test_path(f));
     for pr in open_prs(slug, gh)? {
         if pr.branch == branch || not_duplicates.contains(&pr.number) {
             continue;
         }
-        if !subjects_overlap(title, &pr.title) {
+        let same_subject = subjects_overlap(title, &pr.title);
+        if !same_subject && !owns_test_file {
             continue;
         }
         let probe = GhProbeAdapter { gh };
@@ -259,7 +286,7 @@ fn find_duplicate(
             crate::pr_status::lists::pr_file_paths(&probe, cwd, slug, pr.number as u64)?;
         let shared: Vec<String> = my_files
             .iter()
-            .filter(|f| their_files.contains(f))
+            .filter(|f| their_files.contains(f) && (same_subject || is_rust_test_path(f)))
             .cloned()
             .collect();
         if !shared.is_empty() {
@@ -281,6 +308,29 @@ pub fn run_pr_create_command(argv: &[String]) -> i32 {
             eprintln!("pr-create: {msg}");
             return 2;
         }
+    };
+    run(&a, &|path| gh_api("gh", &a.cwd, path, &[]))
+}
+
+/// The create door for a host caller that ships a commit the checkout does
+/// not hold: every gate reads `head` and `branch`, never the checkout's
+/// HEAD, and gh opens the PR for `branch`. A sandbox op is the one caller.
+pub(crate) fn create_bound(
+    title: &str,
+    body_file: &str,
+    branch: &str,
+    head: &str,
+    cwd: &Path,
+) -> i32 {
+    let a = Args {
+        title: title.to_string(),
+        body_file: body_file.to_string(),
+        base: "main".to_string(),
+        not_duplicates: Vec::new(),
+        check_only: false,
+        cwd: cwd.to_path_buf(),
+        head: head.to_string(),
+        bound_branch: Some(branch.to_string()),
     };
     run(&a, &|path| gh_api("gh", &a.cwd, path, &[]))
 }
@@ -341,7 +391,7 @@ fn run_stdin_check_only(payload: &str) -> i32 {
                 String::new()
             };
             format!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)\n  PR:     #{} {}\n  branch: {}\n  files:  {shown}{more}",
                 pr.number, pr.number, pr.title, pr.branch
             )
         }
@@ -385,10 +435,11 @@ fn owners_gate_refusal(a: &Args) -> Option<i32> {
         }
     };
     let base = crate::pr_body_check::base_ref(&a.base);
-    let diff = match crate::test_delta::diff_range("git", &a.cwd, &format!("{base}...HEAD")) {
+    let range = format!("{base}...{}", a.head);
+    let diff = match crate::test_delta::diff_range("git", &a.cwd, &range) {
         Ok(d) => d,
         Err(msg) => {
-            eprintln!("pr-create: could not diff {base}...HEAD for the owners gate: {msg}");
+            eprintln!("pr-create: could not diff {range} for the owners gate: {msg}");
             return Some(2);
         }
     };
@@ -402,6 +453,27 @@ fn owners_gate_refusal(a: &Args) -> Option<i32> {
         Some(5)
     } else {
         None
+    }
+}
+
+/// The scoped test-delta gate for the create leg: the same table the guards
+/// workflow reads in CI, refused before the PR opens so an over-cap scope
+/// costs a local retry instead of a CI round. A diff read failure is exit
+/// 2 (transport, never a refusal), matching the owners gate.
+fn scoped_delta_refusal(a: &Args) -> Option<i32> {
+    let base = crate::pr_body_check::base_ref(&a.base);
+    match crate::test_delta::scoped_gate("git", &a.cwd, &base, &a.head) {
+        Ok(()) => None,
+        Err(
+            crate::test_delta::ShrinkGate::OverCap(msg) | crate::test_delta::ShrinkGate::Table(msg),
+        ) => {
+            eprintln!("pr-create: REFUSED: {msg}");
+            Some(5)
+        }
+        Err(crate::test_delta::ShrinkGate::Diff(msg)) => {
+            eprintln!("pr-create: could not read the scope delta: {msg}");
+            Some(2)
+        }
     }
 }
 
@@ -424,10 +496,6 @@ fn open_unknowns(plan: &str) -> Vec<String> {
     open
 }
 
-/// The unknowns gate: target settles every unknown the blueprint listed
-/// before the PR opens. Returns `Some(6)` naming each open line. No manifest,
-/// no bound plan, or an unreadable plan file passes: the gate refuses on
-/// evidence only.
 /// The Serves gate: a node that names its goal owes the PR body an answer.
 /// The body carries a `Serves:` section with one met-or-not-met line per
 /// part of the node's why; a line marked not met names the follow-up node
@@ -442,20 +510,12 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
         .filter(|w| !w.is_empty())?;
     let scope = crate::backlog::question_intake::str_field(&row, "audience").unwrap_or("");
     let body = std::fs::read_to_string(&a.body_file).ok()?;
-    if !body.contains("Serves:") {
+    let Some(serves) = serves_section(&body) else {
         eprintln!(
-            "pr-create: REFUSED: the node carries a why, so the body owes a Serves: section answering each part of it met or not met\n  why: {why}\n  pass: add a Serves: section; a part marked not met names the follow-up node (fno backlog carveout add)"
+            "pr-create: REFUSED: the node carries a why, so the body owes a Serves section answering each part of it met or not met\n  why: {why}\n  pass: add a `Serves:` line or a `## Serves` heading; a part marked not met names the follow-up node (fno backlog carveout add)"
         );
         return Some(6);
-    }
-    let serves = body
-        .split("Serves:")
-        .nth(1)
-        .unwrap_or_default()
-        .lines()
-        .take(6)
-        .collect::<Vec<_>>()
-        .join("\n");
+    };
     if serves.contains("not met") && !serves_has_follow_up(&serves) {
         eprintln!(
             "pr-create: REFUSED: a Serves line is marked not met and names no follow-up node\n  file one first: fno backlog carveout add"
@@ -469,6 +529,22 @@ fn serves_gate_refusal(a: &Args) -> Option<i32> {
     }
     let _ = why;
     None
+}
+
+/// The text a body gives its Serves answer: up to six lines after a `Serves:`
+/// marker, or after a markdown heading whose text is `Serves`.
+fn serves_section(body: &str) -> Option<String> {
+    if let Some(rest) = body.split("Serves:").nth(1) {
+        return Some(rest.lines().take(6).collect::<Vec<_>>().join("\n"));
+    }
+    let mut lines = body.lines();
+    lines.find(|l| {
+        l.starts_with('#')
+            && l.trim_start_matches('#')
+                .trim()
+                .eq_ignore_ascii_case("Serves")
+    })?;
+    Some(lines.take(6).collect::<Vec<_>>().join("\n"))
 }
 
 /// A not-met line counts only when it names a filed follow-up: a node id,
@@ -586,6 +662,29 @@ fn deferral_gate_refusal(body: &str) -> Option<i32> {
     eprintln!("  the merge closes every node in Fixes, so the deferred part closes unbuilt.");
     eprintln!("  ship the node whole and state any budget overrun in the body, or file the rest as its own node and Fix only what this PR finishes.");
     Some(9)
+}
+
+/// The first label in `labels` that rule 13 refuses, or None. The tree-wide
+/// CI gate reads only tracked files, so a title or a commit subject that says
+/// "verb" passes it; this is the same rule on the text GitHub keeps.
+fn wording_refusal(labels: &[(&str, String)]) -> Option<(String, String)> {
+    labels.iter().find_map(|(kind, text)| {
+        let v = crate::backlog::style_check::wording_violations(text);
+        v.first().map(|v| (kind.to_string(), v.detail.clone()))
+    })
+}
+
+fn wording_gate_refusal(title: &str, subjects: &str) -> Option<i32> {
+    let mut labels: Vec<(&str, String)> = vec![("the PR title", title.to_string())];
+    labels.extend(
+        subjects
+            .lines()
+            .map(|s| ("a commit subject", s.to_string())),
+    );
+    let (kind, detail) = wording_refusal(&labels)?;
+    eprintln!("pr-create: REFUSED: {kind} breaks rule 13: {detail}");
+    eprintln!("  reword it (commit subjects: git rebase to reword), then run pr create again.");
+    Some(10)
 }
 
 /// How long a merged sibling PR still refuses a new one for its epic.
@@ -813,6 +912,86 @@ fn open_blocker_notices(entries: &[Value], body: &str) -> Vec<String> {
     out
 }
 
+/// One notice per open node (top 3) that reads like this PR's title and
+/// changed paths but that neither the Fixes line nor a `Not fixed: <id>
+/// <why>` line names. A fix that lands under another node's PR leaves the
+/// sibling open; the test to apply is outcome, not wording: does this PR
+/// deliver what that node set out to do.
+fn related_open_notices(
+    entries: &[Value],
+    title: &str,
+    files: &[String],
+    body: &str,
+    own: Option<&str>,
+) -> Vec<String> {
+    // File stems of the first six paths: the whole list would dilute the
+    // token overlap on a large PR until nothing scored.
+    let stems: Vec<&str> = files
+        .iter()
+        .take(6)
+        .filter_map(|f| Path::new(f).file_stem().and_then(|s| s.to_str()))
+        .collect();
+    let incoming = json!({ "title": title, "details": stems.join(" ") });
+    let mut named = crate::org_board::pr_closure::parse(body);
+    // A `Not fixed:` line is prose after the id, so the closure grammar
+    // (which rejects a line with a non-id token) cannot read it: take the
+    // first token as the id.
+    for line in body.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Not fixed:") {
+            let first = rest.split_whitespace().next().unwrap_or("");
+            named.push(
+                first
+                    .trim_matches(|c: char| c == ',' || c == '.')
+                    .to_string(),
+            );
+        }
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct Row {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        title: String,
+    }
+    let rows: std::collections::HashMap<String, Row> = entries
+        .iter()
+        .filter_map(|e| serde_json::from_value::<Row>(e.clone()).ok())
+        .map(|r| (r.id.clone(), r))
+        .collect();
+    crate::backlog::relatedness::similar_nodes(&incoming, entries, usize::MAX, None)
+        .into_iter()
+        .filter(|(id, _, _)| {
+            let status = rows.get(id).map_or("", |r| r.status.as_str());
+            !named.contains(id)
+                && own != Some(id.as_str())
+                && !matches!(status, "" | "done" | "superseded" | "deferred")
+        })
+        .take(3)
+        .map(|(id, score, _)| {
+            let title = rows.get(&id).map_or("", |r| r.title.as_str());
+            format!(
+                "pr-create: notice: open node {id} ({score:.2}) reads like this PR: \"{title}\"\n  if this PR delivers what {id} set out to do, add {id} to Fixes with one line on how; otherwise write `Not fixed: {id} <why>`"
+            )
+        })
+        .collect()
+}
+
+fn related_gate(title: &str, files: &[String], body: &str, branch: &str) {
+    match crate::graph_store::read_rows_strict(&crate::backlog::settings::graph_path()) {
+        Ok(entries) => {
+            let own = crate::eval::correction_fold::node_from_branch(branch);
+            for notice in related_open_notices(&entries, title, files, body, own.as_deref()) {
+                eprintln!("{notice}");
+            }
+        }
+        Err(e) => {
+            eprintln!("pr-create: warning: related-node check skipped, the graph read failed: {e}")
+        }
+    }
+}
+
 fn blocker_gate(body: &str) {
     if !body.contains("Fixes") {
         return;
@@ -832,7 +1011,7 @@ fn blocker_gate(body: &str) {
 /// The contained-unnamed warning: an open contained child of a node this
 /// PR ships that neither the body nor a commit names stays open at merge
 /// now, so the body should claim it before it lands. Read-only.
-fn contained_gate(cwd: &Path, body: &str, base: &str, branch: &str) {
+fn contained_gate(cwd: &Path, body: &str, base: &str, branch: &str, head: &str) {
     match crate::graph_store::read_rows_strict(&crate::backlog::settings::graph_path()) {
         Ok(entries) => {
             // The nodes this PR ships: the branch's own node plus every id
@@ -847,7 +1026,7 @@ fn contained_gate(cwd: &Path, body: &str, base: &str, branch: &str) {
                 return;
             }
             let messages =
-                git(cwd, &["log", &format!("{base}..HEAD"), "--format=%B"]).unwrap_or_default();
+                git(cwd, &["log", &format!("{base}..{head}"), "--format=%B"]).unwrap_or_default();
             let rows: Vec<String> = messages.lines().map(String::from).collect();
             let named_ids = crate::backlog::drift_scan::ids_named_in_text(&rows);
             for notice in contained_notices(&entries, &ships, body, &named_ids) {
@@ -1009,7 +1188,8 @@ fn record_docs_pr(cwd: &Path, body_file: &str) {
 }
 
 fn run(a: &Args, gh: Gh) -> i32 {
-    let branch = match git(&a.cwd, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+    let read = || git(&a.cwd, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let branch = match a.bound_branch.clone().map_or_else(read, Ok) {
         Ok(b) if !b.is_empty() && b != "HEAD" => b,
         _ => {
             eprintln!("pr-create: could not read the head branch (detached HEAD?)");
@@ -1017,7 +1197,15 @@ fn run(a: &Args, gh: Gh) -> i32 {
         }
     };
     let base = crate::pr_body_check::base_ref(&a.base);
-    let my_files = match git(&a.cwd, &["diff", "--name-only", &format!("{base}...HEAD")]) {
+    let my_files = match git(
+        &a.cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--name-only",
+            &format!("{base}...{}", a.head),
+        ],
+    ) {
         Ok(f) if !f.is_empty() => f.lines().map(String::from).collect::<Vec<_>>(),
         Ok(_) => {
             eprintln!("pr-create: no changed files against {base}; nothing to guard");
@@ -1061,7 +1249,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 String::new()
             };
             eprintln!(
-                "pr-create: REFUSED: open PR #{} already touches the same changed files with an overlapping subject",
+                "pr-create: REFUSED: open PR #{} already touches the same changed files (an overlapping subject, or a shared Rust test module)",
                 pr.number
             );
             eprintln!("  PR:     #{} {}", pr.number, pr.title);
@@ -1085,10 +1273,21 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     return code;
                 }
             }
+            if let Some(code) = scoped_delta_refusal(&a) {
+                return code;
+            }
             if let Some(code) = unknowns_gate_refusal(&a) {
                 return code;
             }
             if let Some(code) = serves_gate_refusal(&a) {
+                return code;
+            }
+            let subjects = git(
+                &a.cwd,
+                &["log", "--format=%s", &format!("{base}..{}", a.head)],
+            )
+            .unwrap_or_default();
+            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
                 return code;
             }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();
@@ -1099,7 +1298,8 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 eprintln!("{notice}");
             }
             blocker_gate(&body);
-            contained_gate(&a.cwd, &body, &a.base, &branch);
+            related_gate(&a.title, &my_files, &body, &branch);
+            contained_gate(&a.cwd, &body, &a.base, &branch, &a.head);
             if !a.body_file.is_empty() {
                 let touched = crate::docs_gate::surface_files(&my_files, &a.cwd);
                 if !touched.is_empty() && !crate::docs_gate::body_names_doc(&body) {
@@ -1124,7 +1324,7 @@ fn run(a: &Args, gh: Gh) -> i32 {
                     eprintln!("pr-create: warning: could not add `{line}` to the body file: {e}");
                 }
             }
-            let cmd: Vec<String> = vec![
+            let mut cmd: Vec<String> = vec![
                 "gh".to_string(),
                 "pr".to_string(),
                 "create".to_string(),
@@ -1135,6 +1335,9 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 "--base".to_string(),
                 a.base.clone(),
             ];
+            if a.bound_branch.is_some() {
+                cmd.extend(["--head".to_string(), branch.clone()]);
+            }
             match crate::org_board::budget::run_with_timeout(&cmd, &a.cwd, CREATE_TIMEOUT) {
                 Ok(out) => {
                     let printed = String::from_utf8_lossy(&out);
@@ -1166,308 +1369,5 @@ fn run(a: &Args, gh: Gh) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::process::Command;
-
-    fn args(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn a_bare_docs_slug_records_the_transferred_owner() {
-        // `Docs: fno-web#288` under origin fnodotdev/fno: the owner fill
-        // invents fnodotdev/fno-web, and the built-in history alias moves
-        // it to the repo GitHub actually serves. An empty temp cwd keeps
-        // the map at the built-ins, so the read is deterministic.
-        let cwd = std::env::temp_dir().join(format!("fno-docs-url-{}", std::process::id()));
-        std::fs::create_dir_all(&cwd).unwrap();
-        let url = docs_pr_url(Some("fnodotdev/fno-web"), 288, Some("fnodotdev/fno"), &cwd);
-        assert_eq!(
-            url.as_deref(),
-            Some("https://github.com/footnote-sh/fno-web/pull/288")
-        );
-        // A token already naming the live repo passes through.
-        assert_eq!(
-            docs_pr_url(
-                Some("footnote-sh/fno-web"),
-                288,
-                Some("fnodotdev/fno"),
-                &cwd
-            )
-            .as_deref(),
-            Some("https://github.com/footnote-sh/fno-web/pull/288")
-        );
-        // An unmapped slug keeps the invented owner (today's fallback).
-        assert_eq!(
-            docs_pr_url(Some("fnodotdev/fno"), 7, Some("fnodotdev/fno"), &cwd).as_deref(),
-            Some("https://github.com/fnodotdev/fno/pull/7")
-        );
-        // No repo token rides the origin's slug; no origin records nothing.
-        assert_eq!(
-            docs_pr_url(None, 5, Some("o/r"), &cwd).as_deref(),
-            Some("https://github.com/o/r/pull/5")
-        );
-        assert_eq!(docs_pr_url(None, 5, None, &cwd), None);
-        std::fs::remove_dir_all(&cwd).ok();
-    }
-
-    fn a_post_gate_plan_owes_premises_and_an_older_one_does_not() {
-        let plan = |created: &str, body: &str| format!("---\ncreated: {created}\n---\n\n{body}");
-        assert!(premises_missing(&plan("2026-11-17", "## Unknowns\n")));
-        assert!(!premises_missing(&plan(
-            "2026-11-17",
-            "## Premises\n\n- CONFIRMED x\n"
-        )));
-        assert!(!premises_missing(&plan("2026-11-16", "## Unknowns\n")));
-        assert!(!premises_missing("# undated plan\n"));
-    }
-
-    fn a_body_that_closes_a_node_and_defers_part_of_it_refuses() {
-        let sliced = "Ships the parser. The rest ships as a later PR.\n\nFixes x-aaaa\n";
-        let (phrase, line) = deferral_line(sliced).expect("a sliced body refuses");
-        assert_eq!(phrase, "rest ships as");
-        assert!(line.contains("The rest ships"), "{line}");
-        assert_eq!(deferral_gate_refusal(sliced), Some(9));
-        assert_eq!(deferral_line("Ships it whole.\n\nFixes x-aaaa\n"), None);
-        assert_eq!(
-            deferral_line("A first slice; no Fixes line closes anything.\n"),
-            None
-        );
-    }
-
-    fn a_second_branch_editing_one_file_refuses_and_names_the_first() {
-        let gh = |path: &str| {
-            if path.contains("/pulls?state=open") {
-                Ok(json_array(vec![pr_json(
-                    3050,
-                    "fix(backlog): repair the graph door",
-                    "graph-door-hotfix",
-                    "bllshttng",
-                )]))
-            } else if path.contains("/pulls/3050/files") {
-                Ok(json_array(vec![file_json(
-                    "crates/fno-agent/src/backlog/entities.rs",
-                )]))
-            } else {
-                Err(format!("unexpected gh read: {path}"))
-            }
-        };
-        let dup = find_duplicate(
-            "fix(backlog): repair the graph door",
-            &["crates/fno-agent/src/backlog/entities.rs".to_string()],
-            "feature/duplicate-guard",
-            &[],
-            &gh,
-            "o/r",
-            Path::new("."),
-        )
-        .unwrap();
-        let (pr, shared) = dup.expect("the open twin refuses");
-        assert_eq!(pr.number, 3050);
-        assert_eq!(pr.branch, "graph-door-hotfix");
-        assert_eq!(pr.author, "bllshttng");
-        assert_eq!(shared, vec!["crates/fno-agent/src/backlog/entities.rs"]);
-    }
-
-    /// One declaration under the G3 net-zero cap; every row below
-    /// still runs, byte-identical (the house fold pattern).
-    #[test]
-    fn all_contracts_in_one_declaration() {
-        a_bare_docs_slug_records_the_transferred_owner();
-        a_post_gate_plan_owes_premises_and_an_older_one_does_not();
-        a_body_that_closes_a_node_and_defers_part_of_it_refuses();
-        a_second_branch_editing_one_file_refuses_and_names_the_first();
-        a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2();
-    }
-
-    fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
-        // Exit 4: a real repo whose gh read fails, so the guard's refusal
-        // never silently degrades to a create.
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(dir.path())
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["config", "user.name", "t"]);
-        git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
-        std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
-        git(&["add", "f.txt"]);
-        git(&["commit", "-q", "-m", "base"]);
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git(&["checkout", "-q", "-b", "feature/guard"]);
-        std::fs::write(dir.path().join("f.txt"), "changed\n").unwrap();
-        git(&["add", "f.txt"]);
-        git(&["commit", "-q", "-m", "change"]);
-        let mut repo_args = Args {
-            title: "fix: the guard subject".into(),
-            body_file: "b".into(),
-            base: "main".into(),
-            not_duplicates: vec![],
-            check_only: false,
-            cwd: dir.path().to_path_buf(),
-        };
-        let gh = |path: &str| {
-            assert!(path.contains("/pulls?state=open"));
-            Err("HTTP 502".to_string())
-        };
-        assert_eq!(run(&repo_args, &gh), 4);
-        // --check-only never creates: a clean scan exits 0 without reaching
-        // the create leg, and a twin exits 3 with the same refusal.
-        repo_args.check_only = true;
-        repo_args.body_file = String::new();
-        let clean = |path: &str| {
-            assert!(path.contains("/pulls?state=open"));
-            Ok("[]".to_string())
-        };
-        assert_eq!(run(&repo_args, &clean), 0);
-        let twin = |path: &str| {
-            if path.contains("/pulls?state=open") {
-                Ok(json_array(vec![pr_json(
-                    9,
-                    "fix: the guard subject",
-                    "other",
-                    "someone",
-                )]))
-            } else {
-                assert!(path.contains("/pulls/9/files"));
-                Ok(json_array(vec![file_json("f.txt")]))
-            }
-        };
-        assert_eq!(run(&repo_args, &twin), 3);
-        // Exit 2: a non-repo cwd fails the branch read before any gh call.
-        let a = Args {
-            title: "t".into(),
-            body_file: "b".into(),
-            base: "main".into(),
-            not_duplicates: vec![],
-            check_only: false,
-            cwd: PathBuf::from("/"),
-        };
-        let gh = |_: &str| Err("HTTP 502".to_string());
-        // `/` has no git repo: the branch read fails first (exit 2).
-        assert_eq!(run(&a, &gh), 2);
-        assert!(parse_args(&args(&["--nope"])).is_err());
-        assert!(parse_args(&args(&["--title", "t"])).is_err());
-        // --check-only drops the --body-file requirement.
-        let only = parse_args(&args(&["--check-only", "--title", "t"])).unwrap();
-        assert!(only.check_only);
-        assert!(parse_args(&args(&[
-            "--title",
-            "t",
-            "--body-file",
-            "b",
-            "--not-duplicate",
-            "x",
-        ]))
-        .is_err());
-        // The happy parse maps every flag, repeats --not-duplicate, and
-        // expands a bare base to origin/<base>.
-        let a = parse_args(&args(&[
-            "--title",
-            "t",
-            "--body-file",
-            "b",
-            "--base",
-            "release/9",
-            "--not-duplicate",
-            "7",
-            "--not-duplicate",
-            "8",
-        ]))
-        .unwrap();
-        assert_eq!(a.base, "release/9");
-        assert_eq!(a.not_duplicates, vec![7, 8]);
-        assert_eq!(crate::pr_body_check::base_ref("release/9"), "release/9");
-        assert_eq!(crate::pr_body_check::base_ref("main"), "origin/main");
-        // The owners gate shares this file's exit-code contract, so its
-        // refusal and pass paths run under the same declaration.
-        checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it();
-    }
-
-    fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(dir.path())
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git {args:?}");
-        };
-        git(&["init", "-q", "-b", "main"]);
-        git(&["config", "user.email", "t@example.com"]);
-        git(&["config", "user.name", "t"]);
-        git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
-        let src = dir.path().join("crates/x/src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(
-            src.join("lib.rs"),
-            "pub fn f() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn base_case() {}\n}\n",
-        )
-        .unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "base"]);
-        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        git(&["checkout", "-q", "-b", "feature/owners"]);
-        std::fs::write(
-            src.join("lib.rs"),
-            "pub fn f() {}\npub fn g() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn base_case() {}\n}\n",
-        )
-        .unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "extend"]);
-        let body = dir.path().join("body.md");
-        std::fs::write(&body, "## Summary\n\nadds g\n").unwrap();
-        let mut a = Args {
-            title: "feat: extend the owner surface".into(),
-            body_file: body.to_string_lossy().into_owned(),
-            base: "main".into(),
-            not_duplicates: vec![],
-            check_only: false,
-            cwd: dir.path().to_path_buf(),
-        };
-        // The scan passes (no open PRs); the owners gate then refuses and
-        // the create leg is never reached.
-        let gh = |path: &str| -> Result<String, String> {
-            assert!(path.contains("/pulls?state=open"));
-            Ok("[]".to_string())
-        };
-        assert_eq!(run(&a, &gh), 5);
-        // The authored line satisfies the gate; --check-only then returns
-        // clean without ever reaching gh pr create.
-        std::fs::write(
-            &body,
-            "x\nAudited owners: crates/x/src/lib.rs (no cut: kept, distinct contracts)\n",
-        )
-        .unwrap();
-        a.check_only = true;
-        assert_eq!(run(&a, &gh), 0);
-    }
-
-    // ── fixtures ────────────────────────────────────────────────────────────
-
-    fn pr_json(number: i64, title: &str, branch: &str, author: &str) -> Value {
-        serde_json::json!({
-            "number": number,
-            "title": title,
-            "head": {"ref": branch},
-            "user": {"login": author},
-        })
-    }
-
-    fn file_json(name: &str) -> Value {
-        serde_json::json!({"filename": name})
-    }
-
-    fn json_array(items: Vec<Value>) -> String {
-        Value::Array(items).to_string()
-    }
-}
+#[path = "pr_create_tests.rs"]
+mod tests;

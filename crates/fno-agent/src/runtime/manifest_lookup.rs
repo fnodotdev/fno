@@ -1,3 +1,4 @@
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -103,7 +104,7 @@ pub(crate) fn git_worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, ManifestLoo
         .arg("-C")
         .arg(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|_| ManifestLookupError::WorktreeList)?;
     if !output.status.success() {
         return Err(ManifestLookupError::WorktreeList);

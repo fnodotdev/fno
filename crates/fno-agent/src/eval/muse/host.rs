@@ -1,4 +1,5 @@
-//! `fno-agent-worker --muse-host <spec> <socket> <name>`: hold one Muse
+//! `fno agent internal runtime worker --muse-host <spec> <socket>
+//! <name>`: hold one Muse
 //! session open over MSP and answer one JSON line per connection on a unix
 //! socket under `<agents home>/muse/`:
 //!
@@ -333,7 +334,16 @@ impl Session<'_> {
                 None => {}
             },
             Incoming::Notification { method, params } | Incoming::Request { method, params } => {
-                if let Some(cid) = self.tracker.observe(&method, &params) {
+                let running = self.tracker.running.is_some();
+                let settled = self.tracker.observe(&method, &params);
+                if running
+                    && self.tracker.running.is_none()
+                    && method == "turn/completed"
+                    && params.pointer("/terminal").and_then(Value::as_str) == Some("completed")
+                {
+                    crate::mail_hold::conversation_turn_end(&self.spec.session_id);
+                }
+                if let Some(cid) = settled {
                     if self.late.remove(&cid) {
                         self.record_late(&cid);
                         self.tracker.forget(&cid);

@@ -118,7 +118,7 @@ impl super::Core {
         // This command's classification IS a registry read, so it reads the file
         // itself rather than refuse members whose rows exist on disk.
         if let Some(rows) = restore_registry_rows() {
-            self.agents = rows;
+            self.set_agent_rows(rows);
         }
         let claude_names: Vec<String> = self
             .targeted_restore_candidates(harness.as_deref(), member_session.as_deref())

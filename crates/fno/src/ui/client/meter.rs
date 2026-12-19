@@ -62,10 +62,9 @@ async fn stream_macmon(
         .spawn()
     {
         Ok(child) => child,
-        Err(_) => {
-            let _ = meter_tx.send("meter: sensor unavailable".into());
-            return false;
-        }
+        // No macmon on this machine: read the host's own cpu ticks instead
+        // of leaving the row dark for good.
+        Err(_) => return stream_host_ticks(detailed, refresh, gate, meter_tx).await,
     };
     let Some(stdout) = child.stdout.take() else {
         return false;
@@ -127,6 +126,103 @@ async fn stream_macmon(
             }
         }
     }
+}
+
+/// The no-macmon sensor: busy fraction between two host cpu tick reads,
+/// one per refresh. Returns true to stop (gate off or UI gone). A host with
+/// no tick source sends "sensor unavailable" once and idles until the gate
+/// flips, so the row names the dark sensor without respawn churn.
+async fn stream_host_ticks(
+    detailed: bool,
+    refresh: u64,
+    gate: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    meter_tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> bool {
+    let cadence = std::time::Duration::from_secs(refresh.max(1));
+    let mut previous = host_cpu_ticks();
+    if previous.is_none() && meter_tx.send("meter: sensor unavailable".into()).is_err() {
+        return true;
+    }
+    loop {
+        tokio::time::sleep(cadence).await;
+        if !gate.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        let current = host_cpu_ticks();
+        let busy = match (previous, current) {
+            (Some(before), Some(now)) => busy_fraction(before, now),
+            _ => None,
+        };
+        previous = current;
+        let Some(busy) = busy else { continue };
+        let state = capacity_state();
+        let mut text = if detailed {
+            format!("cpu {:.0}%", busy * 100.0)
+        } else {
+            format!("CPU {:.0}% busy", busy * 100.0)
+        };
+        text.push_str(&memory_segment(state.as_ref(), detailed));
+        text.push_str(&capacity_segment(state.as_ref(), detailed));
+        if meter_tx.send(text).is_err() {
+            return true;
+        }
+    }
+}
+
+/// `(busy, total)` cumulative cpu ticks.
+type CpuTicks = (u64, u64);
+
+fn busy_fraction(before: CpuTicks, now: CpuTicks) -> Option<f64> {
+    let busy = now.0.checked_sub(before.0)?;
+    let total = now.1.checked_sub(before.1)?;
+    (total > 0).then(|| busy as f64 / total as f64)
+}
+
+#[cfg(target_os = "macos")]
+fn host_cpu_ticks() -> Option<CpuTicks> {
+    // HOST_CPU_LOAD_INFO ticks are USER, SYSTEM, IDLE, NICE.
+    let mut info = libc::host_cpu_load_info { cpu_ticks: [0; 4] };
+    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
+    // SAFETY: `info` and `count` are live locals sized for this flavor.
+    let status = unsafe {
+        libc::host_statistics(
+            libc::mach_host_self(),
+            libc::HOST_CPU_LOAD_INFO,
+            (&mut info as *mut libc::host_cpu_load_info).cast(),
+            &mut count,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let [user, system, idle, nice] = info.cpu_ticks.map(u64::from);
+    Some((user + system + nice, user + system + nice + idle))
+}
+
+#[cfg(target_os = "linux")]
+fn host_cpu_ticks() -> Option<CpuTicks> {
+    parse_proc_stat_ticks(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn host_cpu_ticks() -> Option<CpuTicks> {
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat_ticks(text: &str) -> Option<CpuTicks> {
+    let row = text.lines().find(|l| l.starts_with("cpu "))?;
+    let f: Vec<u64> = row
+        .split_whitespace()
+        .skip(1)
+        // guest and guest_nice (fields 9 and 10) already sit inside user
+        // and nice, so summing them would count that time twice.
+        .take(8)
+        .map(|v| v.parse().ok())
+        .collect::<Option<_>>()?;
+    let idle = f.get(3)? + f.get(4).copied().unwrap_or(0);
+    let total: u64 = f.iter().sum();
+    Some((total.checked_sub(idle)?, total))
 }
 
 /// The bar's own cpu figure (`45%`), so the sideline glance prints the
@@ -347,28 +443,25 @@ fn window_part(window: &serde_json::Value, limit: Option<u64>) -> Option<String>
     }
 }
 
-/// 40000 -> "40k tok"; 1_100_000 -> "1.1M tok".
 fn human_tokens(used: u64) -> String {
-    let unit_value = |value: f64, unit: &str| {
-        if value >= 10.0 {
-            format!("{value:.0}{unit} tok")
-        } else {
-            format!("{value:.1}{unit} tok")
-        }
-    };
-    if used >= 1_000_000 {
-        unit_value(used as f64 / 1_000_000.0, "M")
-    } else if used >= 1_000 {
-        unit_value(used as f64 / 1_000.0, "k")
-    } else {
-        format!("{used} tok")
-    }
+    super::row_meter::token_cell(used)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{capacity_segment, human_tokens, parse_macmon_sample};
+    use super::{
+        busy_fraction, capacity_segment, human_tokens, parse_macmon_sample, parse_proc_stat_ticks,
+    };
     use serde_json::json;
+
+    #[test]
+    fn host_ticks_give_a_measured_busy_fraction_without_macmon() {
+        let a = parse_proc_stat_ticks("cpu  100 0 100 700 100 0 0 0\ncpu0 1 1 1 1 1").unwrap();
+        let b = parse_proc_stat_ticks("cpu  200 0 150 800 50 0 0 0").unwrap();
+        assert_eq!(busy_fraction(a, b), Some(0.75));
+        assert_eq!(busy_fraction(a, a), None);
+        assert_eq!(parse_proc_stat_ticks("no cpu row"), None);
+    }
 
     #[test]
     fn macmon_keeps_cpu_watts_and_gpu_and_drops_the_memory_math() {
@@ -421,11 +514,11 @@ mod tests {
             full.contains("10 working · 5 leads · this machine cap 14 (ceiling 23), CPU-bound"),
             "{full}"
         );
-        assert!(line.contains("zai 5h 62%, wk 1.1M tok"), "{line}");
+        assert!(line.contains("zai 5h 62%, wk 1.1M tk"), "{line}");
         // The formatter's other shapes, pinned on the same rendered line's
         // contract: k-form tokens and a raw sub-k count.
-        assert_eq!(human_tokens(40_000), "40k tok");
-        assert_eq!(human_tokens(900), "900 tok");
+        assert_eq!(human_tokens(40_000), "40K tk");
+        assert_eq!(human_tokens(900), "900 tk");
         // A metered account shows its month spend instead of windows.
         assert!(line.contains("claude $12.50 this month"), "{line}");
         assert!(!line.contains("hidden"), "{line}");

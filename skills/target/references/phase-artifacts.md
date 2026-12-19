@@ -227,7 +227,7 @@ session_id: f31156b3
 timestamp: 2026-04-27T17:45:00Z
 status: complete
 docs_updated:
-  - docs/architecture/notifications.md
+  - docs/architecture/{feature}.md
 sections_added:
   - "SSE connection lifecycle"
   - "Rate limiting behavior"

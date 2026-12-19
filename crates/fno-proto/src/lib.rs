@@ -1,5 +1,8 @@
 //! Wire protocol + socket lifecycle for the fno mux.
 //!
+//! The `homes` module carries the one class-home resolver both binaries
+//! share (std-only, no feature).
+//!
 //! Length-prefixed (u32 big-endian) JSON messages over a Unix socket at
 //! `~/.fno/mux/<session>.sock`. The socket dir is 0700 - it accepts keystrokes
 //! into your shell, so it is a security boundary. The socket bind claims the
@@ -25,6 +28,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The queue-load parser doctor and the spawn lane walk share.
+pub mod server_load;
+
+/// The inline slot-lane vocabulary and the one check spawn and `config set` share.
+pub mod slot_lane;
+
 /// The UI surface a pack declares: mods, layouts, and (over
 /// `pack_ui_schema_version`) the declared-view blocks a host draws. Its
 /// published schema is `schema/pack-ui.schema.json`; the types stay under
@@ -35,6 +44,22 @@ pub mod pack;
 /// client never links a VT engine.
 #[cfg(feature = "vt")]
 pub mod vt_text;
+
+/// The activity feed's shared search grammar, row and table. Behind the
+/// `feed` feature so a plain wire client never links chrono.
+#[cfg(feature = "feed")]
+pub mod feed;
+
+/// The one class-home resolver (cache/data/state precedence + platform
+/// defaults) both binaries share. std-only, so it needs no feature.
+pub mod homes;
+
+/// The one runtime-lane resolver (image to exec plus the nested lane argv), std-only,
+/// shared by `fno-agent` and the `fno` contract build.
+pub mod lane;
+
+/// The loop-termination vocabulary `fno-agent` and the `fno` contract build share.
+pub mod termination;
 
 /// `#[serde(default = ...)]` helper for a field whose omitted default is `true`
 /// rather than serde's `bool` default of `false` (`PaneSplit.no_focus`).
@@ -437,7 +462,28 @@ fn default_true() -> bool {
 /// floor stays 58.
 /// v133: `AgentRow` adds the four token classes behind `session_tokens`
 /// (serde default); floor stays 58.
-pub const PROTO_VERSION: u32 = 133;
+/// v134: `Command::NewSquad.project` and `SquadMeta.project` (serde default),
+/// the explicit project id a workspace was made for; floor stays 58.
+/// v135: `AgentRow.guest_of` (serde default, skip-empty), the squads showing
+/// the row as a guest while `squad` stays the one canonical home, plus
+/// `Command::{GuestAgent, UnguestAgent}`; floor stays 58.
+/// v136: `ControlCommand::ThreadPane.origin` and
+/// `AgentLaunchRequest.open_as` (serde default), the pre-birth placement
+/// check and the composer's typed placement. `ClientMsg::ShellRun` and
+/// `ServerMsg::ShellRun` carry the composer's one-shot run; floor stays 58.
+/// v137: `SlotBinding::ShellAt`, a shell slot with an explicit cwd and an
+/// optional command typed on a hand-run apply; floor stays 58.
+/// v138: `AgentRow.pr_status` (serde default), the serve's bounded pr-status
+/// sweep projection, whose `PrStatusFact` carries `review_rounds` and `title`
+/// (serde default), both absent on rows whose door read printed none; floor
+/// stays 58.
+/// v139: `Frame.blocks` ([`BlockSpan`], serde default) and `ClientMsg::BlockPick`,
+/// the desktop app's clickable command-block gutter; floor stays 58.
+pub const PROTO_VERSION: u32 = 139;
+
+/// The first server that answers a thread placement check and reads a typed
+/// launch placement.
+pub const LAUNCH_PLACEMENT_PROTO: u32 = 136;
 
 /// The oldest wire version this build can speak. Bumps that only add commands or
 /// `#[serde(default)]` fields move `PROTO_VERSION`; a change to an existing
@@ -473,6 +519,7 @@ pub use observer::{ObserverHello, ObserverRow, ObserverVia};
 
 pub mod pane_input;
 pub mod pane_meta;
+pub mod shell_run;
 pub mod wire_messages;
 pub use wire_messages::{ClientMsg, ServerMsg};
 
@@ -586,7 +633,9 @@ pub enum MouseButton {
 }
 
 mod placement;
-pub use placement::{PanePlacement, PaneTarget, PlacementFallback, ResolvedPlacement, TabSel};
+pub use placement::{
+    PanePlacement, PaneTarget, PlacementFallback, ResolvedPlacement, TabSel, ThreadOrigin,
+};
 
 /// (v60) One member's line of a workspace-restore report. `outcome`
 /// is `resumed` | `focused` | `refused` | `planned`; `reason` is set exactly
@@ -858,6 +907,10 @@ pub enum ControlCommand {
         /// refused outright, exactly as it always was.
         #[serde(default)]
         placement: PanePlacement,
+        /// (v136) The caller, for the pre-birth check and for a worker on
+        /// another machine. Additive, so the floor does not move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<ThreadOrigin>,
     },
     /// Move the ONE existing viewer of a live pane-hosted worker INTO a portal
     /// seat, keeping its PTY (re-seat, never re-attach): the pane becomes a
@@ -1036,6 +1089,15 @@ pub enum SlotBinding {
     Fno(String),
     /// An intentional empty shell slot.
     Shell,
+    /// A shell slot that names where it starts and what a hand-run apply
+    /// types into it. Both fields are explicit operator input: nothing
+    /// captures a live foreground command, and a restore never types `cmd`.
+    ShellAt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cmd: Option<String>,
+    },
 }
 
 /// One slot's outcome in a [`ServerMsg::LayoutApplied`] receipt (v42).
@@ -1204,6 +1266,13 @@ pub struct AgentRow {
     #[serde(skip)]
     pub remote: Option<RemoteRow>,
     pub squad: Option<u64>,
+    /// (v135) The squads showing this row as a GUEST: a display
+    /// reference rendered in a second workspace's sideline while `squad`
+    /// stays the one canonical home. Membership never moves and a guest key
+    /// is never a reap key. Empty (the default) serializes nothing, so an
+    /// ungued row is byte-identical to today's wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guest_of: Vec<u64>,
     pub name: String,
     /// (v63) The harness axis, verbatim from the registry row
     /// (`claude`, `codex`, ...). `None` for a bare pane. The lane-color
@@ -1314,7 +1383,7 @@ pub struct AgentRow {
     /// fabricated zero. `#[serde(default)]` keeps a v102 reader wire-tolerant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_count: Option<u64>,
-    /// (v132) The raw token classes behind `session_tokens`: input, output,
+    /// (v133) The raw token classes behind `session_tokens`: input, output,
     /// cache read and cache write, summed over every model the session's
     /// transcript recorded. `None` before the first measurement; never a
     /// fabricated zero. `#[serde(default)]` keeps a v104 reader
@@ -1577,6 +1646,69 @@ pub struct AgentRow {
     /// when the cwd sits in no git repo or the server has not resolved it yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_root: Option<String>,
+    /// (v137) The PR's CI and review fact, composed by the serve's bounded
+    /// pr-status sweep from the shared `fno do pr status` door. `None` = no
+    /// fact yet: no PR, a failed read, or gh absent. Never a fabricated
+    /// verdict. `#[serde(default)]` keeps a v133 reader wire-tolerant
+    /// (defaults None, which paints no mark).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_status: Option<PrStatusFact>,
+}
+
+/// (v137) One failing check the sweep's projection carries. The door's own
+/// field names (`check`, `step`, `first_error`), parsed once. `first_error`
+/// is the log's first error line, already truncated by the door's detail cap.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PrFailingCheck {
+    pub name: String,
+    pub step: String,
+    pub first_error: String,
+}
+
+/// (v137) One PR's CI and review rollup: the sweep's projection of one
+/// `fno do pr status` JSON line (the door's own field names, parsed once
+/// per read). The renderer ages the mark from `measured_at` and never
+/// invents a verdict the door did not print. v138 adds the PR title and
+/// the review rounds spent, both optional and absent on stale rows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PrStatusFact {
+    /// The door's verdict word: green | red | pending | unknown.
+    pub verdict: String,
+    /// The checks rollup counts; 0 where the door printed none.
+    pub pass: u32,
+    pub fail: u32,
+    pub pending: u32,
+    /// The failing checks, loudest first, capped at 3 by the sweep (the
+    /// sheet's cap, not the door's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failing: Vec<PrFailingCheck>,
+    /// The review-coverage word (e.g. "reviewed"); None when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<String>,
+    /// The review rounds spent at read time; None when the door printed
+    /// none (v138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_rounds: Option<u32>,
+    /// The PR's title from the door's GitHub read; None when absent (v138).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Whether the verdict was settled at read time.
+    #[serde(default)]
+    pub settled: bool,
+    /// pr_state / draft / mergeable from the same JSON line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mergeable: Option<String>,
+    /// The read's epoch second; the renderer ages the mark.
+    #[serde(default)]
+    pub measured_at: u64,
 }
 
 /// (v76, ) One row of the `fno mux rows` receipt: the facts a row-set
@@ -1621,6 +1753,23 @@ impl AgentRow {
         (self.attach_id.clone())
             .or_else(|| self.harness_session_id.clone())
             .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The identity a client keys per-row state on (manual order, team
+    /// bands): `<key>@<host>` for a remote row, else the harness session id,
+    /// else the pane id, else the name. The name is the rendered label only;
+    /// two rows can share it.
+    pub fn row_id(&self) -> String {
+        if let Some(remote) = &self.remote {
+            return format!("{}@{}", remote.key, remote.host);
+        }
+        if let Some(sid) = self.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+            return sid.to_owned();
+        }
+        match self.pane_id {
+            Some(pane) => format!("pane:{pane}"),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -2026,6 +2175,10 @@ pub enum Command {
     NewSquad {
         name: String,
         origin: Option<String>,
+        // The config project id the workspace is made for; the server keeps
+        // it beside the origins, so the link never rests on folder equality.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
     },
     /// (v114) Move a session into workspace `squad` by hand. The server pins
     /// `(harness, harness_session_id)` on that workspace's stored row, so the
@@ -2149,6 +2302,22 @@ pub enum Command {
         pane_id: Option<u64>,
         #[serde(default)]
         measure: bool,
+    },
+    /// (v135) Show a sideline row as a GUEST in a second workspace:
+    /// a display reference rendered in that workspace's section while
+    /// `AgentRow.squad` stays the one canonical home. A guest key is never a
+    /// reap key (reaping is structural, from tab trees). `key` is the row's
+    /// `reach_key()`. Idempotent; a key matching more than one live row
+    /// stores nothing and answers with a notice.
+    GuestAgent {
+        key: String,
+        squad: u64,
+    },
+    /// (v135) Remove a guest display reference: the undo of
+    /// [`Command::GuestAgent`].
+    UnguestAgent {
+        key: String,
+        squad: u64,
     },
     /// Rename a sideline row's LABEL. Grammar-checked server-side before any
     /// subprocess; unknown/external/ambiguous rows refuse. Live rows too.
@@ -2624,6 +2793,10 @@ pub struct SquadMeta {
     pub id: u64,
     pub name: String,
     pub canonical_cwd: String,
+    // The explicit project id this workspace was made for, when it was made
+    // from a config project. Absent for a workspace the operator named by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub tabs: Vec<TabMeta>,
     pub active_tab: usize,
     /// (v19) Total live pane count across ALL the squad's tabs - the
@@ -2657,6 +2830,28 @@ pub struct Frame {
     /// `history_lines`. `default` keeps an older server's frames decoding.
     #[serde(default)]
     pub history_lines: u32,
+    /// (v139) The command blocks that touch this viewport, oldest first, as
+    /// viewport rows. A client paints its gutter from these and picks one by
+    /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<BlockSpan>,
+}
+
+/// One command block's rows inside a [`Frame`] (v139). `top` and `bottom` are
+/// inclusive viewport rows, clamped into `0..rows`. They come from grid anchors
+/// that drift under reflow, so a client treats them as a paint hint and names
+/// the block by `seq` when it picks one.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct BlockSpan {
+    pub seq: u64,
+    pub top: u16,
+    pub bottom: u16,
+    /// The command's exit status; `None` when the shell reported none.
+    pub exit: Option<i32>,
+    /// This block holds the pane's block selection.
+    pub selected: bool,
 }
 
 impl Frame {
@@ -2959,6 +3154,7 @@ mod tests {
             cursor_visible: true,
             scroll_offset: 4,
             history_lines: 0,
+            blocks: Vec::new(),
         }
     }
 
@@ -3108,6 +3304,7 @@ mod tests {
                     id: 1,
                     name: "footnote".into(),
                     canonical_cwd: "/code/footnote/footnote".into(),
+                    project: None,
                     tabs: vec![
                         TabMeta {
                             id: 7,
@@ -3486,7 +3683,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 133);
+        assert_eq!(PROTO_VERSION, 139);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the
@@ -3605,6 +3802,33 @@ mod tests {
                       "badge":null,"reason":null,"exited":false}"#;
         let row: AgentRow = serde_json::from_str(older).unwrap();
         assert_eq!(row.subline, None, "missing subline key => None");
+
+        // (v135) `guest_of` rides the same additive path: a pre-v135
+        // row (no key) decodes to an empty list; an empty list stays off the
+        // wire so an ungued row is byte-identical to the pre-135 shape; a
+        // guested row round-trips losslessly with `squad` still the home.
+        let pre135 = r#"{"squad":2,"name":"bg","pane_id":null,
+                      "badge":null,"reason":null,"exited":false}"#;
+        let ungueed: AgentRow = serde_json::from_str(pre135).unwrap();
+        assert!(
+            ungueed.guest_of.is_empty(),
+            "a row without guests decodes to an empty list"
+        );
+        assert!(
+            !serde_json::to_string(&ungueed)
+                .unwrap()
+                .contains("guest_of"),
+            "an empty guest list stays off the wire"
+        );
+        let guested_wire = r#"{"squad":2,"name":"bg","pane_id":null,
+                      "badge":null,"reason":null,"exited":false,
+                      "guest_of":[5,9]}"#;
+        let guested: AgentRow = serde_json::from_str(guested_wire).unwrap();
+        assert_eq!(guested.guest_of, vec![5, 9]);
+        assert_eq!(guested.squad, Some(2), "squad stays the canonical home");
+        let back: AgentRow =
+            serde_json::from_str(&serde_json::to_string(&guested).unwrap()).unwrap();
+        assert_eq!(back, guested, "guest_of round-trips losslessly");
     }
 
     #[test]
@@ -4104,5 +4328,18 @@ binding = { mod = "fno-panels/review-ledger" }
         let got: GraftSlotResult = serde_json::from_str(old).unwrap();
         assert_eq!(got.reason, None);
         assert!(!serde_json::to_string(&got).unwrap().contains("reason"));
+    }
+
+    #[test]
+    fn shell_at_is_additive_to_the_stored_shell_string() {
+        let old: SlotBinding = serde_json::from_str("\"shell\"").unwrap();
+        assert_eq!(old, SlotBinding::Shell);
+        let at = SlotBinding::ShellAt {
+            cwd: Some("/w".into()),
+            cmd: None,
+        };
+        let json = serde_json::to_string(&at).unwrap();
+        assert_eq!(json, r#"{"shell_at":{"cwd":"/w"}}"#);
+        assert_eq!(serde_json::from_str::<SlotBinding>(&json).unwrap(), at);
     }
 }

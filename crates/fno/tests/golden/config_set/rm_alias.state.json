@@ -1,5 +1,7 @@
 {
- "agents_calls": [],
+ "agents_calls": [
+  "attest identity --json"
+ ],
  "claims": [],
  "global": {},
  "global_yaml_left": false,
@@ -18,7 +20,7 @@
    "old_value": 5,
    "present_after": false,
    "present_before": true,
-   "root_kind": "project",
+   "root_kind": "operator",
    "scope": "global"
   }
  ],

@@ -69,7 +69,7 @@ fn basename(command: &str) -> &str {
 fn bucket(row: &ProcRow) -> Option<&'static str> {
     if crate::test_run::is_cargo_row(row)
         || crate::test_run::is_compile(row)
-        || crate::orphan_reap::is_deps_test_binary(&row.command)
+        || crate::orphan_reap::is_cargo_test_binary(&row.command)
     {
         return Some("cargo");
     }
@@ -1001,6 +1001,21 @@ fn metrics_json(metrics: &SessionMetrics) -> Value {
     if metrics.unpriced {
         payload["unpriced_model"] = json!(metrics.primary_model());
     }
+    if let Some(fields) = payload.as_object_mut() {
+        if !metrics.unpriced {
+            if let Some((source, version)) =
+                crate::model_price::pricing_provenance(&crate::model_price::state_dir())
+            {
+                fields.insert("pricing_source".into(), json!(source));
+                fields.insert("pricing_version".into(), json!(version));
+            }
+        }
+        // A transcript parse sums this session's own messages.
+        fields.insert(
+            "usage_basis".into(),
+            json!(crate::model_price::USAGE_PER_RUN),
+        );
+    }
     payload
 }
 
@@ -1056,197 +1071,22 @@ fn print_metrics(metrics: &SessionMetrics, as_json: bool) {
     println!("{}", "─".repeat(50));
 }
 
-/// Whether the incremental backfill touches a ledger entry at all: an entry
-/// already carrying a numeric cost and a token count is measured - KEEP,
-/// the common case that stops a full pass from re-parsing every transcript
-/// and stops taking minutes. Anything else recomputes.
-enum BackfillEntry {
-    Keep(f64),
-    Recompute,
-}
-
-fn backfill_entry_decision(cost_usd: Option<f64>, tokens_total: Option<f64>) -> BackfillEntry {
-    match (cost_usd, tokens_total) {
-        (Some(cost), Some(_)) => BackfillEntry::Keep(cost),
-        _ => BackfillEntry::Recompute,
-    }
-}
-
-/// The ledger-entry fields the backfill loop reads, typed at the parse
-/// boundary (docs/rust-style.md R1). Every field defaults: a legacy entry
-/// carrying none of them parses as unpriced rather than failing the pass.
-#[derive(Deserialize, Default)]
-struct BackfillEntryView {
-    #[serde(default)]
-    sessions: Vec<Value>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    cost_usd: Option<f64>,
-    #[serde(default)]
-    tokens_total: Option<f64>,
-}
-
-/// The cost field a backfill writes: the recompute's dollars when it priced,
-/// else the entry's measured cost preserved - an unpriced recompute never
-/// replaces a numeric cost with null. `None` recomputed over `None` existing
-/// stays null (unmeasured, never a zero).
-fn preserved_backfill_cost(existing_cost: Option<f64>, recomputed: Option<f64>) -> Value {
-    match recomputed {
-        Some(cost) => json!(py_round(cost, 2)),
-        None => existing_cost.map(|cost| json!(cost)).unwrap_or(Value::Null),
-    }
-}
-
-/// Recalculate costs for every ledger entry with branch-level attribution.
-/// One dedup set per entry (the logical sum): resumed sessions copy history
-/// lines into new transcript files, so per-file dedup alone would re-count
-/// history across the entry's sessions. Incremental: measured entries keep,
-/// the rest recompute with the preserve guard on cost.
-fn backfill_tasks_json(dry_run: bool) -> i32 {
-    let ledger = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    if !ledger.exists() {
-        println!("No ledger.json found at {}", ledger.display());
-        return 0;
-    }
-    let Ok(raw) = std::fs::read_to_string(&ledger) else {
-        eprintln!("Error: ledger.json is unreadable: {}", ledger.display());
-        return 1;
-    };
-    let Ok(mut data) = serde_json::from_str::<Value>(&raw) else {
-        eprintln!("Error: ledger.json is corrupt: parse failed");
-        return 1;
-    };
-    // An object without an entries key reads as an empty ledger, the same
-    // `data.get("entries", [])` default the ported leg answered; the apply
-    // write below then stores the document back unchanged.
-    let mut fallback: Vec<Value> = Vec::new();
-    let entries: &mut Vec<Value> = match data.as_array_mut() {
-        Some(list) => list,
-        None => match data.get_mut("entries").and_then(Value::as_array_mut) {
-            Some(list) => list,
-            None => &mut fallback,
-        },
-    };
-    for entry in entries.iter_mut() {
-        let view = serde_json::from_value::<BackfillEntryView>(entry.clone()).unwrap_or_default();
-        let sessions = view.sessions;
-        let branch = view.branch;
-        let title = view.title.unwrap_or_else(|| "Untitled".to_string());
-        let existing_cost = view.cost_usd;
-        let existing_tokens = view.tokens_total;
-        if let BackfillEntry::Keep(cost) = backfill_entry_decision(existing_cost, existing_tokens) {
-            println!("  KEEP: {title} - priced ${cost:.2}");
-            continue;
-        }
-        let mut all_metrics: Vec<SessionMetrics> = Vec::new();
-        let mut entry_seen: HashSet<DedupKey> = HashSet::new();
-        for sid_value in &sessions {
-            let Some(sid) = sid_value.as_str() else {
-                continue;
-            };
-            let Some(path) = crate::claude_drive::find_transcript(sid) else {
-                continue;
-            };
-            let mut m = None;
-            if let Some(branch) = &branch {
-                let mut trial_seen = entry_seen.clone();
-                let trial = parse_transcript(&path, sid, Some(branch), None, &mut trial_seen);
-                if trial.assistant_messages > 0 {
-                    m = Some(trial);
-                    entry_seen = trial_seen;
-                }
-            }
-            let metrics =
-                m.unwrap_or_else(|| parse_transcript(&path, sid, None, None, &mut entry_seen));
-            all_metrics.push(metrics);
-        }
-        if all_metrics.is_empty() {
-            println!("  SKIP: {title} - no transcripts found");
-            continue;
-        }
-        let combined = merge_metrics(&all_metrics);
-        let attribution = match &branch {
-            Some(name) => format!("branch:{name}"),
-            None => "full session".to_string(),
-        };
-        println!("\n  {title}");
-        println!("    Attribution: {attribution}");
-        println!(
-            "    Cost: ${:.2} (was: ${:.2})",
-            combined.cost_usd,
-            existing_cost.unwrap_or(0.0)
-        );
-        if combined.unpriced && existing_cost.is_some() {
-            println!(
-                "    Keeps measured cost: ${:.2} - an unpriced recompute never nulls a priced entry",
-                existing_cost.unwrap_or(0.0)
-            );
-        }
-        println!(
-            "    Tokens: {} | Compactions: {}",
-            format_tokens(combined.total_tokens()),
-            combined.compaction_count
-        );
-        if !dry_run {
-            let recomputed = (!combined.unpriced).then(|| combined.cost_usd);
-            entry["cost_usd"] = preserved_backfill_cost(existing_cost, recomputed);
-            entry["tokens_total"] = json!(combined.total_tokens());
-            entry["cache_read_tokens"] = json!(combined.cache_read_tokens);
-            entry["compactions"] = json!(combined.compaction_count);
-            entry["duration_minutes"] = json!(py_round(combined.duration_minutes(), 1));
-        }
-    }
-    if dry_run {
-        println!("\n  Dry run — no changes written. Use --backfill without --dry-run to apply.");
-        return 0;
-    }
-    // Atomic write: temp file then rename, the ledger dir as the temp home.
-    let tmp_path = ledger.with_extension("json.tmp");
-    let Ok(serialized) = serde_json::to_string_pretty(&data) else {
-        eprintln!("Error: ledger.json rewrite failed to serialize");
-        return 1;
-    };
-    if std::fs::write(&tmp_path, format!("{serialized}\n")).is_err() {
-        eprintln!("Error: could not write the ledger temp file");
-        return 1;
-    }
-    if std::fs::rename(&tmp_path, &ledger).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        eprintln!("Error: could not replace ledger.json");
-        return 1;
-    }
-    println!("\n  Updated {}", ledger.display());
-    0
-}
-
-/// Print a cost breakdown by provider_id from the ledger. Entries without a
-/// provider_id bucket under "unattributed"; the bucket sorts last.
+/// Print a cost breakdown by provider_id from the run rows. Entries without
+/// a provider_id bucket under "unattributed"; the bucket sorts last.
 fn print_by_provider() -> i32 {
-    let ledger = crate::paths_cli::ledger_json(&std::env::current_dir().unwrap_or_default());
-    if !ledger.exists() {
-        println!("No ledger.json found at {}", ledger.display());
+    let journal =
+        crate::paths_cli::global_events_json(&std::env::current_dir().unwrap_or_default());
+    let entries = match crate::scoreboard::readers::load_ledger_rows(&journal) {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("Error: run rows unreadable: {err}");
+            return 1;
+        }
+    };
+    if entries.is_empty() {
+        println!("No run rows found beside {}", journal.display());
         return 0;
     }
-    let Ok(raw) = std::fs::read_to_string(&ledger) else {
-        eprintln!("Error: ledger.json is unreadable");
-        return 1;
-    };
-    let Ok(data) = serde_json::from_str::<Value>(&raw) else {
-        eprintln!("Error: ledger.json is corrupt: parse failed");
-        return 1;
-    };
-    let entries = match &data {
-        Value::Array(items) => items.clone(),
-        Value::Object(o) => o
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
     let mut buckets: Vec<(String, usize, f64)> = Vec::new();
     let mut total_cost = 0.0f64;
     for entry in &entries {
@@ -1295,33 +1135,34 @@ fn print_by_provider() -> i32 {
     0
 }
 
-/// The `fno whoami cost` command's native body, reached as
-/// `fno-agent context-run --session-cost [args]`. Flag names, modes, and
-/// exit codes match the argparse CLI the Python leg answered; the JSON
-/// contract (`--json`) is the byte-level one the doctor check reads.
 /// The `--json <uuid>` leg as a library call, for finalize's two in-process
 /// consumers (the ledger row and the handoff header): find the transcript,
 /// parse, price, return the metrics object. `None` when no transcript
 /// resolves - the caller records cost=null, never a guess.
 pub(crate) fn cost_json_for_transcript(transcript_uuid: &str) -> Option<Value> {
-    let path = match crate::claude_drive::find_transcript(transcript_uuid) {
-        Some(p) => p,
-        None => {
-            eprintln!("Warning: transcript not found for {transcript_uuid}");
-            return None;
-        }
-    };
+    let found = cost_json_quiet(transcript_uuid);
+    if found.is_none() {
+        eprintln!("Warning: transcript not found for {transcript_uuid}");
+    }
+    found
+}
+
+/// The same read with no warning: a hook leg's stderr is not its answer.
+pub(crate) fn cost_json_quiet(transcript_uuid: &str) -> Option<Value> {
+    let path = crate::claude_drive::find_transcript(transcript_uuid)?;
     let mut seen: HashSet<DedupKey> = HashSet::new();
     let metrics = parse_transcript(&path, transcript_uuid, None, None, &mut seen);
     Some(metrics_json(&metrics))
 }
 
+/// The `fno whoami cost` command's native body, reached as
+/// `fno-agent context-run --session-cost [args]`. Flag names, modes, and
+/// exit codes match the argparse CLI the Python leg answered; the JSON
+/// contract (`--json`) is the byte-level one the doctor check reads.
 pub fn run_session_cost(args: &[String]) -> i32 {
-    let mut backfill = false;
     let mut branches_mode = false;
     let mut by_provider = false;
     let mut as_json = false;
-    let mut dry_run = false;
     let mut branch_filter: Option<String> = None;
     let mut since: Option<f64> = None;
     let mut team_session: Option<String> = None;
@@ -1329,11 +1170,9 @@ pub fn run_session_cost(args: &[String]) -> i32 {
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
-            "--backfill" => backfill = true,
             "--branches" => branches_mode = true,
             "--by-provider" => by_provider = true,
             "--json" | "-J" => as_json = true,
-            "--dry-run" => dry_run = true,
             "--branch" => match rest.next() {
                 Some(v) => branch_filter = Some(v.to_string()),
                 None => return usage_error("--branch needs a value"),
@@ -1364,9 +1203,6 @@ pub fn run_session_cost(args: &[String]) -> i32 {
                 session_ids.push(other.to_string());
             }
         }
-    }
-    if backfill {
-        return backfill_tasks_json(dry_run);
     }
     if by_provider {
         return print_by_provider();
@@ -1454,7 +1290,7 @@ fn usage_error(message: &str) -> i32 {
 
 fn print_usage() {
     println!(
-        "usage: fno-agent context-run --session-cost [--json] [--team HARNESS_SESSION_ID] [--branch BRANCH] [--since ISO8601] [--branches] [--by-provider] [--backfill [--dry-run]] [SESSION_ID ...]"
+        "usage: fno-agent context-run --session-cost [--json] [--team HARNESS_SESSION_ID] [--branch BRANCH] [--since ISO8601] [--branches] [--by-provider] [SESSION_ID ...]"
     );
 }
 
@@ -1493,114 +1329,5 @@ fn print_branch_breakdown(path: &Path, session_id: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The ported `fno.cost._session_cost` parse, characterized end to end on
-    /// a small transcript: usage accumulation, (message id, requestId) dedup,
-    /// subagent and user-vs-mail classification, the context-size halving
-    /// compaction rule, and the duration bookends.
-    #[test]
-    fn parse_transcript_accumulates_dedups_and_classifies() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.jsonl");
-        let a1 = json!({
-            "type": "assistant", "uuid": "u1", "requestId": "r1",
-            "timestamp": "2026-06-07T10:00:00.000Z",
-            "message": {"id": "msg_1", "model": "m1",
-                        "usage": {"input_tokens": 100, "output_tokens": 10,
-                                  "cache_read_input_tokens": 200,
-                                  "cache_creation_input_tokens": 50}},
-        });
-        let dup = json!({
-            "type": "assistant", "uuid": "u2", "requestId": "r1",
-            "timestamp": "2026-06-07T10:01:00.000Z",
-            "message": {"id": "msg_1", "model": "m1",
-                        "usage": {"input_tokens": 100, "output_tokens": 10,
-                                  "cache_read_input_tokens": 200,
-                                  "cache_creation_input_tokens": 50}},
-        });
-        let side = json!({
-            "type": "assistant", "uuid": "u3", "requestId": "r2",
-            "timestamp": "2026-06-07T10:02:00.000Z", "isSidechain": true,
-            "message": {"id": "msg_2", "model": "m1",
-                        "usage": {"input_tokens": 900, "output_tokens": 5,
-                                  "cache_read_input_tokens": 0,
-                                  "cache_creation_input_tokens": 0}},
-        });
-        let halve = json!({
-            "type": "assistant", "uuid": "u4", "requestId": "r3",
-            "timestamp": "2026-06-07T10:03:00.000Z",
-            "message": {"id": "msg_3", "model": "m2",
-                        "usage": {"input_tokens": 40, "output_tokens": 5,
-                                  "cache_read_input_tokens": 60,
-                                  "cache_creation_input_tokens": 0}},
-        });
-        let user_turn = json!({
-            "type": "user", "uuid": "u5", "timestamp": "2026-06-07T10:04:00.000Z",
-            "message": {"content": "please look at this"},
-        });
-        let mail_turn = json!({
-            "type": "user", "uuid": "u6", "timestamp": "2026-06-07T10:05:00.000Z",
-            "message": {"content": "<fno_mail from=\"lead\">body</fno_mail>"},
-        });
-        let mut body = String::new();
-        for line in [&a1, &dup, &side, &halve, &user_turn, &mail_turn] {
-            body.push_str(&line.to_string());
-            body.push('\n');
-        }
-        std::fs::write(&path, body).unwrap();
-
-        let mut seen: HashSet<DedupKey> = HashSet::new();
-        let metrics = parse_transcript(&path, "sid-x", None, None, &mut seen);
-        // The duplicate content-block line skipped its usage and its count.
-        assert_eq!(metrics.assistant_messages, 3, "deduped msg_1 twice-counted");
-        assert_eq!(metrics.input_tokens, 100 + 900 + 40);
-        assert_eq!(metrics.output_tokens, 10 + 5 + 5);
-        assert_eq!(metrics.cache_read_tokens, 200 + 0 + 60);
-        assert_eq!(metrics.cache_create_tokens, 50 + 0 + 0);
-        assert_eq!(metrics.subagent_messages, 1);
-        assert_eq!(metrics.user_messages, 1);
-        assert_eq!(metrics.mail_messages, 1);
-        // 360 (100+200+50) -> 100 (40+60) is a >2x drop: one compaction.
-        assert_eq!(metrics.compaction_count, 1);
-        assert_eq!(metrics.primary_model(), "m1");
-        // 10:00 to 10:05.
-        let out = metrics_json(&metrics);
-        assert_eq!(out["duration_minutes"], json!(5.0));
-        // Unpriced model: null cost, never a fallback tier.
-        assert_eq!(out["cost_usd"], serde_json::Value::Null);
-        assert_eq!(out["unpriced_model"], "m1");
-    }
-
-    /// The incremental backfill's decision and cost guard, one table: a
-    /// measured entry keeps instead of re-parsing; a missing cost or token
-    /// count recomputes; the write never replaces a measured cost with
-    /// null. Covers `backfill_entry_decision` and `preserved_backfill_cost`
-    /// on the same rows a real pass sees.
-    #[test]
-    fn backfill_decision_and_cost_preserve_table() {
-        assert!(
-            matches!(
-                backfill_entry_decision(Some(6.72), Some(1_000.0)),
-                BackfillEntry::Keep(cost) if cost == 6.72
-            ),
-            "a measured entry keeps instead of re-parsing"
-        );
-        for (cost, tokens) in [(None, None), (Some(6.72), None), (None, Some(10.0))] {
-            assert!(
-                matches!(
-                    backfill_entry_decision(cost, tokens),
-                    BackfillEntry::Recompute
-                ),
-                "a missing cost or token count recomputes: {cost:?}/{tokens:?}"
-            );
-        }
-        // A priced recompute writes the new dollars; an unpriced recompute
-        // keeps the measured ones; unpriced over unmeasured stays null,
-        // never a zero.
-        assert_eq!(preserved_backfill_cost(Some(6.72), Some(9.5)), json!(9.5));
-        assert_eq!(preserved_backfill_cost(Some(6.72), None), json!(6.72));
-        assert_eq!(preserved_backfill_cost(None, None), Value::Null);
-    }
-}
+#[path = "session_cost_tests.rs"]
+mod tests;

@@ -52,7 +52,7 @@ stays as the single idempotency floor).
 | 6 | Claude/Codex adapter worker spawns | `adapters/{claude_code,codex}.py` | DELETE; review caller migrated to canonical dispatch | #573 |
 | 7 | One-shot `claude -p` LLM-as-a-function | `inbox/triage.py:304` and three sites | OUT OF SCOPE | — |
 | 8 | Gemini provider adapter paths | `agents/dispatch.py` Gemini create/follow-up/reconcile paths, `agents/harnesses/gemini.py` | DELETE; Rust keeps its native provider path and harness-map refusal | #573 |
-| 9 | Shell-form `claude -p` in the memory pass | `scripts/memory/post-merge-pass.sh:12` | RETIRE through canonical spawn (surfaced by the lint's shell-form scan) | OPEN |
+| 9 | Shell-form `claude -p` in the memory pass | `scripts/memory/post-merge-pass.sh:12` | DELETE; the script had no live caller | closed |
 
 The Claude/Codex adapter row was closed after its live review caller migrated to canonical one-shot dispatch.
 The Gemini row is closed by removing the Python adapter and its dispatch-only tests while retaining readable legacy registry identities, pane support, and the harness-map refusal pointing at agy.
@@ -127,7 +127,7 @@ Neither reads a field `_apply_graph_defaults` rewrites, so neither is a drift la
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
 | 1 | `fno doctor test` / `fno doctor test rust` / `fno doctor test smoke` | `crates/fno-agent/src/gate/test_command.rs` (native) | KEEP, canonical | — |
-| 2 | CI smoke job | `.github/workflows/cli-ci.yml` -> `fno-agent test-run doctor smoke` | DONE (was pytest-in-smoke.sh; one entry now) | — |
+| 2 | CI smoke job | `.github/workflows/cli-ci.yml` -> `fno agent audit test-run doctor smoke` | DONE (was pytest-in-smoke.sh; one entry now) | — |
 | 3 | Shell test registry | `crates/fno-agent/src/gate/test_smoke_registry.rs` + `test_smoke_discovery.rs` | DONE (auto-discover owned trees; smoke.sh retired) | — |
 | 4 | Bare `pytest` | user-invoked | KEEP external tool; warn in worktrees | OPEN |
 | 5 | RTK wrappers | RTK config | KEEP bypass guard | — |

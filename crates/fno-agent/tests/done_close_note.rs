@@ -3,6 +3,8 @@
 //! lands with completion evidence instead of refusing at the evidence seam,
 //! and the other completion flags keep their own path.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::graph_store::{read_rows, seed_rows};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,6 @@ fn fixture() -> (TempDir, PathBuf, Vec<(String, String)>) {
             "FNO_GLOBAL_SETTINGS_PATH".to_string(),
             "/dev/null".to_string(),
         ),
-        ("FNO_SKIP_MIGRATION".to_string(), "1".to_string()),
     ];
     (dir, fx, env)
 }

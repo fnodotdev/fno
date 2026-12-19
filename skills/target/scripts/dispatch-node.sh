@@ -92,7 +92,7 @@ done
 
 # ---- resolve the node set ---------------------------------------------------
 if [[ "$ALL_READY" -eq 1 ]]; then
-  # Project-scoped ready, non-deferred nodes (megawalk selection semantics:
+  # Project-scoped ready, non-deferred nodes (selection semantics:
   # `ready` excludes deferred + blocked by default). Surface the cost so the
   # operator knows ~Mx subscription quota burns while these run concurrently.
   # Capture the enumeration exit code so a transient `fno backlog ready` failure

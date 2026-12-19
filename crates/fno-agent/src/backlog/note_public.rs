@@ -3,6 +3,7 @@
 //! BEFORE the append: nobody bound refuses and writes nothing. The contract
 //! lives in docs/architecture/backlog-graph-command-contracts.md.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::mpsc;
@@ -13,7 +14,6 @@ use super::settings;
 use super::workflows::{archived_entry, text_at};
 use crate::graph_store;
 use crate::spawn_context::session_identity_key;
-use crate::worktree::OWNERSHIP_LIVE_STATUSES;
 
 const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
@@ -87,10 +87,29 @@ fn parse_public(tail: &[String]) -> Result<PublicArgs, String> {
                 out.node = Some(other.to_string());
             }
             other if out.text.is_none() => out.text = Some(other.to_string()),
-            other => return Err(format!("unexpected argument {other}")),
+            other => {
+                let node = out.node.as_deref().unwrap_or_default();
+                return Err(format!(
+                    "unexpected argument {other}: the first word `{node}` is read as the node id and note takes no subcommand,\
+                     and the text is one quoted argument. The form is: fno backlog note <id> TEXT"
+                ));
+            }
         }
     }
     Ok(out)
+}
+
+/// A long flag (`--file`), or a short one (`-f`: a dash and one letter as the
+/// first word). `-1 on that` and `- item` stay legal note text.
+fn looks_like_flag(text: &str) -> bool {
+    if text.starts_with("--") {
+        return true;
+    }
+    let first = text.split_whitespace().next().unwrap_or("");
+    let mut chars = first.chars();
+    chars.next() == Some('-')
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.next().is_none()
 }
 
 fn read_text(args: &PublicArgs) -> Result<String, String> {
@@ -139,7 +158,7 @@ fn row_name(row: &Value) -> &str {
 fn row_live(row: &Value) -> bool {
     row.get("status")
         .and_then(Value::as_str)
-        .is_some_and(|s| OWNERSHIP_LIVE_STATUSES.contains(&s))
+        .is_some_and(|s| crate::AgentStatus::LIVE_STATUSES.contains(&s))
 }
 
 /// The agent behind a claim holder, or None: a role holder is a marker, not an
@@ -405,7 +424,7 @@ fn send_pointer(address: &str, why: &str, body: &str) -> String {
     cmd.args(["--to", address, "--", body]);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
+        let _ = tx.send(cmd.output_bounded(LOCAL_SECS));
     });
     match rx.recv_timeout(Duration::from_secs(SEND_TIMEOUT_SECONDS)) {
         Ok(Ok(out)) if out.status.success() => {
@@ -585,9 +604,9 @@ pub fn run(tail: &[String]) -> i32 {
     // A body that looks like a flag is a mistyped flag, not a note: a bare
     // `note <id> --list` once wrote the literal text over state. File bodies
     // are deliberate and exempt.
-    if args.body_file.is_none() && text.starts_with("--") {
+    if args.body_file.is_none() && looks_like_flag(&text) {
         eprintln!(
-            "Error: note refused: the body starts with '--' ({text}), so it is a mistyped \
+            "Error: note refused: the body starts with a flag ({text}), so it is a mistyped \
              flag, not a note. Nothing was written. Read the feed: `fno backlog notes history \
              {task_id}` or `fno backlog get {task_id}`. To write flag-shaped text, pass --body-file."
         );
@@ -674,43 +693,5 @@ pub fn run(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn free(_: &str) -> Option<String> {
-        None
-    }
-
-    fn no_lead(_: &str) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
-    }
-
-    #[test]
-    fn the_author_is_named_and_never_mailed() {
-        let rows = vec![
-            json!({"name": "me", "status": "busy", "harness_session_id": "sess-1"}),
-            json!({"name": "peer", "status": "busy", "node": "x-1", "harness_session_id": "sess-2"}),
-        ];
-        let entry = json!({"id": "x-1", "session_id": "sess-1"});
-        let found = note_readers(&entry, None, &rows, &free, &no_lead, Some("sess-1"));
-        assert_eq!(
-            found.author_bound.as_deref(),
-            Some("session bound to x-1 (graph session_id)")
-        );
-        assert_eq!(found.recipients.len(), 1);
-        assert_eq!(found.recipients[0].0, "peer");
-    }
-
-    #[test]
-    fn the_role_walk_stops_at_the_first_scope_with_a_live_role() {
-        let entry = json!({"id": "x-1", "parent": "x-e", "project": "fno"});
-        let leads = |scope: &str| match scope {
-            "x-e" => Ok(vec!["epic-lead".to_string()]),
-            _ => Ok(vec!["project-lead".to_string()]),
-        };
-        let found = note_readers(&entry, None, &[], &free, &leads, None);
-        let names: Vec<&str> = found.recipients.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["epic-lead"]);
-    }
-}
+#[path = "note_public_tests.rs"]
+mod tests;

@@ -1,20 +1,25 @@
-//! macOS Developer ID signing for the binaries an update places.
+//! macOS signing for the binaries an update places.
 //!
-//! Cargo ad-hoc signs on Apple Silicon (flags `0x20002`), which macOS Login
-//! Items reports as an item from an unidentified developer, and every
-//! rebuild wipes a hand-applied signature. After any deploy that places
-//! fresh binaries, `fno doctor update` re-signs every binary it finds in
-//! the target bin dir with the machine's `Developer ID Application`
-//! identity, so a valid signature survives the update instead of dying
-//! with the next one.
+//! The signature decides what each launch costs. Every exec of a non-Apple
+//! binary waits on syspolicyd, and an un-notarized Developer ID signature
+//! with the hardened runtime is assessed as such on each launch: measured
+//! under fleet load, `fno --version` took 9-12s Developer ID signed against
+//! 6-8s ad-hoc. The fleet launches `fno` and `fno-agent` several times a
+//! second, so the hot binaries get the cheap signature.
 //!
-//! Best effort by design. No identity in the keychain (a fresh machine, a
-//! CI runner) skips the step with one advisory line, and a failed sign
-//! warns and continues rather than failing an install that already
-//! succeeded. Notarization stays a separate, still-unbuilt step; it is not
-//! needed for a locally built binary, only the day binaries ship as
-//! downloads. The Python `fno` console script cannot carry this signature
-//! at all: it is a script, not a Mach-O, so it stays unsigned by nature.
+//! Three outcomes per binary. A notarized binary (a CI release build) keeps
+//! its signature: a local re-sign would strip the notarization. The daemon,
+//! launched once and the parent whose privacy grants its children use, takes
+//! the keychain's `Developer ID Application` identity when one answers, so
+//! its grants and its Login Items label survive updates. Every other binary
+//! is signed ad-hoc under its fixed `dev.fno.<stem>` identifier. An ad-hoc
+//! designated requirement is the cdhash, so grants made to those binaries
+//! reset on update; a CLI's grants normally belong to the terminal that
+//! runs it.
+//!
+//! Best effort by design: a failed sign warns and continues rather than
+//! failing an install that already succeeded. The Python `fno` console
+//! script cannot carry a signature at all: it is a script, not a Mach-O.
 
 use std::path::Path;
 use std::process::Command;
@@ -24,8 +29,8 @@ use std::process::Command;
 /// class counts.
 const IDENTITY_CLASS: &str = "Developer ID Application";
 
-/// Every fno Mach-O in `bin_dir`: the front door, the fno-agent triad, and
-/// the helpers other builds drop beside them (`fno-books`, `fno-gh-proxy`,
+/// Every fno Mach-O in `bin_dir`: the `fno` image, the `fno-agent` client,
+/// and the helpers other builds drop beside them (`fno-books`, `fno-gh-proxy`,
 /// `fnob`). Found by scanning, not by a fixed list, so a bin is signed the
 /// day it appears, not the day someone notices it ad hoc. Symlinks and
 /// scripts are skipped: a script is not a Mach-O and cannot carry a
@@ -87,30 +92,79 @@ fn parse_first_developer_id(output: &str) -> Option<String> {
 }
 
 fn discover_identity() -> Option<String> {
-    let out = Command::new("security")
-        .args(["find-identity", "-v", "-p", "codesigning"])
-        .output()
-        .ok()?;
+    let mut find = Command::new("security");
+    find.args(["find-identity", "-v", "-p", "codesigning"]);
+    let out = crate::process_admission::output_bounded(&mut find, 30).ok()?;
     if !out.status.success() {
         return None;
     }
     parse_first_developer_id(&String::from_utf8_lossy(&out.stdout))
 }
 
-fn sign_bin(identity: &str, bin: &Path, stem: &str) -> Result<(), String> {
-    let out = Command::new("codesign")
-        .args([
+/// The one binary that keeps a Developer ID signature: launchd launches
+/// the fno image for the daemon lane, and it is the responsible parent of
+/// what it spawns, so its grants are the ones worth keeping across updates.
+const DEVELOPER_ID_STEM: &str = "fno";
+
+/// What an update does to one placed binary.
+#[derive(Debug, PartialEq, Eq)]
+enum Sign<'a> {
+    /// Notarized already: re-signing would strip the notarization.
+    Keep,
+    DeveloperId(&'a str),
+    AdHoc,
+}
+
+fn sign_for<'a>(stem: &str, notarized: bool, identity: Option<&'a str>) -> Sign<'a> {
+    if notarized {
+        return Sign::Keep;
+    }
+    match identity {
+        Some(id) if stem == DEVELOPER_ID_STEM => Sign::DeveloperId(id),
+        _ => Sign::AdHoc,
+    }
+}
+
+/// The codesign arguments for one outcome, the binary path excluded. The
+/// ad-hoc form carries no hardened runtime and no timestamp, so it never
+/// crosses the network.
+fn sign_args(sign: &Sign<'_>, stem: &str) -> Vec<String> {
+    let ident = identifier(stem);
+    match sign {
+        Sign::Keep => Vec::new(),
+        Sign::DeveloperId(id) => [
             "--force",
             "--sign",
-            identity,
+            *id,
             "--identifier",
-            &identifier(stem),
+            ident.as_str(),
             "--options",
             "runtime",
             "--timestamp",
-        ])
-        .arg(bin)
-        .output()
+        ]
+        .map(String::from)
+        .to_vec(),
+        Sign::AdHoc => ["--force", "--sign", "-", "--identifier", ident.as_str()]
+            .map(String::from)
+            .to_vec(),
+    }
+}
+
+/// True when the binary carries a notarized Developer ID signature. A bare
+/// Mach-O cannot hold a stapled ticket, so codesign may ask Apple online.
+fn is_notarized(bin: &Path) -> bool {
+    let mut check = Command::new("codesign");
+    check
+        .args(["--verify", "-R=notarized", "--check-notarization"])
+        .arg(bin);
+    crate::process_admission::output_bounded(&mut check, 30).is_ok_and(|out| out.status.success())
+}
+
+fn run_codesign(args: &[String], bin: &Path) -> Result<(), String> {
+    let mut sign = Command::new("codesign");
+    sign.args(args).arg(bin);
+    // --timestamp asks the Apple timestamp server, so this read can cross the network
+    let out = crate::process_admission::output_bounded(&mut sign, 120)
         .map_err(|e| format!("codesign: {e}"))?;
     if out.status.success() {
         Ok(())
@@ -120,9 +174,9 @@ fn sign_bin(identity: &str, bin: &Path, stem: &str) -> Result<(), String> {
 }
 
 /// Sign every placed binary present in `bin_dir`. macOS only, silent
-/// elsewhere; one advisory line when no Developer ID identity answers, one
-/// line per signed binary, one warning per failed binary. Never fails the
-/// caller: the deploy already succeeded, and the next update retries.
+/// elsewhere; one line per binary, one warning per failed binary. Never
+/// fails the caller: the deploy already succeeded, and the next update
+/// retries.
 pub(crate) fn sign_placed(bin_dir: &Path, dry_run: bool) {
     if !cfg!(target_os = "macos") || !bin_dir.is_dir() {
         return;
@@ -132,20 +186,35 @@ pub(crate) fn sign_placed(bin_dir: &Path, dry_run: bool) {
     if present.is_empty() {
         return;
     }
-    let Some(identity) = discover_identity() else {
-        println!(
-            "fno doctor update: no Developer ID identity in the keychain; the bins stay ad-hoc signed"
-        );
-        return;
-    };
+    let identity = present
+        .iter()
+        .any(|s| s == DEVELOPER_ID_STEM)
+        .then(discover_identity)
+        .flatten();
     for stem in present {
         let bin = bin_dir.join(format!("{stem}{suffix}"));
+        let sign = sign_for(&stem, is_notarized(&bin), identity.as_deref());
+        let how = match &sign {
+            Sign::Keep => {
+                println!(
+                    "fno doctor update: {} keeps its notarized signature",
+                    bin.display()
+                );
+                continue;
+            }
+            Sign::DeveloperId(_) => "Developer ID",
+            Sign::AdHoc => "ad-hoc",
+        };
         if dry_run {
-            println!("Would codesign: {} -> {}", bin.display(), identifier(&stem));
+            println!(
+                "Would codesign ({how}): {} -> {}",
+                bin.display(),
+                identifier(&stem)
+            );
             continue;
         }
-        match sign_bin(&identity, &bin, &stem) {
-            Ok(()) => println!("fno doctor update: signed {}", bin.display()),
+        match run_codesign(&sign_args(&sign, &stem), &bin) {
+            Ok(()) => println!("fno doctor update: signed {} ({how})", bin.display()),
             Err(e) => eprintln!(
                 "fno doctor update: WARNING: codesign failed on {}: {e}",
                 bin.display()
@@ -159,9 +228,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identifier_is_namespaced_and_stable() {
-        assert_eq!(identifier("fno"), "dev.fno.fno");
-        assert_eq!(identifier("fno-agent"), "dev.fno.fno-agent");
+    fn only_the_image_takes_developer_id_and_notarized_bins_are_kept() {
+        let id = Some("Developer ID Application: Example Dev (TEAM1234)");
+        assert_eq!(sign_for("fno", true, id), Sign::Keep);
+        assert_eq!(sign_for("fno", true, None), Sign::Keep);
+        assert_eq!(
+            sign_for("fno", false, id),
+            Sign::DeveloperId("Developer ID Application: Example Dev (TEAM1234)"),
+        );
+        assert_eq!(sign_for("fno", false, None), Sign::AdHoc);
+        assert_eq!(sign_for("fno-agent", false, id), Sign::AdHoc);
+        assert_eq!(
+            sign_args(&Sign::AdHoc, "fno-agent"),
+            [
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "dev.fno.fno-agent"
+            ],
+        );
     }
 
     #[test]

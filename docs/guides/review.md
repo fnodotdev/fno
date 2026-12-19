@@ -7,7 +7,7 @@ It routes to one reviewer, and the choice is a cost tradeoff.
 
 | Mode | What runs | Cost |
 |------|-----------|------|
-| default (the owned lane) | one inline reviewer works every angle in this session and emits one head-pinned attestation | low: one model pass, zero subagents |
+| default (the owned lane) | one inline reviewer works every angle in this session and emits one head-pinned attestation | low: one model pass, always inline |
 | peer | one other model reviews your code (for example, codex on claude) | lower than a panel, needs a second provider |
 
 Run the default lane when you want a real gate: it runs inline as ordinary tool calls on every harness, verifies each finding (CONFIRMED, PLAUSIBLE, REFUTED), drops what cannot cite its own line, and emits the same attestation a native review produces.

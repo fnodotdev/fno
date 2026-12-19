@@ -5,6 +5,7 @@
 //! recorded act over any PR is the per-PR hold, an operator law row.
 
 use crate::authorized_merge::{PrFacts, ProbeOutcome};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -106,6 +107,32 @@ pub fn is_hold_text(decision: &str) -> bool {
         return false;
     };
     !rest.chars().next().is_some_and(char::is_alphanumeric)
+}
+
+/// Whether the subject names one per-PR hold (`pr-hold:<slug>#<n>`): the
+/// subject form the decide door's text gate keys on and `after_record`
+/// acts on.
+pub fn is_hold_subject(subject: &str) -> bool {
+    let Some(rest) = subject
+        .trim()
+        .strip_prefix(HOLD_SUBJECT)
+        .and_then(|r| r.strip_prefix(':'))
+    else {
+        return false;
+    };
+    let Some((slug, pr)) = rest.split_once('#') else {
+        return false;
+    };
+    !slug.is_empty() && pr.parse::<u64>().is_ok()
+}
+
+/// True when a decision text releases a per-PR hold: the bare word, or the
+/// word followed by a rationale. This is the wording `after_record_with`
+/// acts on, so the decide door's text gate and the effects path read one
+/// definition and a release that records is a release that works.
+pub fn is_release_text(decision: &str) -> bool {
+    let release = decision.trim();
+    release == "release" || release.starts_with("release:") || release.starts_with("release ")
 }
 
 /// The lifecycle states that still hold. `expired` means the PR merged
@@ -391,38 +418,73 @@ pub(crate) fn hold_read_args(slug: &str, pr: u64) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-    let Some(slug) = crate::merge_grant::repo_slug_from_pr_url(&facts.url) else {
-        return ProbeOutcome::Inconclusive("pr_hold: the PR URL named no repository".to_string());
-    };
-    // The cached in-process read answers the exact argv the CLI would take
-    // in process; the spawn stays for an argv shape the cache declines.
-    let args = hold_read_args(&slug, facts.number);
-    let out = crate::backlog::decisions_cache::payload(&args);
-    let stdout = match out {
-        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Some(bytes),
+/// The ways the hold subject's decisions read fails.
+#[derive(Debug, thiserror::Error)]
+enum HoldReadError {
+    #[error("the decisions read exited 1: {0}")]
+    Unreadable(String),
+    #[error("the decisions read exited {code}: {stderr}")]
+    Exited { code: i32, stderr: String },
+    #[error("{0}")]
+    Spawn(String),
+}
+
+/// The decisions payload at one PR's hold subject. The cached in-process
+/// read answers the exact argv the CLI would take in process; the spawn
+/// stays for an argv shape the cache declines.
+fn hold_read(cwd: &Path, slug: &str, pr: u64) -> Result<Vec<u8>, HoldReadError> {
+    let args = hold_read_args(slug, pr);
+    match crate::backlog::decisions_cache::payload(&args) {
+        Some(crate::backlog::decisions_cache::Answer::Bytes(bytes)) => Ok(bytes),
         Some(crate::backlog::decisions_cache::Answer::Unreadable(reason)) => {
-            return ProbeOutcome::Inconclusive(format!(
-                "pr_hold: the decisions read exited 1: {reason}"
-            ))
+            Err(HoldReadError::Unreadable(reason.to_string()))
         }
         None => {
             let spawned = std::process::Command::new(crate::scrape::fno_bin())
                 .args(&args)
                 .current_dir(cwd)
-                .output();
-            match spawned {
-                Ok(o) if o.status.success() => Some(o.stdout),
-                Ok(o) => {
-                    return ProbeOutcome::Inconclusive(format!(
-                        "pr_hold: the decisions read exited {}: {}",
-                        o.status.code().unwrap_or(-1),
-                        String::from_utf8_lossy(&o.stderr).trim()
-                    ))
-                }
-                Err(e) => return ProbeOutcome::Inconclusive(format!("pr_hold: {e}")),
+                .output_bounded(LOCAL_SECS)
+                .map_err(|e| HoldReadError::Spawn(e.to_string()))?;
+            if spawned.status.success() {
+                Ok(spawned.stdout)
+            } else {
+                Err(HoldReadError::Exited {
+                    code: spawned.status.code().unwrap_or(-1),
+                    stderr: String::from_utf8_lossy(&spawned.stderr).trim().to_string(),
+                })
             }
         }
+    }
+}
+
+/// Whether `supersedes` names a hold row at this PR's own subject. The
+/// door checks only that the target exists and that the caller may
+/// supersede it, so a release naming some other row must not lift the
+/// label. Both sides resolve through the number table: the read prints a
+/// display number, the door stores the hash. An unreadable read answers
+/// false, and the label stays.
+fn supersedes_hold(slug: &str, pr: u64, supersedes: &str) -> bool {
+    let key = |t: &str| crate::numbers::resolve('d', t.trim()).unwrap_or_else(|| t.trim().into());
+    let want = key(supersedes);
+    let Ok(bytes) = hold_read(Path::new("."), slug, pr) else {
+        return false;
+    };
+    hold_rows(&bytes).into_iter().flatten().any(|row| {
+        is_hold_text(row.decision.as_deref().unwrap_or(""))
+            && row
+                .decision_id
+                .as_deref()
+                .is_some_and(|id| key(id).eq_ignore_ascii_case(&want))
+    })
+}
+
+pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+    let Some(slug) = crate::merge_grant::repo_slug_from_pr_url(&facts.url) else {
+        return ProbeOutcome::Inconclusive("pr_hold: the PR URL named no repository".to_string());
+    };
+    let stdout = match hold_read(cwd, &slug, facts.number) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => return ProbeOutcome::Inconclusive(format!("pr_hold: {e}")),
     };
     match held(stdout.as_deref()) {
         Ok(None) => ProbeOutcome::Clear,
@@ -448,12 +510,23 @@ pub(crate) fn pr_hold(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// the PR and labels it `pr-hold`. A `release` row restores ready, drops
 /// the label and reruns the failed ci-required run at the head. Never
 /// fails the record; other subjects return None with no process spawned.
+/// `supersedes` is the row the release names; a release acts on it only
+/// when it names a hold row at this PR's own subject.
 pub(crate) fn after_record(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    supersedes: Option<&str>,
 ) -> Option<String> {
-    after_record_with(&real_gh, subject, decision, authority)
+    let lifts_hold = supersedes
+        .filter(|id| !id.trim().is_empty() && is_release_text(decision))
+        .and_then(|id| {
+            let rest = subject.strip_prefix(HOLD_SUBJECT)?.strip_prefix(':')?;
+            let (slug, pr) = rest.split_once('#')?;
+            Some(supersedes_hold(slug, pr.parse().ok()?, id))
+        })
+        .unwrap_or(false);
+    after_record_with(&real_gh, subject, decision, authority, lifts_hold)
 }
 
 /// Called by the decide door after a ruling is queued. A hold stops work
@@ -475,7 +548,7 @@ fn after_queue_with(
     if !is_hold_text(decision) {
         return None;
     }
-    after_record_with(gh, subject, decision, authority)
+    after_record_with(gh, subject, decision, authority, false)
 }
 
 pub(crate) fn after_record_with(
@@ -483,6 +556,7 @@ pub(crate) fn after_record_with(
     subject: &str,
     decision: &str,
     authority: Option<&str>,
+    lifts_hold: bool,
 ) -> Option<String> {
     let rest = subject.strip_prefix(HOLD_SUBJECT)?.strip_prefix(':')?;
     let (slug, pr) = rest.split_once('#')?;
@@ -493,13 +567,16 @@ pub(crate) fn after_record_with(
     if is_hold_text(decision) {
         return Some(hold_effects(gh, slug, pr));
     }
-    // The release word takes a trailing rationale like the hold does. Only
-    // an operator or role row can supersede a hold, so only those act.
-    if authority != Some("operator") && authority != Some("role") {
+    // The release word takes a trailing rationale like the hold does. An
+    // operator or role release acts. Any other release acts only when it
+    // supersedes this PR's hold row: the door admitted that supersession,
+    // so the merge gate already reads the hold released, and a label left
+    // behind keeps ci-required red on a PR nothing holds.
+    let trusted = authority == Some("operator") || authority == Some("role");
+    if !trusted && !lifts_hold {
         return None;
     }
-    let release = decision.trim();
-    if release == "release" || release.starts_with("release:") || release.starts_with("release ") {
+    if is_release_text(decision) {
         return Some(release_effects(gh, slug, pr));
     }
     None
@@ -689,426 +766,5 @@ fn rerun_required_after_release(gh: GhRun<'_>, slug: &str, pr: u64) -> Option<St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn pull(head: Value, base: &str, association: &str) -> Value {
-        json!({
-            "head": {"repo": {"full_name": head}},
-            "base": {"repo": {"full_name": base}},
-            "author_association": association,
-            "user": {"login": "someone"},
-        })
-    }
-
-    #[test]
-    fn the_outside_predicate_tables_fork_association_cache_and_fails_closed() {
-        let base = "fnodotdev/fno";
-        let unread = |_: &str, _: &str| -> Permission {
-            panic!("an owner-class or fork PR reads no permission")
-        };
-        // Same repo plus OWNER reads inside.
-        assert_eq!(
-            outside_reason(&pull(json!("fnodotdev/fno"), base, "OWNER"), &unread),
-            Ok(None)
-        );
-        // A fork reads outside, naming the head repo.
-        let fork =
-            outside_reason(&pull(json!("stranger/footnote"), base, "OWNER"), &unread).unwrap();
-        assert!(fork.is_some());
-        // A deleted fork (null head repo) reads outside.
-        let deleted = outside_reason(&pull(Value::Null, base, "OWNER"), &unread).unwrap();
-        assert!(deleted.is_some());
-        // A same-repo author outside the owner class is judged by write
-        // access, never by the token's view of the association: an App
-        // token reads a private org member as CONTRIBUTOR.
-        let access = |p: &'static str| move |_: &str, _: &str| -> Permission { Ok(p.to_string()) };
-        let contributor = pull(json!(base), base, "CONTRIBUTOR");
-        assert_eq!(outside_reason(&contributor, &access("admin")), Ok(None));
-        assert_eq!(outside_reason(&contributor, &access("write")), Ok(None));
-        let reader = outside_reason(&contributor, &access("read")).unwrap();
-        assert!(reader.is_some_and(|c| c.contains("holds read access")));
-        let nonmember = outside_reason(&pull(json!(base), base, "NONE"), &access("none")).unwrap();
-        assert!(nonmember.is_some());
-        // An unreadable permission is an unreadable pull, never inside.
-        let down = |_: &str, _: &str| -> Permission { Err(Unreadable("gh down".to_string())) };
-        assert!(outside_reason(&contributor, &down).is_err());
-        assert_eq!(
-            permission_of(r#"{"permission":"admin","role_name":"admin"}"#),
-            Ok("admin".to_string())
-        );
-        // No base repo is an unreadable pull, not an outside one.
-        let no_base = json!({"head": {"repo": json!(base)}, "author_association": "OWNER"});
-        assert!(outside_reason(&no_base, &unread).is_err());
-
-        // A cache hit answers with no fetch; a corrupt file reads as a miss.
-        let tmp = std::env::temp_dir().join(format!("pr-admission-test-{}", std::process::id()));
-        let dir = tmp.join("cache");
-        let _ = std::fs::remove_dir_all(&dir);
-        let pr7 = facts(7);
-        // A cache hit: the counting fetch must stay at zero.
-        cache_fixture(
-            &dir,
-            7,
-            Some(&json!({
-                "head_repo": "stranger/footnote",
-                "base_repo": "fnodotdev/fno",
-                "author_association": "OWNER",
-                "login": "stranger",
-            })),
-        );
-        let calls = std::cell::RefCell::new(0usize);
-        let count = |_: &str, _: u64| -> Result<Value, String> {
-            *calls.borrow_mut() += 1;
-            Ok(Value::Null)
-        };
-        let out = outside_pr_in(Some(dir.as_path()), &pr7, &count, &unread);
-        assert_eq!(calls.into_inner(), 0);
-        assert!(
-            matches!(out, ProbeOutcome::Refused(reason) if reason.contains("stranger/footnote"))
-        );
-        // A corrupt file reads as a miss: one fetch, then the facts are cached.
-        std::fs::write(cache_path(&dir, "fnodotdev/fno", 7).unwrap(), "{not json").unwrap();
-        let fork = pull(json!("stranger/footnote"), "fnodotdev/fno", "FIRST_TIMER");
-        let out = outside_pr_in(Some(dir.as_path()), &pr7, &|_, _| Ok(fork.clone()), &unread);
-        assert!(matches!(out, ProbeOutcome::Refused(_)));
-        let cached = read_cached(&dir, "fnodotdev/fno", 7);
-        assert_eq!(
-            cached.and_then(|c| c.author_association),
-            Some("FIRST_TIMER".to_string())
-        );
-
-        // Outside reads Refused whatever the law rows say; unreadable is Inconclusive.
-        let tmp = std::env::temp_dir().join(format!("pr-admission-nc-{}", std::process::id()));
-        let dir = tmp.join("cache");
-        let _ = std::fs::remove_dir_all(&dir);
-        // Any law rows at all admit nothing: outside is final.
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(8),
-            &|_, _| Ok(pull(json!("stranger/footnote"), "fnodotdev/fno", "OWNER")),
-            &unread,
-        );
-        assert!(matches!(out, ProbeOutcome::Refused(reason) if reason.contains("never merges")));
-        // A fetch that fails reads Inconclusive, never Clear.
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(9),
-            &|_, _| Err("gh down".to_string()),
-            &unread,
-        );
-        assert!(matches!(out, ProbeOutcome::Inconclusive(e) if e.contains("gh down")));
-        // A same-repo admin read as CONTRIBUTOR is Clear; the permission
-        // joins the cache, so the second probe reads nothing.
-        let admin = pull(json!("fnodotdev/fno"), "fnodotdev/fno", "CONTRIBUTOR");
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(11),
-            &|_, _| Ok(admin.clone()),
-            &access("admin"),
-        );
-        assert!(matches!(out, ProbeOutcome::Clear));
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(11),
-            &|_, _| Err("no fetch".to_string()),
-            &unread,
-        );
-        assert!(matches!(out, ProbeOutcome::Clear));
-        // Facts past the TTL read as a miss, so a demotion reaches the gate.
-        let aged = std::time::SystemTime::now() - 2 * ORIGIN_TTL;
-        std::fs::File::options()
-            .write(true)
-            .open(cache_path(&dir, "fnodotdev/fno", 11).unwrap())
-            .unwrap()
-            .set_modified(aged)
-            .unwrap();
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(11),
-            &|_, _| Err("no fetch".to_string()),
-            &unread,
-        );
-        assert!(matches!(out, ProbeOutcome::Inconclusive(e) if e.contains("no fetch")));
-        // An unreadable permission is Inconclusive, never Clear.
-        let out = outside_pr_in(
-            Some(dir.as_path()),
-            &facts(12),
-            &|_, _| Ok(admin.clone()),
-            &down,
-        );
-        assert!(matches!(out, ProbeOutcome::Inconclusive(e) if e.contains("gh down")));
-        // A URL with no repository is Inconclusive.
-        let no_slug = PrFacts {
-            number: 10,
-            url: "not-a-pr-url".to_string(),
-            ..Default::default()
-        };
-        assert!(matches!(
-            outside_pr_in(
-                Some(dir.as_path()),
-                &no_slug,
-                &|_, _| Ok(Value::Null),
-                &unread
-            ),
-            ProbeOutcome::Inconclusive(_)
-        ));
-    }
-    fn decisions(rows: Vec<Value>) -> Vec<u8> {
-        json!({"decisions": rows}).to_string().into_bytes()
-    }
-
-    fn row(decision: &str, authority: &str, id: &str) -> Value {
-        json!({"decision": decision, "authority_source": authority, "decision_id": id})
-    }
-
-    fn cache_fixture(dir: &Path, pr: u64, body: Option<&Value>) -> PathBuf {
-        let slug = "fnodotdev/fno";
-        let path = cache_path(dir, slug, pr).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if let Some(v) = body {
-            std::fs::write(&path, v.to_string()).unwrap();
-        }
-        path
-    }
-
-    fn facts(pr: u64) -> PrFacts {
-        PrFacts {
-            number: pr,
-            url: format!("https://github.com/fnodotdev/fno/pull/{pr}"),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_pr_hold_row_reads_held_and_disarms_on_record() {
-        // The read argv is subject-only: the lane filter is what hid the
-        // specimen rows (D3376, D3379 are coord rows).
-        assert_eq!(
-            hold_read_args("o/r", 7),
-            vec![
-                "backlog".to_string(),
-                "decisions".to_string(),
-                "pr-hold:o/r#7".to_string(),
-                "--json".to_string(),
-            ]
-        );
-        assert_eq!(
-            held(None),
-            Err("the decisions read did not answer".to_string())
-        );
-        assert_eq!(
-            held(Some(b"not json")),
-            Err("malformed decisions payload".to_string())
-        );
-        assert_eq!(held(Some(&decisions(vec![]))), Ok(None));
-        // Any authority at the subject holds: the specimens (D3376, D3379)
-        // are coord-lane role rows. The subject is the identity.
-        assert_eq!(
-            held(Some(&decisions(vec![row(HOLD_DECISION, "agent", "d-1")]))),
-            Ok(Some("d-1".to_string()))
-        );
-        assert_eq!(
-            held(Some(&decisions(vec![row(
-                "some other decision",
-                "operator",
-                "d-2"
-            )]))),
-            Ok(None)
-        );
-        assert_eq!(
-            held(Some(&decisions(vec![row(
-                HOLD_DECISION,
-                "operator",
-                "d-3"
-            )]))),
-            Ok(Some("d-3".to_string()))
-        );
-
-        // The specimen shapes: a role row whose text carries a rationale
-        // after the hold phrase. The old exact-text, operator-only reader
-        // read these as Clear, which is the bug.
-        let specimen = |decision: &str| {
-            decisions(vec![json!({
-                "decision": decision,
-                "authority_source": "role",
-                "lane": "coord",
-                "lifecycle": "live",
-                "decision_id": "d-aa7a5d91",
-            })])
-        };
-        assert_eq!(
-            held(Some(&specimen(
-                "do not merge this pull request: merging the 0.1.0 bump before a \
-                 0.1.0 release lets fno doctor update build 0.1.0 from main"
-            ))),
-            Ok(Some("d-aa7a5d91".to_string()))
-        );
-        // Lifecycle table: unscoped (the store cannot prove the PR closed)
-        // and unknown (the graph read failed) hold; expired, superseded and
-        // retracted do not.
-        let lifecycle_row = |lifecycle: &str| {
-            decisions(vec![json!({
-                "decision": HOLD_DECISION,
-                "authority_source": "role",
-                "lifecycle": lifecycle,
-                "decision_id": "d-x",
-            })])
-        };
-        assert_eq!(
-            held(Some(&lifecycle_row("unscoped"))),
-            Ok(Some("d-x".to_string()))
-        );
-        assert_eq!(
-            held(Some(&lifecycle_row("unknown"))),
-            Ok(Some("d-x".to_string()))
-        );
-        assert_eq!(held(Some(&lifecycle_row("expired"))), Ok(None));
-        assert_eq!(held(Some(&lifecycle_row("superseded"))), Ok(None));
-        assert_eq!(held(Some(&lifecycle_row("retracted"))), Ok(None));
-        // A near spelling is not a hold.
-        assert_eq!(
-            held(Some(&decisions(vec![row(
-                "do not merge this pull requests",
-                "role",
-                "d-near"
-            )]))),
-            Ok(None)
-        );
-        // A comma-joined rationale is still a hold.
-        assert_eq!(
-            held(Some(&specimen(
-                "do not merge this pull request, the user owes the paint a look"
-            ))),
-            Ok(Some("d-aa7a5d91".to_string()))
-        );
-
-        // Recording a hold row at any authority disarms, drafts and
-        // labels: five gh calls (the autoMergeRequest read, then the
-        // disarm; the label is created first among the effects). A release
-        // needs operator or role; any other decision or subject runs no
-        // gh call.
-        let seen = std::cell::RefCell::new(0usize);
-        let gh = |args: &[&str]| -> Result<(bool, String), String> {
-            *seen.borrow_mut() += 1;
-            // The autoMergeRequest read answers armed for #7 (a real
-            // auto-merge to disarm), unarmed for #12, and fails for #13;
-            // every other pr view (the release path's headRefOid) refuses.
-            if args.contains(&"view") && args.contains(&"autoMergeRequest") {
-                if args.contains(&"13") {
-                    return Ok((false, "gh down".to_string()));
-                }
-                if args.contains(&"14") {
-                    // Armed, with a gh warning riding the combined output.
-                    return Ok((
-                        true,
-                        "{\"autoMergeRequest\": {\"mergeMethod\": \"SQUASH\"}}\nwarning: slow\n"
-                            .to_string(),
-                    ));
-                }
-                if args.contains(&"12") {
-                    return Ok((true, r#"{"autoMergeRequest": null}"#.to_string()));
-                }
-                return Ok((
-                    true,
-                    r#"{"autoMergeRequest": {"mergeMethod": "SQUASH"}}"#.to_string(),
-                ));
-            }
-            if args
-                .first()
-                .is_some_and(|a| *a == "pr" && args.contains(&"view"))
-            {
-                return Ok((false, "no view in tests".to_string()));
-            }
-            Ok((true, String::new()))
-        };
-        let out = after_record_with(
-            &gh,
-            "pr-hold:fnodotdev/fno#7",
-            HOLD_DECISION,
-            Some("operator"),
-        );
-        assert_eq!(*seen.borrow(), 5);
-        assert!(
-            out.is_some_and(|s| s.contains("disabled an armed auto-merge")
-                && s.contains("converted fnodotdev/fno#7 to draft")
-                && s.contains("labeled fnodotdev/fno#7 pr-hold"))
-        );
-        // A role-authored hold with a rationale fires the same four calls,
-        // and so does an agent-authored one (a lead's `fno inbox decide`).
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(
-            &gh,
-            "pr-hold:fnodotdev/fno#8",
-            "do not merge this pull request: waits on the user's look",
-            Some("role"),
-        );
-        assert_eq!(*seen.borrow(), 5);
-        assert!(out.is_some_and(|s| s.contains("converted fnodotdev/fno#8 to draft")));
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(&gh, "pr-hold:o/r#8", HOLD_DECISION, Some("agent"));
-        assert_eq!(*seen.borrow(), 5);
-        assert!(out.is_some_and(|s| s.contains("converted o/r#8 to draft")));
-        // The armed claim stays honest in the other two arms: an unarmed
-        // PR (nothing was ever armed) keeps the disarm call but prints no
-        // auto-merge line, and a read that cannot answer stays silent.
-        // Both still disarm, draft and label, five calls each.
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(&gh, "pr-hold:o/r#12", HOLD_DECISION, Some("operator"));
-        assert_eq!(*seen.borrow(), 5);
-        assert!(out
-            .is_some_and(|s| s.contains("converted o/r#12 to draft") && !s.contains("auto-merge")));
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(&gh, "pr-hold:o/r#13", HOLD_DECISION, Some("operator"));
-        assert_eq!(*seen.borrow(), 5);
-        assert!(out
-            .is_some_and(|s| s.contains("converted o/r#13 to draft") && !s.contains("auto-merge")));
-        // A gh warning appended to a successful read must not hide an armed
-        // auto-merge: the payload is the brace span, warnings ride after it.
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(&gh, "pr-hold:o/r#14", HOLD_DECISION, Some("operator"));
-        assert_eq!(*seen.borrow(), 5);
-        assert!(
-            out.is_some_and(|s| s.contains("disabled an armed auto-merge")
-                && s.contains("converted o/r#14 to draft"))
-        );
-        *seen.borrow_mut() = 0;
-        // A release restores ready, drops the label; the head view is the
-        // third call and its stub failure skips the ci-required rerun. A
-        // reasoned release fires the same three.
-        *seen.borrow_mut() = 0;
-        let out = after_record_with(&gh, "pr-hold:o/r#9", "release", Some("operator"));
-        assert_eq!(*seen.borrow(), 3);
-        assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
-        let out = after_record_with(
-            &gh,
-            "pr-hold:o/r#9",
-            "release: the look landed",
-            Some("operator"),
-        );
-        assert_eq!(*seen.borrow(), 6);
-        assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
-        assert!(after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent")).is_none());
-        // A queued release runs no gh call: it releases only once recorded.
-        assert!(after_queue_with(&gh, "pr-hold:o/r#9", "release", Some("operator")).is_none());
-        assert!(after_record_with(
-            &gh,
-            "node-subject-that-is-not-a-hold",
-            HOLD_DECISION,
-            Some("operator")
-        )
-        .is_none());
-        assert_eq!(*seen.borrow(), 6);
-        // A gh failure still returns the manual lines.
-        let out = after_record_with(
-            &|_| Err("spawn failed".to_string()),
-            "pr-hold:o/r#9",
-            HOLD_DECISION,
-            Some("operator"),
-        );
-        assert!(out
-            .unwrap()
-            .contains("gh pr merge 9 --repo o/r --disable-auto by hand"));
-    }
-}
+#[path = "pr_admission_tests.rs"]
+mod tests;

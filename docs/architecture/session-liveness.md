@@ -12,7 +12,7 @@ Neither family substitutes for the other: a session can be alive without a curre
 
 ## Wait and graph-lock decisions
 
-`fno-agent wait --state done` treats a live Claude hook report of `done` as a candidate, not completion. Before wait returns success, the existing family-1 transcript probe must also report `done`. Working, watching, your-move, stalled, unknown, malformed, and failed probes keep waiting until timeout. Pane exit remains authoritative. Non-Claude rows do not pay for the Claude probe.
+`fno agent session wait --state done` treats a live Claude hook report of `done` as a candidate, not completion. Before wait returns success, the existing family-1 transcript probe must also report `done`. Working, watching, your-move, stalled, unknown, malformed, and failed probes keep waiting until timeout. Pane exit remains authoritative. Non-Claude rows do not pay for the Claude probe.
 
 Graph entries use top-level `locked_at` for the graph lock mirror. At the read seam, legacy top-level `claimed_at` copies to `locked_at`. The next locked mutation removes legacy `claimed_at`. Nested claim records and `sessions[*].claimed_at` retain their meaning. Timestamp age and unreadable values are diagnostics only. They never clear `locked_by` or `session_id`. The claim lifecycle clears those fields after it confirms release or reap. It then rechecks the exact node claim path, so a new owner wins the race.
 
@@ -30,7 +30,7 @@ This cache answers only whether another session recently touched this worktree.
 
 It never establishes death, orphaning, work ownership, or completion, and it is not registered on `PreToolUse`, so it cannot refuse `Edit`, `Write`, or `Bash`. Missing, malformed, or unreadable stamp state fails open to silence. Stale files are harmless because the reader judges only mtime and needs no retention sweep. The advisory includes the stable `fno-overlap-observed` marker. Both SessionStart carriers route that one observation through `fno agent workspace worktree overlap-record`. The machine-global event journal, not the transcript, is the durable, countable record. Read recurrence with `fno agent workspace worktree overlaps [--since DAYS] [--json]`. The carrier is advisory-only and always exits zero. A missing or old CLI, a rejected payload, lock contention, or a degraded fold surfaces `[fno-overlap-unrecorded]` or `[fno-overlap-count-unavailable]` rather than refusing a tool call. The shared predicate stays read-only and is never registered on `PreToolUse`.
 
-Verify the writer and reader contracts with `bash tests/hooks/test_claim_heartbeat.sh` and `bash tests/hooks/test_worktree_live_peers.sh`.
+The writer is the claim-heartbeat leg in `crates/fno-agent/src/runtime/hook/front/post_tool.rs`. Its unit tests cover the holder gate and renewal. Verify the reader contract with `bash tests/hooks/test_worktree_live_peers.sh`.
 
 ## What is proved and what is assumed
 

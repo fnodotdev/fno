@@ -12,7 +12,7 @@ The measured evidence: the tree contains zero FFI. No `pyo3`, no `maturin`, no `
 
 The reasoning. A `maturin` build step couples the Python wheel to a compiled artifact on every platform. The install contract of a pure-Python package becomes a build matrix. The repo already ships one generated cross-language artifact, `harness_capabilities.toml`, and its freshness needs its own CI tripwire. Adding an ABI to that surface buys fine-grained ownership at the price of a per-platform build. The seam's traffic does not pay for it: the crossing sites are low-frequency command shells and bounded reads, not hot in-process calls.
 
-The socket of the store keeper does not weaken this ruling. It is a process boundary. A separate `fno-agent-worker` process serves one graph file over a local AF_UNIX socket. This is the pane-keeper model applied to the graph store. No library link, no shared address space, and no ABI exist between the sides. The socket is the one transport that does not spawn a command. The dependency direction requires it: `fno-agent` depends on `fno`, never the reverse. A consumer that lives in `fno` cannot link the store, so it must speak the socket protocol. That dependency is a dev-dependency only. Production code in `fno-agent` reaches the mux through the `fno` binary, never by linking the crate. That is why the attach command's portal reach is a crossing and not a call.
+The socket of the store keeper does not weaken this ruling. It is a process boundary. A separate keeper process (the image's worker lane) serves one graph file over a local AF_UNIX socket. This is the pane-keeper model applied to the graph store. No library link, no shared address space, and no ABI exist between the sides. The socket is the one transport that does not spawn a command. The old dependency direction required it. `fno-agent` depended on `fno` (dev-only, the reverse), so a consumer living in `fno` linked nothing of the runtime and spoke the socket protocol. The twin-pinned edge (`fno` depends on `fno-agent`, pinned in crates/fno/tests/product_boundary.rs) opened the reverse link. The fold moves the store lanes onto it lane by lane. Until a lane folds, the socket stays its transport. That is why the attach command's portal reach is a crossing and not a call.
 
 The consequence, and it is arithmetic, not preference. A subprocess has no cheap call, so a port must carry a decision's whole fact set or it adds a spawn. Moving half a decision across a process boundary trades one crossing for another and splits the fact set in two. Every later port proposal that splits a decision from its facts is refused by this paragraph, without re-arguing the build matrix.
 
@@ -45,7 +45,7 @@ The table classifies the crossing sites, one line of reason each. The pass that 
 | `bin/client.rs:581` | conforming | process-replacement delegation of the spawn call, whose decision Python owns |
 | `bin/client.rs:602` | conforming | process-replacement delegation so account resolution stays one implementation |
 | `bin/client.rs:2889` | conforming | session discovery read through its Python owner, fail-open on a miss |
-| `bin/client.rs:1346 place_thread_portal_after_spawn` | conforming | post-spawn portal placement through the same mux thread door as `attach.rs:28`; the server owns the thread pane, the fno crate is dev-only here, and a native ThreadPane client would carry a second PROTO_VERSION pin |
+| `spawn/spawn_portal.rs place_after_birth` | conforming | post-spawn portal placement through the same mux thread door as `attach.rs:28`; the server owns the thread pane, the fno crate is dev-only here, and a native ThreadPane client would carry a second PROTO_VERSION pin |
 | `bin/client.rs:2164 exec_python_front` | conforming | process-replacement delegation of the spawn call to the Python front door, whose decision Python owns; the account arm calls it only when the seam did not stamp the requested account, and the route arm only for a routed one-shot or a route with an account; the keeper-thread arm names its own refusal and never crosses (the keeper rows route to `keeper_spawn.rs`) |
 | `pane_spawn::run_pane_spawn` | conforming | the codex pane arm answers its own spawn, carrying the decision's whole fact set (lease, argv, bind wait, seed, row, receipt) so a pane seat pays no crossing; the Python pane leg stays the python-mode twin and the arms answer every explicit-pane shape, so no decision is split across the boundary |
 | `bin/client.rs:2433 run_mux_sweep` | conforming | the reap sweep executes through the command that owns the buckets and guards |
@@ -105,9 +105,9 @@ The table classifies the crossing sites, one line of reason each. The pass that 
 | `server.rs:10818` | conforming | touch telemetry through the event emit path |
 | `server.rs:10912` | conforming | pane counters through the same emit path |
 | `spawn_gate_lanes.rs:123` | conforming | pane listing fallback for the same probe, the pane owner's authoritative enumeration |
-| `doctor/report/ops.rs run_session_cost` | conforming | session cost through `fno-agent context-run --session-cost --json`, one answer per spawn |
+| `doctor/report/ops.rs run_session_cost` | conforming | session cost through `fno agent internal session context-run --session-cost --json`, one answer per spawn |
 | `client/extensions.rs fno_door` | conforming | the Extensions tab reads and switches packs through `fno config plugins`, the plugins owner |
-| `doctor/mod.rs context_audit_run` | conforming | the context census through `fno-agent context-run --audit`, all its inputs in one spawn |
+| `doctor/mod.rs context_audit_run` | conforming | the context census through `fno agent internal session context-run --audit`, all its inputs in one spawn |
 
 The interpreter direction is retired. The doctor rows that once exec'd the wheel's interpreter now exec `fno-agent`, and the installed-package probe is gone with the wheel.
 

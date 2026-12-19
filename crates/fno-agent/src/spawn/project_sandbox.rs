@@ -161,7 +161,7 @@ pub(crate) fn env_table(manifest: &Manifest) -> (Vec<(String, String)>, Vec<Stri
 /// owner-pid family, the auth-scoped keychain override, the OAuth token, and
 /// the roster override. An inherited one stamps the live session into the
 /// sandbox store or points the sandbox at the live login.
-const UNSET_KEYS: [&str; 28] = [
+const UNSET_KEYS: [&str; 30] = [
     "FNO_SERVER",
     "FNO_SESSION",
     "FNO_PANE",
@@ -180,6 +180,8 @@ const UNSET_KEYS: [&str; 28] = [
     "OPENCODE_SESSION_ID",
     "PI_SESSION_ID",
     "PI_SESSION_FILE",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
     "HERMES_SESSION_ID",
     "TARGET_SESSION_ID",
     "FNO_HARNESS_NAME",
@@ -217,13 +219,158 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn usage() -> i32 {
-    eprintln!("usage: fno config project sandbox <create|shell|env|status|reset|rm|list> [<name>]");
+    eprintln!("usage: fno config project sandbox <create|shell|env|status|reset|rm|list> [<name>] (create takes --recipe first-fleet)");
     2
 }
 
-/// RED pending: reset is still stubbed until its failing test is green.
+const RECIPE_FIRST_FLEET: &str = "first-fleet";
+
+/// `create`'s argv: the one name plus an optional `--recipe <name>`. Prints
+/// its own refusal and answers `None` on a malformed argv or unknown recipe.
+fn parse_create(args: &[String]) -> Option<(String, Option<String>)> {
+    let mut rest = Vec::new();
+    let mut recipe = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--recipe" {
+            let Some(value) = it.next() else {
+                eprintln!(
+                    "fno config project sandbox: --recipe needs a name ({RECIPE_FIRST_FLEET})"
+                );
+                return None;
+            };
+            recipe = Some(value.clone());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    if let Some(r) = recipe.as_deref().filter(|r| *r != RECIPE_FIRST_FLEET) {
+        eprintln!("fno config project sandbox: unknown recipe '{r}' (known: {RECIPE_FIRST_FLEET})");
+        return None;
+    }
+    let (Some(name), _) = parse_name_flags(&rest)? else {
+        return None;
+    };
+    Some((name, recipe))
+}
+
+/// The commands the first-fleet recipe runs, in order, from the demo repo
+/// under the sandbox env. Every spawn goes through `fno agent spawn` on the
+/// default thread lane: a headless one-shot keeps no registry row and blocks
+/// until the agent stops, so the mail step could never reach the worker.
+fn first_fleet_steps() -> Vec<Vec<String>> {
+    let step = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    vec![
+        step(&["git", "init", "-q"]),
+        step(&[
+            "git",
+            "-c",
+            "user.name=fno",
+            "-c",
+            "user.email=fno@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "demo repo",
+        ]),
+        step(&[
+            "fno",
+            "backlog",
+            "idea",
+            "Add a greeting to the demo README",
+            "--audience",
+            "internal",
+            "--why",
+            "first-fleet recipe",
+            "--done-means",
+            "README.md greets the reader",
+            "--source-kind",
+            "operator_request",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "spawn",
+            "lead",
+            "You lead the demo repo. Watch the board and the mail, then stop.",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "spawn",
+            "worker",
+            "You work the demo repo. Read your mail, then stop.",
+        ]),
+        step(&[
+            "fno",
+            "agent",
+            "mail",
+            "send",
+            "worker",
+            "Claim the greeting node on the board.",
+            "--from-name",
+            "lead",
+        ]),
+    ]
+}
+
+/// One recipe step's verdict. The mail step retries: a freshly spawned
+/// worker registers its mailbox a moment after `spawn` returns.
+fn step_succeeds(cmd: &mut Command, retry: bool) -> bool {
+    let attempts = if retry { 5 } else { 1 };
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run the recipe inside the sandbox, then print the three reads a stranger
+/// looks at and the teardown. A failed step stops the run and names itself;
+/// the sandbox stays so the failure can be read.
+fn run_first_fleet(manifest: &Manifest) -> i32 {
+    let demo = manifest.root.join("demo");
+    if let Err(error) = std::fs::create_dir_all(&demo) {
+        eprintln!("fno config project sandbox create: {error}");
+        return 1;
+    }
+    for words in first_fleet_steps() {
+        let Some((program, rest)) = words.split_first() else {
+            continue;
+        };
+        let mut cmd = Command::new(program);
+        cmd.args(rest).current_dir(&demo);
+        apply_env(&mut cmd, manifest);
+        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
+            eprintln!(
+                "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
+                words.join(" ")
+            );
+            return 1;
+        }
+    }
+    println!("recipe {RECIPE_FIRST_FLEET}: one lead, one worker, one node, one mail");
+    println!(
+        "  read in the sandbox: fno config project sandbox shell {}",
+        manifest.name
+    );
+    println!("    mail        fno agent mail unread worker");
+    println!("    board       fno backlog list");
+    println!("    provenance  fno agent session list");
+    println!(
+        "  teardown      fno config project sandbox rm {}",
+        manifest.name
+    );
+    0
+}
+
 fn cmd_create(args: &[String]) -> i32 {
-    let Some((Some(name), _)) = parse_name_flags(args) else {
+    let Some((name, recipe)) = parse_create(args) else {
         return usage();
     };
     let Some(real_home_os) = std::env::var_os("HOME") else {
@@ -311,6 +458,9 @@ fn cmd_create(args: &[String]) -> i32 {
     println!("  env    fno config project sandbox env {}", manifest.name);
     if let Ok(item) = crate::claude_vault::scoped_service(&claude_dir_of(&manifest)) {
         println!("  keychain item {item} (written on first login)");
+    }
+    if recipe.is_some() {
+        return run_first_fleet(&manifest);
     }
     0
 }
@@ -534,9 +684,30 @@ fn codex_login_pinned(codex_home: &Path) -> bool {
     codex_home.join("auth.json").is_file()
 }
 
+/// Live processes tied to `root`: argv carries it (`pgrep -f`), or only the
+/// environment does (a daemon the sandbox env launched with a bare argv).
 fn processes_with_root(root: &Path) -> Vec<u32> {
+    let needle = root.to_string_lossy();
     let mut cmd = Command::new("pgrep");
-    cmd.arg("-f").arg(root.to_string_lossy().as_ref());
+    cmd.arg("-f").arg(needle.as_ref());
+    let mut pids = pids_of(cmd);
+    let me = std::process::id();
+    for pid in crate::proc_table::process_table()
+        .0
+        .into_iter()
+        .map(|row| row.pid)
+    {
+        if pid != me
+            && !pids.contains(&pid)
+            && crate::runtime::process_owner::environment_contains(pid, needle.as_bytes())
+        {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+fn pids_of(cmd: Command) -> Vec<u32> {
     crate::bounded_cmd::output_with_timeout_result(cmd, 5)
         .map(|out| {
             String::from_utf8_lossy(&out.stdout)
@@ -555,16 +726,22 @@ fn codex_login_status(codex_home: &Path) -> &'static str {
     }
     match crate::bounded_cmd::output_with_timeout_result(cmd, 10) {
         Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if text.contains("Not logged in") {
-                "logged_out"
-            } else if out.status.success() {
-                "logged_in"
-            } else {
-                "unknown"
-            }
+            let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&out.stderr));
+            classify_codex_login(&text, out.status.success())
         }
         Err(_) => "unknown",
+    }
+}
+
+/// `codex login status` prints its verdict to stderr, so both streams count.
+fn classify_codex_login(text: &str, success: bool) -> &'static str {
+    if text.contains("Not logged in") {
+        "logged_out"
+    } else if success {
+        "logged_in"
+    } else {
+        "unknown"
     }
 }
 
@@ -715,175 +892,5 @@ fn cmd_list(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn set_home(home: &Path) -> Option<std::ffi::OsString> {
-        let old = std::env::var_os("HOME");
-        std::env::set_var("HOME", home);
-        old
-    }
-
-    fn restore_env(key: &str, old: Option<std::ffi::OsString>) {
-        match old {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
-
-    /// A temp HOME holding every real-home input create links or carries:
-    /// the keychain dir (its absence refuses create), ssh, and the tool
-    /// carry sources.
-    fn fake_real_home(home: &Path) {
-        std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
-        std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::write(home.join(".gitconfig"), "[user]\n").unwrap();
-        std::fs::create_dir_all(home.join(".config/gh")).unwrap();
-        std::fs::create_dir_all(home.join(".cargo")).unwrap();
-        std::fs::create_dir_all(home.join(".rustup")).unwrap();
-    }
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    // Create is the write door: a traversal or overlong name refuses before
-    // anything exists, and an existing root refuses rather than clobbering
-    // the logins stored under it.
-    #[test]
-    fn create_refuses_bad_names_and_existing_roots() {
-        let _env = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let old_home = set_home(temp.path());
-        fake_real_home(temp.path());
-
-        let rc_bad = run(&args(&["create", "../x"]));
-        let roots = sandboxes_root();
-        restore_env("HOME", old_home);
-        assert_ne!(rc_bad, 0, "a traversal name refuses");
-        assert!(
-            !roots.exists(),
-            "a refused create writes nothing, not even the folders root"
-        );
-
-        let old_home2 = set_home(temp.path());
-        let rc_first = run(&args(&["create", "demo"]));
-        let root = root_for("demo");
-        let rc_dup = run(&args(&["create", "demo"]));
-        restore_env("HOME", old_home2);
-        assert_eq!(rc_first, 0, "the first create on a fresh name succeeds");
-        assert_ne!(rc_dup, 0, "a second create on the same name refuses");
-        assert!(
-            root.join("sandbox.toml").is_file(),
-            "the refusal leaves the stored root readable"
-        );
-    }
-
-    // The env world is the whole isolation contract: the fno and harness
-    // roots move under the sandbox, the identity keys and the measured
-    // ANTHROPIC_* family drop out, and the real-home tool carries survive.
-    #[test]
-    fn env_table_sets_roots_unsets_identity_and_carries_tools() {
-        let _env = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let old_home = set_home(temp.path());
-        fake_real_home(temp.path());
-        let rc = run(&args(&["create", "demo"]));
-        std::env::set_var("ANTHROPIC_AUTH_TOKEN", "leak");
-        std::env::set_var("CLAUDE_CODE_SESSION_ID", "live-session");
-        let manifest = read_manifest(&root_for("demo"));
-        let table = manifest.as_ref().map(env_table);
-        let keychain = root_for("demo").join("home/Library/Keychains");
-        let codex_cfg = root_for("demo").join("home/.codex/config.toml");
-        restore_env("ANTHROPIC_AUTH_TOKEN", None);
-        restore_env("CLAUDE_CODE_SESSION_ID", None);
-        restore_env("HOME", old_home);
-
-        assert_eq!(rc, 0, "create succeeds before the table is read");
-        let manifest = manifest.expect("a stored manifest");
-        let (sets, unsets) = table.expect("an env table");
-        let root = manifest.root.clone();
-        let set = |key: &str| {
-            sets.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default()
-        };
-        assert_eq!(set("FNO_CONFIG"), root.join("fno/config.toml"));
-        assert_eq!(set("FNO_MUX_DIR"), root.join("fno/mux"));
-        assert_eq!(set("FNO_AGENT_HOME"), root.join("agents"));
-        assert_eq!(set("FNO_CLAIMS_ROOT"), root.join("claims"));
-        assert_eq!(set("FNO_SPACES_DIR"), root.join("fno/spaces"));
-        assert_eq!(set("CLAUDE_CONFIG_DIR"), root.join("home/.claude"));
-        assert_eq!(set("CODEX_HOME"), root.join("home/.codex"));
-        assert_eq!(set("HOME"), root.join("home"));
-        assert_eq!(set("FNO_SANDBOX"), "demo");
-        assert_eq!(
-            set("GIT_CONFIG_GLOBAL"),
-            manifest.real_home.join(".gitconfig")
-        );
-        assert_eq!(set("GH_CONFIG_DIR"), manifest.real_home.join(".config/gh"));
-        assert_eq!(set("CARGO_HOME"), manifest.real_home.join(".cargo"));
-        assert_eq!(set("RUSTUP_HOME"), manifest.real_home.join(".rustup"));
-        for key in [
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "CLAUDE_DIR_OVERRIDE",
-            "CLAUDE_CODE_SESSION_ID",
-            "CODEX_THREAD_ID",
-        ] {
-            assert!(
-                unsets.iter().any(|k| k == key),
-                "{key} must be unset inside the sandbox"
-            );
-        }
-        assert!(
-            keychain.is_symlink(),
-            "the keychain link is what makes the login reachable under a foreign HOME"
-        );
-        let pin = std::fs::read_to_string(codex_cfg).unwrap();
-        assert!(
-            pin.contains("cli_auth_credentials_store = \"file\""),
-            "codex pins its credential store to the file inside CODEX_HOME"
-        );
-    }
-
-    // Reset is the wipe-between-runs primitive: the fno world refreshes,
-    // the harness homes (and the logins in them) stay byte-identical.
-    #[test]
-    fn reset_keeps_harness_homes_and_refreshes_fno_state() {
-        let _env = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let old_home = set_home(temp.path());
-        fake_real_home(temp.path());
-        let rc_create = run(&args(&["create", "demo"]));
-        let root = root_for("demo");
-        let claude_marker = root.join("home/.claude/marker.txt");
-        let codex_marker = root.join("home/.codex/marker.txt");
-        std::fs::write(&claude_marker, "claude-login").unwrap();
-        std::fs::write(&codex_marker, "codex-login").unwrap();
-        let junk = root.join("fno/junk.txt");
-        std::fs::write(&junk, "stale").unwrap();
-        let rc_reset = run(&args(&["reset", "demo"]));
-        let claude_after = std::fs::read_to_string(&claude_marker);
-        let codex_after = std::fs::read_to_string(&codex_marker);
-        let cfg_after = std::fs::read_to_string(root.join("fno/config.toml"));
-        restore_env("HOME", old_home);
-
-        assert_eq!(rc_create, 0);
-        assert_eq!(rc_reset, 0, "reset on a quiet sandbox succeeds");
-        assert_eq!(claude_after.as_deref().ok(), Some("claude-login"));
-        assert_eq!(codex_after.as_deref().ok(), Some("codex-login"));
-        assert!(!junk.exists(), "reset wipes the old fno world");
-        let cfg = cfg_after.expect("reset recreates a fresh config");
-        assert!(cfg.contains("schema_version = 1"), "{cfg}");
-        assert!(cfg.contains("state_dir"), "{cfg}");
-    }
-}
+#[path = "project_sandbox_tests.rs"]
+mod tests;

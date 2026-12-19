@@ -26,6 +26,7 @@
 //!   invalid policy answers "no native handoff", the direction the Python
 //!   caller already takes on a policy error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use crate::pid::Pid;
 use regex::Regex;
@@ -310,7 +311,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args.no_merge,
             args.steps,
         )? {
-            return Ok(0);
+            return Ok(rebind_on_success(&node_id, &cwd, 0));
         }
         // No manifest in this tree (a stranded session): bind the EXISTING
         // tree instead of creating one - skip ensure and setup entirely.
@@ -324,7 +325,8 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             args,
             plan_path.as_deref(),
             deadline,
-        );
+        )
+        .map(|code| rebind_on_success(&node_id, &cwd, code));
     }
 
     let repo_root_s = git_out(&cwd, &["rev-parse", "--show-toplevel"]);
@@ -502,7 +504,7 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         args.no_merge,
         args.steps,
     ) {
-        Ok(true) => return Ok(0),
+        Ok(true) => return Ok(rebind_on_success(&node, &wt_path, 0)),
         Ok(false) => {}
         Err(f) => {
             release_early_claim(&early_claim);
@@ -522,6 +524,55 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         plan_path.as_deref(),
         deadline,
     )
+    .map(|code| rebind_on_success(&node, &wt_path, code))
+}
+
+/// Point this session's registry row at the node it now holds, before the
+/// worker enters the worktree. A worker redirected to a second node keeps
+/// a row naming its first node, and the relocation hook reads that row
+/// first. The session id is the one init stamped in the manifest. A missing
+/// manifest, id or row, or a failed write, changes nothing: the claims leg
+/// of the hook still answers.
+fn rebind_on_success(node: &str, wt_path: &Path, code: i32) -> i32 {
+    if code != 0 {
+        return code;
+    }
+    let sid = worktree_manifest(wt_path)
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|text| crate::hook::stop::first_raw_field(&text, &["harness_session_id"]));
+    let (Some(sid), Some(home)) = (sid, AgentsHome::from_env_opt()) else {
+        return code;
+    };
+    let registry = home.registry_json();
+    let stale = crate::state::load_registry(&registry)
+        .ok()
+        .and_then(|reg| crate::hook::worktree_relocation_allow::claimed_node(&reg, &sid))
+        .is_some_and(|held| held != node);
+    if stale {
+        if let Err(e) = crate::state::update_registry(&registry, |reg| rebind_row(reg, &sid, node))
+        {
+            eprintln!("fno do target start: registry rebind to {node} failed (non-fatal): {e}");
+        }
+    }
+    code
+}
+
+/// Rebind the first row the hook reads for `sid` to `node`. The basis is
+/// cleared, because a claimed node reads as claimed by its absence. Returns
+/// true when a row changed.
+fn rebind_row(reg: &mut crate::state::Registry, sid: &str, node: &str) -> bool {
+    let row = reg
+        .entries
+        .iter_mut()
+        .find(|e| crate::hook::worktree_relocation_allow::row_names_session(e, sid));
+    match row {
+        Some(row) if row.node.as_deref() != Some(node) => {
+            row.node = Some(node.to_string());
+            row.node_basis = None;
+            true
+        }
+        _ => false,
+    }
 }
 
 fn stage_timeout_secs(deadline: Instant) -> u64 {
@@ -547,7 +598,7 @@ fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -945,13 +996,35 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
         if handover_row_pid_is_ours(&entries, worker, ambient_pid) {
             return true;
         }
-        // The session-id proof: proven identity lands in session_id, an
-        // ambient-only creator is demoted to dispatched_by_session metadata.
-        // Either way a window naming THIS session was minted for it: the
-        // respawned worker whose earlier process still holds the window
-        // (measured live 2026-10-30).
-        if handover_session_id_matches(rec, own_sid.as_deref()) {
+        // The session-id proof: a beneficiary stamp naming THIS session
+        // adopts, the respawned worker whose earlier process still holds
+        // the window (measured live 2026-10-30).
+        if handover_beneficiary_is(rec, own_sid.as_deref()) {
             return true;
+        }
+        // A fresh window stores no minter metadata, and its session_id is
+        // whoever wrote it, so either id joins the launch record it names:
+        // the launcher writes it before the child exists, and only the
+        // child itself claims it, so a spawner's own id never answers
+        // there for this worker's name.
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_launch_record_names_session(&home.root(), worker, rec, sid) {
+                return true;
+            }
+        }
+        if handover_launch_record_names_node(&home.root(), worker, rec, env_sid.as_deref()) {
+            return true;
+        }
+        // The native lane hands its worker no env carrier, and its row holds
+        // only the bare session handle until the title push lands. Claude's
+        // own job record keeps the `--name` the daemon launched the session
+        // under, so it answers at the first `target start` when the record
+        // join above found nothing to claim.
+        let claude = crate::claude_ask::ClaudeHome::from_env();
+        for sid in [own_sid.as_deref(), env_sid.as_deref()] {
+            if handover_claude_job_names_worker(&claude, worker, sid) {
+                return true;
+            }
         }
         // A launch window that outlived its launcher: the pid probe proves
         // the spawner gone (basis pid-absent) while the TTL grace still
@@ -973,33 +1046,160 @@ pub(crate) fn claim_names_current_session(holder: &str, rec: &crate::claims::Cla
     matches!(own_pid, Some(p) if rec.pid == Some(p as i32)) && same_machine
 }
 
-/// The claim's recorded creating session (`session_id`, demoted to
-/// `dispatched_by_session` metadata) against this session's own id, the
-/// same fold `same_session_id` applies: exact for `ses_` ids, ASCII-case
-/// folded otherwise.
-fn handover_session_id_matches(rec: &crate::claims::ClaimRecord, own_sid: Option<&str>) -> bool {
+/// True when the window carries a beneficiary stamp naming `own_sid`: a
+/// session_id distinct from the `dispatched_by_session` minter, the pair
+/// the birth transfer and the init rebind write. Every writer of that
+/// metadata stores the minter, and a window with no metadata records
+/// whoever minted it, so neither shape proves a beneficiary here; the
+/// launch-record join decides those.
+fn handover_beneficiary_is(rec: &crate::claims::ClaimRecord, own_sid: Option<&str>) -> bool {
+    fn trimmed(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|s| !s.is_empty())
+    }
+    let (Some(recorded), Some(minter), Some(own)) = (
+        trimmed(rec.session_id.as_deref()),
+        trimmed(rec.dispatched_by_session()),
+        trimmed(own_sid),
+    ) else {
+        return false;
+    };
+    !crate::claims::same_session_id(recorded, minter)
+        && crate::claims::same_session_id(recorded, own)
+}
+
+/// The env-stamped id against the launch record the id names. The env id
+/// is inheritable (a child carries its spawner's copy) and a fresh window
+/// stores no minter metadata, so the window's recorded session counts as
+/// the beneficiary stamp only when the launch record claims the same id
+/// for a child answering to the worker's name: the launcher writes the
+/// record before the child exists, and the child session claims it, so a
+/// spawner's own id reads `launcher_session` there, never `child_session`.
+fn handover_launch_record_names_session(
+    root: &Path,
+    worker: &str,
+    rec: &crate::claims::ClaimRecord,
+    env_sid: Option<&str>,
+) -> bool {
     let recorded = rec
         .session_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            rec.dispatched_by_session()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let (Some(recorded), Some(own)) = (recorded, own_sid) else {
+        .filter(|s| !s.is_empty());
+    let own = env_sid.map(str::trim).filter(|s| !s.is_empty());
+    let (Some(recorded), Some(own)) = (recorded, own) else {
         return false;
     };
-    crate::claims::same_session_id(recorded, own)
+    if !crate::claims::same_session_id(recorded, own) {
+        return false;
+    }
+    crate::spawn::launch_record::claimed_edge(root, own).is_some_and(|r| {
+        r.child_session
+            .as_deref()
+            .is_some_and(|c| crate::claims::same_session_id(c, own))
+            && r.launch.name.as_deref() == Some(worker)
+    })
+}
+
+/// How far the launch record's stamp may sit from the window's mint time.
+const HANDOVER_LAUNCH_SKEW_MS: u64 = 60_000;
+
+/// The launch record this session claimed, joined to the window by node. A
+/// thread launch carries no worker name (its title lands after the first
+/// turn) and a fresh window stores no session id, so the label rungs and the
+/// name join above have nothing to match at the first `target start`. The
+/// launcher wrote this record before the child existed and the child claimed
+/// it under its own session id, so a record that names the window's node
+/// and no other worker proves the window was reserved for this session. A
+/// record naming a different worker belongs to that worker's window. The
+/// launcher mints the window and writes the record in one step, so a record
+/// stamped far from the window's mint time belongs to a later launch for the
+/// same node, never to this window.
+fn handover_launch_record_names_node(
+    root: &Path,
+    worker: &str,
+    rec: &crate::claims::ClaimRecord,
+    env_sid: Option<&str>,
+) -> bool {
+    let Some(own) = env_sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(node) = rec.key.strip_prefix("node:") else {
+        return false;
+    };
+    crate::spawn::launch_record::claimed_edge(root, own).is_some_and(|r| {
+        r.child_session
+            .as_deref()
+            .is_some_and(|c| crate::claims::same_session_id(c, own))
+            && r.launch.node.as_deref() == Some(node)
+            && r.launch.name.as_deref().is_none_or(|n| n == worker)
+            && r.launched_at_ms.abs_diff(rec.acquired_at) <= HANDOVER_LAUNCH_SKEW_MS
+    })
+}
+
+/// True when `holder` is a launch-window handover and claude's job record
+/// for `sid` names its worker. A fresh thread has no registry row, manifest
+/// or claimed launch record at its first tool call, so the job record is
+/// the one identity it can already show.
+pub(crate) fn handover_job_names_holder(
+    claude: &crate::claude_ask::ClaudeHome,
+    holder: &str,
+    sid: &str,
+) -> bool {
+    holder
+        .strip_prefix(crate::claim_commands::HANDOVER_HOLDER_PREFIX)
+        .filter(|worker| !worker.is_empty())
+        .is_some_and(|worker| handover_claude_job_names_worker(claude, worker, Some(sid)))
+}
+
+/// True when the claude job record for `sid`'s own 8-character head names
+/// `worker` as the `--name` the session was launched with. The job dir is
+/// keyed by this session's head, so a spawner's id reads the spawner's job and
+/// never the child's; a head that is not a plain id reads nothing.
+fn handover_claude_job_names_worker(
+    claude: &crate::claude_ask::ClaudeHome,
+    worker: &str,
+    sid: Option<&str>,
+) -> bool {
+    let Some(sid) = sid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let head = crate::identity::canonical_handle(sid);
+    if !head
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(claude.jobs_dir_for(&head).join("state.json")) else {
+        return false;
+    };
+    #[derive(serde::Deserialize)]
+    struct JobState {
+        #[serde(default, rename = "respawnFlags")]
+        respawn_flags: Vec<String>,
+    }
+    let Ok(job) = serde_json::from_str::<JobState>(&text) else {
+        return false;
+    };
+    let mut tokens = job.respawn_flags.iter().map(String::as_str);
+    while let Some(token) = tokens.next() {
+        if token == "--name" || token == "-n" {
+            return tokens.next() == Some(worker);
+        }
+    }
+    false
 }
 
 /// True when the registry rows carry a row answering to `worker` whose session
 /// id equals this session's own. The session id is the identity proof; the
 /// `worker` half matches labels only - the row `name`, the harness title, or
 /// an alias - because a store adopt names its row after the bare session
-/// handle and the dispatch name rides the title. Rows come from the caller,
-/// so the join stays testable without a store.
+/// handle and the dispatch name rides the title. A `--bg` mint can leave
+/// `harness_session_id` unresolved and track the row as spawning on the
+/// claude job id alone, which is a pure prefix of the session uuid, so an
+/// unresolved row joins by that prefix. A resolved id that differs still
+/// refuses. Rows come from the caller, so the join stays testable without a
+/// store.
 pub(crate) fn handover_row_is_ours(
     entries: &[RegistryEntry],
     worker: &str,
@@ -1009,11 +1209,28 @@ pub(crate) fn handover_row_is_ours(
         return false;
     };
     entries.iter().any(|e| {
-        e.harness_session_id.as_deref().map(str::trim) == Some(own)
-            && (e.name == worker
-                || e.harness_title.as_deref() == Some(worker)
-                || e.aliases.iter().any(|a| a == worker))
+        let labelled = e.name == worker
+            || e.harness_title.as_deref() == Some(worker)
+            || e.aliases.iter().any(|a| a == worker);
+        if !labelled {
+            return false;
+        }
+        match e.harness_session_id.as_deref().map(str::trim) {
+            Some(id) if !id.is_empty() => id == own,
+            _ => job_id_prefixes_session(&e.short_id, own),
+        }
     })
+}
+
+/// True when `job_id` (the claude jobId a `--bg` mint records in `short_id`)
+/// is a full 8-character prefix of `session`. A shorter or empty id proves
+/// nothing.
+fn job_id_prefixes_session(job_id: &str, session: &str) -> bool {
+    let job = job_id.trim();
+    job.len() >= 8
+        && session.len() >= job.len()
+        && session.is_char_boundary(job.len())
+        && session[..job.len()].eq_ignore_ascii_case(job)
 }
 
 /// True when a registry row answering to `worker` carries this session's own
@@ -2275,7 +2492,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["status", "--porcelain"])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match dirty {
         Ok(o) if o.status.success() && o.stdout.is_empty() => {}
         _ => {
@@ -2297,7 +2514,7 @@ fn prepare_codex_native_branch(cwd: &Path, node: &str) -> Result<String, Fail> {
         .arg("-C")
         .arg(cwd)
         .args(["switch", "-c", &branch, &base])
-        .output();
+        .output_bounded(LOCAL_SECS);
     match switched {
         Ok(o) if o.status.success() => {}
         Ok(o) => {
@@ -2593,156 +2810,9 @@ fn init_from_worktree(
 }
 
 #[cfg(test)]
-mod start_progress_tests {
-    use super::*;
-
-    #[test]
-    fn last_progress_line_reads_last_marker_missing_file_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("progress.txt");
-        std::fs::write(&path, "begin: a\n\nbegin: b\n").unwrap();
-        assert_eq!(last_progress_line(&path), Some("begin: b".to_string()));
-        let missing = dir.path().join("absent.txt");
-        assert_eq!(last_progress_line(&missing), None);
-    }
-
-    #[test]
-    fn a_handover_row_joins_by_name_and_own_session() {
-        let named = RegistryEntry {
-            name: "t-w".into(),
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        let other = RegistryEntry {
-            name: "lead-x".into(),
-            harness_session_id: Some("sid-2".into()),
-            ..Default::default()
-        };
-        let entries = vec![named, other];
-        assert!(handover_row_is_ours(&entries, "t-w", Some("sid-1")));
-        assert!(!handover_row_is_ours(&entries, "t-w", Some("sid-2")));
-        assert!(!handover_row_is_ours(&entries, "t-w", None));
-        assert!(!handover_row_is_ours(&entries, "absent", Some("sid-1")));
-        // A store adopt names its row after the bare session handle and the
-        // dispatch name rides the title: the label arm answers to it, and a
-        // foreign session under the same title still refuses.
-        let adopted = RegistryEntry {
-            name: "43763bf2".into(),
-            harness_title: Some("t-w".into()),
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        assert!(handover_row_is_ours(&[adopted], "t-w", Some("sid-1")));
-        let foreign = RegistryEntry {
-            name: "9fcfd332".into(),
-            harness_title: Some("t-w".into()),
-            harness_session_id: Some("sid-2".into()),
-            ..Default::default()
-        };
-        assert!(!handover_row_is_ours(&[foreign], "t-w", Some("sid-1")));
-        // An old label kept as an alias resolves the same way.
-        let renamed = RegistryEntry {
-            name: "renamed-w".into(),
-            aliases: vec!["t-w".into()],
-            harness_session_id: Some("sid-1".into()),
-            ..Default::default()
-        };
-        assert!(handover_row_is_ours(&[renamed], "t-w", Some("sid-1")));
-        // A worker whose session id does not resolve joins by its own pid.
-        let pinned = RegistryEntry {
-            name: "t-w".into(),
-            pid: Some(8709),
-            ..Default::default()
-        };
-        assert!(handover_row_pid_is_ours(
-            &[pinned.clone()],
-            "t-w",
-            Some(8709)
-        ));
-        assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", Some(1)));
-        assert!(!handover_row_pid_is_ours(&[pinned.clone()], "t-w", None));
-        assert!(!handover_row_pid_is_ours(&[pinned], "absent", Some(8709)));
-    }
-
-    #[test]
-    fn parent_check_reads_the_graph_row_parent_field() {
-        let row = json!({"id": "x-child1", "parent": "x-parent0"});
-        assert!(row_names_requester_as_child("x-parent0", Some(&row)));
-        assert!(!row_names_requester_as_child("x-other2", Some(&row)));
-        assert!(!row_names_requester_as_child("x-parent0", None));
-        let orphan = json!({"id": "x-child1"});
-        assert!(!row_names_requester_as_child("x-parent0", Some(&orphan)));
-    }
-
-    #[test]
-    fn child_rebind_swaps_node_lines_and_keeps_everything_else() {
-        let manifest = "---\nfno_id: f\ninput: \"x-parent0\"\nplan_path: \"/plans/p.md\"\ncreated_at: '2026-10-28T00:00:00Z'\n---\n# Target Session State\n\ntarget_claim_key: \"node:x-parent0\"\ntarget_claim_holder: \"target-session:s-old\"\ntarget_claim_ttl: \"2h\"\ngraph_node_id: x-parent0\n";
-        let out = rebind_manifest_content_for_child(manifest, "x-child1", "target-session:s-new");
-        assert!(out.contains("input: \"x-child1\""), "{out}");
-        assert!(out.contains("plan_path: \"\""), "{out}");
-        assert!(out.contains("graph_node_id: x-child1"), "{out}");
-        assert!(out.contains("target_claim_key: \"node:x-child1\""), "{out}");
-        assert!(
-            out.contains("target_claim_holder: \"target-session:s-new\""),
-            "{out}"
-        );
-        assert!(
-            !out.contains("target_claim_ttl:"),
-            "the dropped ttl falls back to the gate default: {out}"
-        );
-        assert!(out.contains("fno_id: f"), "{out}");
-        assert!(out.contains("created_at"), "{out}");
-        assert!(
-            !out.contains("/plans/p.md"),
-            "the parent plan binding must drop: {out}"
-        );
-        assert!(!out.contains("x-parent0"), "{out}");
-    }
-}
+#[path = "start_progress_tests.rs"]
+mod start_progress_tests;
 
 #[cfg(test)]
-mod adopt_rung_tests {
-    use super::*;
-
-    /// Serializes the env-rung tests: the rungs read process-global state.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn record(holder: &str) -> crate::claims::ClaimRecord {
-        crate::claims::ClaimRecord {
-            schema_version: 1,
-            key: "node:adopt-rung".into(),
-            holder: holder.into(),
-            acquired_at: 0,
-            pid: None,
-            host: String::new(),
-            pid_unavailable: false,
-            expires_at: None,
-            reason: None,
-            harness: None,
-            session_id: None,
-            pid_provenance: None,
-            machine_id: None,
-            metadata: Default::default(),
-        }
-    }
-
-    #[test]
-    fn a_foreign_carrier_misses_and_a_foreign_live_pid_stays_refused() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for var in [
-            "FNO_NODE_CLAIM_HOLDER",
-            "FNO_WORKER_NAME",
-            "TARGET_SESSION_ID",
-            "CODEX_THREAD_ID",
-        ] {
-            std::env::remove_var(var);
-        }
-        // A carrier naming a DIFFERENT holder decides nothing; a foreign
-        // live pid refuses.
-        let mut rec = record("target-session:s-elsewhere");
-        rec.pid = Some(999_999_999);
-        std::env::set_var("FNO_NODE_CLAIM_HOLDER", "spawn-handover:t-other-w");
-        assert!(!claim_names_current_session(&rec.holder, &rec));
-        std::env::remove_var("FNO_NODE_CLAIM_HOLDER");
-    }
-}
+#[path = "adopt_rung_tests.rs"]
+mod adopt_rung_tests;

@@ -6,6 +6,7 @@
 //! transcript store is remote, so reachability cannot be inferred from a local
 //! session file.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::{Pid, SignalResult};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -189,7 +190,7 @@ pub fn capture_detached_worker_servers(
     }
     let output = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,command="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|error| format!("cursor-agent worker-server census failed: {error}"))?;
     if !output.status.success() {
         return Err(format!(

@@ -7,6 +7,12 @@ use serde_json::{json, Map, Value};
 /// The journal key that carries the rendered pick line.
 const PICK_LINE: &str = "pick_line";
 
+/// The journal key that carries the nodes a `--pick` answer already settled.
+const PICK_ANSWERED: &str = "pick_answered";
+
+/// The most answered nodes a beat remembers.
+const ANSWERED_CAP: usize = 8;
+
 fn ids(bp: &Value, key: &str) -> Vec<String> {
     bp.get(key)
         .and_then(Value::as_array)
@@ -19,14 +25,13 @@ fn ids(bp: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn target(id: &str) -> String {
-    format!("fno agent spawn \"/fno:target {id}\"")
-}
-
-/// Every node id the beat still names as startable, in offer order, with
-/// the command that starts it: a blueprint start, then target-ready, then
-/// plan-ready, then a batch's contain command. An idle child offers nothing:
-/// its owner is usually the lead's own epic.
+/// Every node id the beat still names as startable in this scope, in offer
+/// order, with the command that starts it: a blueprint start, then
+/// target-ready, then plan-ready, then a batch's contain command. An idle
+/// child offers nothing: its owner is usually the lead's own epic. An
+/// adjacent `offer:` row sits outside the scope, so it prints its own line
+/// and is never the pick: an untaken pick blocks the lead's stop, and the
+/// lead must not take work outside its scope.
 fn offers(bp: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     // Seat entries are typed on read (the blueprint's own SeatScope shape):
@@ -49,11 +54,17 @@ fn offers(bp: &Value) -> Vec<(String, String)> {
         ));
     }
     for id in ids(bp, "starts") {
-        out.push((id.clone(), format!("start /fno:blueprint subagent {id}")));
+        out.push((
+            id.clone(),
+            crate::lead_checkin_blueprint::start_command("/blueprint", &id, true),
+        ));
     }
     for key in ["target_ready", "plan_ready"] {
         for id in ids(bp, key) {
-            out.push((id.clone(), target(&id)));
+            out.push((
+                id.clone(),
+                crate::lead_checkin_blueprint::start_command("/target", &id, false),
+            ));
         }
     }
     for g in bp["batch"].as_array().into_iter().flatten() {
@@ -74,17 +85,46 @@ pub(crate) fn annotate(
     bp: Option<&Value>,
     previous: Option<&Value>,
     pick: Option<&str>,
+    blueprint_error: Option<&str>,
 ) {
     let Some(bp) = bp else {
+        // A failed blueprint reading measured nothing, but the pick line
+        // must still print: a silent drop read as "nothing to start" and
+        // the lead started no work (measured 2026-11-28). The beat never
+        // decides, so the line names the failure and offers nothing. With
+        // no blueprint reading at all (a drained beat) no key claims it,
+        // as before.
+        let Some(error) = blueprint_error else {
+            return;
+        };
+        data.insert("pick_offered".into(), Value::Null);
+        data.insert("pick_node".into(), Value::Null);
+        data.insert("pick".into(), json!(pick));
+        data.insert(
+            PICK_LINE.into(),
+            json!(format!("pick: blueprint reader failed ({error})")),
+        );
         return;
     };
-    let now = offers(bp);
     let answer = pick.map(str::trim).filter(|t| !t.is_empty());
     let last = previous.and_then(|p| {
         let node = p["pick_node"].as_str()?;
         let command = p["pick_offered"].as_str()?;
         Some((node.to_string(), command.to_string()))
     });
+    // A node the lead answered with `--pick` stays answered: a declined pick
+    // that is still startable must not read as untaken on every later beat.
+    let mut answered: Vec<String> = previous.map(|p| ids(p, PICK_ANSWERED)).unwrap_or_default();
+    if let (Some(_), Some((node, _))) = (answer, last.as_ref()) {
+        answered.retain(|n| n != node);
+        answered.push(node.clone());
+    }
+    let mut now = offers(bp);
+    // An answered node that left the offers was started or closed: it is
+    // forgotten, so a worker that dies and returns the node re-offers it.
+    answered.retain(|n| now.iter().any(|(id, _)| id == n));
+    answered = answered.split_off(answered.len().saturating_sub(ANSWERED_CAP));
+    now.retain(|(id, _)| !answered.contains(id));
     let reactive = last
         .as_ref()
         .map(|(node, _)| answer.is_none() && now.iter().any(|(id, _)| id == node));
@@ -108,6 +148,7 @@ pub(crate) fn annotate(
     data.insert("pick_offered".into(), json!(first.map(|(_, c)| c)));
     data.insert("pick_node".into(), json!(first.map(|(n, _)| n)));
     data.insert("pick".into(), json!(answer));
+    data.insert(PICK_ANSWERED.into(), json!(answered));
     data.insert(PICK_LINE.into(), json!(line));
     if let Some(reactive) = reactive {
         data.insert("reactive".into(), json!(reactive));
@@ -123,64 +164,5 @@ pub(crate) fn lines(data: &Map<String, Value>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bp(target_ready: &[&str]) -> Value {
-        json!({"starts": [], "target_ready": target_ready, "plan_ready": [], "skips": []})
-    }
-
-    fn at<'a>(data: &'a Map<String, Value>, key: &str) -> &'a Value {
-        data.get(key).unwrap_or(&Value::Null)
-    }
-
-    /// A seat entry offers its scope's seat command, before any start line:
-    /// seating precedes building in the pick order.
-    fn a_seat_entry_offers_the_seat_command_first() {
-        let bp = json!({
-            "seat_leads": [{"scope": "x-eSeat", "children": ["x-seat1"]}],
-            "starts": ["x-1"],
-            "target_ready": [],
-            "plan_ready": [],
-            "skips": [],
-        });
-        let mut data = Map::new();
-        annotate(&mut data, Some(&bp), None, None);
-        assert_eq!(
-            *at(&data, "pick_offered"),
-            "fno agent spawn --as thread --promote x-eSeat \"/fno:lead\""
-        );
-        assert_eq!(*at(&data, "pick_node"), "x-eSeat");
-    }
-
-    #[test]
-    fn an_offer_is_reactive_until_taken_or_answered() {
-        let mut data = Map::new();
-        annotate(&mut data, Some(&bp(&["x-aaaa"])), None, None);
-        assert_eq!(
-            *at(&data, "pick_offered"),
-            "fno agent spawn \"/fno:target x-aaaa\""
-        );
-        assert!(!data.contains_key("reactive"));
-
-        let prior = json!({"pick_offered": "c", "pick_node": "x-aaaa"});
-        let mut open = Map::new();
-        annotate(&mut open, Some(&bp(&["x-aaaa"])), Some(&prior), None);
-        assert_eq!(*at(&open, "reactive"), true);
-        assert!(lines(&open).concat().contains("went untaken"));
-
-        let mut gone = Map::new();
-        annotate(&mut gone, Some(&bp(&["x-bbbb"])), Some(&prior), None);
-        assert_eq!(*at(&gone, "reactive"), false);
-        let mut answered = Map::new();
-        annotate(
-            &mut answered,
-            Some(&bp(&["x-aaaa"])),
-            Some(&prior),
-            Some("planned it"),
-        );
-        assert_eq!(*at(&answered, "reactive"), false);
-        assert_eq!(*at(&answered, "pick"), "planned it");
-        a_seat_entry_offers_the_seat_command_first();
-    }
-}
+#[path = "lead_checkin_pick_tests.rs"]
+mod tests;

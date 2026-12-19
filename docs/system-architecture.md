@@ -49,7 +49,7 @@ graph TB
         direction TB
         WF["Workflow Skills<br/>target, plan, execute, operator"]
         DS["Design Skills<br/>think, what-if, audit"]
-        EX["Execution Skills<br/>tdd, fix, debug, speculate"]
+        EX["Execution Skills<br/>tdd, fix, debug"]
         RV["Review Skills<br/>review, create-pr,<br/>check-pr"]
         UT["Utility Skills<br/>setup, ship-docs,<br/>git-worktrees"]
     end
@@ -65,13 +65,13 @@ graph TB
     subgraph "Hooks Layer"
         STOP["Stop Hooks<br/>target-stop-hook.sh"]
         SESS["Session Hooks<br/>session-start.sh<br/>inject-project-vision.sh"]
-        TOOL["Tool Hooks<br/>spend-drift-monitor.js"]
+        TOOL["Tool Hooks<br/>hook-front.sh PostToolUse"]
         HELP["Helpers<br/>init-target-state.sh<br/>init-session-state.sh<br/>enforce-fork-context.sh"]
     end
 
     subgraph "Scripts Layer"
         VAL["Validation<br/>validate-plan.sh<br/>validate-test-first.sh<br/>scan-antipatterns.sh"]
-        ORC["Orchestration<br/>fno-agent wave<br/>run-target-loop.sh"]
+        ORC["Orchestration<br/>fno agent internal target wave<br/>run-target-loop.sh"]
         MET["Metrics<br/>register-task.py"]
     end
 
@@ -225,7 +225,7 @@ graph LR
     end
 
     subgraph "Heavy - /execute waves"
-        OP_IN["Plan path<br/>(00-INDEX.md)"] --> OP_PARSE["Parse waves<br/>(fno-agent wave ready)"]
+        OP_IN["Plan path<br/>(00-INDEX.md)"] --> OP_PARSE["Parse waves<br/>(fno agent internal target wave ready)"]
         OP_PARSE --> OP_W1["Wave 1<br/>(sequential)"]
         OP_W1 --> OP_W2["Wave 2<br/>(parallel subagents)"]
         OP_W2 --> OP_WN["Wave N..."]
@@ -420,7 +420,7 @@ Hooks intercept CLI lifecycle events to enforce behavior. The footnote plugin us
 | `target-stop-hook.sh` | Stop | Blocks exit when target-state.md is IN_PROGRESS and no promise tag |
 | `session-start.sh` | SessionStart | Cross-platform wrapper that injects vision |
 | `inject-project-vision.sh` | SessionStart | Loads project context into session |
-| `spend-drift-monitor.js` | PostToolUse | Interactive spend cap + model-drift check (Claude Code only) |
+| `spend-drift-monitor.sh` (front leg) | PostToolUse | Interactive spend cap + model-drift check (Claude Code only) |
 | `init-target-state.sh` | PreToolUse | Initializes target-state.md before first tool action |
 
 ### Stop Hook Blocking Mechanism
@@ -485,7 +485,7 @@ Degradation is resolved per wave at dispatch time, not stamped into the session 
 
 ## Wave Orchestration Engine
 
-`fno-agent wave ready` (`crates/fno-agent/src/backlog/wave_ready.rs`) parses the plan and prints the tasks `/execute waves` dispatches to agents.
+`fno agent internal target wave ready` (`crates/fno-agent/src/backlog/wave_ready.rs`) parses the plan and prints the tasks `/execute waves` dispatches to agents.
 
 ### 00-INDEX.md Format
 
@@ -516,7 +516,7 @@ Tasks are routed to specialized agent profiles based on keywords in the task des
 
 ### Hidden Shared Output Protection
 
-`fno-agent wave ready` finds parallel tasks that write to one shared path. It serializes the overlapping tasks in wave order, and the rest of the wave stays parallel. The roots are `HIDDEN_SHARED_OUTPUT_ROOTS` in `crates/fno-agent/src/backlog/collision.rs`:
+`fno agent internal target wave ready` finds parallel tasks that write to one shared path. It serializes the overlapping tasks in wave order, and the rest of the wave stays parallel. The roots are `HIDDEN_SHARED_OUTPUT_ROOTS` in `crates/fno-agent/src/backlog/collision.rs`:
 
 ```text
 HIDDEN_SHARED_OUTPUT_ROOTS = (
@@ -603,7 +603,7 @@ footnote/                               # Flat root (plugin.json at .claude-plug
         hooks-codex.json                # Codex CLI hook config
         target-stop-hook.sh             # Stop hook (blocks exit)
         session-start.sh              # Cross-platform session init
-        spend-drift-monitor.js            # Spend cap + model drift
+        spend-drift-monitor.sh            # Shim: spend cap + model drift leg
         helpers/                       # Hook helper scripts
     commands/                            # 6 slash commands
     scripts/                             # Shell/Python utilities

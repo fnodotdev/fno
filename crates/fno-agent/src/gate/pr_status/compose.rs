@@ -7,7 +7,7 @@
 //! review coverage, optional reviews, the preview receipt) lands with the
 //! door; the golden contract never sees it.
 
-use super::{generic_ci_rollup, has_settled_marker, verdict_for};
+use super::{generic_ci_rollup, has_settled_marker, is_ci_required_row, verdict_for};
 use serde_json::{json, Map, Value};
 
 /// The pure composer: every input arrives resolved, the payload and its
@@ -35,6 +35,11 @@ pub(crate) struct ComposeInputs {
     /// never read). The note names the wait command; the merge walk
     /// warns by name under require_checks.
     pub ci_unmeasured: Value,
+    /// The head's newest Actions run (id plus started clock) as JSON, from
+    /// the runs listing or the rollup's run links; null when the read
+    /// carried no run identity. A settled cache row records it, and its
+    /// serve re-checks it so a same-head re-fire cannot replay the green.
+    pub runs_fingerprint: Value,
 }
 
 /// One status read: the exit code, the stdout JSON payload, the stderr lines
@@ -213,6 +218,13 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     // not a merge order. Absent on stale cached rows, which read as today.
     let park = serde_json::from_value::<super::de::StatusParkTail>(inputs.pr_json.clone())
         .unwrap_or_default();
+    // The PR title rides the same read (the pulls body already carries
+    // it); the sheet names the PR beyond its number. Typed through the
+    // park tail, so no new raw .get lands in the file, and absent on rows
+    // whose read printed none, so stale payloads keep their shape.
+    if let Some(title) = park.title {
+        payload.insert("title".into(), json!(title));
+    }
     payload.insert("draft".into(), json!(park.draft.is_some_and(|v| v)));
     payload.insert(
         "mergeable".into(),
@@ -251,6 +263,22 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     // measured heads stay byte-identical.
     if !inputs.ci_unmeasured.is_null() {
         payload.insert("ci_unmeasured".into(), inputs.ci_unmeasured.clone());
+    }
+    // A hold-only red: the pr-hold label fails the ci-required aggregate and
+    // every other row passes. The verdict word and exit code stay the CI read
+    // (a watcher must not wake on a held PR); these two fields say what the
+    // red is, and the line prints them.
+    if verdict == "red" && !is_terminal {
+        if let Some(reason) = hold_only_red_reason(&generic_rollup, &inputs.receipt) {
+            payload.insert("code_verdict".into(), json!("green"));
+            payload.insert("ci_hold".into(), json!(reason));
+        }
+    }
+    // The run identity the cache row records, so its settled serve can
+    // detect a same-head re-fire. Absent on a read with no run identity;
+    // goldens stay byte-identical.
+    if !inputs.runs_fingerprint.is_null() {
+        payload.insert("runs_fingerprint".into(), inputs.runs_fingerprint.clone());
     }
     payload.insert("optional_reviews".into(), reviews_list);
     payload.insert(
@@ -453,6 +481,27 @@ pub(crate) fn apply_expect_head(
     Some(note)
 }
 
+/// The hold's reason when the red is the pr-hold label alone: every failing
+/// latest row is the ci-required aggregate, the rollup minus that row reads
+/// green, and the receipt carries the `pr_hold` blocker. None otherwise, so a
+/// real failing row beside the hold stays a bare red.
+fn hold_only_red_reason(generic_rollup: &[Value], receipt: &Value) -> Option<String> {
+    let reason = crate::lenient_de::parse::<super::de::ReceiptBlockersTail>(receipt)
+        .blockers
+        .into_iter()
+        .find(|b| b.code.as_deref() == Some("pr_hold"))
+        .map(|b| b.detail.unwrap_or_else(|| "pr_hold".to_string()))?;
+    let code_rows: Vec<Value> = generic_rollup
+        .iter()
+        .filter(|c| !is_ci_required_row(c))
+        .cloned()
+        .collect();
+    if code_rows.len() == generic_rollup.len() {
+        return None;
+    }
+    (verdict_for(&code_rows).0 == "green").then_some(reason)
+}
+
 /// One human line for the payload; the fleet greps stderr for
 /// `"settled": true` on this command, so stdout stays the machine contract.
 pub(crate) fn verdict_line(payload: &Value) -> String {
@@ -549,6 +598,14 @@ pub(crate) fn verdict_line(payload: &Value) -> String {
         .get("verdict")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    let verdict = if crate::lenient_de::parse::<super::de::CiHoldTail>(payload)
+        .ci_hold
+        .is_some()
+    {
+        format!("{verdict}(code green, HELD by pr-hold)")
+    } else {
+        verdict.to_string()
+    };
     let head12 = &head[..head.len().min(12)];
     let ready = if payload.get("ready").and_then(Value::as_bool) == Some(true) {
         "ready"

@@ -608,16 +608,19 @@ fn substrate_lane_flags(substrate: &str) -> Vec<String> {
     }
 }
 
-/// The deprecated `think_spawn.substrate` alias, consulted only when the
-/// shared `dispatch.substrate` is unset.
+/// The deprecated `think_spawn.as` alias, consulted only when the shared
+/// `dispatch.as` is unset. A YAML file keeps the pre-rename
+/// `think_spawn.substrate` key, so it is the fallback.
 fn legacy_substrate(node_cwd: Option<&str>) -> Option<String> {
     let cwd = node_cwd
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
-    crate::agents_config::config_lookup(&cwd, &["think_spawn", "substrate"])
-        .and_then(|v| v.as_str().map(str::to_string))
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    ["as", "substrate"].into_iter().find_map(|key| {
+        crate::agents_config::config_lookup(&cwd, &["think_spawn", key])
+            .and_then(|v| v.as_str().map(str::to_string))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
 }
 
 /// Launch the fire-and-forget worker through the shared dispatch resolver
@@ -1169,40 +1172,5 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn the_parse_takes_every_option_spelling_and_refuses_the_rest() {
-        let Ok(Parsed::Args(a)) = parse_args(&argv(&[
-            "x-1",
-            "--session-id=s",
-            "-mglm",
-            "-p",
-            "claude",
-            "-J",
-            "--cwd",
-            "/c",
-        ])) else {
-            panic!("expected args");
-        };
-        assert_eq!(a.node, "x-1");
-        assert_eq!(a.session_id.as_deref(), Some("s"));
-        assert_eq!(a.model.as_deref(), Some("glm"));
-        assert_eq!(a.provider.as_deref(), Some("claude"));
-        assert_eq!(a.cwd.as_deref(), Some("/c"));
-        assert!(a.json);
-        assert!(parse_args(&argv(&[])).is_err());
-        assert!(parse_args(&argv(&["a", "b"])).is_err());
-        assert!(parse_args(&argv(&["a", "--bogus", "v"])).is_err());
-        assert!(parse_args(&argv(&["a", "--model"])).is_err());
-        assert!(matches!(
-            parse_args(&argv(&["--", "-dash"])),
-            Ok(Parsed::Args(DispatchArgs { ref node, .. })) if node == "-dash"
-        ));
-    }
-}
+#[path = "think_dispatch_tests.rs"]
+mod tests;

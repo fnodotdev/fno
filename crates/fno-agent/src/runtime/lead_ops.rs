@@ -4,6 +4,7 @@
 //! through the `lead` spawn-overlay kind. The term ledger page rides
 //! `lead-rundown --ledger` (rundown.rs). Contract: docs/architecture/lead.md.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::py_repr;
 use crate::state::RegistryEntry;
 use serde_json::{json, Map, Value};
@@ -1001,7 +1002,7 @@ fn verdict_read(here: &Path, scope: &str) -> (String, Option<String>) {
         cmd.args(["--scope", scope]);
     }
     cmd.arg("--json");
-    let out = match cmd.output() {
+    let out = match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(e) => return (format!("unreadable {e}"), None),
     };
@@ -1074,6 +1075,77 @@ fn escalation(
         route: crate::lead_escalation::route_for(&cwd()),
         route_cwd: None,
     })
+}
+
+/// One notice per (marker, key): the signal store holds the repeat passes.
+fn send_escalation_notice(
+    path: &Path,
+    now: u64,
+    marker: &str,
+    key: &str,
+    question: &str,
+    send: impl FnOnce() -> bool,
+) -> crate::operator_notice::Verdict {
+    crate::operator_notice::notify_signal_via(
+        path,
+        now,
+        0,
+        marker,
+        key,
+        "lead stopped",
+        question,
+        Some("fno agent hq"),
+        send,
+    )
+}
+
+/// A stopped lead names no node and asks no decision: it is a status, so it
+/// is an operator notice, never a question row. Rows an earlier build filed
+/// under this marker are residue the pass withdraws. The UTC day rides the
+/// token: an unchanged stalled set pages once per day, never once forever.
+fn notice_escalation(
+    home: &crate::paths::AgentsHome,
+    here: &Path,
+    marker: &str,
+    key: &str,
+    question: &str,
+) -> Result<&'static str, i32> {
+    let store = crate::provider_cap::questions_path(home);
+    if let Err(e) = crate::fleet_task::reconcile(
+        &store,
+        marker,
+        key,
+        &here.display().to_string(),
+        "",
+        "",
+        true,
+    ) {
+        return Err(refuse(1, &format!("lead: escalation failed: {e}")));
+    }
+    let now = crate::operator_notice::now_unix();
+    let verdict = send_escalation_notice(
+        &crate::operator_notice::notify_signals_path(),
+        now,
+        marker,
+        &format!("{key}:{}", now / 86_400),
+        question,
+        || {
+            crate::operator_notice::notify_operator_confirmed(
+                "lead stopped",
+                question,
+                Some("fno agent hq"),
+            )
+        },
+    );
+    match verdict {
+        crate::operator_notice::Verdict::Sent => Ok("noticed"),
+        crate::operator_notice::Verdict::Deduped => Ok("duplicate"),
+        crate::operator_notice::Verdict::RateHeld => Ok("held"),
+        crate::operator_notice::Verdict::SendFailed => Err(refuse(
+            1,
+            "lead: escalation failed: the operator notice did not leave",
+        )),
+    }
 }
 
 /// The sender stamp on an escalation's mail to the presiding holder.
@@ -1204,23 +1276,9 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .marker
         .clone()
         .unwrap_or_else(|| "lead-escalation".to_string());
-    let store = crate::provider_cap::questions_path(&home);
-    let (outcome, qid) = match crate::fleet_task::reconcile(
-        &store,
-        &marker,
-        &key,
-        &here.display().to_string(),
-        &question,
-        "",
-        false,
-    ) {
-        Ok(pair) => pair,
-        Err(e) => return refuse(1, &format!("lead: escalation failed: {e}")),
-    };
-    let outcome = if outcome == "asked" {
-        "recorded".to_string()
-    } else {
-        outcome
+    let outcome = match notice_escalation(&home, &here, &marker, &key, &question) {
+        Ok(outcome) => outcome,
+        Err(code) => return code,
     };
     if let Some(nudge) = &answer.nudge {
         eprintln!("{nudge}");
@@ -1230,79 +1288,14 @@ pub fn run_escalate(args: &[String]) -> i32 {
         .filter(|_| answer.mail_relay)
         .filter(|holder| mail_presiding(holder, &ids, &key, &reason, &summary));
     let note = mailed.map_or(String::new(), |h| format!(", mailed presiding lead {h}"));
-    // The receipt names the question by its sequential number; the hash
-    // stays an input form.
-    let shown = crate::numbers::display(&qid);
-    eprintln!("lead: {outcome}{note} {shown}");
+    eprintln!("lead: {outcome}{note}");
     match mailed {
         Some(holder) => println!("lead:{holder}"),
-        None => println!("operator:{shown}"),
+        None => println!("operator:notice"),
     }
     0
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const T0: i64 = 1_788_000_000;
-
-    fn manifest(dir: &Path, body: &str) -> PathBuf {
-        let path = dir.join("leads").join("epic-x.md");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, body).unwrap();
-        path
-    }
-
-    fn lines(path: &Path) -> Vec<String> {
-        std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    #[test]
-    fn admit_refuses_inside_the_debounce_and_at_the_ceiling_then_bills() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = manifest(dir.path(), "---\nfno_id: k-1\nrespawn_count: 0\n---\n");
-        assert_eq!(admit_wake(&path, T0, 2, 600, 32).unwrap(), ("", 1));
-        // The stamp lands after the last lead field, never at the top.
-        assert_eq!(lines(&path)[3], format!("wake_times: {}", format_stamp(T0)));
-        assert_eq!(
-            admit_wake(&path, T0 + 60, 2, 600, 32).unwrap(),
-            ("debounce", 1)
-        );
-        assert_eq!(admit_wake(&path, T0 + 700, 2, 600, 32).unwrap(), ("", 2));
-        assert_eq!(
-            admit_wake(&path, T0 + 1400, 2, 600, 32).unwrap(),
-            ("ceiling", 2)
-        );
-        // A ceiling of 0 is unbounded; the keep then bounds the line alone.
-        assert_eq!(admit_wake(&path, T0 + 2100, 0, 600, 1).unwrap(), ("", 1));
-    }
-
-    #[test]
-    fn removal_keeps_a_manifest_another_session_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = manifest(dir.path(), "---\nharness_session_id: successor\n---\n");
-        assert!(!remove_manifest(dir.path(), "epic-x", Some("expired")));
-        assert!(path.exists());
-        assert!(remove_manifest(dir.path(), "epic-x", Some("successor")));
-        assert!(!path.exists());
-        assert!(!remove_manifest(dir.path(), "../escape", None));
-    }
-
-    #[test]
-    fn a_drain_under_an_external_tracker_refuses() {
-        let dir = tempfile::tempdir().unwrap();
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("FNO_TRACKER_BACKEND", "github");
-        let answer = drain("epic-x", dir.path());
-        std::env::remove_var("FNO_TRACKER_BACKEND");
-        let err = answer.expect_err("an external tracker has no local scope");
-        assert!(err.contains("tracker metadata unavailable"), "{err}");
-    }
-}
+#[path = "lead_ops_tests.rs"]
+mod tests;

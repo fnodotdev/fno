@@ -306,7 +306,7 @@ pub(crate) async fn keys_modal_keys(
             }
             // The table has no split cells, so the folded Shift+arrow is
             // inert here - swallowed, never leaked and never a dismissal.
-            ModalKey::ShiftArrow(_) => {}
+            ModalKey::ShiftArrow(_) | ModalKey::BackTab => {}
             ModalKey::PageUp => {
                 let page = (view.term.0 as isize - 2).max(1);
                 if let Some(m) = view.keys_modal.as_mut() {

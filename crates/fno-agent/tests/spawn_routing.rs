@@ -5,6 +5,8 @@
 //! - dispatch_claude_spawn: collision check, receipt byte shape
 //! - dispatch_codex_once / dispatch_gemini_once: teardown, collision, create failure
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::paths::AgentsHome;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -317,6 +319,99 @@ fn spawn_claude_receipt_byte_shape() {
     assert_eq!(
         registry["agents"][0]["harness_session_id"],
         CLAUDE_SESSION_ID
+    );
+}
+
+// A compose pin's receipt names the tier that chose the model, never
+// requested - the caller typed nothing. A typed model rides the same fence
+// with basis None, so it stamps the caller's own word.
+#[test]
+fn spawn_claude_receipt_names_the_pin_tier() {
+    use fno_agent::claude_ask::{dispatch_claude_spawn, ClaudeHome};
+
+    let home = AgentsHome::at(tmpdir("spawn-tier-home"));
+    let ch = ClaudeHome::at(tmpdir("spawn-tier-claude"));
+    let cwd = tmpdir("spawn-tier-cwd");
+    let bin = tmpdir("spawn-tier-bin");
+    install_fake_claude(&bin);
+    let path = path_with(&bin);
+    let sessions = ch.sessions_dir();
+
+    let passthrough = vec!["--model".to_string(), "opus".to_string()];
+    let out = dispatch_claude_spawn(
+        &home,
+        &ch,
+        "leaded",
+        "hello",
+        "fno",
+        &cwd,
+        false,
+        None,
+        &[
+            ("PATH", path.as_str()),
+            ("FAKE_CLAUDE_SESSIONS", sessions.to_str().unwrap()),
+        ],
+        None,
+        None,
+        None,
+        fno_agent::claude_ask::HarnessFlags {
+            passthrough: &passthrough,
+            model_basis: Some("agents.leads.tower"),
+            ..Default::default()
+        },
+        false,
+    );
+    assert_eq!(out.exit_code, 0, "spawn must launch: {}", out.stderr);
+    let receipt = out.stdout.trim_end_matches('\n');
+    assert!(
+        receipt.contains(r#""model_basis": "agents.leads.tower""#),
+        "receipt must name the pin tier: {}",
+        out.stdout
+    );
+    assert!(
+        receipt.contains(r#""model": "opus""#),
+        "receipt must carry the pinned model: {}",
+        out.stdout
+    );
+
+    // A typed model rides the same fence with basis None: the receipt keeps
+    // the caller's own word. A fresh home for this case: the fake issues one
+    // jobId and one session id, and the registry refuses a second row that
+    // claims the same session identity.
+    let typed = vec!["--model".to_string(), "sonnet".to_string()];
+    let typed_home = AgentsHome::at(tmpdir("spawn-tier-home-typed"));
+    let out = dispatch_claude_spawn(
+        &typed_home,
+        &ch,
+        "typedpin",
+        "hello",
+        "fno",
+        &cwd,
+        false,
+        None,
+        &[
+            ("PATH", path.as_str()),
+            ("FAKE_CLAUDE_SESSIONS", sessions.to_str().unwrap()),
+        ],
+        None,
+        None,
+        None,
+        fno_agent::claude_ask::HarnessFlags {
+            passthrough: &typed,
+            ..Default::default()
+        },
+        false,
+    );
+    let receipt = out.stdout.trim_end_matches('\n');
+    assert!(
+        receipt.contains(r#""model_basis": "requested""#),
+        "a typed model keeps requested: {}",
+        out.stdout
+    );
+    assert!(
+        !receipt.contains(r#""model_basis": "lane-default""#),
+        "a typed model is never lane-default: {}",
+        out.stdout
     );
 }
 
@@ -951,6 +1046,13 @@ fn client_spawn_substrate_bg_opencode_routes_to_serve_lane() {
         .env("FNO_E2E", "1") // test context: the spawn-cap auto-emit must NOT fire
         .env("FNO_AGENT_HOME", &home_dir)
         .env("PATH", "") // no opencode binary anywhere: serve boot fails, not the substrate guard
+        // Wave 4 folded the bins: the serve arm's first gate resolves the
+        // worker lane image (`worker_executable`), and on an empty PATH with
+        // no sibling fno the gate refuses before the serve boot. Pin an
+        // existing file so the gate passes; the arm never execs it, because
+        // the serve boot below fails on the missing opencode binary first,
+        // and that boot failure is the route proof.
+        .env("FNO_AGENT_WORKER", &bin)
         .output()
         .expect("failed to run fno-agent");
 
@@ -1227,50 +1329,6 @@ fn client_spawn_bg_claude_bootstraps_the_first_daemon_worker() {
         .is_some_and(|value| value.ends_with("control.sock")));
 }
 
-/// AC5-EDGE (x-f54c): `host` was retired at G4 (interactive daemon PTY hosting
-/// moved to the mux). The binary must intercept it with a one-line mux pointer
-/// and exit non-zero - never reach the daemon, never a silent no-op.
-#[test]
-fn client_host_retired_prints_mux_pointer() {
-    let home_dir = tmpdir("cli-host-retired-home");
-    let bin = find_client_bin();
-    if !bin.exists() {
-        eprintln!(
-            "skipping client_host_retired_prints_mux_pointer: binary not found at {:?}",
-            bin
-        );
-        return;
-    }
-    let home = AgentsHome::at(home_dir.clone());
-    seed_registry(&home, "host-collide", "codex");
-
-    let out = std::process::Command::new(&bin)
-        .envs(fno_agent::test_run::self_owner_env())
-        .args(["host", "host-collide", "--harness", "codex"])
-        .env("FNO_SPAWN_GATE", "0")
-        .env("FNO_E2E", "1") // test context: the spawn-cap auto-emit must NOT fire
-        .env("FNO_AGENT_HOME", &home_dir)
-        .env("FNO_AGENT_DAEMON_BIN", "/usr/bin/false")
-        .output()
-        .expect("failed to run fno-agent");
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "retired host must exit 2; stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("retired at G4") && stderr.contains("fno mux"),
-        "host must print the mux pointer: {stderr}"
-    );
-    // It must NOT have taken the daemon path.
-    assert!(
-        !stderr.contains("lazy-starting"),
-        "retired host must not reach the daemon: {stderr}"
-    );
-}
-
 fn registry_text(path: &std::path::Path) -> std::io::Result<String> {
     fno_agent::registry_store::read(path)
         .map(|doc| serde_json::to_string_pretty(&doc).unwrap())
@@ -1366,176 +1424,4 @@ fn install_fake_claude_cloud(bin_dir: &std::path::Path) {
     std::fs::write(&path, script).expect("write fake claude");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// `[sandbox] provider = "devcontainer"`: a headless spawn asks the daemon for
-/// the plan once, brings the sandbox up with the socket-dir mount, probes the
-/// daemon from inside, and runs the lane under `devcontainer exec` with the
-/// lane env in a file, never the argv (AC3). A failing probe refuses 84: a
-/// present socket names the blocked host (AC6), a missing one names the
-/// recreate; a thread spawn refuses 2 naming `--as
-/// headless` (AC4); `none` never calls devcontainer (AC5).
-#[test]
-fn client_spawn_devcontainer_sandboxes_the_headless_lane() {
-    use std::io::{Read, Write};
-    use std::os::unix::fs::PermissionsExt;
-    let bin = find_client_bin();
-    if !bin.exists() {
-        eprintln!(
-            "skipping client_spawn_devcontainer_sandboxes_the_headless_lane: binary not found"
-        );
-        return;
-    }
-    let fake_path = tmpdir("sandbox-bin");
-    std::fs::write(
-        fake_path.join("devcontainer"),
-        "#!/bin/sh\nprintf '%s\\036' \"$*\" >> \"$DEVCONTAINER_LOG\"\n\
-         case \"$*\" in *'fno-agent status'*) exit \"${PROBE_EXIT:-0}\" ;; \
-         *'test -S'*) exit \"${SOCK_EXIT:-0}\" ;; esac\n\
-         echo sandboxed\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        fake_path.join("devcontainer"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let run = |provider: &str, extra: &[&str], probe_exit: &str, sock_exit: &str| {
-        let root = tmpdir("sandbox-home");
-        let home = AgentsHome::at(root.clone());
-        std::fs::create_dir_all(home.sandbox_sock_dir()).unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(home.supervisor_sock()).unwrap();
-        let plan = fno_agent::sandbox_launch::launch_for(
-            fno_agent::sandbox_launch::SandboxProvider::Devcontainer,
-            &home.sandbox_sock_dir(),
-        );
-        let methods = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
-        let seen = methods.clone();
-        std::thread::spawn(move || {
-            for mut conn in listener.incoming().flatten() {
-                let mut len = [0u8; 4];
-                if conn.read_exact(&mut len).is_err() {
-                    continue;
-                }
-                let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
-                let _ = conn.read_exact(&mut body);
-                let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let method = req["method"].as_str().unwrap_or_default().to_string();
-                let reply = if method == "agent.sandbox-plan" {
-                    serde_json::json!({ "id": req["id"], "result": plan })
-                } else {
-                    serde_json::json!({
-                        "id": req["id"],
-                        "error": { "code": -32601, "message": "fake" },
-                    })
-                };
-                seen.lock().unwrap().push(method);
-                let out = serde_json::to_vec(&reply).unwrap();
-                let _ = conn.write_all(&(out.len() as u32).to_le_bytes());
-                let _ = conn.write_all(&out);
-            }
-        });
-        let config = tmpdir("sandbox-config").join("config.toml");
-        std::fs::write(&config, format!("[sandbox]\nprovider = \"{provider}\"\n")).unwrap();
-        let log = tmpdir("sandbox-log").join("devcontainer.log");
-        let out = std::process::Command::new(&bin)
-            .envs(fno_agent::test_run::self_owner_env())
-            .args(["spawn", "--name", "sandboxed", "--harness", "claude"])
-            .args(extra)
-            .arg("--cwd")
-            .arg(tmpdir("sandbox-cwd"))
-            .arg("hello")
-            .env("FNO_SPAWN_GATE", "0")
-            .env("FNO_E2E", "1")
-            .env("FNO_AGENT_HOME", &root)
-            .env("FNO_CLAIMS_ROOT", root.join("claims"))
-            .env("FNO_CONFIG", &config)
-            .env("DEVCONTAINER_LOG", &log)
-            .env("PROBE_EXIT", probe_exit)
-            .env("SOCK_EXIT", sock_exit)
-            .env_remove("FNO_SUPERVISOR_SOCKET")
-            .env("PATH", path_with(&fake_path))
-            .output()
-            .expect("failed to run fno-agent");
-        let calls = std::fs::read_to_string(&log).unwrap_or_default();
-        let methods = methods.lock().unwrap().clone();
-        (out, calls, methods, home)
-    };
-
-    let (out, calls, methods, home) = run("devcontainer", &["--once"], "0", "0");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
-        methods
-            .iter()
-            .filter(|m| *m == "agent.sandbox-plan")
-            .count(),
-        1,
-        "{methods:?} stderr: {stderr}"
-    );
-    // One record per call: the lane prompt itself carries newlines.
-    let lines: Vec<&str> = calls.split('\u{1e}').filter(|c| !c.is_empty()).collect();
-    assert_eq!(lines.len(), 3, "up, probe, lane: {calls} stderr: {stderr}");
-    assert!(
-        lines[0].starts_with("up --workspace-folder "),
-        "{}",
-        lines[0]
-    );
-    assert!(
-        lines[0].ends_with(&format!(
-            "--mount type=bind,source={},target=/fno-state/sock",
-            home.sandbox_sock_dir().display()
-        )),
-        "{}",
-        lines[0]
-    );
-    for line in &lines[1..] {
-        assert!(
-            line.starts_with("exec --workspace-folder ")
-                && line
-                    .contains("--remote-env FNO_SUPERVISOR_SOCKET=/fno-state/sock/supervisor.sock"),
-            "{line}"
-        );
-    }
-    assert!(lines[1].ends_with("fno-agent status"), "{}", lines[1]);
-    assert!(
-        lines[2].contains(" -- /bin/sh -c ") && lines[2].contains(" claude "),
-        "{}",
-        lines[2]
-    );
-    assert!(
-        !calls.contains("FNO_AGENT_FROM"),
-        "lane env rides a file: {calls}"
-    );
-
-    // A failing probe where the container still sees the socket file: the
-    // Docker host blocks the socket, and the refusal says no recreate can
-    // help. A missing socket file keeps the recreate recipe.
-    let (out, _, _, _) = run("devcontainer", &["--once"], "13", "0");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(84), "stderr: {stderr}");
-    assert!(
-        stderr.contains("does not pass host unix sockets"),
-        "{stderr}"
-    );
-
-    let (out, _, _, _) = run("devcontainer", &["--once"], "13", "1");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(84), "stderr: {stderr}");
-    assert!(stderr.contains("--remove-existing-container"), "{stderr}");
-
-    let (out, calls, methods, _) = run("devcontainer", &["--as", "thread"], "0", "0");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
-    assert!(stderr.contains("--as headless"), "{stderr}");
-    assert!(
-        calls.is_empty() && methods.is_empty(),
-        "{calls} {methods:?}"
-    );
-
-    let (_, calls, methods, _) = run("none", &["--once"], "0", "0");
-    assert!(calls.is_empty(), "none never sandboxes: {calls}");
-    assert!(
-        !methods.iter().any(|m| m == "agent.sandbox-plan"),
-        "{methods:?}"
-    );
 }

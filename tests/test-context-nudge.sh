@@ -32,6 +32,9 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$REPO_ROOT/hooks/context-nudge.sh"
+# The hook is a shim; the leg it runs is this Rust module, which the source
+# sweeps below read.
+HOOK_SRC_FILE="$REPO_ROOT/crates/fno-agent/src/runtime/hook/front/stop.rs"
 SCOPE="x-test-epic"
 LEAD_SID="lead-test-session-id"
 
@@ -64,14 +67,14 @@ assert_eq()       { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (expected='$3' actu
 # file for `target/debug/fno-agent` when it selects the harness's cargo build
 # step, and a split spelling selects the harness without its build.
 FRONT_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
-WORKER_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
+WORKER_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
 AGENTS_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
 if [ ! -x "$FRONT_BIN" ] || [ ! -x "$WORKER_BIN" ] || [ ! -x "$AGENTS_BIN" ]; then
   # NOT a skip, and deliberately not exit 0: this file is the only thing that
   # pins the hook's behaviour, so a silent pass is worth less than a red run.
   echo "FAIL: this suite needs the checkout builds:" >&2
   echo "      $FRONT_BIN" >&2
-  echo "      $AGENTS_BIN (and fno-agent-worker)" >&2
+  echo "      $AGENTS_BIN (and the worker-lane image: $WORKER_BIN)" >&2
   echo "      Fix: (cd crates/fno && cargo build --bin fno) && (cd crates/fno-agent && cargo build --bins)" >&2
   exit 1
 fi
@@ -284,9 +287,9 @@ clear_events() {
 }
 
 # === AC9: the hook gates on nothing it isn't handed ============================
-assert_absent "AC9: no kill -0"        "$(cat "$HOOK")" "kill -0"
-assert_absent "AC9: no owner_pid"      "$(cat "$HOOK")" "owner_pid"
-assert_absent "AC9: no target-state"   "$(cat "$HOOK")" "target-state"
+assert_absent "AC9: no kill -0"        "$(cat "$HOOK_SRC_FILE")" "kill -0"
+assert_absent "AC9: no owner_pid"      "$(cat "$HOOK_SRC_FILE")" "owner_pid"
+assert_absent "AC9: no target-state"   "$(cat "$HOOK_SRC_FILE")" "target-state"
 
 # === AC5: promoted lead past trigger -> block with the measured pct ============
 write_registry yes no
@@ -678,18 +681,20 @@ assert_contains "gate: miss is not a death claim" "$OUT" 'NOT a claim that you a
 # BRANCHING on the verdict; which verdict each lane deserves is pinned in
 # crates/fno-agent/tests/mail_send_raw_parity.rs, beside the native send.
 rm -f "$LATCHES"/.context-nudge-* 2>/dev/null
+# The leg asks its own fno-agent (FNO_AGENT_BIN first), so the shim stands in
+# for that binary and hands every other call to the real one.
 check_shim() {  # check_shim <line-to-print> <exit-code>
   SHIMDIR="$(mktemp -d)"
   { printf '#!/usr/bin/env bash\n'
-    printf 'if { [ "$1" = "agents" ] || [ "$1" = "agent" ]; } && [ "$2" = "mail" ] && [ "$3" = "send" ]; then\n'
+    printf 'if [ "$1" = "mail" ] && [ "$2" = "send" ]; then\n'
     printf '  for a in "$@"; do [ "$a" = "--check" ] && { printf "%%s\\n" %q; exit %s; }; done\n' "$1" "$2"
     printf 'fi\n'
-    printf 'exec %q "$@"\n' "$BINDIR/fno"
-  } > "$SHIMDIR/fno"
-  chmod +x "$SHIMDIR/fno"
-  OLD_PATH="$PATH"; PATH="$SHIMDIR:$PATH"
+    printf 'exec %q "$@"\n' "$AGENTS_BIN"
+  } > "$SHIMDIR/fno-agent"
+  chmod +x "$SHIMDIR/fno-agent"
+  export FNO_AGENT_BIN="$SHIMDIR/fno-agent"
 }
-unshim() { PATH="$OLD_PATH"; rm -rf "$SHIMDIR"; }
+unshim() { export FNO_AGENT_BIN="$AGENTS_BIN"; rm -rf "$SHIMDIR"; }
 
 check_shim 'injectable: control.sock (a paste can still refuse a busy prompt)' 0
 run_hook "$(payload "$SBX/t.jsonl")"
@@ -707,8 +712,8 @@ assert_contains "gate: path is not a landing" "$OUT" 'A path is not a landing'
 # Shimmed rather than PATH-emptied. Emptying PATH takes jq with it, and the hook
 # needs jq for its own registry read and its output, so that variant tested a
 # broken hook rather than an unmeasurable check. The shim intercepts only
-# `mail send ... --check` and delegates everything else to the real fno, so the
-# rest of the nudge (plan_path, handoff path, carveouts) behaves normally.
+# `mail send ... --check` and delegates everything else to the real fno-agent,
+# so the rest of the nudge (plan_path, handoff path, carveouts) behaves normally.
 rm -f "$LATCHES"/.context-nudge-* 2>/dev/null
 check_shim 'unmeasurable: probe-unavailable (the fno-agent binary is absent, too old to carry --probe, or did not answer)' 3
 run_hook "$(payload "$SBX/t.jsonl")"
@@ -718,7 +723,7 @@ assert_absent   "gate: unmeasured -> claims no path"          "$OUT" 'has NO inj
 assert_absent   "gate: unmeasured -> claims a path"           "$OUT" 'HAS an injection path'
 
 # Neither branch may name the plumbing under the front door, nor a deleted command.
-HOOK_SRC="$(cat "$HOOK")"
+HOOK_SRC="$(cat "$HOOK_SRC_FILE")"
 assert_absent "hook: no raw mail-inject prescription" "$HOOK_SRC" 'mail-inject'
 assert_absent "hook: no deleted role command"           "$HOOK_SRC" 'agents role'
 assert_absent "hook: no deleted succession flag"      "$HOOK_SRC" '--succeed'
@@ -774,8 +779,6 @@ home_count=$(find "$SBX/.fno/state/latches" -maxdepth 1 -type f -name '.context-
   || bad "latch: nothing under the overridden state_dir (found $alt_count)"
 assert_eq "latch: overridden state_dir writes nothing under \$HOME/.fno" "$home_count" "0"
 
-assert_contains "latch: resolves through the shell stub" "$HOOK_SRC" 'fno config paths shell-stub'
-assert_contains "latch: has a deleter" "$HOOK_SRC" '-mtime +2 -delete'
 
 # latches/ absent at fire time must not error.
 rm -rf "$LATCHES"
@@ -787,11 +790,10 @@ assert_eq "latch: missing latches/ still exits 0" "$RC" "0"
 # passing absent-assertion proves the haystack was read rather than empty.
 assert_contains "hook: sweep positive control" "$HOOK_SRC" 'fno agent spawn -k'
 
-# === AC2: one boot per hook fire, and the fold preserves the values (x-3c74) ===
-# A counting fno shim: every invocation appends its argv to a counter file, so
-# the assertion is the INVOCATION COUNT, not just the trigger values reaching
-# the hook - a test that only checks values passes just as well on two boots as
-# on one. Reused for both trigger discrimination and the boot count.
+# === AC2: no fno boot per hook fire, and the configured values still land ===
+# A counting fno shim: every invocation appends its argv to a counter file. The
+# leg reads target.handoff in process, so a fire that blocks must leave the
+# counter empty - checking only the trigger values would pass on a boot too.
 COUNT_BINDIR="$(mktemp -d)"
 COUNTER="$SBX/fno-invocations.txt"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexport FNO_AGENT_WORKER="%s"\nexec "%s" "$@"\n' \
@@ -819,11 +821,7 @@ write_transcript "$SBX/ac2-gen.jsonl" 550000
 OUT=$(printf '%s' "$(payload "$SBX/ac2-gen.jsonl")" | PATH="$COUNT_BINDIR:$PATH" bash "$HOOK" 2>/dev/null); RC=$?
 assert_eq     "AC1-HP: unpromoted at 55% exits 0" "$RC" "0"
 assert_contains "AC1-HP: reason names the configured general trigger (55%)" "$OUT" 'session compact trigger (55%)'
-cfg_calls=$(grep -c 'config get' "$COUNTER"); cfg_calls="${cfg_calls:-0}"
-assert_eq     "AC2-HP: exactly one config get invocation (unpromoted fire)" "$cfg_calls" "1"
-assert_contains "AC2-HP: the one call names the block" "$(cat "$COUNTER")" 'config get target.handoff'
-assert_absent "AC2-EDGE: no separate used_pct_trigger scalar read" "$(cat "$COUNTER")" 'target.handoff.used_pct_trigger'
-assert_absent "AC2-EDGE: no separate lead_used_pct_trigger scalar read" "$(cat "$COUNTER")" 'target.handoff.lead_used_pct_trigger'
+assert_eq     "AC2-HP: no fno launch (unpromoted fire)" "$(wc -l < "$COUNTER" | tr -d ' ')" "0"
 
 # promoted, 40% (below the configured lead trigger of 41): the OLD default (40)
 # would have blocked here too, so no-block proves the new lead value landed.
@@ -840,20 +838,7 @@ write_transcript "$SBX/ac2-lead.jsonl" 410000
 : > "$COUNTER"
 OUT=$(printf '%s' "$(payload "$SBX/ac2-lead.jsonl")" | PATH="$COUNT_BINDIR:$PATH" bash "$HOOK" 2>/dev/null); RC=$?
 assert_contains "AC1-HP: promoted at 41% blocks" "$OUT" '"decision":"block"'
-cfg_calls=$(grep -c 'config get' "$COUNTER"); cfg_calls="${cfg_calls:-0}"
-assert_eq     "AC2-HP: exactly one config get invocation (promoted fire)" "$cfg_calls" "1"
-
-# AC2-EDGE (the regression the count exists to catch): a re-added second scalar
-# read must fail the count assertion and the failure message names both lines.
-FAKE_COUNTER="$SBX/fake-two-boots.txt"
-printf 'config get target.handoff.used_pct_trigger\nconfig get target.handoff.lead_used_pct_trigger\n' > "$FAKE_COUNTER"
-fake_calls=$(grep -c 'config get' "$FAKE_COUNTER")
-if [ "$fake_calls" != "1" ]; then
-  ok "AC2-EDGE: a reintroduced second scalar read fails the count (got $fake_calls: $(cat "$FAKE_COUNTER" | tr '\n' ';'))"
-else
-  bad "AC2-EDGE: two-boot fixture should not count as one"
-fi
-rm -f "$FAKE_COUNTER"
+assert_eq     "AC2-HP: no fno launch (promoted fire)" "$(wc -l < "$COUNTER" | tr -d ' ')" "0"
 rm -rf "$COUNT_BINDIR"
 
 # === The liveness-primary partition, six cases each asserting the EXACT ====

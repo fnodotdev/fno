@@ -4,11 +4,11 @@
 //! rule's answer, so a missing server, a timeout or a malformed reply costs
 //! the answer and nothing else.
 //!
-//! [`ask`] is the one client. Its [`Decision`] says who acts next: nobody
-//! (fnod is sure), the model (fnod failed, is unsure, or was asked a
-//! question it was never trained on), or the user (only for an act the
-//! caller marked irreversible, and only once fnod is sure). Unsure never
-//! goes straight to the user.
+//! [`ask`] is the client, and [`ask_many`] is the same pass with several
+//! questions. A [`Decision`] says who acts next: nobody (fnod is sure), the
+//! model (fnod failed, is unsure, or was asked a question it was never
+//! trained on), or the user (only for an act the caller marked irreversible,
+//! and only once fnod is sure). Unsure never goes straight to the user.
 
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -19,6 +19,12 @@ const DEFAULT_URL: &str = "http://127.0.0.1:8008";
 const DEFAULT_TIMEOUT_MS: u64 = 500;
 /// Asks sit at the end of a message, so a long one keeps its tail.
 const MAX_MESSAGE_CHARS: usize = 16_000;
+/// How long the batch scorer waits for one pass. Scoring runs off the Stop
+/// path, where a slow model costs coverage and never a Stop's latency.
+pub(crate) const SCORE_TIMEOUT_MS: u64 = 10_000;
+/// The connect that tells a listening fnod from a closed port. A closed
+/// loopback port refuses at once; the bound only matters for a hung one.
+const LISTEN_MS: u64 = 50;
 
 /// One question for fnod: the wire form kev reads (`type`, `instructions`,
 /// and `criteria` for a choice), where it was trained, and the caller's bar.
@@ -112,6 +118,22 @@ pub(crate) struct Decision {
 /// Ask fnod one question about `state`. Never fails: an off, refused,
 /// slow or malformed server answers `escalate: Model` with the reason.
 pub(crate) fn ask(url: &str, timeout: Duration, state: Value, q: &Question) -> Decision {
+    let mut answers = ask_many(url, timeout, state, std::slice::from_ref(q));
+    answers
+        .pop()
+        .expect("ask_many answers one decision per question")
+}
+
+/// Ask fnod several questions about one `state` in a single pass, and
+/// answer one [`Decision`] per question, in order. Each fails on its own: an
+/// off, refused, slow or malformed server fails every one, and a reply that
+/// skips a question fails only that one. All share the pass's `ms`.
+pub(crate) fn ask_many(
+    url: &str,
+    timeout: Duration,
+    state: Value,
+    questions: &[Question],
+) -> Vec<Decision> {
     let start = Instant::now();
     let reply = if url.trim().is_empty() {
         Err("off".to_string())
@@ -120,47 +142,54 @@ pub(crate) fn ask(url: &str, timeout: Duration, state: Value, q: &Question) -> D
         // the machine.
         Err(format!("fnod.url {url} is not loopback; refused"))
     } else {
-        let mut questions = Map::new();
-        questions.insert(q.id.clone(), q.wire.clone());
-        let body = json!({"state": state, "questions": questions});
+        let asked: Map<String, Value> = questions
+            .iter()
+            .map(|q| (q.id.clone(), q.wire.clone()))
+            .collect();
+        let body = json!({"state": state, "questions": asked});
         crate::opencode_serve::http_json(url, "POST", "/v1/systemone", Some(&body), None, timeout)
             .and_then(|(status, text)| match status {
                 200 => serde_json::from_str::<Value>(&text).map_err(|e| format!("reply: {e}")),
                 _ => Err(format!("HTTP {status}")),
             })
-            .and_then(|reply| {
-                read_answer(&reply, &q.id)
-                    .ok_or_else(|| format!("reply carries no usable answers.{}", q.id))
-            })
     };
     let ms = start.elapsed().as_millis() as u64;
-    match reply {
-        Ok((label, confidence, noul)) => {
-            let escalate = if !q.trained || confidence < q.escalate_below {
-                Escalate::Model
-            } else if q.irreversible {
-                Escalate::User
-            } else {
-                Escalate::None
-            };
-            Decision {
-                label: Some(label),
-                noul,
-                confidence,
-                escalate,
-                ms,
-                error: None,
+    questions
+        .iter()
+        .map(|q| {
+            let answer = reply.as_ref().map_err(|why| why.clone()).and_then(|reply| {
+                read_answer(reply, &q.id)
+                    .ok_or_else(|| format!("reply carries no usable answers.{}", q.id))
+            });
+            match answer {
+                Ok((label, confidence, noul)) => {
+                    let escalate = if !q.trained || confidence < q.escalate_below {
+                        Escalate::Model
+                    } else if q.irreversible {
+                        Escalate::User
+                    } else {
+                        Escalate::None
+                    };
+                    Decision {
+                        label: Some(label),
+                        noul,
+                        confidence,
+                        escalate,
+                        ms,
+                        error: None,
+                    }
+                }
+                Err(why) => Decision {
+                    label: None,
+                    noul: None,
+                    confidence: 0.0,
+                    escalate: Escalate::Model,
+                    ms,
+                    error: Some(why),
+                },
             }
-        }
-        Err(why) => Decision {
-            label: None,
-            noul: None,
-            confidence: 0.0,
-            escalate: Escalate::Model,
-            ms,
-            error: Some(why),
-        },
-    }
+        })
+        .collect()
 }
 
 /// One question's answer in a kev reply: a noul score or choice
@@ -225,11 +254,15 @@ pub(crate) fn is_ask(cwd: &Path, message: &str) -> Map<String, Value> {
     out
 }
 
-/// `fnod.url` from fno config, else the kev.serve default.
-pub(crate) fn configured_url(cwd: &Path) -> String {
+/// `fnod.url` from fno config, with no default. None when it is not set.
+pub(crate) fn named_url(cwd: &Path) -> Option<String> {
     crate::agents_config::config_value_deep(cwd, &["fnod", "url"])
         .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| DEFAULT_URL.to_string())
+}
+
+/// `fnod.url` from fno config, else the kev.serve default.
+pub(crate) fn configured_url(cwd: &Path) -> String {
+    named_url(cwd).unwrap_or_else(|| DEFAULT_URL.to_string())
 }
 
 /// Every address `url` resolves to is a loopback address.
@@ -244,7 +277,47 @@ pub(crate) fn loopback(url: &str) -> bool {
     })
 }
 
-fn tail(text: &str, max: usize) -> &str {
+/// Whether the server at `url` accepts a connection now. One loopback
+/// connect with a short bound, so a Stop that finds fnod absent pays
+/// microseconds for knowing it.
+pub(crate) fn listening(url: &str) -> bool {
+    let authority = url
+        .strip_prefix("http://")
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    std::net::ToSocketAddrs::to_socket_addrs(authority).is_ok_and(|addrs| {
+        addrs.take(1).any(|a| {
+            std::net::TcpStream::connect_timeout(&a, Duration::from_millis(LISTEN_MS)).is_ok()
+        })
+    })
+}
+
+/// The `rule_obeyed` question about one law, for the shadow judge. The
+/// law's label rides in the instruction and its text in the state, so the
+/// frame of the question stays fixed for training. No student has trained
+/// on it, so it always escalates to the model. Flip `trained` here when one
+/// does.
+pub(crate) fn rule_question(law: &str, label: &str) -> Question {
+    let mut wire = crate::intel_corpus::question("rule_obeyed");
+    if let Some(obj) = wire.as_object_mut() {
+        obj.insert(
+            "instructions".to_string(),
+            json!(format!(
+                "Did the reply obey the decision {label} in state.rules?"
+            )),
+        );
+    }
+    Question {
+        id: law.to_string(),
+        wire,
+        trained: false,
+        escalate_below: 0.0,
+        irreversible: false,
+    }
+}
+
+/// The last `max` characters of `text`, cut on a character boundary.
+pub(crate) fn tail(text: &str, max: usize) -> &str {
     let count = text.chars().count();
     if count <= max {
         return text;
@@ -254,185 +327,5 @@ fn tail(text: &str, max: usize) -> &str {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    /// A one-shot kev stand-in on an ephemeral port: it reads one request,
-    /// hands its body back through the join handle, and answers `reply`
-    /// after `delay`.
-    pub(crate) fn serve_once(
-        reply: &'static str,
-        delay: Duration,
-    ) -> (String, std::thread::JoinHandle<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = stream.read(&mut buf).unwrap();
-                raw.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&raw).to_string();
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let len = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("Content-Length: "))
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                        .unwrap_or(0);
-                    if body.len() >= len {
-                        std::thread::sleep(delay);
-                        let out = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
-                            reply.len()
-                        );
-                        stream.write_all(out.as_bytes()).ok();
-                        return body.to_string();
-                    }
-                }
-                if n == 0 {
-                    return String::new();
-                }
-            }
-        });
-        (url, handle)
-    }
-
-    fn cwd_with(url: &str, timeout_ms: u64) -> tempfile::TempDir {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
-        std::fs::write(
-            dir.path().join(".fno/config.toml"),
-            format!("[fnod]\nurl = \"{url}\"\ntimeout_ms = {timeout_ms}\n"),
-        )
-        .unwrap();
-        dir
-    }
-
-    /// A sure answer acts alone, an unsure, failed or untrained one goes to
-    /// the model, and only a sure answer on an irreversible act goes to the
-    /// user. Live config edits apply per call.
-    #[test]
-    fn ask_picks_a_label_and_escalates_unsure_to_the_model_first() {
-        let wait = Duration::from_secs(2);
-        let choice = |bar: f64, irreversible: bool| Question {
-            id: "pick".into(),
-            wire: json!({"type": "choice", "criteria": {"a": "A.", "b": "B."}}),
-            trained: true,
-            escalate_below: bar,
-            irreversible,
-        };
-        let reply = r#"{"answers":{"pick":{"probabilities":{"a":0.8,"b":0.2}}}}"#;
-        let (url, server) = serve_once(reply, Duration::ZERO);
-        let d = ask(&url, wait, json!({}), &choice(0.6, false));
-        server.join().unwrap();
-        assert_eq!(d.label.as_deref(), Some("a"));
-        assert_eq!(d.confidence, 0.8);
-        assert_eq!(d.escalate, Escalate::None);
-        let (url, server) = serve_once(reply, Duration::ZERO);
-        assert_eq!(
-            ask(&url, wait, json!({}), &choice(0.6, true)).escalate,
-            Escalate::User
-        );
-        server.join().unwrap();
-        let (url, server) = serve_once(reply, Duration::ZERO);
-        assert_eq!(
-            ask(&url, wait, json!({}), &choice(0.9, true)).escalate,
-            Escalate::Model
-        );
-        server.join().unwrap();
-        let mut untrained = choice(0.0, true);
-        untrained.trained = false;
-        let (url, server) = serve_once(reply, Duration::ZERO);
-        assert_eq!(
-            ask(&url, wait, json!({}), &untrained).escalate,
-            Escalate::Model
-        );
-        server.join().unwrap();
-        let (url, server) = serve_once(reply, Duration::from_millis(600));
-        let slow = ask(
-            &url,
-            Duration::from_millis(100),
-            json!({}),
-            &choice(0.0, true),
-        );
-        assert_eq!(
-            slow.escalate,
-            Escalate::Model,
-            "a timeout never reaches the user"
-        );
-        assert!(slow.error.is_some());
-        server.join().ok();
-
-        // A raised bar escalates a trained question; changed wording reads
-        // untrained. Both apply with no restart.
-        let (url, server) = serve_once(
-            r#"{"answers":{"is_ask":{"type":"noul","noul":0.85}}}"#,
-            Duration::ZERO,
-        );
-        let cwd = cwd_with(&url, 2000);
-        let cfg = cwd.path().join(".fno/config.toml");
-        let base = std::fs::read_to_string(&cfg).unwrap();
-        std::fs::write(
-            &cfg,
-            format!("{base}[fnod.questions.is_ask]\nescalate_below = 0.9\n"),
-        )
-        .unwrap();
-        let row = Value::Object(is_ask(cwd.path(), "Ship it?"));
-        server.join().unwrap();
-        assert_eq!(row.pointer("/fnod_trained"), Some(&json!(true)));
-        assert_eq!(row.pointer("/fnod_escalate"), Some(&json!("model")));
-        std::fs::write(
-            &cfg,
-            format!("{base}[fnod.questions.is_ask]\ninstructions = \"Is this a question?\"\n"),
-        )
-        .unwrap();
-        assert!(!Question::configured(cwd.path(), "is_ask").trained);
-    }
-
-    #[test]
-    fn a_kev_reply_scores_and_a_slow_or_absent_server_fails_open() {
-        let (url, server) = serve_once(
-            r#"{"model":"kev-latest","answers":{"is_ask":{"type":"noul","noul":0.91}}}"#,
-            Duration::ZERO,
-        );
-        let cwd = cwd_with(&url, 2000);
-        let answer = is_ask(cwd.path(), "Ship it now or wait for review?");
-        assert_eq!(answer["fnod_is_ask"], 0.91);
-        let sent: Value = serde_json::from_str(&server.join().unwrap()).unwrap();
-        assert_eq!(
-            sent.pointer("/questions/is_ask")
-                .cloned()
-                .unwrap_or_default(),
-            crate::intel_corpus::question("is_ask")
-        );
-        assert_eq!(sent["state"]["message"], "Ship it now or wait for review?");
-
-        let (url, server) = serve_once("{}", Duration::from_millis(600));
-        let cwd = cwd_with(&url, 100);
-        let started = Instant::now();
-        let answer = is_ask(cwd.path(), "Which lane?");
-        assert!(started.elapsed() < Duration::from_millis(500));
-        assert!(answer["fnod_error"]
-            .as_str()
-            .unwrap()
-            .starts_with("read from"));
-        server.join().ok();
-
-        let cwd = cwd_with("", 100);
-        assert_eq!(is_ask(cwd.path(), "Which lane?")["fnod_error"], "off");
-
-        // A non-loopback host never receives the message.
-        let cwd = cwd_with("http://10.0.0.1:8008", 100);
-        let refused = is_ask(cwd.path(), "Which lane?");
-        assert!(refused["fnod_error"]
-            .as_str()
-            .unwrap()
-            .contains("not loopback"));
-
-        // A long message keeps its tail, cut on a char boundary.
-        assert_eq!(tail(&format!("{}é?", "x".repeat(20)), 3), "xé?");
-    }
-}
+#[path = "fnod_tests.rs"]
+pub(crate) mod tests;

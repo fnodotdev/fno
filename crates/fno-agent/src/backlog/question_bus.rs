@@ -156,7 +156,14 @@ struct Fold {
     failed: HashMap<String, String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn fold(index: &Path) -> Fold {
+    #[cfg(test)]
+    FOLDS.with(|n| n.set(n.get() + 1));
     let mut out = Fold {
         asked: HashMap::new(),
         closed: HashMap::new(),
@@ -262,12 +269,20 @@ pub(crate) fn beat(remote: &Remote, me: &Host) -> Result<Beat, String> {
     if me.machine.is_empty() {
         return Err("no machine id; the question bus needs one".into());
     }
-    let published = publish(remote, me)?;
-    let (images_published, images_missing) = publish_images(remote, me)?;
-    let (copied, closed, images_materialized, peer_hosts) = pull(remote, me)?;
-    let answers_published = publish_answers(remote, me)?;
-    let (answers_applied, refused_now) = apply_answers(remote, me)?;
-    let answers_refused = refused_now + refuse_failed_doors(remote, me)?;
+    let mut local = fold(&me.index());
+    let published = publish(remote, me, &local)?;
+    let (images_published, images_missing) = publish_images(remote, me, &local)?;
+    let (copied, closed, images_materialized, peer_hosts) = pull(remote, me, &local)?;
+    // Only a step that wrote the journal invalidates the fold.
+    if copied + closed > 0 {
+        local = fold(&me.index());
+    }
+    let answers_published = publish_answers(remote, me, &local)?;
+    let (answers_applied, refused_now) = apply_answers(remote, me, &local)?;
+    if answers_applied > 0 {
+        local = fold(&me.index());
+    }
+    let answers_refused = refused_now + refuse_failed_doors(remote, me, &local)?;
     let refusals_reported = report_refusals(remote, me)?;
     remote.execute(
         &format!("DELETE FROM fleet_question WHERE closed_at < {NOW} - ?"),
@@ -302,8 +317,7 @@ AND f.question_id = fleet_question_image.question_id)",
 
 /// One read of the primary's open rows for this machine decides the writes,
 /// so a quiet beat sends one statement; the writes ride one transaction.
-fn publish(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn publish(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     let reply = remote.execute(
         &format!(
             "SELECT question_id, {CLIMBS_SQL} FROM fleet_question \
@@ -371,8 +385,7 @@ WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
 /// copies live only on this machine's disk, so a peer can never judge the
 /// paint until the primary holds the bytes. One metadata read decides the
 /// writes, so a quiet beat sends nothing. Returns (shipped, missing).
-fn publish_images(remote: &Remote, me: &Host) -> Result<(usize, usize), String> {
-    let local = fold(&me.index());
+fn publish_images(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
     let reply = remote.execute(
         "SELECT question_id, seq FROM fleet_question_image WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
@@ -437,8 +450,7 @@ fn publish_images(remote: &Remote, me: &Host) -> Result<(usize, usize), String> 
 /// `fleet_question_answer` row per copy answer, written only by the machine
 /// that answered. One metadata read decides the writes, so a quiet beat
 /// sends nothing.
-fn publish_answers(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn publish_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     let reply = remote.execute(
         "SELECT question_id FROM fleet_question_answer WHERE machine_id = ?",
         &[SqlValue::Text(me.machine.clone())],
@@ -528,6 +540,16 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         return Applied::Refused(format!("it closed first: {}", close_reason(close)));
     }
     let answer = record_to_answer(record);
+    // Notes ride beside an option pick: the record's words field carries
+    // them, so the re-recorded row holds both.
+    let notes = match answer {
+        crate::attention_file::FileAnswer::Option(_) => record
+            .pointer("/data/words")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|w| !w.is_empty()),
+        _ => None,
+    };
     let answerer_host = record["data"]["host"].as_str().unwrap_or(answerer);
     // This machine RECEIVED the answer: the machine that gave it minted the
     // ruling under the id its board showed, and the decisions share delivers
@@ -538,6 +560,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         origin_id,
         &format!("peer:{answerer_host}"),
         &answer,
+        notes,
         "sink",
         "question_bus",
         answerer,
@@ -555,7 +578,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
 /// applied exactly once. An answer that can never apply stamps `refused`
 /// instead, so the answering machine can tell the user. A failed write retries
 /// until `APPLY_PATIENCE_SECS`, then refuses. Returns (applied, refused).
-fn apply_answers(remote: &Remote, me: &Host) -> Result<(usize, usize), String> {
+fn apply_answers(remote: &Remote, me: &Host, local: &Fold) -> Result<(usize, usize), String> {
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, CAST({NOW} - created_at AS TEXT) \
@@ -567,7 +590,6 @@ WHERE origin_machine = ? AND applied_at IS NULL AND refused IS NULL"
     if reply.rows.is_empty() {
         return Ok((0, 0));
     }
-    let local = fold(&me.index());
     // A row addressed here means this machine asked, so an empty fold is a
     // failed read (the journal read degrades to empty), never a lost question.
     if local.asked.is_empty() {
@@ -591,7 +613,7 @@ WHERE origin_machine = ? AND applied_at IS NULL AND refused IS NULL"
             SqlValue::Text(answerer.to_string()),
             SqlValue::Text(copy_id.to_string()),
         ];
-        let why = match apply_one(me, &local, answerer, &record) {
+        let why = match apply_one(me, local, answerer, &record) {
             Applied::Done => {
                 applied += 1;
                 steps.push((
@@ -639,8 +661,7 @@ fn refusal_step(why: String, keys: Vec<SqlValue>) -> (String, Vec<SqlValue>) {
 /// open. That failed delivery row is the refusal the answering machine never
 /// sees on its own. A failure on a closed question is a failed wake, and the
 /// answer stands. Reads the primary only when such a ladder exists.
-fn refuse_failed_doors(remote: &Remote, me: &Host) -> Result<usize, String> {
-    let local = fold(&me.index());
+fn refuse_failed_doors(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     if local.failed.keys().all(|id| local.closed.contains_key(id)) {
         return Ok(0);
     }
@@ -760,7 +781,11 @@ pub(crate) fn copy_id(qid: &str, host: &str) -> String {
 /// copies whose origin row is gone (closed and aged out while this machine
 /// was away: an origin never deletes an open row). Returns (copied, closed,
 /// materialized shots, peer hosts seen).
-fn pull(remote: &Remote, me: &Host) -> Result<(usize, usize, usize, Vec<String>), String> {
+fn pull(
+    remote: &Remote,
+    me: &Host,
+    local: &Fold,
+) -> Result<(usize, usize, usize, Vec<String>), String> {
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, host, closed_at, close_reason, {CLIMBS_SQL} \
@@ -769,7 +794,6 @@ FROM fleet_question WHERE machine_id != ?"
         &[SqlValue::Text(me.machine.clone())],
     )?;
     let index = me.index();
-    let local = fold(&index);
     let mut seen: HashSet<String> = HashSet::new();
     let mut hosts: Vec<String> = Vec::new();
     let (mut copied, mut closed) = (0, 0);
@@ -871,7 +895,8 @@ fn materialize_images(
     if images.is_empty() {
         return 0;
     }
-    let screens = me.root.join("screens");
+    let screens = crate::state_layout::place_dir(&me.root, "screens")
+        .unwrap_or_else(|| me.root.join("screens"));
     if std::fs::create_dir_all(&screens).is_err() {
         return 0;
     }
@@ -917,16 +942,20 @@ WHERE machine_id = ? AND question_id = ? AND seq = ?",
     landed
 }
 
-/// Delete a copy's materialized screenshots: the copy closed, so nothing
-/// here reads its files any more.
+/// Delete a copy's materialized screenshots, in the placed folder and the
+/// legacy one it drains: the copy closed, so nothing here reads its files
+/// any more.
 fn drop_copy_files(me: &Host, copy: &str) {
-    let Ok(entries) = std::fs::read_dir(me.root.join("screens")) else {
-        return;
-    };
     let prefix = format!("{copy}-");
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = std::fs::remove_file(entry.path());
+    let placed = crate::state_layout::place_dir(&me.root, "screens");
+    for dir in placed.into_iter().chain([me.root.join("screens")]) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -993,131 +1022,5 @@ pub fn tick(remote: &Remote) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store_remote::test_primary;
-
-    fn ask(me: &Host, qid: &str) {
-        let event = json!({"ts": "2026-10-27T00:00:00Z", "type": "operator_question",
-            "source": "test", "data": {"question_id": qid, "question": "ship it?", "asker": "w1"}});
-        crate::provider_cap::append_questions_row(&me.index(), &event).unwrap();
-    }
-
-    type Notices = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
-
-    fn machine(id: &str, host: &str, dir: &tempfile::TempDir, notices: &Notices) -> Host {
-        let notices = notices.clone();
-        Host {
-            machine: id.into(),
-            host: host.into(),
-            root: dir.path().into(),
-            home: crate::paths::AgentsHome::at(dir.path().join("agents")),
-            notify: Box::new(move |_, body| {
-                notices.borrow_mut().push(body.to_string());
-                true
-            }),
-        }
-    }
-
-    fn reasons(me: &Host) -> Vec<String> {
-        let closed = fold(&me.index()).closed.into_values();
-        closed
-            .map(|c| c["data"]["reason"].as_str().unwrap_or_default().into())
-            .collect()
-    }
-
-    // One declaration for the bus's two-machine contracts: the CI delta caps
-    // new test declarations.
-    #[test]
-    fn a_question_crosses_machines_and_its_close_follows() {
-        let primary = test_primary::start();
-        let remote = &primary.remote;
-        ensure_schema(remote).unwrap();
-        let (ta, tb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let notices = Notices::default();
-        let a = machine("m-A", "hosta", &ta, &notices);
-        let b = machine("m-B", "hostb", &tb, &notices);
-
-        // B asks; A's beat copies it once, stamped with B's host, beside
-        // A's own question of the same id.
-        ask(&a, "q-1");
-        ask(&b, "q-1");
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        let first = beat(remote, &a).unwrap();
-        assert_eq!(
-            (first.copied, first.peer_hosts),
-            (1, vec!["hostb".to_string()])
-        );
-        assert_eq!(
-            beat(remote, &a).unwrap(),
-            Beat {
-                peer_hosts: vec!["hostb".into()],
-                ..Beat::default()
-            }
-        );
-        let copy = fold(&a.index()).asked["q-1@hostb"].clone();
-        assert_eq!(
-            (copy["data"]["host"].as_str(), peer_origin(&copy)),
-            (Some("hostb"), Some("m-B"))
-        );
-
-        // B climbs it; the climbed row replaces the primary record and A's
-        // copy follows.
-        let mut climbed = fold(&b.index()).asked["q-1"].clone();
-        climbed["data"]["via"] = json!([{"holder_name": "tomas", "evidence": "read PR 12"}]);
-        crate::provider_cap::append_questions_row(&b.index(), &climbed).unwrap();
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        assert_eq!(beat(remote, &a).unwrap().copied, 1);
-        assert_eq!(climbs(&fold(&a.index()).asked["q-1@hostb"]), 1);
-
-        // B closes it; the close publishes and A's copy follows.
-        let close = json!({"ts": "2026-10-27T00:01:00Z", "type": "operator_question_closed",
-            "source": "test", "data": {"question_id": "q-1", "answer": "yes"}});
-        crate::provider_cap::append_questions_row(&b.index(), &close).unwrap();
-        assert_eq!(beat(remote, &b).unwrap().published, 1);
-        assert_eq!(beat(remote, &a).unwrap().closed, 1);
-        assert_eq!(
-            reasons(&a),
-            vec!["closed on hostb: answered: yes".to_string()]
-        );
-
-        // A copy whose origin row is gone from a clean pull closes as gone.
-        ask(&b, "q-2");
-        beat(remote, &b).unwrap();
-        assert_eq!(beat(remote, &a).unwrap().copied, 1);
-        let db = primary.db.lock().unwrap();
-        db.execute("DELETE FROM fleet_question WHERE question_id = 'q-2'", [])
-            .unwrap();
-        drop(db);
-        assert_eq!(beat(remote, &a).unwrap().closed, 1);
-        assert!(reasons(&a).contains(&"gone from hostb".to_string()));
-    }
-
-    // A primary from before the refusal columns gains them on the next start.
-    #[test]
-    fn ensure_schema_adds_the_refusal_columns_to_an_old_answer_table() {
-        let primary = test_primary::start();
-        primary
-            .db
-            .lock()
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE fleet_question_answer (machine_id TEXT NOT NULL, \
-question_id TEXT NOT NULL, origin_machine TEXT NOT NULL, answer_host TEXT NOT NULL, \
-record TEXT NOT NULL, created_at INTEGER NOT NULL, applied_at INTEGER, \
-PRIMARY KEY (machine_id, question_id))",
-            )
-            .unwrap();
-        ensure_schema(&primary.remote).unwrap();
-        ensure_schema(&primary.remote).unwrap();
-        let reply = primary
-            .remote
-            .execute(
-                "SELECT COUNT(*) FROM pragma_table_info('fleet_question_answer') \
-WHERE name IN ('refused', 'reported_at')",
-                &[],
-            )
-            .unwrap();
-        assert_eq!(reply.rows[0][0], SqlValue::Integer(2));
-    }
-}
+#[path = "question_bus_tests.rs"]
+mod tests;

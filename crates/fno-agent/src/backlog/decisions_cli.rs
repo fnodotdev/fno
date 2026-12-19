@@ -7,6 +7,7 @@
 //! acceptance gate is an old-vs-new JSON diff on the live store, so a
 //! "cleaner" rule here is a parity bug.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -220,7 +221,7 @@ pub(crate) fn read_graph_entries() -> Result<Vec<Value>, String> {
 /// The whole-graph soft read over one store: the full store on success,
 /// None (literal matching, the note on stderr) on a failed read. The read
 /// every subject query took before the scoped fast path existed.
-fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
+pub(crate) fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
     match crate::backlog::api::rows(&crate::backlog::api::Store::new(graph)).map_err(|e| e.0) {
         Ok(rows) if !rows.is_empty() => Some(rows),
         Ok(_) => None,
@@ -246,10 +247,26 @@ fn read_entries_soft_at(graph: &Path) -> Option<Vec<Value>> {
 /// subject row cannot answer for. Both legs read the store the caller
 /// handed in, so a test seam scopes the whole answer.
 fn soft_entries_at(graph: &Path, subject: &str, lane: Option<&str>) -> Option<Vec<Value>> {
+    match soft_scope_at(graph, subject, lane) {
+        SoftScope::Row(row) => Some(vec![row]),
+        SoftScope::Whole => read_entries_soft_at(graph),
+        SoftScope::Nothing => None,
+    }
+}
+
+/// How much of the graph a subject query reads. `Whole` is the only shape a
+/// caller may serve from a shared snapshot instead of a fresh read.
+pub(crate) enum SoftScope {
+    Row(Value),
+    Whole,
+    Nothing,
+}
+
+fn soft_scope_at(graph: &Path, subject: &str, lane: Option<&str>) -> SoftScope {
     let subject = subject.trim();
     if lane.is_some_and(|l| l != "coord" && l != "agent") && is_wellformed_node_id(subject) {
         if let Ok(Some(row)) = crate::graph_store::read_one(graph, subject) {
-            return Some(vec![row]);
+            return SoftScope::Row(row);
         }
     }
     // A scheme-shaped subject (`pr-hold:`, `merge-grant:`, waiver) is no
@@ -257,9 +274,14 @@ fn soft_entries_at(graph: &Path, subject: &str, lane: Option<&str>) -> Option<Ve
     // graph read below resolves nothing the exact match does not (measured:
     // the full read was most of the subject-query cost).
     if lane.is_some_and(|l| l != "coord" && l != "agent") && subject.contains(':') {
-        return None;
+        return SoftScope::Nothing;
     }
-    read_entries_soft_at(graph)
+    SoftScope::Whole
+}
+
+/// `soft_scope_at` over the machine's default store.
+pub(crate) fn soft_scope(subject: &str, lane: Option<&str>) -> SoftScope {
+    soft_scope_at(&crate::graph_get::default_graph_path(), subject, lane)
 }
 
 /// `soft_entries_at` over the machine's default store.
@@ -620,6 +642,11 @@ fn list_core(
 /// the decision log's source.
 pub(crate) fn all_rows_for_log() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("all"), &mut None, false).map(|out| out.rows)
+}
+
+/// Every live row this project reads: the pruning pass's source.
+pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
 }
 
 /// One subject's `--state live` listing over injected store rows: the read
@@ -1534,7 +1561,7 @@ pub(crate) fn plans_dir_for_listing_from(anchor: &Path) -> Result<PathBuf, Strin
     let output = std::process::Command::new(crate::scrape::fno_bin())
         .args(["do", "plan", "path", "--slug", "_plans_dir_probe"])
         .current_dir(anchor)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("probe failed ({e})"))?;
     if !output.status.success() {
         return Err(format!(
@@ -1913,6 +1940,24 @@ fn provenance_lines(row: &Value) -> Vec<String> {
     lines
 }
 
+/// The open question whose id is the queried token, or the registry key the
+/// token resolves to: a D-number can name an unruled ask through the number
+/// table (D3634 -> q-0d70e47b), and that record lives in the open-question
+/// index, not the decisions family. `None` keeps the door's plain refusal.
+fn open_question_holding(
+    token: &str,
+    resolved: Option<String>,
+    open: &[crate::outstanding::Question],
+) -> Option<crate::outstanding::Question> {
+    let token = token.to_lowercase();
+    open.iter()
+        .find(|q| {
+            let id = q.id.to_lowercase();
+            id == token || resolved.as_deref() == Some(id.as_str())
+        })
+        .cloned()
+}
+
 fn render_human(
     payload: &Value,
     standing_law: Option<&Value>,
@@ -2023,15 +2068,56 @@ fn render_human(
                 near[0].0,
             );
         } else if subject.is_some_and(|s| looks_like_decision_id(s)) {
-            eprintln!(
-                "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
-                 decision on this machine carries it{hint}. It is not indexed \
-                 as a subject either. Browse the store with: fno backlog decisions",
-                subject_label = payload
-                    .get("subject")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            );
+            let subject_label = payload
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // An unreadable index degrades to the plain refusal, and the
+            // reason rides the text: a miss that names nothing must say why
+            // it could not look (the law split's fail-open posture).
+            let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+            let open = subject
+                .map(|_| crate::outstanding::read_open_questions(&index))
+                .unwrap_or_else(|| Ok(Vec::new()));
+            let holder = subject.and_then(|s| {
+                let resolved = crate::numbers::resolve('d', s);
+                open.as_ref()
+                    .ok()
+                    .and_then(|questions| open_question_holding(s, resolved, questions))
+            });
+            let index_error = open.err();
+            if let Some(q) = holder {
+                let host_tail = q
+                    .host
+                    .as_deref()
+                    .map(|host| format!(" (asked on {host})"))
+                    .unwrap_or_default();
+                let node_tail = q
+                    .node
+                    .as_deref()
+                    .map(|node| format!(" on node {node}"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "{LABEL}: '{subject_label}' carries no decision row: the number's \
+                     record is a live outstanding question{host_tail}, asked {ts} by \
+                     {asker}{node_tail}: \"{text}\". Read or answer it with: \
+                     fno inbox outstanding",
+                    ts = q.ts,
+                    asker = q.asker.as_deref().unwrap_or("(unknown asker)"),
+                    node_tail = node_tail,
+                    text = q.question,
+                );
+            } else {
+                let degraded = index_error
+                    .map(|e| format!(" (open-question index unreadable: {e})"))
+                    .unwrap_or_default();
+                eprintln!(
+                    "{LABEL}: '{subject_label}' is shaped like a decision id, and no \
+                     decision on this machine carries it{hint}{degraded}. It is not \
+                     indexed as a subject either. Browse the store with: \
+                     fno backlog decisions",
+                );
+            }
         } else {
             // A subject that names a graph node carries authority this store
             // structurally cannot hold: a lead's ruling or an operator note
@@ -2283,6 +2369,46 @@ mod tests {
         )
     }
 
+    fn open_question(id: &str) -> crate::outstanding::Question {
+        crate::outstanding::Question {
+            id: id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn question_holding_matches_the_queried_token() {
+        let open = vec![
+            open_question("D3682"),
+            open_question("q-0d70e47b"),
+            open_question("D3680"),
+        ];
+        // The token itself is a live question id.
+        let hit = open_question_holding("D3682", None, &open).unwrap();
+        assert_eq!(hit.id, "D3682");
+        // A D-number whose registry key is another question's id.
+        let hit = open_question_holding("D3634", Some("q-0d70e47b".into()), &open).unwrap();
+        assert_eq!(hit.id, "q-0d70e47b");
+    }
+
+    #[test]
+    fn question_holding_keeps_the_plain_refusal_on_a_miss() {
+        let open = vec![open_question("D3682")];
+        // A number no record holds anywhere.
+        assert!(open_question_holding("D999999", None, &open).is_none());
+        // A registry key that resolves to a decision row, not a question.
+        assert!(open_question_holding("D3467", Some("d-0d828a3e".into()), &open).is_none());
+        // The empty index reads as a miss, not a hit.
+        assert!(open_question_holding("D3682", Some("D3682".into()), &[]).is_none());
+    }
+
+    #[test]
+    fn question_holding_matches_case_insensitively() {
+        let open = vec![open_question("D3682")];
+        let hit = open_question_holding("d3682", None, &open).unwrap();
+        assert_eq!(hit.id, "D3682");
+    }
+
     /// Store rows over a JSONL-only fixture: the graph half is absent, the
     /// legacy shape `read_store_rows` serves from the file alone.
     fn rows_from_jsonl(text: &str) -> (Vec<Value>, usize) {
@@ -2451,7 +2577,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         // The graph path is a DIRECTORY: the store read fails, the listing
         // degrades to UNKNOWN with the reason, never silently unscoped.
-        let graph_dir = dir.path().join("graph.json");
+        let graph_dir = crate::state_layout::graph_anchor(dir.path());
         std::fs::create_dir_all(&graph_dir).unwrap();
         let saved_home = std::env::var_os("FNO_HOME");
         std::env::set_var("FNO_HOME", dir.path());
@@ -2684,6 +2810,19 @@ mod tests {
             soft_entries_at(&graph, "x-aaaa1111", Some("unattributed")).is_none(),
             "an unreadable store is the soft read's None, never an error"
         );
+    }
+
+    #[test]
+    fn a_laneless_scheme_subject_reads_the_whole_graph_and_a_laned_one_none() {
+        let graph = Path::new("absent-graph.json");
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", None),
+            SoftScope::Whole
+        ));
+        assert!(matches!(
+            soft_scope_at(graph, "pr-hold:o/r#7", Some("law")),
+            SoftScope::Nothing
+        ));
     }
 
     /// AC2-HP: the scan reads consolidation.rejected from the ## Gate records

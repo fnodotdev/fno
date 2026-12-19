@@ -68,9 +68,15 @@ if [ ! -d "$SANDBOX/agents" ]; then
     exit 2
 fi
 cp -c "$GRAPH" "$SANDBOX/graph.db" || { echo "probe: graph clone failed" >&2; exit 2; }
-for need in registry.json team_names.json; do
-    [ -e "$SANDBOX/agents/$need" ] || { echo "probe: sandbox input missing: agents/$need" >&2; exit 2; }
-done
+# registry.json is a fence directory once the graph table owns it. Accept it
+# only beside the cloned graph.db that holds the rows; a bare directory is
+# an empty registry, so the probe refuses it by name.
+if [ -d "$SANDBOX/agents/registry.json" ]; then
+    [ -f "$SANDBOX/graph.db" ] || { echo "probe: registry is a fence directory but graph.db did not clone" >&2; exit 2; }
+elif [ ! -f "$SANDBOX/agents/registry.json" ]; then
+    echo "probe: sandbox input missing: agents/registry.json" >&2; exit 2
+fi
+[ -e "$SANDBOX/agents/team_names.json" ] || { echo "probe: sandbox input missing: agents/team_names.json" >&2; exit 2; }
 
 T0=$(date +%s)
 FNO_AGENT_HOME="$SANDBOX/agents" "$BIN" lead-checkin --user-command \

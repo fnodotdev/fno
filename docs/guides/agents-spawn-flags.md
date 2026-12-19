@@ -22,7 +22,7 @@ Every placement flag needs `--as pane`. Without it the spawn refuses and names t
 
 `--provider/-P` is retired. Name a model vendor through `--route provider/model`. The CLI binary is `--harness/-H`.
 
-`--route provider/model` bypasses the `--role` table and wins over any configured lane. It fails closed: an unknown provider, a non-anthropic protocol, or a missing key refuses the spawn. claude only.
+`--route provider/model` bypasses the `--role` table and wins over any configured lane. It fails closed: an unknown provider, a protocol the harness does not speak, or a missing key refuses the spawn. Claude takes an anthropic route. Codex takes an openai route on `--as headless` only.
 
 `--role` selects a routing role. If configuration names a secondary provider, the auxiliary roles (coordinate, tidy, orient, consolidate, post-merge) and the delivery lane route to it. Production roles and the default stay primary.
 
@@ -63,6 +63,8 @@ Everything after the prompt is harness argv, never parsed. A spawn-owned flag th
 `--every <interval>` re-queues the row after each fire (`hourly`, `daily`, `weekly`, `30m`, `2h`). `--on <command>` polls the command each arm pass in the row's cwd under the 60s bound. The row fires when the command exits 0. An `--on` row's grace counts from creation (7 days default).
 
 `--grace <duration>` bounds the retry: a refused fire retries every 5 minutes inside the grace (60 minutes default for a timed row), then the row reads `missed` and one mail goes to the scheduler. `--force` recorded at schedule time skips at fire time exactly what `spawn --force` skips now (seat caps, `--at` placement anchor aside), and never lifts the memory or disk axis. Rows due in one minute fire in live node priority order. A pending row holds the daemon's idle exit, never drift retirement. The gate is `config.schedule.enabled` (default true).
+
+The daemon fires a row with its own environment, so the calling pane is gone by then. At schedule time, a schedule flag refuses beside `--from current`, or beside a split with no `--tab`, `--from` or `--portal N`. Name the anchor with `--tab <N>` or `--from <portal N|worker name>`. A row stored with such an anchor before this refusal fires as an unshown thread, and the fire row records why. It never refuses at fire time, so one fire cannot end an `--every` series.
 
 ## Misc
 

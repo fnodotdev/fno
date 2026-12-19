@@ -157,6 +157,13 @@ pub fn enforce(pre: &[Value], post: &[Value], cap: Option<usize>) -> Result<(), 
 /// more. An epic's own status is ignored, as `enforce` ignores it.
 pub fn epic_load(rows: &[Value], ids: &BTreeSet<String>, cap: Option<usize>) -> Vec<Value> {
     let by_id = crate::graph_store::index_by_id(rows);
+    // One pass over the rows, not one per epic: the daemon's org fold runs
+    // this over the whole graph every tick.
+    let mut open_children: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for parent in rows.iter().filter(|r| row_is_open(r)).filter_map(parent_of) {
+        *open_children.entry(parent).or_default() += 1;
+    }
     let mut load: Vec<(String, usize)> = ids
         .iter()
         .filter(|id| {
@@ -165,7 +172,10 @@ pub fn epic_load(rows: &[Value], ids: &BTreeSet<String>, cap: Option<usize>) -> 
                 .map(|r| r.get("type").and_then(Value::as_str) == Some("epic"))
                 .unwrap_or(false)
         })
-        .map(|id| (id.clone(), open_child_count(rows, id)))
+        .map(|id| {
+            let open = open_children.get(id.as_str()).copied().unwrap_or(0);
+            (id.clone(), open)
+        })
         .filter(|(_, n)| *n > 0)
         .collect();
     load.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -175,70 +185,5 @@ pub fn epic_load(rows: &[Value], ids: &BTreeSet<String>, cap: Option<usize>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn epic(id: &str) -> Value {
-        json!({"id": id, "slug": id, "title": "the full epic", "type": "epic",
-               "status": "in_progress", "priority": "p1", "domain": "code"})
-    }
-
-    fn child(id: &str, parent: &str) -> Value {
-        json!({"id": id, "slug": id, "title": id, "type": "feature",
-               "status": "idea", "priority": "p2", "domain": "code", "parent": parent})
-    }
-
-    fn full_epic_rows() -> Vec<Value> {
-        let mut rows = vec![epic("e-1")];
-        for i in 1..=15 {
-            rows.push(child(&format!("c-{i:02}"), "e-1"));
-        }
-        rows
-    }
-
-    #[test]
-    fn a_sixteenth_open_child_is_refused_and_names_the_cap() {
-        // AC1-HP, first half: the message names the epic, both counts, the
-        // config key and the new-epic command.
-        let pre = full_epic_rows();
-        let mut post = pre.clone();
-        post.push(child("c-16", "e-1"));
-        let error = enforce(&pre, &post, Some(15)).unwrap_err();
-        assert!(error.contains("epic cap: refusing to add"), "{error}");
-        assert!(error.contains("'c-16'"), "{error}");
-        assert!(error.contains("'e-1'"), "{error}");
-        assert!(error.contains("16 open children"), "{error}");
-        assert!(error.contains("the cap is 15"), "{error}");
-        assert!(error.contains("backlog.epic_max_open_children"), "{error}");
-        assert!(error.contains("--type epic"), "{error}");
-    }
-
-    #[test]
-    fn configured_cap_reads_only_positive_integers() {
-        // AC3-EDGE, last line: missing file, 0, -1 and "15" all read as None.
-        let dir = tempfile::tempdir().unwrap();
-        let graph = dir.path().join("graph.json");
-        crate::graph_store::seed_rows(&graph, &[]).unwrap();
-        assert_eq!(
-            configured_cap(&graph),
-            None,
-            "no config.toml beside the graph"
-        );
-        for body in [
-            "[backlog]\nepic_max_open_children = 0\n",
-            "[backlog]\nepic_max_open_children = -1\n",
-            "[backlog]\nepic_max_open_children = \"15\"\n",
-            "[backlog]\nstaleness_days = 15\n",
-        ] {
-            std::fs::write(dir.path().join("config.toml"), body).unwrap();
-            assert_eq!(configured_cap(&graph), None, "body: {body}");
-        }
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[backlog]\nepic_max_open_children = 15\n",
-        )
-        .unwrap();
-        assert_eq!(configured_cap(&graph), Some(15));
-    }
-}
+#[path = "epic_cap_tests.rs"]
+mod tests;

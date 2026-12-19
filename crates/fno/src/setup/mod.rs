@@ -10,12 +10,9 @@ pub mod gh_proxy;
 #[path = "gh_proxy_tests.rs"]
 mod gh_proxy_tests;
 #[cfg(feature = "app")]
-pub mod must_enable;
+pub mod github_app_flow;
 #[cfg(feature = "app")]
-pub mod path_migration;
-#[cfg(all(test, feature = "app"))]
-#[path = "path_migration_tests.rs"]
-mod path_migration_tests;
+pub mod must_enable;
 #[cfg(feature = "app")]
 pub mod setup_attention_remote;
 #[cfg(feature = "app")]
@@ -29,6 +26,8 @@ pub mod setup_cmds;
 pub mod setup_daemon_agent;
 #[cfg(feature = "app")]
 pub mod setup_detect;
+#[cfg(feature = "app")]
+pub mod setup_local_inference;
 #[cfg(feature = "app")]
 pub mod setup_messaging;
 #[cfg(feature = "app")]

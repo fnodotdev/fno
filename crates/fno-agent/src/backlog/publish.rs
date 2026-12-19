@@ -14,6 +14,7 @@
 //! binary that predates the projection, so an old install can never render
 //! the private graph onto a public path.
 
+use crate::bounded_cmd::OutputBounded;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -244,22 +245,17 @@ fn render_public(project: &str, requests: Option<&Value>) -> Result<Staged, Stri
         "targets": [{"path": page.display().to_string(), "scope": project}],
         "public": public_obj,
     });
-    let mut child = Command::new(crate::scrape::fno_bin())
-        .args(["backlog", "publish", "--local-snapshot"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("cannot run the fno binary: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| "board-render took no stdin".to_string())?
-        .write_all(request.to_string().as_bytes())
-        .map_err(|e| format!("the board-render request failed to write: {e}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("board-render did not finish: {e}"))?;
+    let mut render = Command::new(crate::scrape::fno_bin());
+    render.args(["backlog", "publish", "--local-snapshot"]);
+    let output = crate::bounded_cmd::output_with_timeout_stdin(
+        render,
+        crate::bounded_cmd::NET_SECS,
+        &request.to_string(),
+    )
+    .map_err(|e| format!("board-render did not run or finish: {e}"))?;
+    if !output.stderr.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    }
     let exit = output.status.code().unwrap_or(1);
     let cards = check_receipt(&String::from_utf8_lossy(&output.stdout), exit)?;
     Ok(Staged { dir: stage, cards })
@@ -475,6 +471,8 @@ fn git_in(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
                 .ok_or_else(|| "git took no stdin".to_string())?
                 .write_all(text.as_bytes())
                 .map_err(|e| format!("git stdin: {e}"))?;
+            // unbounded wait is safe: local plumbing (mktree, hash-object) that
+            // exits once the text it was fed hits EOF
             let out = child
                 .wait_with_output()
                 .map_err(|e| format!("git did not finish: {e}"))?;
@@ -483,7 +481,7 @@ fn git_in(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, Str
         None => {
             cmd.stdin(Stdio::null());
             let out = cmd
-                .output()
+                .output_bounded(crate::bounded_cmd::NET_SECS)
                 .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
             finish_git(args, out)
         }
@@ -694,70 +692,5 @@ fn publish_ghpages(project: &str, stage: &Path, cards: u64) -> Result<String, St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A fresh temp dir, removed on drop so parallel tests never share one.
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("fno-publish-test-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn stage_page(tag: &str, body: &str) -> (TempDir, PathBuf) {
-        let dir = TempDir::new(tag);
-        let page = dir.0.join("index.html");
-        std::fs::write(&page, body).unwrap();
-        (dir, page)
-    }
-
-    #[test]
-    fn exec_targets_refuse_without_a_slot_or_on_a_nonzero_exit() {
-        let (_stage, page) = stage_page("exec", "data");
-        let stage = page.parent().unwrap();
-        let err = publish_exec(stage, "cp nowhere").unwrap_err();
-        assert!(err.contains("{file}"), "{err}");
-        publish_exec(stage, "test -f {file}").unwrap();
-        let err = publish_exec(stage, "test -f {file} && exit 7").unwrap_err();
-        assert!(
-            err.contains("exited 7") && err.contains("nothing else was published"),
-            "{err}"
-        );
-        // The staged path rides as `$1`, so a temp dir whose name carries a
-        // single quote reaches the uploader intact; the old splice turned
-        // that name into a shell syntax error. The wrapped `'{file}'`
-        // spelling keeps working beside the bare one.
-        let dir =
-            std::env::temp_dir().join(format!("fno-publish-quote'dir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), "data").unwrap();
-        publish_exec(&dir, "test -f {file}").unwrap();
-        publish_exec(&dir, "test -f '{file}'").unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_receipt_check_fails_closed() {
-        assert_eq!(
-            check_receipt(r#"{"written":[{"path":"/x","cards":3}]}"#, 0).unwrap(),
-            3
-        );
-        let err = check_receipt(r#"{"failed":[{"path":"/x","error":"boom"}]}"#, 0).unwrap_err();
-        assert!(err.contains("boom"), "{err}");
-        let err = check_receipt("not json", 2).unwrap_err();
-        assert!(err.contains("fno doctor update --rust"), "{err}");
-        let err = check_receipt(r#"{"written":[]}"#, 0).unwrap_err();
-        assert!(err.contains("wrote nothing"), "{err}");
-    }
-}
+#[path = "publish_tests.rs"]
+mod tests;

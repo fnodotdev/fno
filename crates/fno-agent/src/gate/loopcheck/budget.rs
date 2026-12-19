@@ -58,7 +58,7 @@ pub(super) fn check_budget(
     manifest: &Manifest,
     settings: &Settings,
     now: &DateTime<Utc>,
-    ledger_path: &Path,
+    runs_journal: &Path,
     account: Option<&AccountCap>,
 ) -> Option<BudgetTrip> {
     let attended = manifest.attended;
@@ -130,7 +130,7 @@ pub(super) fn check_budget(
             &crate::paths::AgentsHome::from_env()
                 .otel_dir()
                 .join("otel.db"),
-            ledger_path,
+            runs_journal,
             manifest.session_id.as_deref(),
             manifest.harness_session_id.as_deref(),
         )

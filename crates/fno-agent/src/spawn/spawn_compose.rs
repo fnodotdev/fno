@@ -8,6 +8,7 @@
 //! environment. Reached as payload kind `compose` on the spawn-overlay command.
 
 use crate::harness::{AsHarness, Harness};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -38,6 +39,18 @@ pub struct Inputs {
     pub apply_permission_builtin: bool,
     pub scan: Value,
     pub facts: Value,
+    /// `agents.leads` (empty table when unset): the per-scope lead-spawn
+    /// pin. Read only for a `--promote` or `--hand-off` spawn; a plain
+    /// spawn never consults it.
+    pub leads: toml::Value,
+    /// The calling session's registry row, read at admission for a lead
+    /// spawn only: the predecessor tier of the pin.
+    pub predecessor_model: Option<String>,
+    pub predecessor_harness: Option<String>,
+    /// The calling row's `role_scope`, passed in the admission payload: a
+    /// `--hand-off` spawn inherits it as its team-key scope. A `--promote`
+    /// argv names its own scope on the argv and ignores this.
+    pub hand_off_scope: Option<String>,
     /// The resolved node id (flag/env/seed) and its graph row.
     pub node: Option<String>,
     pub node_row: Option<Value>,
@@ -45,6 +58,17 @@ pub struct Inputs {
     /// Default false: a spawn prints what the user acts on; the provenance
     /// rides `--verbose`.
     pub verbose: bool,
+}
+
+/// The admission payload's lead-seed block, parsed once (R1: no
+/// string-literal `.get` reads): the predecessor tier and the hand-off
+/// scope the calling row supplies. Absent keys and nulls read as `None`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct LeadSeed<'a> {
+    predecessor_model: Option<&'a str>,
+    predecessor_harness: Option<&'a str>,
+    role_scope: Option<&'a str>,
 }
 
 /// Production read side: config subtrees, the node and its row, the ambient
@@ -55,6 +79,8 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
             .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()))
     };
     let scan = ask.get("scan").cloned().unwrap_or_else(|| json!({}));
+    // The lead seed, parsed once against the payload's borrowed value.
+    let seed = LeadSeed::deserialize(ask).unwrap_or_default();
     let env_node = ask
         .get("env_node")
         .and_then(Value::as_str)
@@ -98,6 +124,19 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
         .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new())),
         env_node,
         facts: ask.get("facts").cloned().unwrap_or_else(|| json!({})),
+        leads: cfg(&["agents", "leads"]),
+        predecessor_model: seed
+            .predecessor_model
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        predecessor_harness: seed
+            .predecessor_harness
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
+        hand_off_scope: seed
+            .role_scope
+            .filter(|v| !v.is_empty())
+            .map(str::to_string),
         node,
         node_row,
         node_command: ask
@@ -141,9 +180,14 @@ fn resolve_node_id(
 
 /// The grid row Python's `_grid_node` read: the node's entry in the graph
 /// store, advisory only.
+///
+/// The store resolves through the config chain (`graph_path_for`), the same
+/// channel every write door uses, NOT the env-and-HOME default: a spawn run
+/// under the documented state_dir sandbox (docs/path-config.md) read the
+/// caller's real graph here and refused a node the sandbox store held.
 pub(crate) fn graph_row_for(node_id: &str) -> Option<Value> {
     let rows = crate::graph_store::read_rows_where(
-        &crate::graph_get::default_graph_path(),
+        &crate::graph_get::graph_path_for(&std::env::current_dir().unwrap_or_default()),
         &crate::backlog::RowQuery {
             filter: crate::backlog::api::NodeFilter {
                 id_in: Some(vec![node_id.to_string()]),
@@ -366,6 +410,12 @@ pub struct Answer {
     /// the answer to the in-process seam - never the environment, which a
     /// child inherits and any process can set.
     pub take_over: String,
+    /// The lead pin's model tier that applied, carried only when the spawn
+    /// is a lead spawn (`--promote`/`--hand-off`) and the pin chose the
+    /// model: the receipt names the tier (`agents.leads.<scope>`,
+    /// `agents.leads.default`, `predecessor`, `capabilities <harness>`).
+    /// Cleared when the pin's `--model` never landed behind the fence.
+    pub model_basis: Option<String>,
     /// The billing gate needs `facts.role_resolves` and the ask carried no
     /// answer: nothing applied, nothing journaled; the transport resolves
     /// the role once and asks again.
@@ -382,6 +432,7 @@ impl Answer {
             "events": self.events,
             "injected": self.injected,
             "take_over": self.take_over,
+            "model_basis": self.model_basis,
             "role_gate_needed": self.role_gate_needed,
         })
     }
@@ -398,6 +449,9 @@ struct Seam {
     /// A pick's model with no route: it rides the harness argv behind the
     /// `--` fence, after any lane bundle.
     harness_model: Option<String>,
+    /// The pin tier that chose `harness_model`, named in the receipt. Set
+    /// by the lead pin only; cleared when the fence skips the model.
+    model_basis: Option<String>,
     events: Vec<Value>,
     exit: Option<i32>,
     stdout: Option<Value>,
@@ -405,6 +459,7 @@ struct Seam {
     injected: bool,
     role_gate_needed: bool,
     take_over: String,
+    verbose: bool,
 }
 
 impl Seam {
@@ -418,6 +473,26 @@ impl Seam {
 
     fn note(&mut self, line: String) {
         self.stderr.push(line);
+    }
+
+    /// Routing detail the operator does not act on: it prints under
+    /// `--verbose` only. Every such line stays in `suppressed` for the journal.
+    fn detail(&mut self, line: String) {
+        if self.verbose {
+            self.stderr.push(line);
+        }
+    }
+
+    /// An axes message line. A route that did not apply and an unverified
+    /// bundle change what the worker bills or runs, so they always print.
+    fn axes_message(&mut self, line: String) {
+        if line.starts_with("fno agent spawn: route skipped")
+            || line.starts_with("fno agent spawn: bundle ")
+        {
+            self.note(line);
+        } else {
+            self.detail(line);
+        }
     }
 }
 
@@ -468,6 +543,7 @@ pub fn compose(inputs: &Inputs) -> Answer {
     let scan = scan_of(&inputs.scan);
     let mut seam = Seam {
         argv: Some(inputs.argv.clone()),
+        verbose: inputs.verbose,
         ..Default::default()
     };
     compose_body(inputs, scan, &mut seam);
@@ -494,6 +570,13 @@ pub fn compose(inputs: &Inputs) -> Answer {
         events: seam.events,
         injected: seam.injected,
         take_over: std::mem::take(&mut seam.take_over),
+        // A refused spawn never launches, so the pin's tier dies with it -
+        // the same fallback rule the argv arm above applies.
+        model_basis: if seam.exit.unwrap_or(0) != 0 {
+            None
+        } else {
+            seam.model_basis.take()
+        },
         role_gate_needed: seam.role_gate_needed,
     }
 }
@@ -632,13 +715,84 @@ fn compose_body(inputs: &Inputs, scan: Axes, seam: &mut Seam) {
     harness_inject(&stage, seam);
     grid_inject(&mut stage, seam);
     lane_model_pin(&stage, seam);
+    lead_pin_stage(&stage, seam);
     billing_axes(&mut stage, seam);
     overlay_stage(&mut stage, seam);
     if seam.exit.is_some() {
         return;
     }
     pane_bundle_stage(&mut stage, seam);
+    floor_stage(&stage, seam);
+    if seam.exit.is_some() {
+        return;
+    }
     assemble(&mut stage, seam);
+}
+
+/// `agents.profiles.<command>.min_band`: refuse a spawn whose resolved model
+/// bands below the floor, a typed pin included. No key, no read.
+fn floor_stage(stage: &Stage, seam: &mut Seam) {
+    if !stage.profile.is_some_and(|p| p.contains_key("min_band")) {
+        return;
+    }
+    let floor = toml::Value::String(cfg_str(stage.profile, "min_band"));
+    let scan = &stage.scan;
+    let injected = seam
+        .inject
+        .iter()
+        .position(|t| t == "--route")
+        .and_then(|at| seam.inject.get(at + 1))
+        .cloned();
+    // Typed axes outrank a pick, and a pick outranks the config scalars the
+    // launch template reads later (lane > profile > defaults).
+    let typed_other_axis = scan.has_model || scan.explicit_vendor_present;
+    let route = scan
+        .route_value
+        .clone()
+        .filter(|_| scan.explicit_route)
+        .or_else(|| (!typed_other_axis).then_some(injected).flatten())
+        .or_else(|| {
+            let configured = stage.fields().route.0.clone();
+            (!typed_other_axis && !configured.is_empty()).then_some(configured)
+        });
+    let configured_model = field_read(
+        stage.lane.as_ref(),
+        stage.lane_index,
+        stage.profile,
+        &stage.profile_command,
+        &stage.defaults,
+        "model",
+    )
+    .0;
+    let model = scan
+        .model_value
+        .clone()
+        .filter(|_| scan.has_model)
+        .or_else(|| seam.harness_model.clone())
+        .or_else(|| crate::spawn_floor::fenced_model(&stage.inputs.argv))
+        .or_else(|| Some(configured_model).filter(|m| !m.is_empty()));
+    let vendor = scan.explicit_vendor.clone();
+    // A resume rides the resumed session's own model, which passed the floor
+    // at its own spawn.
+    if scan.has_resume && route.is_none() && model.is_none() && vendor.is_none() {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let rows = crate::route_gather::declared_rows(&cwd);
+    let (tiers, reach) = crate::route_gather::load_model_tiers();
+    let verdict = crate::spawn_floor::check(&crate::spawn_floor::Ask {
+        command: &stage.profile_command,
+        floor: &floor,
+        route: route.as_deref(),
+        model: model.as_deref(),
+        vendor: vendor.as_deref(),
+        rows: &rows,
+        tiers: &tiers,
+        reach: &reach,
+    });
+    if let Some(line) = verdict {
+        seam.refuse(line);
+    }
 }
 
 /// Profile-key resolution: the seed's command names the profile; an unknown
@@ -815,7 +969,7 @@ fn apply_walk_answer(stage: &mut Stage, seam: &mut Seam, out: &Value) {
             || line.starts_with("slot note")
             || line.starts_with("slot demote")
         {
-            seam.note(format!("fno agent spawn: {line}"));
+            seam.detail(format!("fno agent spawn: {line}"));
             seam.suppressed.push(json!(["slot", "", "", line]));
         }
     }
@@ -933,7 +1087,7 @@ fn argv_has_take_over(argv: &[String]) -> bool {
 }
 
 /// Whether the argv carries `--hand-off` before the boundary.
-fn argv_has_hand_off(argv: &[String]) -> bool {
+pub(crate) fn argv_has_hand_off(argv: &[String]) -> bool {
     argv.iter()
         .skip(1)
         .take_while(|t| t.as_str() != "--argv" && t.as_str() != "--")
@@ -964,16 +1118,32 @@ fn overlays_present(stage: &Stage) -> bool {
 
 /// The early return: no config field resolved, no grid candidate, no
 /// receipts, no overlays - any `--model` here was typed, so only the vendor
-/// check and the journal run.
+/// check and the journal run. A lead spawn with no typed flags never takes
+/// this door: the lead pin is its untyped answer, so the "any `--model`
+/// here was typed" premise does not hold and the walk keeps going.
 fn early_return(stage: &Stage, fields: &Fields, seam: &mut Seam) -> bool {
     let any_field = !fields.route.0.is_empty()
         || !fields.account.0.is_empty()
         || !fields.pane_group.0.is_empty();
     let grid_candidate = grid_candidate(stage).is_some();
-    if any_field || grid_candidate || !seam.applied.is_empty() || overlays_present(stage) {
+    let argv = &stage.inputs.argv;
+    let lead_pending = !stage.scan.has_model
+        && !stage.scan.has_harness
+        && (argv_has_team(argv) || argv_has_hand_off(argv));
+    if any_field
+        || grid_candidate
+        || lead_pending
+        || !seam.applied.is_empty()
+        || overlays_present(stage)
+    {
         return false;
     }
-    journal(stage, seam, "");
+    // Nothing else resolved, so a typed pin is the whole spawn: the floor
+    // still judges it, and a refusal journals nothing.
+    floor_stage(stage, seam);
+    if seam.exit.is_none() {
+        journal(stage, seam, "");
+    }
     true
 }
 
@@ -1074,7 +1244,7 @@ fn grid_inject(stage: &mut Stage, seam: &mut Seam) {
             stage.grid_account_injected = true;
             applied_any = true;
         } else {
-            seam.note(format!(
+            seam.detail(format!(
                 "fno agent spawn: account skipped (claude-only, grid harness {}); {} ignored",
                 crate::spawn_axes::repr(&harness),
                 crate::spawn_axes::repr(&account),
@@ -1085,7 +1255,8 @@ fn grid_inject(stage: &mut Stage, seam: &mut Seam) {
     // whose route did not apply puts its model on the harness argv, or the
     // harness launches its own default whatever the band picked.
     if route.is_empty() && !stage.scan.explicit_route {
-        applied_any |= pin_harness_model(stage, seam, &harness, &model, &src);
+        let launched = resolved_harness(stage).unwrap_or_default();
+        applied_any |= pin_harness_model(stage, seam, &harness, &model, &src, &launched);
     }
     // The receipt names a pick that applied, and always an operator pin row.
     if applied_any || !pin_row.is_empty() {
@@ -1103,13 +1274,13 @@ fn pin_harness_model(
     harness: &str,
     model: &str,
     src: &str,
+    launched: &str,
 ) -> bool {
     if model.is_empty() || stage.scan.has_model {
         return false;
     }
-    let launched = resolved_harness(stage).unwrap_or_default();
     if !harness.is_empty() && harness != launched {
-        seam.note(format!(
+        seam.detail(format!(
             "fno agent spawn: model skipped (pick is for harness {}, spawn launches {}); {} ignored",
             crate::spawn_axes::repr(harness),
             crate::spawn_axes::repr(&launched),
@@ -1149,13 +1320,130 @@ fn lane_model_pin(stage: &Stage, seam: &mut Seam) {
         .to_string()
     };
     let src = format!("lane {}", s("lane", "lane"));
+    let launched = resolved_harness(stage).unwrap_or_default();
     pin_harness_model(
         stage,
         seam,
         &s("harness", "provider"),
         &s("model", "model"),
         &src,
+        &launched,
     );
+}
+
+/// The team scope a lead argv names: the first `--promote <value>` or
+/// `--promote=<value>` before the `--argv` boundary or a `--` fence. None
+/// for a `--hand-off` spawn, which names no scope on its argv - the pin
+/// then falls back to the calling row's `role_scope` (`Inputs::hand_off_scope`)
+/// before it reads only the `default` key, the predecessor and the
+/// capability.
+fn lead_scope(argv: &[String]) -> Option<String> {
+    let head: Vec<&String> = argv
+        .iter()
+        .skip(1)
+        .take_while(|t| t.as_str() != "--argv" && t.as_str() != "--")
+        .collect();
+    head.iter()
+        .position(|t| t.as_str() == "--promote")
+        .and_then(|i| head.get(i + 1))
+        .filter(|v| v.as_str() != "--argv" && v.as_str() != "--")
+        .map(|v| v.to_string())
+        .or_else(|| {
+            head.iter()
+                .find_map(|t| t.strip_prefix("--promote=").map(str::to_string))
+        })
+}
+
+/// The lead pin (`--promote` / `--hand-off`): a lead spawn always launches
+/// on an explicit model and harness resolved in order - the team key
+/// (`agents.leads.<scope>`), then the user default (`agents.leads.default`),
+/// then the predecessor's registry row, then the launched harness's
+/// packaged `lead_model`. The harness walks the same rungs before the model
+/// read, so a predecessor model only rides the harness it ran on. Typed
+/// flags win the whole stage, and a config pick that already answered (the
+/// walk's harness, a grid/lane model pin, a pending route) defers. The
+/// receipt's `model_basis` names the tier that chose the model.
+fn lead_pin_stage(stage: &Stage, seam: &mut Seam) {
+    let argv = &stage.inputs.argv;
+    if !(argv_has_team(argv) || argv_has_hand_off(argv)) {
+        return;
+    }
+    if stage.scan.has_model || stage.scan.has_harness {
+        return;
+    }
+    if picked_harness(stage).is_some()
+        || seam.harness_model.is_some()
+        || !stage.fields().route.0.is_empty()
+    {
+        return;
+    }
+    // A `--promote` argv names its scope; a `--hand-off` argv inherits the
+    // calling row's `role_scope` from the admission payload.
+    let scope = lead_scope(argv)
+        .or_else(|| stage.inputs.hand_off_scope.clone())
+        .unwrap_or_default();
+    let row_at = |key: &str| stage.inputs.leads.get(key).and_then(toml::Value::as_table);
+    let field = |table: &toml::Table, key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let team = row_at(&scope);
+    let default = row_at("default");
+    // The harness rung: team, then default, then the predecessor's harness.
+    // When none answers, the ambient harness stands (the walk declined).
+    let harness_pick = [
+        team.map(|t| (field(t, "harness"), format!("agents.leads.{scope}"))),
+        default.map(|t| (field(t, "harness"), "agents.leads.default".to_string())),
+        stage
+            .inputs
+            .predecessor_harness
+            .clone()
+            .map(|h| (h, "predecessor".to_string())),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|(harness, _)| !harness.is_empty());
+    let mut launched = resolved_harness(stage).unwrap_or_default();
+    if let Some((harness, src)) = harness_pick {
+        if harness != stage.inputs.ambient_harness {
+            seam.inject
+                .extend(["--harness".to_string(), harness.clone()]);
+            seam.applied.push(json!(["harness", harness, src]));
+        }
+        launched = harness;
+    }
+    // The model rung: team, then default, then the predecessor's model -
+    // which only rides the harness it ran on - then the launched harness's
+    // own packaged answer (D1888: a working global default, never
+    // lane-default). A config tier rides as-is: the user's own table, not
+    // fno's roster.
+    let model_pick = [
+        team.map(|t| (field(t, "model"), format!("agents.leads.{scope}"))),
+        default.map(|t| (field(t, "model"), "agents.leads.default".to_string())),
+        stage
+            .inputs
+            .predecessor_model
+            .clone()
+            .filter(|m| !m.is_empty())
+            .filter(|_| stage.inputs.predecessor_harness.as_deref() == Some(launched.as_str()))
+            .map(|m| (m, "predecessor".to_string())),
+        crate::harness_capabilities::HarnessContract::packaged()
+            .ok()
+            .and_then(|contract| contract.capabilities(&launched).ok().cloned())
+            .and_then(|caps| caps.lead_model)
+            .map(|m| (m, format!("capabilities {launched}"))),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|(model, _)| !model.is_empty());
+    if let Some((model, src)) = model_pick {
+        if pin_harness_model(stage, seam, &launched, &model, &src, &launched) {
+            seam.model_basis = Some(src);
+        }
+    }
 }
 
 /// The billing axes (route/account/model, ruling 4) through the one Rust
@@ -1190,7 +1478,7 @@ fn billing_axes(stage: &mut Stage, seam: &mut Seam) {
         .into_iter()
         .flatten()
     {
-        seam.note(line.as_str().unwrap_or_default().to_string());
+        seam.axes_message(line.as_str().unwrap_or_default().to_string());
     }
     for pair in answer
         .get("inject")
@@ -1280,7 +1568,7 @@ fn apply_axes_answer(seam: &mut Seam, answer: &Value) {
         .into_iter()
         .flatten()
     {
-        seam.note(line.as_str().unwrap_or_default().to_string());
+        seam.axes_message(line.as_str().unwrap_or_default().to_string());
     }
     for pair in answer
         .get("inject")
@@ -1329,7 +1617,11 @@ fn assemble(stage: &mut Stage, seam: &mut Seam) {
         seam.injected = true;
     }
     if let Some(model) = seam.harness_model.take() {
-        fence_model(&argv, &mut seam.bundle, model, &mut seam.stderr);
+        if !fence_model(&argv, &mut seam.bundle, model, &mut seam.stderr) {
+            // The pin's `--model` never landed (an `--argv` payload or a
+            // typed fence), so the receipt must not name a tier.
+            seam.model_basis = None;
+        }
     }
     if !seam.bundle.is_empty() {
         // typer fills MESSAGE first, so a spawn with no prompt keeps the
@@ -1347,12 +1639,17 @@ fn assemble(stage: &mut Stage, seam: &mut Seam) {
 /// Add `--model <model>` to the harness tokens. The typed passthrough wins:
 /// a fenced `--model`/`-m` keeps the operator's value. An `--argv` payload is
 /// a whole harness command, so nothing joins it.
-fn fence_model(argv: &[String], bundle: &mut Vec<String>, model: String, stderr: &mut Vec<String>) {
+fn fence_model(
+    argv: &[String],
+    bundle: &mut Vec<String>,
+    model: String,
+    stderr: &mut Vec<String>,
+) -> bool {
     if argv.iter().any(|t| t == "--argv") {
         stderr.push(format!(
             "fno agent spawn: model skipped (argv already carries an --argv payload); {model} ignored"
         ));
-        return;
+        return false;
     }
     let typed = argv.iter().position(|t| t == "--").map(|i| &argv[i + 1..]);
     let typed_model = typed.is_some_and(|tail| {
@@ -1360,12 +1657,13 @@ fn fence_model(argv: &[String], bundle: &mut Vec<String>, model: String, stderr:
             .any(|t| t == "--model" || t == "-m" || t.starts_with("--model="))
     });
     if typed_model {
-        return;
+        return false;
     }
     if typed.is_none() && bundle.is_empty() {
         bundle.push("--".to_string());
     }
     bundle.extend(["--model".to_string(), model]);
+    true
 }
 
 /// The spawn_defaults_applied receipt, through the journal op (the WRITE
@@ -1418,6 +1716,21 @@ fn non_empty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// One scalar of a spawn-defaults block. The payload still names the lane
+/// word `substrate`, while config spells it `as`: `as` wins, and a YAML file
+/// that keeps the pre-rename `substrate` key still answers.
+fn overlay_field(table: &toml::Table, key: &str) -> String {
+    if key != "substrate" {
+        return cfg_str(Some(table), key);
+    }
+    let lane = cfg_str(Some(table), "as");
+    if lane.is_empty() {
+        cfg_str(Some(table), "substrate")
+    } else {
+        lane
+    }
+}
+
 /// One spawn-defaults block as the overlay command's JSON view (Python
 /// `_overlay_payload`): the typed dump carries every scalar plus the harness
 /// table.
@@ -1433,7 +1746,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
         "account",
         "pane_group",
     ] {
-        out.insert(key.to_string(), json!(cfg_str(Some(table), key)));
+        out.insert(key.to_string(), json!(overlay_field(table, key)));
     }
     if let Some(harness) = table.get("harness").and_then(toml::Value::as_table) {
         let mut blocks = Map::new();
@@ -1454,7 +1767,7 @@ fn overlay_payload(table: &toml::Table) -> Value {
                     "account",
                     "pane_group",
                 ] {
-                    let value = cfg_str(Some(b), key);
+                    let value = overlay_field(b, key);
                     if !value.is_empty() {
                         view.insert(key.to_string(), json!(value));
                     }
@@ -1518,7 +1831,7 @@ fn overlay_stage(stage: &mut Stage, seam: &mut Seam) {
             stage.overlay_answer = Some(answer);
         }
         Err(exc) => {
-            seam.note(format!(
+            seam.detail(format!(
                 "fno agent spawn: harness-keyed defaults skipped ({exc})"
             ));
         }
@@ -1638,450 +1951,5 @@ pub fn fill_values(payload: &Value) -> std::collections::BTreeMap<String, String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A pick's model rides behind the fence: it opens a fence when none
-    /// exists, joins a lane bundle, yields to a typed `--model`, and refuses
-    /// to join an `--argv` payload with a named line instead of dropping.
-    #[test]
-    fn a_pick_model_rides_the_harness_argv() {
-        fn argv(t: &[&str]) -> Vec<String> {
-            t.iter().map(|s| s.to_string()).collect()
-        }
-        fn pin(a: &[String], mut bundle: Vec<String>) -> (Vec<String>, Vec<String>) {
-            let mut stderr = Vec::new();
-            fence_model(a, &mut bundle, "claude-haiku-5-5".into(), &mut stderr);
-            (bundle, stderr)
-        }
-        let seed = argv(&["spawn", "--name", "w", "/fno:target x-1"]);
-        assert_eq!(
-            pin(&seed, vec![]).0,
-            argv(&["--", "--model", "claude-haiku-5-5"])
-        );
-        let lane = argv(&["--", "--verbose"]);
-        assert_eq!(
-            pin(&seed, lane).0,
-            argv(&["--", "--verbose", "--model", "claude-haiku-5-5"])
-        );
-        let typed = argv(&["spawn", "go", "--", "-m", "sonnet"]);
-        assert!(pin(&typed, vec![]).0.is_empty(), "the typed model wins");
-        let fenced = argv(&["spawn", "go", "--", "--verbose"]);
-        assert_eq!(
-            pin(&fenced, vec![]).0,
-            argv(&["--model", "claude-haiku-5-5"])
-        );
-        let (bundle, stderr) = pin(&argv(&["spawn", "--argv", "claude"]), vec![]);
-        assert!(bundle.is_empty());
-        assert!(stderr[0].contains("model skipped"), "{stderr:?}");
-    }
-
-    type Saved = Vec<(&'static str, Option<std::ffi::OsString>)>;
-
-    /// The per-process fake world the CLAIMS root pins to, for the whole
-    /// run. The claims pin is SET-FOREVER and the dir is never deleted:
-    /// restoring it reopens live-$HOME claims reads (28 CI failures), and
-    /// a deleted dir starves later readers of a readable-empty world (6).
-    /// The STATE pins are NOT set-forever: a persisting empty state world
-    /// shadows the tests that pin their own (5 CI failures), so those
-    /// snapshot-restore like the config path.
-    fn fake_root() -> &'static std::path::Path {
-        static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-        let root = ROOT.get_or_init(|| {
-            let dir = std::env::temp_dir().join(format!("fno-fake-world-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&dir);
-            dir
-        });
-        root.as_path()
-    }
-
-    fn hermetic() -> (
-        std::sync::MutexGuard<'static, ()>,
-        &'static std::path::Path,
-        Saved,
-    ) {
-        let guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let root = fake_root();
-        // Snapshot the config and state pins for restore; only the claims
-        // root is set-forever (see fake_root). FNO_TEST_HERMETIC is never
-        // touched, so CI's declared ambient ("0") survives the process.
-        let saved: Saved = vec![
-            ("FNO_CONFIG", std::env::var_os("FNO_CONFIG")),
-            ("FNO_STATE_DIR", std::env::var_os("FNO_STATE_DIR")),
-            ("FNO_AGENT_HOME", std::env::var_os("FNO_AGENT_HOME")),
-        ];
-        // The consult arm reads the declared rows, the policy and the lanes
-        // from DISK (the gather's own read); pin an empty config or the
-        // test process's ambient config answers the walk.
-        std::fs::write(root.join("config.toml"), "").unwrap();
-        std::env::set_var("FNO_CONFIG", root.join("config.toml"));
-        std::env::set_var("FNO_CLAIMS_ROOT", root);
-        std::env::set_var("FNO_STATE_DIR", root.join("state"));
-        std::env::set_var("FNO_AGENT_HOME", root.join("agents-home"));
-        (guard, root, saved)
-    }
-
-    fn clear_hermetic(_root: &std::path::Path, saved: Saved) {
-        for (key, value) in saved {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-
-    /// AC7-ERR: the take-over front door refuses `--take-over` without
-    /// `--promote` or combined with `--hand-off` (exit 2, the
-    /// front-door line), and lets the legal shape compose through.
-    #[test]
-    fn the_take_over_front_door_refuses_the_illegal_shapes() {
-        let (guard, root, saved) = hermetic();
-        let make_inputs = |tokens: &[&str]| -> Inputs {
-            Inputs {
-                argv: std::iter::once("spawn".to_string())
-                    .chain(tokens.iter().map(|t| t.to_string()))
-                    .collect(),
-                defaults: toml::Value::Table(toml::map::Map::new()),
-                profiles: toml::Value::Table(toml::map::Map::new()),
-                dispatch_commands: toml::Value::Table(toml::map::Map::new()),
-                roster: vec!["target".to_string()],
-                node_command: None,
-                env_node: None,
-                ambient_harness: "claude".to_string(),
-                apply_permission_builtin: true,
-                scan: serde_json::json!({
-                    "has_harness": false, "explicit_harness": null,
-                    "has_model": false, "has_effort": false,
-                    "explicit_route": false, "role": null,
-                    "has_permission": false, "seed": null,
-                    "name": "Maya", "positional_present": false
-                }),
-                facts: serde_json::json!({"role_resolves": null}),
-                node: None,
-                node_row: None,
-                verbose: false,
-            }
-        };
-        let front_door_line =
-            "--take-over moves a sub-team to the new colleague and needs --promote <scope>;";
-        let refused = compose(&make_inputs(&["--take-over", "why", "--name", "Maya"]));
-        assert_eq!(refused.exit, 2, "{:?}", refused.stderr);
-        assert!(
-            refused
-                .stderr
-                .iter()
-                .any(|line| line.contains(front_door_line)),
-            "{:?}",
-            refused.stderr
-        );
-        let refused = compose(&make_inputs(&[
-            "--promote",
-            "x-aaaa",
-            "--take-over",
-            "why",
-            "--hand-off",
-            "--name",
-            "Maya",
-        ]));
-        assert_eq!(refused.exit, 2, "{:?}", refused.stderr);
-        assert!(
-            refused
-                .stderr
-                .iter()
-                .any(|line| line.contains(front_door_line)),
-            "{:?}",
-            refused.stderr
-        );
-        let ok = compose(&make_inputs(&[
-            "--promote",
-            "x-aaaa",
-            "--take-over",
-            "why",
-            "--name",
-            "Maya",
-        ]));
-        assert_ne!(ok.exit, 2, "{:?}", ok.stderr);
-        assert!(
-            !ok.stderr.iter().any(|line| line.contains(front_door_line)),
-            "{:?}",
-            ok.stderr
-        );
-        // The flag is carried here: the answer argv drops it and the
-        // reason rides the answer to the in-process seam.
-        assert!(!ok.argv.iter().any(|t| t == "--take-over"), "{:?}", ok.argv);
-        assert_eq!(ok.take_over, "why");
-        // With the flag last before the fence, the ask refuses: the answer
-        // carries the input argv untouched (the fence and the payload were
-        // never eaten) and the door names the missing reason instead of
-        // silently degrading to a plain promote.
-        let fenced = compose(&make_inputs(&[
-            "--promote",
-            "x-aaaa",
-            "--take-over",
-            "--",
-            "review the ledger",
-        ]));
-        assert_eq!(fenced.exit, 2, "{:?}", fenced.stderr);
-        assert!(
-            fenced.argv.iter().any(|t| t == "--"),
-            "fence rewritten: {:?}",
-            fenced.argv
-        );
-        assert!(
-            fenced.argv.iter().any(|t| t == "review the ledger"),
-            "payload rewritten: {:?}",
-            fenced.argv
-        );
-        assert!(
-            fenced
-                .stderr
-                .iter()
-                .any(|line| line.contains("needs a reason")),
-            "{:?}",
-            fenced.stderr
-        );
-        // A flag-shaped token after --take-over is never the reason: the ask
-        // refuses instead of eating --name and launching nameless.
-        let eaten = compose(&make_inputs(&[
-            "--promote",
-            "x-aaaa",
-            "--take-over",
-            "--name",
-            "Maya",
-        ]));
-        assert_eq!(eaten.exit, 2, "{:?}", eaten.stderr);
-        assert!(
-            eaten.argv.iter().any(|t| t == "--name") && eaten.argv.iter().any(|t| t == "Maya"),
-            "name eaten: {:?}",
-            eaten.argv
-        );
-        // Held to the end: every compose above reads the process env, which
-        // the sibling test rewrites the moment the lock frees.
-        drop(guard);
-        clear_hermetic(&root, saved);
-    }
-
-    /// A bare spawn from a claude lead picks a codex lane whose row names a
-    /// codex account. The worker launches on codex, and the account stays off
-    /// the claude-only --account overlay, which refuses a codex record.
-    #[test]
-    fn a_codex_lane_launches_codex_and_keeps_its_account_off_the_overlay() {
-        let (guard, root, saved) = hermetic();
-        std::fs::write(
-            root.join("config.toml"),
-            "[agents.profiles.blueprint]\nlanes = [\"codex-sol\"]\n\n\
-             [[routing.models]]\nname = \"codex-sol\"\nharness = \"codex\"\n\
-             model = \"sol-x\"\naccount = \"codex-main\"\nband = \"high\"\n",
-        )
-        .unwrap();
-        let inputs = Inputs {
-            argv: ["spawn", "--name", "w", "/fno:blueprint x-1"]
-                .map(str::to_string)
-                .to_vec(),
-            defaults: toml::Value::Table(toml::map::Map::new()),
-            profiles: "blueprint = { lanes = [\"codex-sol\"] }".parse().unwrap(),
-            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
-            roster: vec!["blueprint".to_string()],
-            node_command: None,
-            env_node: None,
-            ambient_harness: "claude".to_string(),
-            apply_permission_builtin: true,
-            scan: serde_json::json!({
-                "has_harness": false, "explicit_harness": null,
-                "has_model": false, "has_effort": false,
-                "explicit_route": false, "role": null,
-                "has_permission": false, "seed": "/fno:blueprint x-1",
-                "name": "w", "positional_present": true
-            }),
-            facts: serde_json::json!({"role_resolves": null}),
-            node: None,
-            node_row: None,
-            verbose: false,
-        };
-        let answer = compose(&inputs);
-        drop(guard);
-        clear_hermetic(&root, saved);
-        assert_eq!(answer.exit, 0, "{:?}", answer.stderr);
-        let at = answer.argv.iter().position(|t| t == "--harness");
-        assert_eq!(
-            at.and_then(|i| answer.argv.get(i + 1)).map(String::as_str),
-            Some("codex"),
-            "{:?} {:?}",
-            answer.argv,
-            answer.stderr
-        );
-        assert!(
-            !answer.argv.iter().any(|t| t == "--account"),
-            "{:?}",
-            answer.argv
-        );
-        assert!(
-            answer.argv.iter().any(|t| t == "sol-x"),
-            "{:?}",
-            answer.argv
-        );
-    }
-
-    /// A resumed blueprint spawn with no model typed stands the lane walk down:
-    /// the session comes back on its own model, so the lane's `sol-x` never
-    /// reaches argv. The same profile walks to `codex-sol` for a fresh spawn.
-    #[test]
-    fn a_resume_with_no_model_skips_the_role_lane_walk() {
-        let (guard, root, saved) = hermetic();
-        std::fs::write(
-            root.join("config.toml"),
-            "[agents.profiles.blueprint]\nlanes = [\"codex-sol\"]\n\n\
-             [[routing.models]]\nname = \"codex-sol\"\nharness = \"codex\"\n\
-             model = \"sol-x\"\naccount = \"codex-main\"\nband = \"high\"\n",
-        )
-        .unwrap();
-        let inputs = Inputs {
-            argv: ["spawn", "--name", "w", "/fno:blueprint x-1", "--resume=abc"]
-                .map(str::to_string)
-                .to_vec(),
-            defaults: toml::Value::Table(toml::map::Map::new()),
-            profiles: "blueprint = { lanes = [\"codex-sol\"] }".parse().unwrap(),
-            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
-            roster: vec!["blueprint".to_string()],
-            node_command: None,
-            env_node: None,
-            ambient_harness: "claude".to_string(),
-            apply_permission_builtin: true,
-            scan: serde_json::json!({
-                "has_harness": false, "explicit_harness": null,
-                "has_model": false, "has_effort": false,
-                "explicit_route": false, "role": null,
-                "has_permission": false, "has_resume": true,
-                "seed": "/fno:blueprint x-1",
-                "name": "w", "positional_present": true
-            }),
-            facts: serde_json::json!({"role_resolves": null}),
-            node: None,
-            node_row: None,
-            verbose: false,
-        };
-        let answer = compose(&inputs);
-        drop(guard);
-        clear_hermetic(&root, saved);
-        assert!(
-            !answer.argv.iter().any(|t| t == "sol-x"),
-            "a resume keeps its own model, not a lane's: {:?} {:?}",
-            answer.argv,
-            answer.stderr
-        );
-    }
-
-    /// A typed --model reaches the scan behind the fence. Whatever vendor the
-    /// profile's first lane bills, the pin stands and no lane leaks in.
-    #[test]
-    fn a_fenced_typed_model_beats_a_routed_lane_of_any_vendor() {
-        let (guard, root, saved) = hermetic();
-        std::fs::write(
-            root.join("config.toml"),
-            "[agents.profiles.blueprint]\nlanes = [\"acme-lane\"]\n\n\
-             [[routing.models]]\nname = \"acme-lane\"\nharness = \"claude\"\n\
-             model = \"acme-1\"\nroute = \"acme/acme-1\"\nband = \"high\"\n",
-        )
-        .unwrap();
-        let argv: Vec<String> = [
-            "spawn",
-            "--name",
-            "w",
-            "--harness",
-            "claude",
-            "/fno:blueprint x-1",
-            "--",
-            "--model",
-            "opus",
-        ]
-        .map(str::to_string)
-        .to_vec();
-        let inputs = Inputs {
-            scan: crate::spawn_admission::scan_projection(&argv[1..]),
-            argv,
-            defaults: toml::Value::Table(toml::map::Map::new()),
-            profiles: "blueprint = { lanes = [\"acme-lane\"] }".parse().unwrap(),
-            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
-            roster: vec!["blueprint".to_string()],
-            node_command: None,
-            env_node: None,
-            ambient_harness: "claude".to_string(),
-            apply_permission_builtin: true,
-            facts: serde_json::json!({"role_resolves": null}),
-            node: None,
-            node_row: None,
-            verbose: true,
-        };
-        let answer = compose(&inputs);
-        drop(guard);
-        clear_hermetic(&root, saved);
-        assert_eq!(answer.exit, 0, "{:?}", answer.stderr);
-        assert!(
-            !answer.argv.iter().any(|t| t == "--route"),
-            "{:?}",
-            answer.argv
-        );
-        assert!(
-            !answer.argv.iter().any(|t| t.contains("acme")),
-            "{:?}",
-            answer.argv
-        );
-        assert!(
-            !answer.stderr.iter().any(|l| l.contains("acme")),
-            "{:?}",
-            answer.stderr
-        );
-        let at = answer.argv.iter().position(|t| t == "--model").unwrap();
-        assert_eq!(answer.argv[at + 1], "opus");
-    }
-
-    /// A take-over reason in the environment is a forgery or a stale
-    /// leak: nothing sets it, so any spawn under one refuses.
-    #[test]
-    fn an_inherited_take_over_var_refuses_the_spawn() {
-        let (guard, root, saved) = hermetic();
-        std::env::set_var("FNO_SPAWN_TAKE_OVER", "forged");
-        let inputs = Inputs {
-            argv: vec![
-                "spawn".to_string(),
-                "--name".to_string(),
-                "w".to_string(),
-                "work".to_string(),
-            ],
-            defaults: toml::Value::Table(toml::map::Map::new()),
-            profiles: toml::Value::Table(toml::map::Map::new()),
-            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
-            roster: vec!["target".to_string()],
-            node_command: None,
-            env_node: None,
-            ambient_harness: "claude".to_string(),
-            apply_permission_builtin: true,
-            scan: serde_json::json!({
-                "has_harness": false, "explicit_harness": null,
-                "has_model": false, "has_effort": false,
-                "explicit_route": false, "role": null,
-                "has_permission": false, "seed": null,
-                "name": "w", "positional_present": true
-            }),
-            facts: serde_json::json!({"role_resolves": null}),
-            node: None,
-            node_row: None,
-            verbose: false,
-        };
-        let answer = compose(&inputs);
-        std::env::remove_var("FNO_SPAWN_TAKE_OVER");
-        drop(guard);
-        clear_hermetic(&root, saved);
-        assert_eq!(answer.exit, 2, "{:?}", answer.stderr);
-        assert!(
-            answer
-                .stderr
-                .iter()
-                .any(|line| line.contains("FNO_SPAWN_TAKE_OVER is set")),
-            "{:?}",
-            answer.stderr
-        );
-    }
-}
+#[path = "spawn_compose_tests.rs"]
+mod tests;

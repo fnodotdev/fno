@@ -12,8 +12,7 @@ The build compiles Metal shaders, so it needs Xcode and its Metal toolchain. If 
 cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app
 T="$(cargo metadata --format-version 1 --no-deps --manifest-path crates/fno-app/Cargo.toml | jq -r .target_directory)/release/fno-app"
 codesign -s - "$T"
-fno mux            # in another terminal: the app needs a running mux server
-"$T"
+"$T"               # with no mux server running, the app offers to start one
 ```
 
 The `codesign -s -` step gives the binary an ad-hoc signature. No developer account is needed. An agent session declares the build: prefix `FNO_BUILD_WHY="<why>"` (mux shots, a bug repro). A human terminal builds freely.
@@ -47,7 +46,7 @@ The app never reads that version to judge compatibility. It reads the wire versi
 | `--font-size <pt>` | `app.font_size`, then `13` | The terminal font size; overrides the Settings row. |
 | `--mode <view>` | `mux.launch_screen`, then the saved view, then `chat` | The view the window opens on: `chat`, `terminal`, `orchestration` or `mods`. |
 | `--probe` | off | Attach with no window, print two lines, and exit. |
-| `--chat <pin>` | none | Show one session's chat instead of the focused agent's. The pin is `<harness>:<id|newest>` (`claude`, `codex` or `opencode`), a bare session id (the transcript that carries it names the harness), or `newest` (claude: the newest transcript in the current project, ranked by session start; codex: the newest in its sessions tree). With `--probe`, count its events instead of attaching. |
+| `--chat <pin>` | none | Show one session's chat instead of the focused agent's. The pin is `<harness>:<id|newest>` (`claude`, `codex`, `opencode`, `pi` or `omp`), a bare session id (the transcript that carries it names the harness), or `newest` (claude: the newest transcript in the current project, ranked by session start; codex, pi and omp: the newest in its own sessions tree). With `--probe`, count its events instead of attaching. |
 
 `--probe` attaches as an observer, so it never resizes a pane. It waits up to 5 seconds for the layout and one frame per pane. Then it prints `attached session=<s> panes=<n> frames=<m>`. Next it reads the fleet, the open questions and the backlog the way the window does, and prints `agents=<n> questions=<m> seats=<k>`. After a good attach it exits 0. With no server it prints the socket path it tried and exits 1. A failed fleet or question read prints its reason on stderr.
 
@@ -75,11 +74,11 @@ The last row, "+ panel", lists the cards you removed and your installed view mod
 
 ## Chat mode
 
-Chat shows the conversation of the agent in the focused pane. The app reads it from the mux server's chat stream, which serves claude, codex and opencode sessions in one event shape. A header line names the agent, its node, its state and its cost. The conversation sits in a centred column. Each turn opens with its author and the time it began. Your turns sit on the right in a bubble.
+Chat shows the conversation of the agent in the focused pane. The app reads it from the mux server's chat stream, which serves claude, codex, opencode, pi and omp sessions in one event shape. A header line names the agent, its node, its state and its cost. The conversation sits in a centred column. Each turn opens with its author and the time it began. Your turns sit on the right in a bubble.
 
 The agent's text renders as markdown: headings, bold, italic, strikethrough, quotes and tables. Inline code uses the terminal font, and so do code blocks. Bullet, numbered and task lists keep their markers. A link shows in the accent colour, and a click opens it. Images in your turns, in tool output and in markdown draw inline. An image too big for the stream shows its size instead.
 
-Thinking takes one line, and a click opens its text. Each tool call takes one muted line with its state: … while it runs, ✓ for a success, ✗ for a failure. A click opens the call's sheet with its input and output in the terminal font, each with a Copy button. Output past 20,000 characters is cut, and the sheet says how many were cut. Escape, Close or a click outside closes the sheet. A kind the app does not know shows as one plain line. New turns append as the agent writes them. The view follows them while it is scrolled to the bottom.
+Thinking takes one line, and a click opens its text. System-injected rows, a task notification for example, fold the same way: one muted caret line, and a click opens the full text. Each tool call takes one muted line with its state: … while it runs, ✓ for a success, ✗ for a failure. A click opens the call's sheet with its input and output in the terminal font, each with a Copy button. Output past 20,000 characters is cut, and the sheet says how many were cut. Escape, Close or a click outside closes the sheet. A kind the app does not know shows as one plain line. New turns append as the agent writes them. The view follows them while it is scrolled to the bottom.
 
 Focus another pane to read its agent. The app keeps each conversation it read, so focusing back resumes where it left off. A pane with no agent session says so. A session with no turns yet says so after 2 seconds. With `--chat <pin>`, the view stays on that session whatever has focus.
 
@@ -114,6 +113,8 @@ In the terminal view, other keys go to the focused pane as a terminal sends them
 | cmd-] / cmd-[ | Next pane / previous pane |
 | cmd-t | New tab |
 | cmd-w | Close pane |
+| cmd-option-right / cmd-option-down | Grow the focused pane |
+| cmd-option-left / cmd-option-up | Shrink the focused pane |
 | cmd-c | Copy the focused pane's selection |
 | cmd-v | Paste (bracketed when the pane asks for it) |
 | cmd-f | Find in the focused pane (terminal view), or in the chat (chat view) |
@@ -138,7 +139,7 @@ Look holds the theme pin, the terminal font, the font size and the first view. T
 
 When an agent turns blocked or done outside the window, the app fires three signals. Alerts holds their switches: the sound, the macOS notification and the Dock badge. They are the `app.alert_*` keys, separate from the daemon's `mux.notify_*` knobs, which govern the TUI.
 
-Machines lists the fleet's hosts read-only: add or connect a host from the mux. Keys restates the key sheet read-only: keys are fixed. Updates shows the app's version. Updates arrive with the release.
+Machines lists the fleet's hosts read-only: add or connect a host from the mux. Keys restates the key sheet read-only: keys are fixed. Updates shows the app's version and what the updater does for this build. A Developer ID bundle checks the release feed and offers Restart. An ad-hoc bundle or a dev run never checks. See [Updates](#updates).
 
 Rows write through the same door `fno config set` runs, into the per-user global file, because a Finder-launched app has no project to pin to. A key a project-local file decides already dims with its path. The global write cannot beat it. A refused write shows the CLI's first line under the row and keeps the old value.
 
@@ -146,7 +147,7 @@ The flags still win: `--font`, `--font-size` and `--mode` override the config ro
 
 ## Mouse
 
-A click on a pane focuses it. A drag selects text, and the release copies it. The wheel scrolls the pane's history, and `[+N]` at the top right shows how many lines up the pane is. A click on a border or a gap does nothing.
+A click on a pane focuses it. A drag selects text, and the release copies it. The wheel scrolls the pane's history, and `[+N]` at the top right shows how many lines up the pane is. A press on the gap between two side-by-side or stacked panes grabs that split line. Drag it to resize both panes. Esc during the drag puts the split back where you grabbed it. Releasing keeps the new size for the session. A press on a gap where two split lines cross, or on a gap beside no pair of panes, does nothing.
 
 ## Measured performance
 

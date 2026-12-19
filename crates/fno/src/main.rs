@@ -314,6 +314,9 @@ enum Role {
     /// native in-process against the events journals. The tail passes
     /// through byte-verbatim, help included.
     ReviewPriorHead(Vec<OsString>),
+    /// `fno do review read <tail>`: serve the scoped diff and record the
+    /// session's receipt, native in-process.
+    ReviewRead(Vec<OsString>),
     /// `fno do review --help` (and the alias's): the native usage, printed
     /// here because no Python leg remains to list the five leaves.
     ReviewHelp,
@@ -374,7 +377,7 @@ enum Role {
     DoctorHome(Vec<OsString>),
     /// `fno doctor -h|--help`: the family usage, answered here so help never
     /// forwards to the Python signpost and back.
-    DoctorHelp,
+    DoctorHelp(&'static str),
     DoctorAgentsExec(&'static str, Vec<OsString>),
     /// `fno agent mail show ...`: the native one-message reader, lexically
     /// classified beside agents_history. The Python CLI keeps the rest of
@@ -414,6 +417,10 @@ enum Role {
     /// re-wrapped for attribution. Hidden command; the harness invokes it,
     /// never a typist. The command and its tail pass through byte-verbatim.
     MailSeedProvenance(Vec<OsString>),
+    /// `fno agent mail backfill`: the transcript import, executed by the
+    /// fno-agent mail door. The command and its tail pass through
+    /// byte-verbatim.
+    MailBackfill(Vec<OsString>),
     /// `fno agent mail drain-self`: the drain-self leaf. The command and its
     /// tail pass through byte-verbatim.
     MailDrainSelf(Vec<OsString>),
@@ -428,6 +435,7 @@ enum Role {
     /// `fno agent mail unread`: the native cursor-bounded unread listing.
     /// The command and its tail pass through byte-verbatim.
     MailUnread(Vec<OsString>),
+    MailSent(Vec<OsString>),
     /// `fno agent mail view`: refused by name; the command is now `show`
     /// (no compat shell, the same rule as a removed mux command).
     MailViewRenamed,
@@ -478,9 +486,9 @@ enum Role {
     /// `fno do feedback ...`: the redacted upstream-issue draft execs the
     /// sibling binary, the same byte-verbatim handover as DoCi.
     DoFeedback,
-    /// `fno do docs ...`: the docs release-binding family (bind, surface,
-    /// gate) execs the sibling binary's docs dispatcher, the same
-    /// byte-verbatim handover as DoCi.
+    /// `fno do docs ...`: the docs family, tie doc pages to releases
+    /// (link, surface, gate), execs the sibling binary's docs dispatcher,
+    /// the same byte-verbatim handover as DoCi.
     DoDocs,
     /// `fno do show|diff ...`: a file at a revision and the diff between two
     /// revisions exec the sibling binary's rev dispatcher, the DoCi handover.
@@ -532,7 +540,7 @@ enum Role {
     BoardRender(Vec<String>),
     /// `fno --help [--all]`: the root menu.
     RootHelp(bool),
-    /// `fno --version`: `fno <crate version>`.
+    /// `fno --version`: the same rev line `fno version` prints.
     RootVersion,
     /// A group menu (`fno config`, `fno do --help`, ...), already rendered.
     GroupHelp(String),
@@ -570,6 +578,15 @@ fn fno_agent_exec_bin(label: &str, action: &[&str], rest: &[OsString], bin: &Pat
     cmd.args(action);
     cmd.args(rest);
     cmd.envs(fno::cli_usage::exec_env());
+    // The agent's in-process mux client reads the socket dir from this one
+    // variable; a user shell exports none, so the front door's resolution
+    // rides along.
+    if std::env::var_os("FNO_MUX_DIR")
+        .filter(|v| !v.is_empty())
+        .is_none()
+    {
+        cmd.env("FNO_MUX_DIR", proto::mux_dir());
+    }
     let error = cmd.exec();
     eprintln!("{label}: could not run fno-agent: {error}");
     1
@@ -1143,6 +1160,17 @@ fn classify_plan_family(
     Some((&["plan-cli"], tail, None))
 }
 
+/// `fno do runbook <anything>`: the whole group rides the runbook-cli door,
+/// the receipt door a runbook spawn's agent runs every step through.
+fn classify_runbook_family(
+    args: &[OsString],
+) -> Option<(&'static [&'static str], Vec<OsString>, Option<&'static str>)> {
+    if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "runbook" {
+        return None;
+    }
+    Some((&["runbook-cli"], args.get(2..)?.to_vec(), None))
+}
+
 /// `fno do phase <anything>` and the deprecated bare `fno phase <anything>`:
 /// the whole group claims (kill-check is the group's one command, and it
 /// strips its own name from the tail), so the bare spelling's leaf sits one
@@ -1283,6 +1311,18 @@ fn classify_review_prior_head(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(rest.to_vec())
 }
 
+/// `fno do review read <tail>`: the receipt command, claimed by the same
+/// literal three-token prefix as its siblings.
+fn classify_review_read(args: &[OsString]) -> Option<Vec<OsString>> {
+    let [root, group, action, rest @ ..] = args else {
+        return None;
+    };
+    if root.to_str()? != "do" || group.to_str()? != "review" || action.to_str()? != "read" {
+        return None;
+    }
+    Some(rest.to_vec())
+}
+
 /// `fno do review <tail>` and the root alias `fno review <tail>`: the
 /// assurance root claims native when the tail names no leaf. Only the FIRST
 /// tail token names a leaf (a leaf spelled later is a flag value, exactly as
@@ -1300,7 +1340,14 @@ fn classify_review_root(args: &[OsString]) -> Option<(bool, bool, Vec<OsString>)
         };
     if matches!(
         tail.first().and_then(|a| a.to_str()),
-        Some("classify" | "post-dispositions" | "invocations" | "resolve-level" | "prior-head")
+        Some(
+            "classify"
+                | "post-dispositions"
+                | "invocations"
+                | "resolve-level"
+                | "prior-head"
+                | "read"
+        )
     ) {
         return None;
     }
@@ -1355,7 +1402,12 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
             // RemoteMail claim this arm replaces never fires for reply.
             Some(Role::MailReply(tail.to_vec()))
         }
-        "hold" | "dnd" | "hold-release" | "sent" | "ack" => Some(Role::MailHold(
+        "sent" => Some(Role::MailSent(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
+        "hold" | "dnd" | "hold-release" | "ack" => Some(Role::MailHold(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -1367,6 +1419,11 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
                 .collect(),
         )),
         "seed-provenance" => Some(Role::MailSeedProvenance(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
+        "backfill" => Some(Role::MailBackfill(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -1522,7 +1579,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     match fno::doctor::classify(args) {
         Some(fno::doctor::Claim::Home(rest)) => return Role::DoctorHome(rest),
-        Some(fno::doctor::Claim::Help) => return Role::DoctorHelp,
+        Some(fno::doctor::Claim::Help(text)) => return Role::DoctorHelp(text),
         Some(fno::doctor::Claim::AgentsExec(label, argv)) => {
             return Role::DoctorAgentsExec(label, argv)
         }
@@ -1580,6 +1637,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         .or_else(|| classify_state_family(args))
         .or_else(|| classify_phase_family(args))
         .or_else(|| classify_plan_family(args))
+        .or_else(|| classify_runbook_family(args))
         .or_else(|| classify_pr_stub_manifest(args))
         .or_else(|| classify_bare_stub_manifest(args))
     {
@@ -1602,6 +1660,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
     if let Some(rest) = classify_review_prior_head(args) {
         return Role::ReviewPriorHead(rest);
+    }
+    if let Some(rest) = classify_review_read(args) {
+        return Role::ReviewRead(rest);
     }
     if let Some((alias, help, rest)) = classify_review_root(args) {
         if help {
@@ -1950,9 +2011,32 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
-    fno::legacy_env::adopt();
     fno::chokepoint_events::install();
-    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    let args = apply_isolation_flags(env::args_os().skip(1).collect());
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno::debug_log::enabled() {
+        let joined = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let path = fno::setup::state_layout::home_of(&home.join(".fno"), "logs").join("debug.log");
+        fno::debug_log::note_startup(&path, "fno", &format!("start {joined}"));
+    }
+    // The runtime lanes answer before any door: a matched spelling runs the
+    // fno-agent entry in process and exits from inside it, never falling
+    // through to the pipeline wearing the lane's argv.
+    run_runtime_lane(&args);
+    // Under the sandbox pin no store exists to open: the loop's commands
+    // forward as typed ops and the rest refuse, before any door runs.
+    if let Some(code) = fno::sandbox_door::run(&args) {
+        std::process::exit(code);
+    }
     fno::cli_usage::start(&args);
     let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let env_session = mux_cli::env_server();
@@ -1964,6 +2048,79 @@ fn main() {
     }
     run_role(role, &args, env_session.as_deref());
     fno::cli_usage::exit(0)
+}
+
+/// The flag twins of the isolation env vars: a leading `--mux-dir <dir>` or
+/// `--agent-home <dir>` (or `=` form) is stripped and exported as
+/// `FNO_MUX_DIR` / `FNO_AGENT_HOME`, so the flag wins over a shell value and
+/// reaches every child. Leading only: later argv belongs to the subcommand.
+fn apply_isolation_flags(args: Vec<OsString>) -> Vec<OsString> {
+    let (pins, rest) = split_isolation_flags(args);
+    for (var, dir) in pins {
+        std::env::set_var(var, dir);
+    }
+    rest
+}
+
+fn split_isolation_flags(args: Vec<OsString>) -> (Vec<(&'static str, OsString)>, Vec<OsString>) {
+    let mut pins = Vec::new();
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.peek().and_then(|a| a.to_str()).map(str::to_owned) {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) => (f.to_owned(), Some(OsString::from(v))),
+            None => (arg, None),
+        };
+        let var = match flag.as_str() {
+            "--mux-dir" => "FNO_MUX_DIR",
+            "--agent-home" => "FNO_AGENT_HOME",
+            _ => break,
+        };
+        it.next();
+        match inline.or_else(|| it.next()) {
+            Some(dir) if !dir.is_empty() => pins.push((var, dir)),
+            _ => {
+                eprintln!("fno: {flag} needs a directory");
+                std::process::exit(2);
+            }
+        }
+    }
+    (pins, it.collect())
+}
+
+/// Runs the fno-agent daemon or worker entry in process when this argv names
+/// one, and never returns in that case: the entry owns the process, and a
+/// normal return means the lane finished, so the exit is 0. The nested
+/// `agent internal runtime daemon|worker` menu path is the one spelling:
+/// wave 4 of the one-binary fold deleted the standalone bins, and the
+/// one-release argv[0] aliases died with them.
+fn run_runtime_lane(args: &[OsString]) {
+    let nested = match (
+        args.first().and_then(|a| a.to_str()),
+        args.get(1).and_then(|a| a.to_str()),
+        args.get(2).and_then(|a| a.to_str()),
+        args.get(3).and_then(|a| a.to_str()),
+    ) {
+        (Some("agent"), Some("internal"), Some("runtime"), Some("daemon")) => {
+            Some(("daemon", args.get(4..).unwrap_or_default()))
+        }
+        (Some("agent"), Some("internal"), Some("runtime"), Some("worker")) => {
+            Some(("worker", args.get(4..).unwrap_or_default()))
+        }
+        _ => None,
+    };
+    let Some((lane, rest)) = nested else {
+        return;
+    };
+    let rest: Vec<String> = rest
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if lane == "daemon" {
+        fno_agent::entry::daemon_main(rest);
+    } else {
+        fno_agent::entry::worker_main(rest);
+    }
+    fno::cli_usage::exit(0);
 }
 
 /// The gates and argv rewrites every command passes before its role is
@@ -1995,6 +2152,12 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
     if let Some(line) = fno::doctor_update::floor_refusal(&args) {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
+    }
+    // A leaf whose door prints no usage answers `--help` from the menu note,
+    // ahead of the worktree door that would claim the `workspace` leaves.
+    if let Some(text) = fno::agents_menu::note_only_help_argv(&args) {
+        print!("{text}");
+        fno::cli_usage::exit(0);
     }
     // The worktree family's door claims before any forwarding: the Python
     // mounts die with the family port, so these argv shapes must answer
@@ -2143,7 +2306,9 @@ fn run_root_role(role: Role, args: &[OsString]) -> ControlFlow<(), Role> {
             fno::cli_usage::exit(0);
         }
         Role::RootVersion => {
-            println!("fno {}", env!("CARGO_PKG_VERSION"));
+            // Parity with `fno version` and `fno-agent --version`: the bare
+            // flag answers the same rev-carrying line.
+            fno::version::print_version(false);
             fno::cli_usage::exit(0);
         }
         Role::GroupHelp(menu) => {
@@ -2234,8 +2399,8 @@ fn run_doctor_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::DoctorHome(rest) => fno::cli_usage::exit(fno::doctor::run(&rest)),
-        Role::DoctorHelp => {
-            print!("{}", fno::doctor::HELP_TEXT);
+        Role::DoctorHelp(text) => {
+            print!("{text}");
             fno::cli_usage::exit(0);
         }
         Role::DoctorAgentsExec(label, argv) => {
@@ -2387,11 +2552,22 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
             &["spawn-remote"],
             &rest,
         )),
-        Role::MailHold(rest) => fno::cli_usage::exit(fno_agent_exec(
-            "fno agent mail hold|dnd|hold-release|sent|ack",
-            &["mail"],
-            &rest,
-        )),
+        Role::MailHold(rest) => {
+            let is_hold = rest.first().is_some_and(|c| c == "hold" || c == "dnd");
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match is_hold.then(|| fno::mail_hold_status::run(&args)).flatten() {
+                Some(code) => fno::cli_usage::exit(code),
+                None => fno::cli_usage::exit(fno_agent_exec(
+                    "fno agent mail hold|dnd|hold-release|sent|ack",
+                    &["mail"],
+                    &rest,
+                )),
+            }
+        }
         Role::MailSend(rest) => {
             // Role::MailSend carries the tail without the command; the exec
             // prefix re-adds `send` or an id-shaped target reads as the command.
@@ -2422,6 +2598,9 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             &["mail"],
             &rest,
         )),
+        Role::MailBackfill(rest) => {
+            fno::cli_usage::exit(fno_agent_exec("fno agent mail backfill", &["mail"], &rest))
+        }
         Role::MailTeam(rest) => {
             fno::cli_usage::exit(fno_agent_exec("fno agent mail team", &["mail"], &rest))
         }
@@ -2436,7 +2615,30 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::MailUnread(rest) => {
-            fno::cli_usage::exit(fno_agent_exec("fno agent mail unread", &["mail"], &rest))
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match fno::mail_unread::run(&args) {
+                Some(code) => fno::cli_usage::exit(code),
+                None => {
+                    fno::cli_usage::exit(fno_agent_exec("fno agent mail unread", &["mail"], &rest))
+                }
+            }
+        }
+        Role::MailSent(rest) => {
+            let args: Vec<String> = rest
+                .iter()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            match fno::mail_sent::run(&args) {
+                Some(code) => fno::cli_usage::exit(code),
+                None => {
+                    fno::cli_usage::exit(fno_agent_exec("fno agent mail sent", &["mail"], &rest))
+                }
+            }
         }
         Role::MailViewRenamed => {
             eprintln!("fno agent mail view was renamed: use fno agent mail show");
@@ -2544,6 +2746,7 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             &rest,
         )),
         Role::ReviewPriorHead(rest) => fno::cli_usage::exit(fno::review_prior_head::run(&rest)),
+        Role::ReviewRead(rest) => fno::cli_usage::exit(fno::review_read::run(&rest)),
         Role::ReviewHelp => {
             println!(
                 "usage: fno do review [--assess-assurance] [--policy-size S] [--risk-surface X]"
@@ -2555,6 +2758,9 @@ fn run_review_role(role: Role) -> ControlFlow<(), Role> {
             println!("  classify <args>                   the findings classifier");
             println!("  invocations <action>              parse, join, reserve, emit, settle");
             println!("  prior-head [--branch B] [--head H]  the prior reviewed head read");
+            println!(
+                "  read                              serve the round's diff, record a receipt"
+            );
             fno::cli_usage::exit(0)
         }
         Role::ReviewPolicyAssess(rest) => fno::cli_usage::exit(fno_agent_exec(
@@ -2853,6 +3059,27 @@ mod tests {
     }
 
     #[test]
+    fn isolation_flags_strip_from_the_front_only() {
+        let (pins, rest) = split_isolation_flags(os(&[
+            "--mux-dir",
+            "/m",
+            "--agent-home=/h",
+            "mux",
+            "ls",
+            "--mux-dir",
+            "x",
+        ]));
+        assert_eq!(
+            pins,
+            vec![
+                ("FNO_MUX_DIR", OsString::from("/m")),
+                ("FNO_AGENT_HOME", OsString::from("/h"))
+            ]
+        );
+        assert_eq!(rest, os(&["mux", "ls", "--mux-dir", "x"]));
+    }
+
+    #[test]
     fn native_fno_agent_handoff_replaces_front_pid() {
         if std::env::var_os("test_front_handoff_pid_path").is_some() {
             let script = "printf '%s' \"$$\" > \"$test_front_handoff_pid_path\" && exit 19";
@@ -2928,6 +3155,10 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["do", "plan", "validate", "p.md"]), false),
             Role::TargetFamily(&["plan-cli"], os(&["validate", "p.md"]), None)
+        );
+        assert_eq!(
+            decide_role(&os(&["do", "runbook", "close", "r.jsonl"]), false),
+            Role::TargetFamily(&["runbook-cli"], os(&["close", "r.jsonl"]), None)
         );
         assert!(!matches!(
             decide_role(&os(&["plan", "validate", "p.md"]), false),

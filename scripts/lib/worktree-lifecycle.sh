@@ -18,6 +18,17 @@ _srm() { command -p rm "$@" 2>/dev/null || /bin/rm "$@"; }
 # archive-worktree.sh and the Rust row-GC probe. Absent (partial deploy) it
 # degrades to the old block-on-any-dirt rule, never to permission.
 _WT_LIFECYCLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The one shared git-common-dir reader (git-common-dir.sh): the flagged
+# rev-parse this file replaced broke on git under 2.31, which echoes the
+# flag back as stdout's first line. A missing lib degrades to
+# the empty read the guard below already refuses.
+if [[ -f "${_WT_LIFECYCLE_DIR}/git-common-dir.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${_WT_LIFECYCLE_DIR}/git-common-dir.sh"
+else
+    fno_git_common_dir() { :; }
+fi
 if [[ -f "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh" ]]; then
     # shellcheck source=/dev/null
     source "${_WT_LIFECYCLE_DIR}/worktree-reapable.sh"
@@ -853,7 +864,7 @@ _acquire_sweep_lock() {
     # outright. Portable mkdir lock (atomic on every POSIX filesystem) so
     # there's no flock dependency; the status) case is never wrapped in this,
     # it stays a fast, always-answering read.
-    _GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    _GIT_COMMON_DIR="$(fno_git_common_dir 2>/dev/null || true)"
     _lock_why=""
     if [[ -z "$_GIT_COMMON_DIR" ]]; then
         _lock_why="git rev-parse --git-common-dir answered nothing from cwd $PWD"

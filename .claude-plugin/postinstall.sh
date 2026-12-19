@@ -111,7 +111,7 @@ try_binary_install() {
   mkdir -p "$stage"
   log "fetching the release binaries: $url"
   if ! curl -fsSL --max-time 300 -o "$stage/tarball" "$url"; then
-    err "the release tarball fetch failed (offline, or the release does not exist yet)."
+    err "the release tarball fetch failed (offline, or the release does not exist yet): $url"
     rm -rf "$stage"
     return 1
   fi

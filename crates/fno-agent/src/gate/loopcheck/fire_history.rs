@@ -35,21 +35,41 @@ pub(super) fn min_fire_gap_secs() -> i64 {
         .unwrap_or(MIN_FIRE_GAP_SECS)
 }
 
-/// The project log's loop_check rows, committed order, read once per fire
-/// and shared by [`read_prior_fires`] and [`read_last_row_fields`]. None when
-/// the store cannot be read.
-pub(super) fn loop_check_rows(events_path: &Path) -> Option<String> {
-    event_lines_of(events_path, &["loop_check"])
-        .ok()
-        .map(|lines| lines.join("\n"))
+/// This session's loop_check history from the journal's store: the exact
+/// total plus the newest 200 lines, newest first. A stop fire reads this
+/// once, through the `events_session_id` index, so the cost stays
+/// O(this session's fires) however long the journal grows - materializing
+/// every row of the type per fire was most of the stop hook's wall time on a
+/// busy machine (measured 2026-11-30 from the hook latency log). None when the store
+/// cannot be read.
+pub(super) struct SessionFires {
+    pub total: u64,
+    /// Newest first. The streak walk breaks at the first fingerprint change;
+    /// the window only truncates past 200 consecutive same-fingerprint
+    /// observations, which every backstop fires long before.
+    pub newest_first: Vec<String>,
+}
+
+pub(super) fn read_session_fires(journal: &Path, session_id: &str) -> Option<SessionFires> {
+    crate::event_store::import_all(journal).ok()?;
+    let total =
+        crate::event_store::count_session_rows(journal, &["loop_check"], session_id).ok()?;
+    let newest_first =
+        crate::event_store::newest_session_lines(journal, &["loop_check"], session_id, 200).ok()?;
+    Some(SessionFires {
+        total,
+        newest_first,
+    })
 }
 
 /// How many of this session's newest `loop_check` rows in a row recorded a
 /// failed read. The first clean read ends the run.
-pub(super) fn failed_read_streak(rows: Option<&str>, session_id: &str) -> u32 {
-    rows.unwrap_or_default()
-        .lines()
-        .rev()
+pub(super) fn failed_read_streak(rows: Option<&SessionFires>, session_id: &str) -> u32 {
+    let Some(rows) = rows else {
+        return 0;
+    };
+    rows.newest_first
+        .iter()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|val| val.pointer("/data/session_id").and_then(Value::as_str) == Some(session_id))
         .take_while(|val| {
@@ -58,8 +78,8 @@ pub(super) fn failed_read_streak(rows: Option<&str>, session_id: &str) -> u32 {
         .count() as u32
 }
 
-/// Count prior loop_check events for this session_id in `rows`
-/// ([`loop_check_rows`]). Returns (total_fires, consecutive_unchanged_count, last_fingerprint_in_log,
+/// Fold this session's fire history ([`read_session_fires`]). Returns
+/// (total_fires, consecutive_unchanged_count, last_fingerprint_in_log,
 /// streak_window_secs).
 ///
 /// `current_fp` is the fingerprint computed this fire (used for streak matching).
@@ -76,49 +96,38 @@ pub(super) fn failed_read_streak(rows: Option<&str>, session_id: &str) -> u32 {
 /// progress at any speed -- only the *absence* of change needs time to be
 /// credible.
 pub(super) fn read_prior_fires(
-    rows: Option<&str>,
-    session_id: &str,
+    fires: Option<&SessionFires>,
     current_fp: Option<&str>,
     now: DateTime<Utc>,
     min_gap_secs: i64,
 ) -> (u64, u64, Option<String>, i64) {
-    let Some(content) = rows else {
+    let Some(fires) = fires else {
         return (0, 0, None, 0);
     };
+    let total = fires.total;
 
-    let mut total: u64 = 0;
-
-    // Every session's loop_check rows arrive here; a line that does not name
-    // this session is skipped before the JSON parse, which is the cost.
-    for line in content.lines().filter(|l| l.contains(session_id)) {
-        let Ok(val) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if val.get("type").and_then(|v| v.as_str()) != Some("loop_check") {
-            continue;
-        }
-        if val.pointer("/data/session_id").and_then(|v| v.as_str()) != Some(session_id) {
-            continue;
-        }
-        total += 1;
-    }
-
-    // Calculate consecutive streak from the end (how many recent fires share current_fp)
-    // and capture the most recent fp recorded. `next_ts` is the cursor: it starts
-    // at `now` and only moves to a fire that was COUNTED, which is what collapses
-    // a rapid burst into one observation.
+    // The streak walks the session's own newest rows, newest first; the input
+    // is already session-scoped, so no per-line identity filter runs here.
+    // Calculate consecutive streak from the newest row (how many recent fires
+    // share current_fp) and capture the most recent fp recorded. `next_ts` is
+    // the cursor: it starts at `now` and only moves to a fire that was
+    // COUNTED, which is what collapses a rapid burst into one observation.
     let mut consecutive: u64 = 0;
     let mut last_fp: Option<String> = None;
     let mut next_ts = now;
     let mut oldest_counted_ts: Option<DateTime<Utc>> = None;
-    for line in content.lines().rev().filter(|l| l.contains(session_id)) {
+    for line in fires.newest_first.iter() {
         let Ok(val) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         if val.get("type").and_then(|v| v.as_str()) != Some("loop_check") {
             continue;
         }
-        if val.pointer("/data/session_id").and_then(|v| v.as_str()) != Some(session_id) {
+        if val
+            .pointer("/data/session_id")
+            .and_then(|v| v.as_str())
+            .is_none()
+        {
             continue;
         }
         // US4: gh-errored fires are TRANSPARENT to the streak - they neither
@@ -183,18 +192,15 @@ pub(super) fn read_prior_fires(
 /// The newest recorded loop_check row's `pr_state`/`ci` components for this
 /// session: the journal's copy of the last observed world, so a fire that
 /// reads no PR state can still record comparable row fields .
-pub(super) fn read_last_row_fields(rows: Option<&str>, session_id: &str) -> (String, String) {
-    let Some(content) = rows else {
+pub(super) fn read_last_row_fields(fires: Option<&SessionFires>) -> (String, String) {
+    let Some(fires) = fires else {
         return ("none".to_string(), "none".to_string());
     };
-    for line in content.lines().rev().filter(|l| l.contains(session_id)) {
+    for line in fires.newest_first.iter() {
         let Ok(val) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         if val.get("type").and_then(|v| v.as_str()) != Some("loop_check") {
-            continue;
-        }
-        if val.pointer("/data/session_id").and_then(|v| v.as_str()) != Some(session_id) {
             continue;
         }
         return (
@@ -406,39 +412,29 @@ pub(crate) fn is_full_run_id(value: &str) -> bool {
 /// An unreadable journal reads false (no grace) - the streak behaves
 /// exactly as before.
 pub(super) fn woke_since_last_fire(journal: &Path, session_id: &str) -> bool {
-    // Rows parsed once at the boundary (Rust rule R1): the envelope fields
-    // the ordering question reads, everything else ignored.
+    // The ordering reads two indexed newest-1 lookups; the row parse lives
+    // in newest_session_ts (Rust rule R1: one parse per surface).
+    let last_fire = newest_session_ts(journal, session_id, "loop_check");
+    let last_wake = newest_session_ts(journal, session_id, "wake");
+    matches!((last_wake, last_fire), (Some(w), Some(f)) if w > f)
+}
+
+/// The envelope ts of this session's newest committed row of one type, or
+/// None when the journal is unreadable or holds none of that type: the one
+/// lookup the wake-grace ordering reads, through the same indexed
+/// session-scoped reader as the fire history (measured 2026-11-30 from the
+/// hook latency log).
+fn newest_session_ts(journal: &Path, session_id: &str, ty: &str) -> Option<String> {
+    crate::event_store::import_all(journal).ok()?;
     #[derive(serde::Deserialize, Default)]
     struct WakeCheckRow {
-        #[serde(default, rename = "type")]
-        event_type: String,
         #[serde(default)]
         ts: String,
-        #[serde(default)]
-        data: WakeCheckData,
     }
-    #[derive(serde::Deserialize, Default)]
-    struct WakeCheckData {
-        #[serde(default)]
-        session_id: String,
-    }
-    let Ok(lines) = super::review_findings::event_lines_of(journal, &["loop_check", "wake"]) else {
-        return false;
-    };
-    let mut last_fire: Option<String> = None;
-    let mut last_wake: Option<String> = None;
-    for line in lines.iter().filter(|l| l.contains(session_id)) {
-        let Ok(val) = serde_json::from_str::<WakeCheckRow>(line) else {
-            continue;
-        };
-        if val.data.session_id.as_str() != session_id {
-            continue;
-        }
-        match val.event_type.as_str() {
-            "loop_check" => last_fire = Some(val.ts),
-            "wake" => last_wake = Some(val.ts),
-            _ => {}
-        }
-    }
-    matches!((last_wake, last_fire), (Some(w), Some(f)) if w > f)
+    crate::event_store::newest_session_lines(journal, &[ty], session_id, 1)
+        .ok()
+        .and_then(|lines| lines.first().cloned())
+        .and_then(|line| serde_json::from_str::<WakeCheckRow>(&line).ok())
+        .map(|row| row.ts)
+        .filter(|ts| !ts.is_empty())
 }

@@ -179,7 +179,11 @@ fn run_attempt(
             RunResult {
                 returncode: status.code().unwrap_or(1),
                 stdout,
-                stderr,
+                stderr: if status.success() {
+                    stderr
+                } else {
+                    crate::gh_budget::name_anonymous_failure(&stderr)
+                },
             },
             injected,
         )),

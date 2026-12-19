@@ -38,14 +38,6 @@
   ],
   "key": "no-data"
  },
- "broken_ledger": {
-  "argv": [
-   "--since",
-   "20000",
-   "--json"
-  ],
-  "key": "broken-ledger"
- },
  "since_zero": {
   "argv": [
    "--since",
@@ -146,5 +138,14 @@
    "--json"
   ],
   "key": "by-provider-json"
+ },
+ "plan_report_json": {
+  "argv": [
+   "--since",
+   "20000",
+   "--plan-report",
+   "--json"
+  ],
+  "key": "plan-report-json"
  }
 }

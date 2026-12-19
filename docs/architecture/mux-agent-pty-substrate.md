@@ -10,11 +10,11 @@ The `fno` mux hosts agent PTYs. The `fno-agent` daemon keeps the registry (the s
 
 ## What moved
 
-An interactive agent used to be a daemon-owned PTY worker (`fno-agent-worker`), observed and driven over a WebSocket (`fno agent grid` / `fno agent drive`). That whole surface was deleted:
+An interactive agent used to be a daemon-owned PTY worker (the image's worker lane), observed and driven over a WebSocket (`fno agent grid` / `fno agent drive`). That whole surface was deleted:
 
 - **Grid + drive** — the TUI compositor and the WebSocket drive/watch surface. Agent panes now live in the mux; observe them in the sideline and script them with `fno mux pane ls|read|run|send|wait|kill`. `fno mux block pipe --from <pane> --to <pane> [--block last|<seq>] [--json]` composes two of those into cross-pane block piping: read a completed, typed block from the source pane and land its text in the target pane's input (trailing newlines stripped, so it fills the input line and never submits). An open or byte-cap-truncated source block refuses with exit 14 (partial text never pipes). A receive-side idle guard mirrors the block-rerun guard's policy on the target: an agent badged working/blocked refuses (busy), an agent row with no fresh report refuses fail-closed (not provably idle), while done agents, plain shell panes (no registry row), and exited agents receive; session-scoped, since pane ids collide across sessions. `--force` overrides the idle guard only, and a guard refusal exits 15 so scripts can tell it from an error.
 - **Daemon PTY hosting** — the `handle_spawn` PTY back-half, the PTY worker (`worker.rs` + `pty.rs`), the `agent.deliver` PTY inject lane, and the injection gate.
-- **`host` / `promote` / `grid` / `drive`** — retired commands. Each prints a one-line pointer to the mux and exits non-zero rather than silently doing nothing.
+- **`host` / `promote` / `grid` / `drive`** — retired commands. They are gone from the command table. A call gets the unknown-command refusal. An interactive codex or gemini launch is `fno agent spawn --as pane`.
 
 ## Spawn substrates after the migration
 
@@ -24,7 +24,7 @@ Each harness's native lane names where an off-thread agent runs (the substrate f
 - **`bg`** — a detached `claude --bg` thread. Crash-isolated from the mux (survives a mux server crash). claude-only.
 - **`headless`** — a one-shot (`claude -p` / `codex --exec` / `agy -p`).
 
-The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`), which resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches `fno-agent-worker --stream`, which does not open a PTY.
+The daemon's only surviving spawn is the claude stream-json **adoption** lane (`host_mode=interactive` + `mode=stream_json`). It resumes an idle session as a held stream thread for `chat` / switchboard / `ask` to drive. It launches the image's stream lane (`fno agent internal runtime worker --stream`), which does not open a PTY.
 
 ## Accepted cost and the undo
 
@@ -42,7 +42,7 @@ Raising the ceiling is an operator decision (`launchctl limit maxfiles <soft> <h
 
 ## Badge lattice: the three state producers
 
-Three Claude Code hook events drive the mux pane badge and every other reader of `inside_leg`. Each is wired in `hooks/hooks.json` to `hooks/inside-leg-report.sh`. `Notification` reports `blocked`. `PreToolUse` and `UserPromptSubmit` report `working`. `Stop` reports `done`. A permission prompt and an idle wait for input both read as one state, Waiting. The payload's `message` field carries through as the reason. A tool call or a new turn each prove the worker is unblocked and running. `PreToolUse` is `blocked`'s natural inverse. An approved permission prompt fires no `UserPromptSubmit` of its own. A report is a positive marker on a named field, `inside_leg.state`, never an absence. A reader never has to infer Waiting from silence. The daemon's capability flip clears any stored `screen_state` on a row's first `inside_leg` report. A hook-reported state can never be shadowed by a stale scrape verdict. This holds for `blocked` exactly as it does for `working` and `done`, by construction rather than a special case.
+Claude Code hook events drive the mux pane badge and every other reader of `inside_leg`. Each is wired in `hooks/hooks.json` to `hooks/session-state.sh`, and the event map is the `[harness.claude.hooks.session_state.wiring]` row in `crates/fno-agent/src/harness_capabilities.toml`. `PermissionRequest` reports `blocked` as Claude opens the prompt. `Notification` also reports `blocked`, about 6 s later, and it covers the sandboxed network prompt, which fires no `PermissionRequest`. `PreToolUse`, `PostToolUse` and `UserPromptSubmit` report `working`. So at the end of an approved tool, `PostToolUse` clears `blocked`. `Stop` reports `done`. A permission prompt and an idle wait for input both read as one state, Waiting. The reason is the payload's `message`. A `PermissionRequest` carries none, so its reason reads "waiting on approval to run <tool>". A tool call or a new turn each prove the worker is unblocked and running. `PreToolUse` is `blocked`'s natural inverse. An approved permission prompt fires no `UserPromptSubmit` of its own. A report is a positive marker on a named field, `inside_leg.state`, never an absence. A reader never has to infer Waiting from silence. The daemon's capability flip clears any stored `screen_state` on a row's first `inside_leg` report. A hook-reported state can never be shadowed by a stale scrape verdict. This holds for `blocked` exactly as it does for `working` and `done`, by construction rather than a special case.
 
 This lattice is Claude-only. No other harness (codex, agy, opencode) emits a permission-prompt hook event. A row hosted by one of those keeps the screen-manifest scrape as its sole authority. This section changes nothing there.
 

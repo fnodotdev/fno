@@ -90,6 +90,7 @@ const SPAWN_VALUE_FLAGS_EXTRA: &[&str] = &[
     "--wait",
     "--max",
     "--prompt-file",
+    "--runbook",
     "--mux-session",
     "--spawned-by",
     "--when",
@@ -890,6 +891,9 @@ pub struct Admission {
     pub exit: Option<i32>,
     pub stdout: Option<Value>,
     pub take_over: Option<String>,
+    /// The basis string the compose answered for the model pin it applied;
+    /// `None` for a plain spawn or a refusal.
+    pub model_basis: Option<String>,
     pub events: Vec<Value>,
 }
 
@@ -903,6 +907,7 @@ impl Admission {
             exit: Some(2),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         }
     }
@@ -1098,7 +1103,12 @@ fn verbose_requested(argv: &[String]) -> bool {
 /// `existing_names` are the registry's live agent names (the caller loads the
 /// registry once for its own collision check and passes the names here, so
 /// admission never reads the registry twice).
-pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> Admission {
+pub fn admit(
+    args: &[String],
+    cwd: &Path,
+    existing_names: &HashSet<String>,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
     let mut stderr: Vec<String> = Vec::new();
     if args.first().map(String::as_str) != Some("spawn") {
         return pass_through(args);
@@ -1140,15 +1150,31 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             exit: Some(code),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         };
     }
     let out = &normalized.argv;
     let out_tail = &out[1..];
+    stderr.extend(super::agent_skills_warn::warning(out_tail, cwd));
 
-    // 4. The compose: gather + compose in-process, apply the answer exactly
-    //    where the deleted transport applied it.
-    let scan = scan_projection(out_tail);
+    compose_admission(out, stderr, node_command, cwd, home)
+}
+
+/// Step 4 and 5 of admission: run the compose on the normalized argv and
+/// apply the answer where the deleted transport applied it. A compose exit
+/// refuses with that code; the take-over reason re-injects as a flag so the
+/// parse reads the legal shape (the deleted `_with_seam_marker` did this at
+/// the exec); the footnote once-rewrite and the headroom account pick run on
+/// the composed argv, exactly where the seam ran them.
+fn compose_admission(
+    out: &[String],
+    mut stderr: Vec<String>,
+    node_command: Option<String>,
+    cwd: &Path,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
+    let scan = scan_projection(out.get(1..).unwrap_or(&[]));
     let facts = json!({
         "role_resolves": Value::Null,
         "role_protected": scan
@@ -1158,6 +1184,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             .filter(|r| PROTECTED_ROLES.contains(&r.as_str())),
     });
     let env_node = std::env::var("FNO_NODE").ok().filter(|v| !v.is_empty());
+    let (predecessor_model, predecessor_harness, role_scope) = predecessor_tiers(out, home);
     let payload = json!({
         "argv": out,
         "node_command": node_command,
@@ -1166,22 +1193,26 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         "scan": scan,
         "facts": facts,
         "verbose": verbose_requested(out),
+        "predecessor_model": predecessor_model,
+        "predecessor_harness": predecessor_harness,
+        "role_scope": role_scope,
     });
     let inputs = crate::spawn_compose::gather(&payload, cwd);
     let answer = crate::spawn_compose::compose(&inputs);
     stderr.extend(answer.stderr.clone());
     if answer.exit != 0 {
         return Admission {
-            argv: out.clone(),
+            argv: out.to_vec(),
             stderr,
             exit: Some(answer.exit),
             stdout: answer.stdout.clone(),
             take_over: None,
+            model_basis: None,
             events: answer.events.clone(),
         };
     }
     let mut argv: Vec<String> = if answer.argv.is_empty() {
-        out.clone()
+        out.to_vec()
     } else {
         answer.argv.clone()
     };
@@ -1192,8 +1223,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         argv.insert(1, format!("--take-over={}", answer.take_over));
     }
 
-    // 5. The footnote once-rewrite, then the headroom account pick: the pick
-    //    runs on the composed argv, exactly where the seam ran it.
+    // The footnote once-rewrite, then the headroom account pick.
     let argv = footnote_headless_as_once(&argv);
     let argv = pick_account_arg(&argv, cwd);
 
@@ -1203,8 +1233,45 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         exit: None,
         stdout: None,
         take_over: (!answer.take_over.is_empty()).then(|| answer.take_over.clone()),
+        model_basis: answer.model_basis.clone(),
         events: answer.events.clone(),
     }
+}
+
+/// The lead pin's predecessor tier inputs: the calling session's own registry
+/// row, read the way the promote door reads it. Only a lead spawn pays the
+/// read; the hand-off spawn's team scope is the calling row's role_scope, so
+/// a `--hand-off` can hit a team key before the default rung.
+fn predecessor_tiers(
+    argv: &[String],
+    home: &crate::paths::AgentsHome,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let calling = if crate::spawn_compose::argv_has_team(argv)
+        || crate::spawn_compose::argv_has_hand_off(argv)
+    {
+        match crate::spawn_promote::calling_row(home) {
+            crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let model = calling.as_ref().and_then(|row| {
+        row.model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or_else(|| row.requested_model.as_deref().filter(|m| !m.is_empty()))
+            .map(str::to_string)
+    });
+    let harness = calling
+        .as_ref()
+        .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
+        .map(str::to_string);
+    let scope = calling
+        .as_ref()
+        .and_then(|row| row.role_scope.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    (model, harness, scope)
 }
 
 /// The protected roles whose spawns the compose facts name
@@ -1219,6 +1286,7 @@ fn pass_through(args: &[String]) -> Admission {
         exit: None,
         stdout: None,
         take_over: None,
+        model_basis: None,
         events: Vec::new(),
     }
 }
@@ -1305,242 +1373,5 @@ fn picked_headroom_note(account: &str, cwd: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A resume spawn is marked in the scan, so the slot walk can stand down
-    /// and leave the model to the resumed session's own pin.
-    #[test]
-    fn scan_projection_marks_a_resume_spawn() {
-        let argv = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-        let resumed = scan_projection(&argv(&["spawn", "t-x", "--resume=abc"]));
-        assert_eq!(resumed.pointer("/has_resume"), Some(&json!(true)));
-        let fresh = scan_projection(&argv(&["spawn", "t-x", "go"]));
-        assert_eq!(fresh.pointer("/has_resume"), Some(&json!(false)));
-    }
-
-    /// A nameless `--promote` draws the lead's person name. When the shared
-    /// name ledger cannot be read, the naming read degrades to this
-    /// machine's mirror (one offline primary cannot blind the beat) and the
-    /// draw still lands a real person name: it never falls back to a slug
-    /// the name check never saw, and the offline notice prints once.
-    #[test]
-    fn a_nameless_promote_draws_from_the_mirror_when_the_ledger_cannot_be_read() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("agents-home");
-        std::fs::create_dir_all(&home).unwrap();
-        crate::registry_store::seed_raw(
-            &home.join("registry.json"),
-            serde_json::json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": []})
-                .to_string(),
-        );
-        let prior = std::env::var_os(crate::paths::HOME_ENV);
-        std::env::set_var(crate::paths::HOME_ENV, &home);
-        let argv: Vec<String> = ["spawn", "--promote", "x-aaaa", "lead it"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-
-        crate::name_ledger::route_to_primary(Some(crate::store_remote::test_primary::dead()));
-        let degraded = normalize(&argv, None, tmp.path());
-        crate::name_ledger::route_to_primary(None);
-        match prior {
-            Some(v) => std::env::set_var(crate::paths::HOME_ENV, v),
-            None => std::env::remove_var(crate::paths::HOME_ENV),
-        }
-
-        assert_eq!(degraded.exit, None, "{:?}", degraded.stderr);
-        let at = degraded.argv.iter().position(|t| t == "--name").unwrap();
-        let name = degraded
-            .argv
-            .get(at + 1)
-            .map(String::as_str)
-            .unwrap_or_default();
-        assert!(crate::team_names::valid_person_name(name), "{name}");
-    }
-
-    /// A plan-ready node derives /target, and a /target payload agrees with
-    /// it, so the spawn passes. The note that rides the derivation
-    /// ("command=lifecycle(plan ready -> /target)") is display text: feeding
-    /// it to the decide as the node's command refused every /target payload.
-    #[test]
-    fn a_plan_ready_node_passes_a_target_payload() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let plan = dir.path().join("plan.md");
-        std::fs::write(
-            &plan,
-            "---\nstatus: ready\nkind: plan\n---\n\n## Execution Strategy\n\none wave.\n",
-        )
-        .unwrap();
-        let entries = vec![serde_json::json!({
-            "id": "x-bbbb", "slug": "x-bbbb", "title": "the drag", "type": "feature",
-            "status": "ready", "priority": "p2", "project": "proj", "domain": "code",
-            "created_at": "2026-09-07T00:00:00Z",
-            "plan_path": plan.display().to_string(),
-        })];
-        crate::graph_store::seed_rows(&dir.path().join("graph.json"), &entries).unwrap();
-        let prior = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", dir.path());
-        let argv: Vec<String> = [
-            "spawn",
-            "--node",
-            "x-bbbb",
-            "--message",
-            "/fno:target x-bbbb fix the drag",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let outcome = node_seed_rewrite(&argv);
-        match prior {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        let (rewritten, profile) = outcome.unwrap();
-        assert_eq!(rewritten, argv);
-        assert_eq!(profile, None);
-    }
-
-    /// A plan doc hand-stamped `status: draft` reads the design rung, so a
-    /// `/fno:blueprint` payload on the node admits instead of refusing
-    /// `plan rung "unreadable"` - the lead's re-plan door through --node.
-    #[test]
-    fn a_draft_plan_node_passes_a_blueprint_payload() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let plan = dir.path().join("plan.md");
-        std::fs::write(
-            &plan,
-            "---\nstatus: draft\nkind: plan\n---\n\n## Execution Strategy\n\none wave.\n",
-        )
-        .unwrap();
-        let entries = vec![serde_json::json!({
-            "id": "x-eeee", "slug": "x-eeee", "title": "the replan", "type": "feature",
-            "status": "ready", "priority": "p2", "project": "proj", "domain": "code",
-            "created_at": "2026-09-07T00:00:00Z",
-            "plan_path": plan.display().to_string(),
-        })];
-        crate::graph_store::seed_rows(&dir.path().join("graph.json"), &entries).unwrap();
-        let prior = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", dir.path());
-        let argv: Vec<String> = [
-            "spawn",
-            "--node",
-            "x-eeee",
-            "--message",
-            "/fno:blueprint x-eeee re-plan the stale draft",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let outcome = node_seed_rewrite(&argv);
-        match prior {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        let (rewritten, profile) = outcome.expect("a draft-plan node admits a blueprint payload");
-        assert_eq!(rewritten, argv);
-        assert_eq!(profile, None);
-    }
-
-    /// The filing's measured shape: a planless low node derives /target by the
-    /// lean-dispatch arm, and its /fno:target payload passes. The lean-dispatch
-    /// note is long prose ("lean dispatch: planless low node plans inline..."),
-    /// which is exactly what the wrong-element read fed to the decide.
-    #[test]
-    fn a_planless_low_node_passes_a_target_payload() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let entries = vec![serde_json::json!({
-            "id": "x-cccc", "slug": "x-cccc", "title": "the drag", "type": "feature",
-            "status": "idea", "priority": "p2", "project": "proj", "domain": "code",
-            "created_at": "2026-09-07T00:00:00Z", "difficulty": "low",
-        })];
-        crate::graph_store::seed_rows(&dir.path().join("graph.json"), &entries).unwrap();
-        let prior = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", dir.path());
-        let argv: Vec<String> = [
-            "spawn",
-            "--node",
-            "x-cccc",
-            "--message",
-            "/fno:target x-cccc fix the drag",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let outcome = node_seed_rewrite(&argv);
-        match prior {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        let (rewritten, profile) = outcome.unwrap();
-        assert_eq!(rewritten, argv);
-        assert_eq!(profile, None);
-    }
-
-    /// A prompt that is one resolvable node id reads as the target command
-    /// for it, so the worker starts and its name comes from the node.
-    #[test]
-    fn a_bare_node_id_prompt_becomes_the_target_command_and_names_the_worker() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let tmp = tempfile::tempdir().unwrap();
-        let saved = std::env::var_os("FNO_STATE_DIR");
-        std::env::set_var("FNO_STATE_DIR", tmp.path());
-        crate::graph_store::seed_rows(
-            &crate::state_layout::graph_anchor(tmp.path()),
-            &[serde_json::json!({
-                "id": "x-aaaa",
-                "slug": "spawn-bare-node-names",
-                "title": "t",
-                "status": "idea",
-                "project": "fno"
-            })],
-        )
-        .unwrap();
-        let run = |argv: &[&str]| {
-            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-            normalize(&with_bare_node_seed(&argv, tmp.path()), None, tmp.path()).argv
-        };
-        let claude = run(&["spawn", "x-aaaa"]);
-        let codex = run(&["spawn", "-H", "codex", "x-aaaa"]);
-        let unknown = run(&["spawn", "x-0000"]);
-        match saved {
-            Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-            None => std::env::remove_var("FNO_STATE_DIR"),
-        }
-        assert_eq!(
-            claude,
-            ["spawn", "--name", "t-spawn-bare-node", "/fno:target x-aaaa"]
-        );
-        assert_eq!(codex.last().map(String::as_str), Some("$fno:target x-aaaa"));
-        assert_eq!(unknown.last().map(String::as_str), Some("x-0000"));
-    }
-
-    /// AC3: muse joins the covered harnesses. A measured missing pack
-    /// refuses with the install command; ok and None fail open.
-    #[test]
-    fn a_muse_command_seed_refuses_when_the_plugin_is_missing() {
-        let refusal = cannot_fire_refusal("/target x-1", "muse", Some("missing"));
-        assert!(
-            refusal
-                .as_deref()
-                .is_some_and(|r| r.contains("fno config plugin install muse")),
-            "{refusal:?}"
-        );
-        assert_eq!(cannot_fire_refusal("/target x-1", "muse", Some("ok")), None);
-        assert_eq!(cannot_fire_refusal("/target x-1", "muse", None), None);
-    }
-}
+#[path = "spawn_admission_tests.rs"]
+mod tests;

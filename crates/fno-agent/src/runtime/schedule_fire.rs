@@ -138,7 +138,14 @@ fn priority_rank(word: &str) -> Option<u8> {
 /// passes the axis (spawn_gate_lanes share_reading), so a missed
 /// scheduler never wedges the fire.
 pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
-    let mut argv = row.argv.clone();
+    // A row stored before the schedule-time refusal can carry a
+    // caller-relative anchor. It fires as an unshown thread, never a
+    // refusal: one refused fire would end an --every series.
+    let mut argv = if sched::relative_placement(&row.argv).is_some() {
+        sched::unshown_thread_argv(&row.argv)
+    } else {
+        row.argv.clone()
+    };
     let has_flag = |name: &str| {
         row.argv
             .iter()
@@ -350,10 +357,16 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
         }
         Err(_) => "fire subprocess failed".to_string(),
     };
+    let unshown = sched::relative_placement(&row.argv);
+    let reading = match unshown {
+        Some(why) => format!("started unshown as a thread ({why}); {reading}"),
+        None => reading,
+    };
     let fired = matches!(&output, Ok(out) if out.code == 0);
     if fired {
         // R9: the journal row below is the durable record of the fire.
-        sched::set_state(home, &row.id, sched::RowState::Fired, None).ok();
+        let note = unshown.map(|_| reading.as_str());
+        sched::set_state(home, &row.id, sched::RowState::Fired, note).ok();
         journal(home, KIND_FIRED, row, Some(reading.as_str()));
         if let sched::Trigger::Every { interval_secs } = &row.trigger {
             let next = row.fire_at_utc.unwrap_or(now) + chrono::Duration::seconds(*interval_secs);
@@ -437,76 +450,5 @@ fn journal(home: &AgentsHome, kind: &str, row: &sched::ScheduledSpawn, detail: O
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::spawn::spawn_schedule::{RowState, Trigger};
-    use chrono::TimeZone;
-
-    fn now_utc() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap()
-    }
-
-    fn sample_row(trigger: Trigger) -> sched::ScheduledSpawn {
-        sched::ScheduledSpawn {
-            id: "ss-test".into(),
-            fire_at_utc: None,
-            trigger,
-            grace_secs: 3600,
-            force: false,
-            node: None,
-            argv: vec!["w1".into(), "say hi".into()],
-            cwd: std::path::PathBuf::from("/tmp"),
-            scheduler_session: String::new(),
-            state: RowState::Pending,
-            last_gate_reading: None,
-            created_at_utc: now_utc(),
-            last_attempt_utc: None,
-        }
-    }
-
-    #[test]
-    fn a_timed_row_due_now_decides_fire() {
-        let mut row = sample_row(Trigger::At);
-        row.fire_at_utc = Some(now_utc() - chrono::Duration::minutes(1));
-        assert!(matches!(decide(&row, now_utc()), FireDecision::Fire));
-    }
-
-    #[test]
-    fn a_row_past_grace_decides_missed() {
-        let mut row = sample_row(Trigger::At);
-        row.fire_at_utc = Some(now_utc() - chrono::Duration::hours(2));
-        assert!(matches!(decide(&row, now_utc()), FireDecision::Missed));
-    }
-
-    #[test]
-    fn a_future_row_waits() {
-        let mut row = sample_row(Trigger::At);
-        row.fire_at_utc = Some(now_utc() + chrono::Duration::hours(1));
-        assert!(matches!(decide(&row, now_utc()), FireDecision::Retry));
-    }
-
-    #[test]
-    fn an_on_row_counts_its_grace_from_creation() {
-        let mut row = sample_row(Trigger::On {
-            command: "true".into(),
-        });
-        row.created_at_utc = now_utc() - chrono::Duration::hours(2);
-        assert!(matches!(decide(&row, now_utc()), FireDecision::Missed));
-        row.created_at_utc = now_utc();
-        assert!(matches!(decide(&row, now_utc()), FireDecision::Retry));
-    }
-
-    #[test]
-    fn the_fire_argv_reenters_with_force_and_scheduler() {
-        let mut row = sample_row(Trigger::At);
-        row.force = true;
-        row.scheduler_session = "t-sched".into();
-        let argv = fire_argv(&row);
-        assert!(argv.contains(&"--force".to_string()));
-        assert!(argv.contains(&"--spawned-by".to_string()));
-        assert!(argv.contains(&"t-sched".to_string()));
-        assert!(argv
-            .windows(2)
-            .any(|w| w == ["agents".to_string(), "spawn".to_string()]));
-    }
-}
+#[path = "schedule_fire_tests.rs"]
+mod tests;

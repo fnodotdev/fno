@@ -26,7 +26,7 @@ use rio_vt::selection::{Selection, SelectionType};
 
 use fno_proto::vt_text::square_text_char;
 
-use crate::proto::{cell_flags, BlockDir, BlockMeta, BlockSel, Cell, Color, Frame};
+use crate::proto::{cell_flags, BlockDir, BlockMeta, BlockSel, BlockSpan, Cell, Color, Frame};
 
 pub use fno_proto::layout::ShellActivity;
 
@@ -39,6 +39,38 @@ pub struct LinkSpan {
     /// Pane-local `(row, col)` viewport cells inside the current viewport.
     pub cells: Vec<(u16, u16)>,
 }
+
+/// One soft-wrap-joined line of pane text: each char, and the viewport cell
+/// it shows in (`None` when scrolled out of view).
+#[derive(Debug, Clone)]
+pub struct TextLine {
+    pub chars: Vec<char>,
+    pub cells: Vec<Option<(u16, u16)>>,
+    /// Its last ink sits at the content edge, so an app may have hard-wrapped
+    /// it onto the next line.
+    pub reaches_edge: bool,
+}
+
+/// The raw text around one cell, for the image resolver. Nothing in it is
+/// validated: the hyperlink's target is whatever the pane printed.
+#[derive(Debug, Clone)]
+pub struct LinkWindow {
+    /// The pointed line and up to two lines either side of it.
+    pub lines: Vec<TextLine>,
+    /// The pointed line's index in `lines`, and the pointed char in it.
+    pub line: usize,
+    pub at: usize,
+    pub hyperlink: Option<LinkSpan>,
+    /// The pointed line is in the draft that holds the cursor.
+    pub composing: bool,
+}
+
+/// How many columns of border and padding an app keeps right of its text.
+const CONTENT_EDGE_SLOP: usize = 8;
+
+/// How a row starts where a draft ends: Claude's rules around its composer,
+/// and the prompt glyph that opens a Claude or Codex message.
+const DRAFT_EDGES: [&str; 4] = ["────", "━━━━", "❯", "›"];
 
 /// Default grid until the first client reports its real size. 24x80 is the
 /// historical terminal default (matches the fno-agent drive fallback).
@@ -522,7 +554,51 @@ impl Pane {
             cursor_visible: !scrolled && self.term.mode().contains(Mode::SHOW_CURSOR),
             scroll_offset: offset.max(0).min(u16::MAX as i32) as u16,
             history_lines,
+            blocks: self.block_spans(),
         }
+    }
+
+    /// The completed command blocks that touch the viewport, as inclusive
+    /// viewport rows. A viewport row `r` holds absolute row `viewport_top_abs()
+    /// + r`. A running block is left out: a pick selects finished output only.
+    /// The alternate screen (vim) has no blocks, so it gets none. Anchors drift
+    /// under reflow, so rows clamp into the viewport and a client picks a block
+    /// by `seq`, never by row.
+    fn block_spans(&self) -> Vec<BlockSpan> {
+        let rows = self.rows as i64;
+        if rows == 0 || self.term.mode().contains(Mode::ALT_SCREEN) {
+            return Vec::new();
+        }
+        let top = self.viewport_top_abs();
+        self.blocks
+            .iter()
+            .filter_map(|b| {
+                // `end_abs` is the row the next prompt lands on, so a block's
+                // own rows stop one short of it: two blocks never share a row.
+                let (first, last) = (b.start_abs - top, (b.end_abs - 1).max(b.start_abs) - top);
+                if last < 0 || first >= rows {
+                    return None;
+                }
+                Some(BlockSpan {
+                    seq: b.seq,
+                    top: first.clamp(0, rows - 1) as u16,
+                    bottom: last.clamp(0, rows - 1) as u16,
+                    exit: b.exit,
+                    selected: self.selected_block == Some(b.seq),
+                })
+            })
+            .collect()
+    }
+
+    /// Select block `seq` and bring it into view, as a gutter click. `false`
+    /// when the pane no longer retains it.
+    pub fn block_pick(&mut self, seq: u64) -> bool {
+        if !self.blocks.iter().any(|b| b.seq == seq) {
+            return false;
+        }
+        self.set_block_selection(seq);
+        self.selected_block = Some(seq);
+        true
     }
 
     /// The visible screen as trimmed plain text (test/debug helper; the wire
@@ -609,31 +685,18 @@ impl Pane {
 
     // -- Links --------------------------------------------------------
 
-    /// The URL under viewport cell `(row, col)`, or `None`.
-    ///
-    /// OSC 8 wins when present: an app that declared a hyperlink knows where
-    /// the cell points, and its display text need not resemble a URL at all.
-    /// Everything else is linkified from the text, because the common case is a
-    /// plain URL printed by a tool that never heard of OSC 8.
-    ///
-    /// Returns only what the pane-sourced gates accept: web URLs pass
-    /// [`crate::link::is_openable`], and a detected path comes back as a
-    /// strict [`crate::link::FILE_SCHEME`] URI. The OSC 8 URI is chosen by
-    /// whatever runs in the pane, so the allowlist is applied at this end
-    /// rather than trusted to the client.
-    pub fn link_at(&self, row: u16, col: u16, cwd: &str) -> Option<String> {
-        self.link_span(row, col, cwd).map(|span| span.uri)
-    }
-
     /// One resolved link: the validated URI plus every VISIBLE pane-local cell
     /// belonging to it, so a hover affordance can underline exactly what a
-    /// click would open. The click path keeps [`Pane::link_at`] as the URI-only
-    /// projection of this match, so click and hover cannot disagree.
+    /// click would open. Click and hover read this one match, so they cannot
+    /// disagree.
     ///
     /// fno's own protocol tokens (`@handle`, a bare `fmail-` id) outrank
     /// everything else on the line, OSC 8 included: an app may hyperlink-wrap
     /// them, but the landing (the Messages thread) is fno's to name. OSC 8
-    /// then wins over the plain-text linkify pass (see `link_at`).
+    /// then wins over the plain-text linkify pass: an app that declared a link
+    /// knows where the cell points. The pane chose that URI, so only what
+    /// [`crate::link::is_openable`] passes comes back, and a detected path is a
+    /// strict [`crate::link::FILE_SCHEME`] URI.
     ///
     /// `cwd` is the pane's live working directory, from which bare relative
     /// candidates are resolved; see [`crate::link::find_paths`].
@@ -701,26 +764,31 @@ impl Pane {
             }
         }
         if let Some(h) = self.term.cell_hyperlink(point.row, point.col) {
-            // OSC 8 wins when present (see `link_at`); the span is the run of
+            // OSC 8 wins when present (see `link_span`); the span is the run of
             // cells carrying the SAME anchor, soft wraps included.
             let uri = h.uri().to_string();
             let anchor = h.clone();
-            return crate::link::is_openable(&uri).then(|| LinkSpan {
-                uri,
-                cells: self.osc8_span_cells(point, &anchor),
-            });
+            return (crate::link::is_openable(&uri) || crate::fno_link::parse(&uri).is_ok()).then(
+                || LinkSpan {
+                    uri,
+                    cells: self.osc8_span_cells(point, &anchor),
+                },
+            );
         }
         let (text, points) = line?;
         let idx = points.iter().position(|p| *p == point)?;
         if let Some((start, end)) = crate::link::find_urls(&text)
             .into_iter()
+            .chain(crate::fno_link::find_links(&text))
             .find(|&(a, b)| idx >= a && idx < b)
         {
             let uri: String = text.chars().skip(start).take(end - start).collect();
-            return crate::link::is_openable(&uri).then(|| LinkSpan {
-                uri,
-                cells: self.visible_cells(&points[start..end]),
-            });
+            return (crate::link::is_openable(&uri) || crate::fno_link::parse(&uri).is_ok()).then(
+                || LinkSpan {
+                    uri,
+                    cells: self.visible_cells(&points[start..end]),
+                },
+            );
         }
         let hit = crate::link::find_paths(&text, Path::new(cwd))
             .into_iter()
@@ -729,6 +797,108 @@ impl Pane {
             uri: hit.uri,
             cells: self.visible_cells(&points[hit.start..hit.end]),
         })
+    }
+
+    /// The text and raw hyperlink around viewport cell `(row, col)`.
+    pub fn link_window(&self, row: u16, col: u16) -> Option<LinkWindow> {
+        let point = self.viewport_point(row, col);
+        let (text, points) = self.logical_line(point.row)?;
+        let at = points.iter().position(|p| *p == point)?;
+        let ((first, last), _, _) = self.wrap_region(point.row);
+        let grid = &self.term.grid;
+        let (top, bottom) = (grid.topmost_line().0, grid.bottommost_line().0);
+
+        let mut before = Vec::new();
+        let mut edge = first;
+        while before.len() < 2 && edge > top {
+            let above = Line(edge - 1);
+            let Some((text, points)) = self.logical_line(above) else {
+                break;
+            };
+            edge = self.wrap_region(above).0 .0;
+            before.push(self.text_line(&text, &points));
+        }
+        before.reverse();
+        let line = before.len();
+        let mut lines = before;
+        lines.push(self.text_line(&text, &points));
+        let mut edge = last;
+        while lines.len() < line + 3 && edge < bottom {
+            let below = Line(edge + 1);
+            let Some((text, points)) = self.logical_line(below) else {
+                break;
+            };
+            edge = self.wrap_region(below).0 .1;
+            lines.push(self.text_line(&text, &points));
+        }
+
+        let hyperlink = self
+            .term
+            .cell_hyperlink(point.row, point.col)
+            .map(|anchor| LinkSpan {
+                uri: anchor.uri().to_string(),
+                cells: self.osc8_span_cells(point, &anchor),
+            });
+        Some(LinkWindow {
+            lines,
+            line,
+            at,
+            hyperlink,
+            // Only a placeholder asks, and the walk is too dear for each hover.
+            composing: text.contains("[Image ") && self.in_draft(first, last),
+        })
+    }
+
+    /// Whether lines `first..=last` share the cursor's draft: no edge lies
+    /// between them. A draft may hold blank lines, so a blank is no edge,
+    /// except under OpenCode's bar, which every row of its draft carries.
+    fn in_draft(&self, first: i32, last: i32) -> bool {
+        let cursor = self.term.cursor().pos.row.0;
+        let (from, to) = if cursor < first {
+            (cursor + 1, first)
+        } else if cursor > last {
+            (last + 1, cursor)
+        } else {
+            return true;
+        };
+        if to - from >= i32::from(self.rows) {
+            return false;
+        }
+        let line = |row: i32| self.logical_line(Line(row)).map(|(text, _)| text);
+        let bar = |text: &str| text.trim_start().starts_with('┃');
+        let Some(pointed) = line(first) else {
+            return false;
+        };
+        let barred = bar(&pointed);
+        // An edge starts at column 0. A draft indents what is typed or pasted.
+        !(from..=to).any(|row| {
+            line(row).is_none_or(|text| {
+                DRAFT_EDGES.iter().any(|edge| text.starts_with(edge)) || (barred && !bar(&text))
+            })
+        })
+    }
+
+    fn text_line(&self, text: &str, points: &[Pos]) -> TextLine {
+        let (offset, rows) = (self.display_offset() as i32, i32::from(self.rows));
+        let ink = text
+            .chars()
+            .zip(points)
+            .filter(|(c, _)| !c.is_whitespace() && *c != '│' && *c != '\0')
+            .last();
+        let last_row = points.last().map(|p| p.row);
+        let edge = usize::from(self.cols).saturating_sub(CONTENT_EDGE_SLOP);
+        TextLine {
+            chars: text.chars().collect(),
+            cells: points
+                .iter()
+                .map(|point| {
+                    Self::point_to_viewport(offset, *point)
+                        .filter(|p| p.row.0 < rows)
+                        .map(|p| (p.row.0 as u16, p.col.0 as u16))
+                })
+                .collect(),
+            reaches_edge: ink.is_some_and(|(_, p)| Some(p.row) == last_row && p.col.0 >= edge),
+        }
     }
 
     /// Map grid points to pane-local viewport cells, dropping everything the
@@ -2561,24 +2731,23 @@ mod tests {
 
     #[test]
     fn link_refusal_rows() {
-        // A pane's output chooses this URI. `open(1)` would act on file:// and
-        // on registered app schemes, so the grid walk must drop it.
-        let mut pane = Pane::new(4, 40);
-        pane.feed(b"\x1b]8;;file:///etc/passwd\x07innocent\x1b]8;;\x07");
-        assert_eq!(pane.link_at(0, 2, "/nonexistent"), None);
-
         // The click column is clamped into the grid; a click on padding finds
         // no link rather than panicking or reaching the previous row's URL.
         let mut pane = Pane::new(4, 20);
         pane.feed(b"https://example.com");
-        assert_eq!(pane.link_at(3, 19, "/nonexistent"), None);
         assert_eq!(
-            pane.link_at(200, 200, "/nonexistent"),
+            pane.link_span(3, 19, "/nonexistent").map(|span| span.uri),
+            None
+        );
+        assert_eq!(
+            pane.link_span(200, 200, "/nonexistent")
+                .map(|span| span.uri),
             None,
             "out-of-range click clamps"
         );
 
-        // The allowlist applies to the span exactly as it does to the click.
+        // A pane's output chooses this URI. `open(1)` would act on file:// and
+        // on registered app schemes, so the grid walk must drop it.
         // Positive control beside it: a safe anchor in the same pane resolves.
         // Visible text: "bad good".
         let mut pane = Pane::new(4, 60);
@@ -2685,12 +2854,6 @@ mod tests {
         assert_eq!(
             span.uri, url,
             "a wrapped URL must resolve whole; a prefix is a different address"
-        );
-
-        // Click and hover cannot disagree: the projection answers the same URI.
-        assert_eq!(
-            pane.link_at(0, 0, "/nonexistent").as_deref(),
-            Some(url.as_str())
         );
 
         // OSC 8: the span is the run of cells carrying the SAME anchor. A
@@ -3116,6 +3279,38 @@ mod tests {
         run_named(&mut pane, "echo two", "d\ne\nf", 0);
         run_named(&mut pane, "echo three", "g\nh\ni", 0);
         pane
+    }
+
+    #[test]
+    fn the_frame_names_each_visible_block_and_a_pick_selects_one() {
+        let mut pane = three_blocks();
+        let frame = pane.frame();
+        // Every span sits inside the viewport, and the newest block ends it.
+        assert!(!frame.blocks.is_empty(), "blocks ride the frame");
+        assert!(frame
+            .blocks
+            .iter()
+            .all(|b| b.top <= b.bottom && b.bottom < frame.rows));
+        assert!(frame.blocks.iter().all(|b| !b.selected));
+
+        assert!(pane.block_pick(1));
+        let picked: Vec<u64> = pane
+            .frame()
+            .blocks
+            .iter()
+            .filter(|b| b.selected)
+            .map(|b| b.seq)
+            .collect();
+        assert_eq!(
+            picked,
+            vec![1],
+            "the pick brings block 1 into view, selected"
+        );
+
+        assert!(
+            !pane.block_pick(99),
+            "a block the pane no longer holds is refused"
+        );
     }
 
     #[test]

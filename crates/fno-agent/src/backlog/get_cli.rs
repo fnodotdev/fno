@@ -105,7 +105,9 @@ Read one node as JSON. The id is a node id, slug, or bare hex.
 Options:
       --field NAME  Print one field. A missing field prints null.
       --grouped     Group the fields by section.
-      --strict      Read the live graph only, never the archive.
+      --strict      Read the live graph only, never the archive. A four to
+                    eight digit number that only a display number names
+                    refuses and names both readings.
       --trace       Print the node's history as JSON.
   -J, --json        Accepted and unchanged: the output is already JSON.
   -h, --help        Print help.
@@ -225,6 +227,9 @@ pub fn run(tail: &[String]) -> i32 {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        if args.render.strict && number_tier_only(hit, &id, args.id) {
+            return refuse_number_collision(&id, args.id);
+        }
         return serve_loaded(&graph_path, &id, false, &args.render, &args.id);
     }
     let archived: Vec<Value> = index
@@ -288,6 +293,30 @@ pub fn run(tail: &[String]) -> i32 {
             "ok": false,
             "error": message,
         }))
+    );
+    1
+}
+
+/// A hash-width token (`ab-2844`: four to eight decimal digits) that reached its
+/// node only through the display-number tier. Such a token is also the shape of
+/// an all-digit hash id, so the id tier's miss and the number tier's hit
+/// disagree about what the caller named.
+fn number_tier_only(hit: &Value, hit_id: &str, query: &str) -> bool {
+    let digits = query.split_once('-').map_or("", |(_, d)| d);
+    let hash_width = (4..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+    hash_width && hit_id != query && !super::node_ref::entry_aliases(hit).contains(&query)
+}
+
+/// The `--strict` refusal for a number-tier-only hit: names both readings and
+/// serves neither.
+fn refuse_number_collision(node: &str, query: &str) -> i32 {
+    let message = format!(
+        "No node with id '{query}' in the live graph. '{query}' is also the display number of {node}: \
+         run `fno backlog get {node}` to read that node."
+    );
+    println!(
+        "{}",
+        py_json_compact(&json!({"ok": false, "error": message}))
     );
     1
 }
@@ -566,26 +595,5 @@ fn served_store_path(graph_path: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn fixture_entries() -> Vec<Value> {
-        vec![
-            json!({"id": "ab-aaaaaaaa", "slug": "alpha-node", "title": "Alpha node"}),
-            json!({"id": "ab-bbbbbbbb", "slug": "beta-node", "title": "Beta node"}),
-        ]
-    }
-
-    #[test]
-    fn tiers_exact_id_slug_and_bare_hex() {
-        // The `ab-` fixture keeps the bare-hex tier hermetic: the legacy
-        // prefix is always tried second, whatever the machine's config says.
-        let entries = fixture_entries();
-        assert!(resolve_tiers(&entries, "ab-bbbbbbbb").is_some());
-        assert!(resolve_tiers(&entries, "ALPHA-NODE").is_some());
-        assert!(resolve_tiers(&entries, "aaaaaaaa").is_some());
-        assert!(resolve_tiers(&entries, "AAAAAAAA").is_none());
-        assert!(resolve_tiers(&entries, "ab-zzzzzzzz").is_none());
-    }
-}
+#[path = "get_cli_tests.rs"]
+mod tests;

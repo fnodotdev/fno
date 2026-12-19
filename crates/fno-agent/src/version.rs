@@ -1,9 +1,9 @@
 //! Shared version reporter for the fno-agent bins (client, daemon, worker).
 //!
-//! All three bins bake in the same crate-wide build.rs env vars
+//! The client bin bakes in the crate-wide build.rs env vars
 //! (`FNO_AGENT_GIT_REV` / `FNO_AGENT_CRATES_REV` / `FNO_AGENT_GIT_DIRTY`) via
-//! `env!`, so one reporter lets `fno doctor update` interrogate each bin's `crates_rev`
-//! and verify the whole triad is the SAME build, not merely present.
+//! `env!`, so one reporter lets `fno doctor update` interrogate its `crates_rev`
+//! and verify the pair (client and image) is the SAME build, not merely present.
 
 use serde_json::json;
 
@@ -25,7 +25,7 @@ pub fn version_json() -> serde_json::Value {
         "dirty": env!("FNO_AGENT_GIT_DIRTY") == "1",
         "profile": profile,
         // The retirement receipt's build pin, readable off every bin so the
-        // triad's agreement is checkable from outside a single process.
+        // pair's agreement is checkable from outside a single process.
         "build": crate::gc_verify::current_build(),
     })
 }
@@ -53,16 +53,5 @@ pub fn print_version(json_out: bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn version_json_carries_crates_rev_and_git_rev() {
-        // build.rs always sets both env vars (falling back to "unknown"), so the
-        // keys are present for `fno doctor` to read the rust-staleness signal
-        // off the resolved binary without an external marker.
-        let v = version_json();
-        assert!(v.get("crates_rev").and_then(|x| x.as_str()).is_some());
-        assert!(v.get("git_rev").and_then(|x| x.as_str()).is_some());
-    }
-}
+#[path = "version_tests.rs"]
+mod tests;

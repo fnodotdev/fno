@@ -27,9 +27,14 @@
 .panel{border:1px solid var(--surface0);background:var(--mantle);padding:10px 12px;display:flex;flex-direction:column;gap:6px}.panel h2,.panel h3{margin:4px 0 2px;font-size:11px;color:var(--overlay1);font-weight:700}.panel h2::before,.panel h3::before{content:"## "}
 .lk{display:flex;align-items:center;gap:10px;padding:6px 8px;border:1px solid var(--surface0);background:var(--base)}.lt{display:flex;flex-direction:column;min-width:0;gap:2px;flex:1}.lt b{font-weight:600;overflow-wrap:anywhere}.lt code{font:inherit;font-size:11px;color:var(--yellow);overflow-wrap:anywhere}
 .empty{color:var(--overlay1);margin:0}.qrow{cursor:pointer}
+/* Planning: the desktop column's rows, beside Waiting on you on a wide page. */
+.board{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:12px;align-items:start}@media (max-width:900px){.board{grid-template-columns:minmax(0,1fr)}}
+#planning{display:flex;flex-direction:column;gap:8px}#planning .err{color:var(--red)}.phint{margin:0;font-size:11px;color:var(--overlay1)}
+.plan{display:flex;flex-direction:column;gap:2px}.phead{display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--overlay1);white-space:nowrap}.pg{width:2ch;flex:none}.pstate{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}.ptitle{padding-left:calc(2ch + 8px);overflow-wrap:anywhere}
+.popen{color:var(--overlay1);text-decoration:none;padding:0 2px}.popen:hover,.popen:focus-visible{color:var(--text)}
 .ans{display:flex;flex-direction:column;gap:8px}.ans .opts{display:flex;flex-direction:column;gap:6px}.ans .lkb{text-align:left;min-height:30px;padding:4px 10px}.ans .lkb[disabled]{opacity:.5;cursor:default}.ans textarea{width:100%;box-sizing:border-box;min-height:56px;resize:vertical;background:var(--base);border:1px solid var(--surface1);color:var(--text);padding:6px 8px;font:12px var(--mono)}.ans .note{margin:0;font-size:11.5px;color:var(--subtext0);overflow-wrap:anywhere}.ans .note.err{color:var(--red);border-left:2px solid var(--red);padding-left:8px}.ans .note.ok{color:var(--text)}
 .filters{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.filters label{font-size:12px;color:var(--overlay1);margin-right:2px}
-.chip{border:1px solid var(--surface1);background:var(--base);color:var(--subtext0);font-size:12px;padding:3px 10px;cursor:pointer;min-height:26px}.chip:hover{border-color:var(--text)}.chip[aria-pressed="true"]{color:var(--text);border-color:var(--text)}.chip[aria-checked="true"]{background:var(--text);color:var(--base);border-color:var(--text)}
+.chip{border:1px solid var(--surface1);background:var(--base);color:var(--subtext0);font-size:12px;padding:3px 10px;cursor:pointer;min-height:26px}.chip:hover{border-color:var(--text)}.chip[aria-pressed="true"]{color:var(--text);border-color:var(--text)}.chip[aria-checked="true"],.ans .lkb[aria-checked="true"]{background:var(--text);color:var(--base);border-color:var(--text)}
 .view{display:flex;flex-direction:column;gap:12px}.view[hidden]{display:none}
 .stage{position:relative;height:min(76vh,780px);min-height:420px;overflow:hidden;border:1px solid var(--surface0);background:var(--base)}.stage canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}.stage canvas.dragging{cursor:grabbing}
 .layouts{position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--mantle);border:1px solid var(--surface0);z-index:2;max-width:calc(100% - 24px);overflow-x:auto}.layouts .lbl{font-size:12px;color:var(--overlay1);padding:0 2px;white-space:nowrap}.layouts .chip{white-space:nowrap}
@@ -69,7 +74,10 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
       <div class="hint">Hover to fire · click for details · drag to pan · scroll to zoom</div>
       <div class="tip" id="tip"></div>
     </section>
-    <section class="panel" aria-label="Waiting on you"><h2>Waiting on you</h2><div id="waiting"></div></section>
+    <div class="board">
+      <section class="panel" aria-label="Planning"><h2>Planning</h2><div id="planning"><p class="empty">reading the plans</p></div></section>
+      <section class="panel" aria-label="Waiting on you"><h2>Waiting on you</h2><div id="waiting"></div></section>
+    </div>
   </div>
   <section class="tablewrap" id="view-table" hidden aria-label="Seats">
     <div class="ttools"><input id="filter" type="search" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Filter by seat, node, title, model, session id" aria-label="Filter seats"><span id="rowcount"></span></div>
@@ -95,6 +103,9 @@ const el = (tag, cls, text) => {
   return n;
 };
 const ago = (s) => s == null ? "unknown" : s < 90 ? s + "s" : s < 5400 ? Math.round(s / 60) + "m" : s < 172800 ? Math.round(s / 3600) + "h" : Math.round(s / 86400) + "d";
+// The label before the first dot: a router's DNS suffix tells the reader
+// nothing; the stored host stays whole and only the display trims.
+const shortHost = (h) => h == null ? h : h.split(".")[0];
 const dot = (state) => { const d = el("i", "dot"); d.style.background = "var(--" + state + ")"; return d; };
 const mdbox = (text, none) => {
   const d = el("div", text ? "dbox" : "dbox none");
@@ -153,7 +164,7 @@ function waiting(model) {
   const qs = (w.questions || []).filter((x) => !answered.has(x.id));
   const hosts = [...new Set(qs.map((q) => q.host))].sort((a, b) => (a != null) - (b != null) || String(a).localeCompare(String(b)));
   for (const host of hosts) {
-    box.append(el("h3", null, host == null ? "this machine" : host));
+    box.append(el("h3", null, host == null ? "this machine" : shortHost(host)));
     for (const q of qs.filter((x) => x.host === host)) {
       const r = el("div", "lk"), t = el("span", "lt");
       r.dataset.fno = "question_row";
@@ -165,6 +176,61 @@ function waiting(model) {
       r.classList.add("qrow");
       r.append(t);
       box.append(r);
+    }
+  }
+  if (w.mine_error) box.append(el("p", "empty", "mine not read: " + w.mine_error));
+  const mine = w.mine || [];
+  if (mine.length) {
+    box.append(el("h3", null, "Mine"));
+    const note = el("p", "note");
+    const send = async (body, c) => {
+      if (c) c.disabled = true;
+      let res = null, text = "";
+      try {
+        res = await fetch((nav ? nav.dataset.base : "./") + "hq/mine/do?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+        text = (await res.text()).trim();
+      } catch (e) { text = String(e.message || e); }
+      if (res && res.ok) {
+        toast("Recorded");
+        if (body.action === "add") load();
+        return;
+      }
+      note.textContent = text || "Refused (" + (res ? res.status : "no reply") + ")";
+      note.className = "note err";
+      note.setAttribute("role", "alert");
+      if (c) c.disabled = false;
+    };
+    const rowFor = (m) => {
+      const r = el("div", "lk qrow"), t = el("span", "lt");
+      r.dataset.fno = "mine_row";
+      t.append(el("b", null, m.text));
+      t.append(el("code", null, ["n" + m.n, m.node || "no node", m.done ? "done" : "open"].join(" · ")));
+      r.append(t);
+      if (canAnswer) {
+        const b = el("button", "lkb", m.done ? "Undo" : "Done");
+        b.dataset.fno = m.done ? "mine_undo" : "mine_done";
+        b.onclick = () => send({action: "done", n: m.n}, b);
+        r.append(b);
+        const drop = el("button", "lkb", "Drop");
+        drop.dataset.fno = "mine_drop";
+        drop.onclick = () => send({action: "drop", n: m.n}, drop);
+        r.append(drop);
+      }
+      return r;
+    };
+    for (const m of mine) {
+      const r = rowFor(m);
+      r.append(note);
+      box.append(r);
+    }
+    if (canAnswer) {
+      const addField = el("input");
+      addField.placeholder = "Add an item";
+      addField.setAttribute("aria-label", "Add an item to Mine");
+      const addBtn = el("button", "lkb", "Add");
+      addBtn.dataset.fno = "mine_add";
+      addBtn.onclick = () => { if (addField.value.trim()) send({action: "add", text: addField.value}, addBtn); };
+      box.append(el("div", "lk"), addField, addBtn);
     }
   }
   if (w.prs_error) box.append(el("p", "empty", "PRs not read: " + w.prs_error + "; showing the last read"));
@@ -180,9 +246,49 @@ function waiting(model) {
   if (!qs.length && !prs.length && !w.questions_error && !w.prs_error) box.append(el("p", "empty", "Nothing waits on you (read " + ago(model.age_s) + " ago)"));
 }
 
-// The drawer's answer controls. A read-only bridge draws none. One POST per
-// click: the buttons disable while it runs, and a refusal prints the bridge's
-// own line and frees them. Every string reaches the page through textContent.
+// Planning: the desktop column's words and glyphs (fno-app orchestration.rs
+// plan_glyph, plan_state, wave_cell), so the two hosts read the same.
+const PLAN_GLYPH = {in_progress: "▶", ready: "□", blocked: "■", in_review: "◐"};
+const PLAN_HUE = {in_progress: "green", blocked: "red", in_review: "yellow"};
+const planState = (p) => p.status === "in_progress" ? (p.holder ? "running " + p.holder : "running") : String(p.status || "no status").replace(/_/g, " ");
+const waveCell = (n) => !n ? "no waves" : n === 1 ? "1 wave" : n + " waves";
+function planOpen(p) {
+  const href = p.plan_uri && p.plan_uri.startsWith("obsidian://") ? p.plan_uri : p.plan_file && p.plan_file.startsWith("file://") ? p.plan_file : null;
+  if (!href) return null;
+  const a = el("a", "popen", "↗");
+  a.href = href;
+  a.dataset.fno = "plan_open";
+  a.setAttribute("aria-label", "Open the plan for " + p.id);
+  // A browser drops a file:// click from a served page with no sign, so the
+  // arrow copies the link and says so.
+  if (href.startsWith("file:") && location.protocol !== "file:") a.onclick = (e) => {
+    e.preventDefault();
+    const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(href) : Promise.reject(new Error("no clipboard"));
+    write.then(() => toast("The browser does not open file links from this page. The plan link is copied.", 4000), () => toast("Copy failed: " + href, 6000));
+  };
+  return a;
+}
+function planning(model) {
+  const box = document.getElementById("planning"), w = model.waiting, rows = w.plans || [];
+  box.replaceChildren();
+  if (w.plans_error) box.append(el("p", "empty err", "plans not read: " + w.plans_error + (rows.length ? "; showing the last read" : "")));
+  if (!rows.length && !w.plans_error) box.append(el("p", "empty", "no active plans"), el("p", "phint", "plans appear here when a node binds one"));
+  for (const p of rows) {
+    const r = el("div", "plan"), head = el("div", "phead"), g = el("span", "pg", PLAN_GLYPH[p.status] || "◌");
+    g.style.color = "var(--" + (PLAN_HUE[p.status] || "overlay1") + ")";
+    head.append(g, el("span", null, p.id), el("span", "pstate", planState(p)), el("span", null, waveCell(p.waves)));
+    const open = planOpen(p);
+    if (open) head.append(open);
+    r.append(head, el("div", "ptitle", p.title || "untitled"));
+    box.append(r);
+  }
+}
+
+// The drawer's answer controls. A read-only bridge draws none. Options are a
+// single pick: one click selects, a second deselects. Send posts the pick and
+// any notes in one request; the controls disable while it runs, and a refusal
+// prints the bridge's own line and frees them. Every string reaches the page
+// through textContent.
 function answerSection(q) {
   if (!canAnswer) return null;
   const opts = q.options || [];
@@ -200,8 +306,8 @@ function answerSection(q) {
       text = (await res.text()).trim();
     } catch (e) { text = String(e.message || e); }
     if (res && res.ok) {
-      let receipt = {};
-      try { receipt = JSON.parse(text); } catch (e) { receipt = {}; }
+      let receipt = {superseded: false};
+      try { receipt = JSON.parse(text); } catch (e) { receipt = {superseded: false}; }
       note.textContent = receipt.superseded ? "An earlier answer stands" : "Recorded. The row leaves Waiting on you.";
       note.className = "note ok";
       toast("Recorded");
@@ -215,14 +321,22 @@ function answerSection(q) {
     controls.forEach((c) => { c.disabled = false; });
   };
   const add = (c) => { controls.push(c); return c; };
+  let sel = null;
   sec.append(el("h3", null, "Answer"));
   if (q.recommendation) sec.append(el("p", "note", "Recommended: option " + rec + (q.recommendation.why ? ". " + q.recommendation.why : "")));
   const list = el("div", "opts");
   const ordered = opts.slice().sort((a, b) => (b.n === rec) - (a.n === rec) || a.n - b.n);
+  const optButtons = [];
   for (const o of ordered) {
     const b = add(el("button", "lkb", o.n + ". " + o.text + (o.n === rec ? " (recommended)" : "")));
     b.dataset.fno = "answer_option";
-    b.onclick = () => send({option: o.n});
+    b.setAttribute("role", "radio");
+    b.setAttribute("aria-checked", "false");
+    b.onclick = () => {
+      sel = sel === o.n ? null : o.n;
+      for (const x of optButtons) x.setAttribute("aria-checked", String(x === b && sel !== null));
+    };
+    optButtons.push(b);
     list.append(b);
   }
   if (q.kind === "pin") {
@@ -235,10 +349,19 @@ function answerSection(q) {
   if (q.kind !== "pin") {
     const words = add(el("textarea"));
     words.setAttribute("aria-label", "Answer in words");
-    words.placeholder = opts.length ? "Or answer in your own words" : "Your answer";
+    words.placeholder = opts.length ? "Notes beside the option you pick" : "Your answer";
     const go = add(el("button", "lkb", "Send"));
     go.dataset.fno = "answer_words";
-    go.onclick = () => { if (words.value.trim()) send({words: words.value}); };
+    go.onclick = () => {
+      const notes = words.value.trim();
+      if (sel === null && !notes) {
+        note.textContent = "Pick an option or type an answer";
+        note.className = "note err";
+        note.setAttribute("role", "alert");
+        return;
+      }
+      send(sel === null ? {words: notes} : notes ? {option: sel, words: notes} : {option: sel});
+    };
     sec.append(words, go);
   }
   sec.append(note);
@@ -260,12 +383,12 @@ function openQuestion(q) {
     const inner = parts.filter(Boolean).join(", ");
     facts.push("asked by " + name + " (" + inner + ")");
   }
-  if (o.host) facts.push("on " + o.host);
+  if (o.host) facts.push("on " + shortHost(o.host));
   if (via) facts.push("via " + via);
   if (q.node) facts.push("node " + [q.node, q.node_title, q.node_stage ? "(" + q.node_stage + ")" : ""].filter(Boolean).join(" "));
   if (q.class) facts.push("class " + q.class);
   document.getElementById("dstate").textContent = (q.class || q.kind) + (q.rung && q.rung.level ? " · " + q.rung.level + " rung" : "");
-  document.getElementById("dhost").textContent = q.host == null ? "this machine" : "on " + q.host;
+  document.getElementById("dhost").textContent = q.host == null ? "this machine" : "on " + shortHost(q.host);
   document.getElementById("dtitle").textContent = (q.number ? q.number + " " : "") + (q.title || "unnumbered question");
   document.getElementById("dnode").textContent = facts.join(" · ");
   const none = "not recorded";
@@ -273,7 +396,7 @@ function openQuestion(q) {
   const sec = (title, text) => { const d = el("div", "sec"); d.append(el("h3", null, title), box(text)); return d; };
   const links = el("div", "links");
   // A row with a link offers Open, which opens it, and Copy, which copies
-  // that same link minus the bridge token, never a command. A row with no
+  // that same link (no link carries the bridge token), never a command. A row with no
   // link reads as plain text with no buttons.
   const copyTo = (value, t) => {
     const write = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(value) : Promise.reject(new Error("no clipboard"));
@@ -293,9 +416,8 @@ function openQuestion(q) {
     if (href) {
       const u = new URL(href, location.href), url = u.href, open = el("a", "lkb", "Open"), copy = el("button", "lkb", "Copy");
       open.href = url;
-      if (u.protocol.startsWith("http")) u.searchParams.delete("t");
-      const shared = u.href;
-      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; }
+      const shared = url;
+      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; if (window.fnoOpen) window.fnoOpen(open); }
       copy.dataset.fno = "copy";
       copy.onclick = () => copyTo(shared, t);
       d.append(open, copy);
@@ -309,19 +431,19 @@ function openQuestion(q) {
   };
   // The asker's live pane deep links to the bridge's own pane view; with no
   // pane here the row says so, and the attach command still shows.
-  if (q.watch_pane != null) row("Watch the session", "pane " + q.watch_pane, (nav ? nav.dataset.base : "./") + "?t=" + encodeURIComponent(token) + "&pane=" + q.watch_pane);
+  if (q.watch_pane != null) row("Watch the session", "pane " + q.watch_pane, (nav ? nav.dataset.base : "./") + "?pane=" + q.watch_pane);
   else row("Watch the session", "session not on this bridge");
   // The session the node came from, apart from the asker above: the live
   // pane when this bridge serves it, else the copyable command or the reason.
   const no = q.node_origin;
   if (no) {
     const what = "came from " + (no.harness || "session") + " " + no.session_id.slice(0, 8);
-    if (no.pane != null) row("Node origin session", what, (nav ? nav.dataset.base : "./") + "?t=" + encodeURIComponent(token) + "&pane=" + no.pane);
+    if (no.pane != null) row("Node origin session", what, (nav ? nav.dataset.base : "./") + "?pane=" + no.pane);
     else row("Node origin session", no.command || (what + (no.reason ? " · " + no.reason : "")), null, no.command);
   }
   const asker = o.name || o.handle;
-  if (asker) row("Attach" + (q.host == null ? "" : " on " + q.host), "fno agent session attach " + asker);
-  if (q.node) row("Trace", "trace · " + q.node, (nav ? nav.dataset.base : "./") + "trace?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(q.node));
+  if (asker) row("Attach" + (q.host == null ? "" : " on " + shortHost(q.host)), "fno agent session attach " + asker);
+  if (q.node) row("Trace", "trace · " + q.node, (nav ? nav.dataset.base : "./") + "trace?node=" + encodeURIComponent(q.node));
   const open_sec = el("div", "sec");
   open_sec.append(el("h3", null, "Open"), links);
   document.getElementById("dbody").replaceChildren(...[
@@ -494,13 +616,12 @@ function openSeat(r) {
     t.append(el("b", null, title), el("code", null, code));
     d.append(t);
     if (href) {
-      // Open keeps the bridge token; Copy never carries it, so a pasted
-      // link grants nothing.
+      // No link carries the bridge token, so a pasted link grants nothing;
+      // fnoOpen hands a same-origin tab this tab's token.
       const u = new URL(href, location.href), url = u.href, open = el("a", "lkb", "Open"), copy = el("button", "lkb", "Copy");
       open.href = url;
-      if (u.protocol.startsWith("http")) u.searchParams.delete("t");
-      const shared = u.href;
-      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; }
+      const shared = url;
+      if (/^https?:/.test(url)) { open.target = "_blank"; open.rel = "noopener"; if (window.fnoOpen) window.fnoOpen(open); }
       const select = () => {
         const code = t.querySelector("code"), range = document.createRange();
         code.textContent = shared;
@@ -535,8 +656,8 @@ function openSeat(r) {
   const seat = s.short || s.name;
   row("Attach in the mux" + (r.local ? "" : " on " + r.machine), seat + " · mux link comes later");
   row("Peek without attaching", seat + " · mux link comes later");
-  if (w.id) row("Node in the backlog", "backlog · " + w.id, (nav ? nav.dataset.base : "./") + "backlog?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(w.id));
-  if (w.id) row("Trace", "trace · " + w.id, (nav ? nav.dataset.base : "./") + "trace?t=" + encodeURIComponent(token) + "&node=" + encodeURIComponent(w.id));
+  if (w.id) row("Node in the backlog", "backlog · " + w.id, (nav ? nav.dataset.base : "./") + "backlog?node=" + encodeURIComponent(w.id));
+  if (w.id) row("Trace", "trace · " + w.id, (nav ? nav.dataset.base : "./") + "trace?node=" + encodeURIComponent(w.id));
   const sec = (title, body) => { const d = el("div", "sec"); d.append(el("h3", null, title), body); return d; };
   const msgAge = s.last_message_at ? " · " + ago(since(s.last_message_at)) + " ago" : "";
   document.getElementById("dbody").replaceChildren(...[
@@ -578,7 +699,7 @@ const cam = {x: 0, y: 0, k: 1, tx: 0, ty: 0, tk: 1, ox: 0, oy: 0, tox: 0, toy: 0
 readTokens(); matchMedia("(prefers-color-scheme: light)").addEventListener("change", readTokens);
 const proj = (r) => r.s.project || "unassigned";
 const epic = (r) => r.s.work && r.s.work.epic;
-const leadName = (r) => r.s.role ? r.s.short || r.s.name : null;
+const leadName = (r) => r.s.role ? r.s.name || r.s.short : null;
 const visible = (r) => !hiddenHosts.has(r.host) && !hiddenStates.has(r.s.status);
 const AR = () => W && H > TOP + 100 ? Math.min(2.4, Math.max(.7, W / (H - TOP))) : 1.6;
 const hx = (host) => { const i = hosts.findIndex((h) => h.host === host), n = hosts.length; return n < 2 ? 0 : i / (n - 1) * 2 - 1; };
@@ -769,7 +890,7 @@ function drawGraph(now) {
         // A name that would land on a pill, a hub name or another lead's name goes below its star.
         const lw = ctx.measureText(lead).width / 2 + 4, hit = (y) => pills.some((b) => p.x + lw > b.x && p.x - lw < b.x + b.w && y > b.y - 2 && y - 12 < b.y + b.h + 2);
         const ly = hit(p.y - r - 11) ? p.y + r + 20 : p.y - r - 11; ctx.fillText(lead, p.x, ly); pills.push({x: p.x - lw, y: ly - 12, w: lw * 2, h: 14}); }
-      else if (focus === n || cam.k > 1.3) { ctx.fillStyle = T.subtext0; ctx.font = "500 11px " + DATA; ctx.textAlign = "center"; ctx.fillText(work(n.r, "id") || n.r.s.short || n.r.s.name, p.x, p.y - r - 9); }
+      else if (focus === n || cam.k > 1.3) { ctx.fillStyle = T.subtext0; ctx.font = "500 11px " + DATA; ctx.textAlign = "center"; ctx.fillText(work(n.r, "id") || n.r.s.name || n.r.s.short, p.x, p.y - r - 9); }
       if (sel === n.r) { ctx.strokeStyle = T.text; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, r + 9 + (still ? 0 : 2 * Math.sin(now / 250)), 0, 7); ctx.stroke(); } }
     ctx.globalAlpha = 1; });
 }
@@ -783,7 +904,7 @@ requestAnimationFrame(frame);
 let canAnswer = false, lastModel = null;
 const answered = new Set();
 const nav = document.querySelector("nav.fno-nav");
-const token = new URLSearchParams(location.search).get("t") || "";
+const token = window.fnoToken ? window.fnoToken() : "";
 const url = (nav ? nav.dataset.base : "./") + "hq/model.json?t=" + encodeURIComponent(token);
 const decUrl = (nav ? nav.dataset.base : "./") + "hq/decisions.json?t=" + encodeURIComponent(token);
 let decRows = [], decReviewed = new Set();
@@ -820,13 +941,14 @@ async function load() {
   let res;
   try { res = await fetch(url, {cache: "no-store"}); } catch (e) { res = {ok: false, status: e.message}; }
   if (!res.ok) {
-    document.getElementById("banners").replaceChildren(el("div", "banner", "model.json not reachable: " + res.status));
+    if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
+    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status));
     return;
   }
   const model = await res.json();
   canAnswer = model.writable === true;
   lastModel = model;
-  header(model); banners(model); waiting(model); machines(model); seats(model);
+  header(model); banners(model); planning(model); waiting(model); machines(model); seats(model);
   // A /hq?question=<id> link opens that card once, after the first read.
   if (wantQuestion) {
     const id = wantQuestion;
@@ -855,7 +977,7 @@ document.addEventListener("click", (e) => {
 (() => {
 const nav = document.querySelector("nav.fno-nav");
 const base = nav ? nav.dataset.base : "./";
-const token = new URLSearchParams(location.search).get("t") || "";
+const token = window.fnoToken ? window.fnoToken() : "";
 const box = document.getElementById("mine");
 const ACCENT = {blue: "var(--blue)", green: "var(--green)", violet: "var(--violet)"};
 const CHOICES = {theme: ["auto", "light", "dark"], density: ["comfortable", "compact"], accent: ["ink", "blue", "green", "violet"]};

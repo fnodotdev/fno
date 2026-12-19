@@ -416,7 +416,16 @@ pub fn launch_resolved(
         obj.insert("territory".to_string(), territory.unwrap_or(Value::Null));
         obj.insert("leadless".to_string(), leadless.unwrap_or(Value::Null));
     }
-    let argv = node_spawn_argv(&args, args.node_cwd.as_deref(), &[]);
+    // Children of one epic that run together sit in one join tab. Only a
+    // thread seats a portal, so every other lane goes unplaced.
+    let join_slot = (args.substrate == "thread")
+        .then(|| super::advance_join_tab::slot_for_node(node_id))
+        .flatten();
+    if let (Some(slot), Some(obj)) = (&join_slot, row.as_object_mut()) {
+        obj.insert("join_tab".to_string(), Value::from(slot.word));
+    }
+    let placed = join_slot.map(|s| s.flags).unwrap_or_default();
+    let argv = node_spawn_argv(&args, args.node_cwd.as_deref(), &placed);
     // The caller's dispatch reservation and the spawn door's own family-2
     // guard collide - the door acquires the SAME key, sees a foreign holder
     // it must never clear, and refuses. Hand the reservation over: release
@@ -427,7 +436,21 @@ pub fn launch_resolved(
     }
     // The resolver's env is AUTHORITATIVE: a stale inherited TARGET_NO_MERGE
     // never survives into a successor the resolver just granted allow-merge.
-    let out = match exec_agents_spawn(&argv, &args.env, true) {
+    let mut spawned = exec_agents_spawn(&argv, &args.env, true);
+    // A placement the mux refuses starts no worker: dispatch it unplaced.
+    if !placed.is_empty()
+        && spawned
+            .as_ref()
+            .is_ok_and(super::advance_join_tab::placement_refused)
+    {
+        eprintln!("advance: join tab placement refused for {node_id}; dispatching unplaced");
+        if let Some(obj) = row.as_object_mut() {
+            obj.remove("join_tab");
+        }
+        let plain = node_spawn_argv(&args, args.node_cwd.as_deref(), &[]);
+        spawned = exec_agents_spawn(&plain, &args.env, true);
+    }
+    let out = match spawned {
         Ok(out) => out,
         Err(e) => {
             return Err(SpawnOutcome::Failed(SpawnFailure::general(format!(
@@ -563,9 +586,22 @@ pub(crate) fn exec_agents_spawn(
     env: &std::collections::BTreeMap<String, String>,
     clear_env: bool,
 ) -> std::io::Result<std::process::Output> {
+    exec_agents(&["spawn"], args, env, clear_env, 600)
+}
+
+/// Exec `fno agents <subcommand...> <args>` under a `secs` bound. The one place
+/// the dispatch family reaches the front door, so the seam count holds.
+pub(crate) fn exec_agents(
+    subcommand: &[&str],
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    clear_env: bool,
+    secs: u64,
+) -> std::io::Result<std::process::Output> {
     let exe = crate::scrape::fno_bin();
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["agents", "spawn"]);
+    cmd.arg("agents");
+    cmd.args(subcommand);
     cmd.args(args);
     if clear_env {
         cmd.env_clear();
@@ -573,7 +609,7 @@ pub(crate) fn exec_agents_spawn(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    crate::bounded_cmd::output_with_timeout_result(cmd, 600)
+    crate::bounded_cmd::output_with_timeout_result(cmd, secs)
 }
 
 /// The spawn-seam failure vocabulary shared with the Python owner.
@@ -1214,9 +1250,11 @@ fn ambient_scrub_names() -> Vec<&'static str> {
 pub(crate) const SPAWN_PERMISSION_BUILTIN: &str = "bypassPermissions";
 
 /// The claude spawn default: `auto` rides the classifier, and the
-/// PermissionRequest hook (worktree-relocation-allow) auto-allows
-/// EnterWorktree into the fno worktree base, so an unattended worker takes
-/// its worktree with no prompt and no blanket bypass.
+/// PermissionRequest hook (worktree-relocation-allow) auto-allows the
+/// session's own claimed worktree and denies a target that does not exist,
+/// so an unattended worker takes its worktree with no prompt and no blanket
+/// bypass. Only bypassPermissions skips the relocation ask outright; no
+/// permission rule or add-dir grant suppresses it.
 pub(crate) const SPAWN_PERMISSION_CLAUDE: &str = "auto";
 
 /// The per-harness spawn default: claude rides [`SPAWN_PERMISSION_CLAUDE`],
@@ -1231,21 +1269,8 @@ pub(crate) fn spawn_permission_default(harness: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod permission_default_tests {
-    use super::*;
-
-    #[test]
-    fn claude_defaults_to_auto_and_other_harnesses_keep_the_builtin() {
-        assert_eq!(spawn_permission_default("claude"), "auto");
-        for harness in ["codex", "opencode", "gemini", "agy", "pi", "footnote", ""] {
-            assert_eq!(
-                spawn_permission_default(harness),
-                SPAWN_PERMISSION_BUILTIN,
-                "harness {harness:?} must keep the builtin answer"
-            );
-        }
-    }
-}
+#[path = "permission_default_tests.rs"]
+mod permission_default_tests;
 
 /// Emit the one dispatch_spawned row and return the launch identity.
 /// `receipt` mirrors the launch rows into the caller's receipt dict.

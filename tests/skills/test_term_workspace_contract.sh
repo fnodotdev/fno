@@ -126,7 +126,7 @@ done
 # two, so pin the load-bearing wait invariants in both.
 TEAM_OPS=skills/lead/references/org-operations.md
 for f in skills/lead/references/once.md "$TEAM_OPS"; do
-    grep -q 'fno-agent wait' "$f" ||
+    grep -q 'fno agent session wait' "$f" ||
         note "$f does not name the lifecycle wait primitive"
     # `idle` is wait.rs's DEFAULT verdict (lapsed hook / unknown / absent
     # screen state), so prescribing it spins the re-arm loop.

@@ -12,15 +12,28 @@ Only an explicit gesture creates or closes a portal. A default never creates one
 
 | Door | Gesture |
 |---|---|
-| Any command, explicit flag | `fno mux thread <key> --portal new` opens the next free index. `--portal N` opens N if N is not open, and tunes if it is. A `--split DIR` halves the caller's own pane; `--from portal N\|worker\|current` names another cell (split right from portal 0 gives the next index, and a 2x2 comes from splitting down from each of those). A spawn carries the same flags and opens the portal right after its receipt names the new index. Human or agent, the rule is the same: the flag is the ask. |
+| Any command, explicit flag | `fno mux thread <key> --portal new` opens the next free index. `--portal N` opens N if N is not open, and tunes if it is and no split is named. An open N with a `--split` is halved, and the worker gets a new portal. A `--split DIR` halves the cell `--from portal N\|worker\|current` names. Without one it halves the focused pane of the `--tab` named, then the caller's own pane. A spawn carries the same flags, and a geometry flag alone asks for a new portal. The mux checks a spawn's placement before the birth, with the resolver the reach uses. Human or agent, the rule is the same: the flag is the ask. |
+| A bare hand-off spawn | `fno agent spawn --promote <scope> --hand-off` derives the successor's placement: a split right of the cell the predecessor's row holds (`--split right --from <holder>`), or `--portal new` when nobody names a pane to split. A placement the spawner typed wins untouched. A split the mux refuses (a predecessor that hosts no pane) falls back to `--portal new`, and a portal the mux still refuses demotes to a plain spawn, so the succession never fails on a view. |
 | Any command, no flag | Tune. The reach focuses the row's open portal. With none open, the door's own portal 0 serves it. A bare `fno agent spawn` is a paneless thread and opens nothing. |
 | Sideline | Enter on a paneless live row reaches it. `P` opens the portal picker. The `+` row opens the next free index (shift+HJKL as a split beside the focused pane). A row from another machine takes the same gestures, and its seat runs the link. See [remote sessions](mux-remote-sessions.md#open-a-row). |
-| Composer | The new-agent popup carries the placement in its launch request. The portal opens server-side on the launch receipt, through the requesting client's own reach. |
+| Composer | The opens chip sends a typed placement in the launch request (`open_as`, v135). The child spawn carries no geometry. The server is the one opener: it opens on the receipt, through the requesting client's own reach, and it picks the index of a new portal. |
 | A side effect | Never creates. Retask, `fno mux command` and every other machine call tune an existing portal or open a transient view that is not a portal at all. |
 
 Closing is the operator's gesture only: the row menu's `Close portal` entry (`c`), prefix+x on the focused seat, or `fno mux pane kill <seat>`. A spawn, a reach, a restart, a finished worker or a dead viewer never closes one. Closing a portal never stops the row it showed.
 
 `<key>` is the agent name, or the full `session` id `fno agent registry whoami` prints. The match is exact, no prefix and no substring. Those tiers belong to `fno mux view`, `fno mux where` and `fno mux pane focus`. Zero matches, or several rows answering the same key, refuse and spawn no worker.
+
+## A wave of one epic shares a join tab
+
+`fno backlog advance` seats the children of one epic that run at the same time in one tab. The epic is the node's `parent`. A wave is the set of its children that have a live worker.
+
+The first child of a wave opens a tab with `--tab new`. The next three split it into a 2x2 grid: right of the first, below the first, below the second. Each split names its anchor with `--from <worker>`, so a split needs no pane of the caller's own. A fifth child opens a new tab. The cap is `JOIN_TAB_CAP` in `crates/fno-agent/src/backlog/advance_join_tab.rs`.
+
+A lone child gets no placement. A node with no epic gets none. Only the thread lane takes a portal, so a headless or cloud dispatch goes unplaced. A placement the mux refuses starts no worker, and the dispatch retries once without it.
+
+The next wave opens a new tab, because the old wave has no live worker left. The old portals park on their no-signal screen. Closing stays the operator's gesture, so the dispatch never closes one.
+
+Measure it with the `join_tab` field on `dispatch_spawned` events. Count the rows where it reads `new` per week.
 
 ## The transient view
 
@@ -28,7 +41,7 @@ A side effect sometimes needs a screen with no portal behind it. `fno mux comman
 
 ## The parked screen
 
-When a channel ends, the portal stays and says so. A viewer whose process exits leaves the portal on its no-signal screen: `portal N: no signal - <channel> ended`. The screen is a keeper-hosted tail process that takes no input. No interactive shell is minted, so a death can never multiply tabs. The screen carries `FNO_PORTAL_HELD=<channel>` in its own argv, and every portal door reads that provenance, never command presence.
+When a channel ends, the portal stays and says so. A viewer whose process exits leaves the portal on its no-signal screen: `portal N: no signal - <channel> ended`. The screen is a keeper-hosted tail process that reads no input, and it names what the registry says about the row. On a dead claude row it also offers one key. Press `r` and the canonical revive plan runs for the row. Its argv spawns in the same seat, and the portal shows the session again. A row the plan cannot revive refuses with the reason. That covers no harness, no session id, and a live backend. The seat stays parked. No interactive shell is minted, so a death can never multiply tabs. The screen carries `FNO_PORTAL_HELD=<channel>` in its own argv, and every portal door reads that provenance, never command presence.
 
 The same mint serves a restore-held slot. The seat comes back parked on its channel until a reach or a focus fills it. `[mux.restore] policy = resume` still fills held portals at startup, because that setting is the operator's ask. A parked portal whose row never returns stays a readable screen naming the row.
 

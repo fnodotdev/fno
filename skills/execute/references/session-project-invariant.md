@@ -66,7 +66,7 @@ fi
 STATUS=$(fno backlog get "$WAVE_NODE" --field status)
 case "$STATUS" in
   ready)
-    # SPAWN into the foreign project via the CLI --cwd flag (-C/--project is a normalize.sh input that resolves to --cwd, not a CLI flag; -P is --provider). Subscription lane (never -p/--bare).
+    # SPAWN into the foreign project via the CLI --cwd flag (-C/--project is a normalize.sh input that resolves to --cwd, not a CLI flag; spawn refuses -P/--provider). Subscription lane (never -p/--bare).
     # x-aaaa: the worker name is minted through the bridge - ex-t-<node> (the
     # foreign-wave source), never a bare target- shape.
     WORKER_NAME="$(fno agent registry name --source ex --command t "$WAVE_NODE" 2>/dev/null)"

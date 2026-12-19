@@ -53,6 +53,7 @@ struct World {
     gh_missing: bool,
     repo_view_fail: bool,
     reviews_api_fail: bool,
+    comments_api_fail: bool,
 }
 
 fn world_of(case: &Value, toplevel: &Path) -> World {
@@ -79,6 +80,7 @@ fn world_of(case: &Value, toplevel: &Path) -> World {
         gh_missing: fake["gh_missing"].as_bool().unwrap_or(false),
         repo_view_fail: fake["repo_view_fail"].as_bool().unwrap_or(false),
         reviews_api_fail: fake["reviews_api_fail"].as_bool().unwrap_or(false),
+        comments_api_fail: false,
     }
 }
 
@@ -123,6 +125,9 @@ fn probe(w: &World) -> impl Fn(&[&str], &Path) -> Option<Run> + '_ {
                     return failed("gh: api failed");
                 }
                 return ok(serde_json::to_string(&w.reviews).unwrap_or_default());
+            }
+            if w.comments_api_fail && joined.contains("/comments") {
+                return failed("gh: Server Error (HTTP 502)");
             }
             if joined.contains("/issues/") && joined.contains("/comments") {
                 return ok(serde_json::to_string(&w.issue_comments).unwrap_or_default());
@@ -171,6 +176,7 @@ fn the_golden_replay_pins_every_captured_case() {
                 &probe,
                 !world.gh_missing,
                 &|root: &Path| root.to_path_buf(),
+                &mut |_| {},
                 &mut out,
                 &mut err,
             ),
@@ -201,6 +207,47 @@ fn the_golden_replay_pins_every_captured_case() {
             case["name"]
         );
     }
+}
+
+#[test]
+fn a_comments_read_github_keeps_failing_retries_then_degrades_open() {
+    // A 502 on the comments read used to read as "no replies" and flip
+    // external_review_passed. It now retries on the shared backoff, then
+    // reads as absent: the audit degrades open instead of flipping.
+    let case = cases()
+        .into_iter()
+        .find(|c| s(c, "name") == "reviews_missing_reply_flips")
+        .expect("the flipping case");
+    let tmp = TempDir::new().expect("temp dir");
+    let state_file = tmp.path().join("state.md");
+    std::fs::write(&state_file, s(&case, "state_file")).expect("state file");
+    let mut world = world_of(&case, tmp.path());
+    world.comments_api_fail = true;
+    let probe = probe(&world);
+    let mut waits: Vec<u64> = Vec::new();
+    let (mut out, mut err): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+    let exit = verify_reviews(
+        &s(&case, "pr"),
+        state_file.to_string_lossy().as_ref(),
+        tmp.path(),
+        &probe,
+        true,
+        &|root: &Path| root.to_path_buf(),
+        &mut |secs| waits.push(secs),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(exit, 0, "a failed read is never a verdict");
+    assert_eq!(
+        waits,
+        vec![2, 4, 8, 16],
+        "five attempts on the shared backoff"
+    );
+    assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&err),
+        "verify-review-replies: gh api comments failed; degrading open\n"
+    );
 }
 
 // ---------------------------------------------------------------------------

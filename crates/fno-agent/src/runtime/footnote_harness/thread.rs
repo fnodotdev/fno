@@ -1,5 +1,6 @@
 //! `-H footnote --substrate thread`: one fnh session held open over ACP by
-//! an fno-owned host (`fno-agent-worker --footnote-host`). The host is a
+//! an fno-owned host (the worker lane: `fno agent internal runtime worker
+//! --footnote-host`). The host is a
 //! client of `footnote serve`: it attaches to the live daemon
 //! `~/.footnote/serve.json` names and opens the session there with its spec,
 //! so the session outlives the host and any client can attach. With no live
@@ -275,7 +276,7 @@ fn serve_until_stop(listener: UnixListener, host: &Host, sid: &str) {
     });
 }
 
-/// `fno-agent-worker --footnote-host <spec> <socket> <name>`: open the
+/// `fno agent internal runtime worker --footnote-host <spec> <socket> <name>`: open the
 /// session, serve the socket until SIGINT or fnh exits, mark the row.
 pub fn run_host(spec_path: &Path, socket: &Path, name: &str) -> i32 {
     let spec: LaunchSpec = match std::fs::read_to_string(spec_path)
@@ -368,8 +369,7 @@ pub fn run_host(spec_path: &Path, socket: &Path, name: &str) -> i32 {
     }
     let home = AgentsHome::from_env();
     let record = transcript::transcript_file(&spec.session_dir, &spec.fno_id);
-    let ledger = crate::paths_cli::ledger_json(&spec.cwd);
-    super::mark_row(&home, name, &record, &spec, &ledger);
+    super::mark_row(&home, name, &record, &spec);
     0
 }
 
@@ -597,7 +597,8 @@ pub fn dispatch_thread(
         return outcome(2, String::new(), why);
     }
     let node = params.get("node").and_then(Value::as_str);
-    let mode = params.get("permission_mode").and_then(Value::as_str);
+    let requested_mode = super::requested_permission_mode(params);
+    let mode = requested_mode.as_deref();
     let written = super::write_pane_spec(cwd, model.unwrap_or(""), node, mode, None).and_then(
         |(path, sid)| {
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -620,7 +621,18 @@ pub fn dispatch_thread(
         Ok(f) => f,
         Err(e) => return outcome(12, String::new(), format!("{}: {e}\n", log.display())),
     };
-    let mut cmd = Command::new(crate::daemon::resolve_worker_bin());
+    let worker_launch = match crate::lane::runtime_lane(crate::lane::Lane::Worker) {
+        Some(lane) => lane,
+        None => {
+            return outcome(
+                13,
+                String::new(),
+                "no fno image found; install the runtime first\n".into(),
+            );
+        }
+    };
+    let mut cmd = Command::new(&worker_launch.image);
+    cmd.args(worker_launch.lane_argv);
     cmd.arg("--footnote-host")
         .args([&spec_path, &socket])
         .arg(name)
@@ -708,6 +720,7 @@ pub fn dispatch_thread(
         pid_start_time: crate::daemon::process_start_time(pid),
         created_at: crate::daemon::now_rfc3339_like(),
         log_path: Some(record.to_string_lossy().to_string()),
+        transcript_path: Some(record.to_string_lossy().to_string()),
         account_record_id: Some("default".into()),
         ..RegistryEntry::new(Some(sid.clone()), crate::spawn_lineage::ambient_lineage())
     };

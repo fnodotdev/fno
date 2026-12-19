@@ -10,8 +10,7 @@
 //! workdir settings redirect) covers fno-paths-aware writers that read the
 //! workdir-local settings.yaml when CWD is the workdir. The DETECTIVE layer
 //! here is the load-bearing backstop for the writers that cannot be
-//! redirected (register-task.py's hardcoded ledger, the bash paths.sh
-//! STATE_DIR writers).
+//! redirected (the bash paths.sh STATE_DIR writers).
 
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -40,7 +39,6 @@ pub(crate) struct IsolationResult {
 /// details (isolation.py `_ESCAPE_EXPLANATIONS` + `_DEFAULT_ESCAPE_EXPLANATION`).
 fn escape_explanation(surface_key: &str) -> String {
     match surface_key {
-        "ledger_json" => "writer bypasses project-local path overrides - known escapee: register-task.py ledger registration (scripts/metrics/register-task.py:23)".to_string(),
         "graph_json" => "writer bypasses project-local path overrides - known escapee: paths.sh STATE_DIR (scripts/lib/paths.sh:11-13)".to_string(),
         "repo_events_jsonl" | "global_events_jsonl" => "writer bypasses project-local path overrides - known escapee: paths.sh STATE_DIR bash-layer writers".to_string(),
         "memory_dir" => "memory-pass writer may have used real session context".to_string(),
@@ -173,12 +171,7 @@ pub(crate) fn check_isolation(
         };
     }
     let mut all: Vec<Violation> = Vec::new();
-    for key in [
-        "ledger_json",
-        "graph_json",
-        "repo_events_jsonl",
-        "global_events_jsonl",
-    ] {
+    for key in ["graph_json", "repo_events_jsonl", "global_events_jsonl"] {
         if let Some(Value::String(raw)) = real_state_paths.get(key) {
             all.extend(scan_state_file(Path::new(raw), eval_session_ids, key));
         }
@@ -233,7 +226,6 @@ pub(crate) fn default_real_state_paths(repo_root: &Path) -> Map<String, Value> {
     };
     let fno_home = home.join(".fno");
     Map::from_iter([
-        ("ledger_json".into(), json!(fno_home.join("ledger.json"))),
         ("graph_json".into(), json!(fno_home.join("graph.json"))),
         (
             "repo_events_jsonl".into(),

@@ -89,7 +89,31 @@ fn claude_token_index(argv: &[String]) -> Option<usize> {
     argv.get(sep + 1).filter(|t| is_claude(t)).map(|_| sep + 1)
 }
 
-/// Add the Claude Code theme to a claude launch: `--settings {"theme":..}`
+/// The inline settings blob a pane claude launches with: the theme plus
+/// fno's must-enable allow rows, so a pane worker on a config dir lacking
+/// them never meets the classifier on its own commands. The config
+/// `allow_rules.default = false` opt-out drops the rows, as it does for
+/// every other spawn lane. Claude Code still applies deny and ask first.
+fn pane_settings_blob(theme: &str) -> String {
+    let opted_out = crate::config_defaults::lookup_value(
+        Some(&crate::config_defaults::global_config_path()),
+        Some(&crate::config_defaults::project_config_path()),
+        "allow_rules.default",
+    )
+    .and_then(|v| v.as_bool())
+        == Some(false);
+    if opted_out {
+        return serde_json::json!({ "theme": theme }).to_string();
+    }
+    serde_json::json!({
+        "theme": theme,
+        "permissions": { "allow": crate::must_enable::shipped().claude() },
+    })
+    .to_string()
+}
+
+/// Add the Claude Code theme and fno's allow rows to a claude launch:
+/// `--settings {"theme":..,"permissions":..}`
 /// right after the command token, so a trailing `--` seed stays the prompt.
 /// Left alone when the argv is not claude, already names a settings file (a
 /// second flag would let the theme blob win and drop the user's file), or
@@ -107,7 +131,7 @@ pub(super) fn with_claude_theme(argv: &mut Vec<String>, theme: &str) {
         return;
     }
     argv.insert(at + 1, "--settings".to_string());
-    argv.insert(at + 2, format!("{{\"theme\":\"{theme}\"}}"));
+    argv.insert(at + 2, pane_settings_blob(theme));
 }
 
 /// The argv index where the `env(1)` `NAME=VALUE` assignment run begins:
@@ -309,6 +333,17 @@ pub(super) fn peek_argv(name: &str) -> Vec<String> {
         name.to_string(),
         "--follow".to_string(),
     ]
+}
+
+/// The portal seat's Follow argv for a row. A footnote thread gets the input
+/// line (`--ask`): its transcript view takes typed lines and resumes the
+/// session by name. Every other harness's seat stays read-only.
+pub(super) fn portal_follow_argv(row: &RegistryAgent) -> Vec<String> {
+    let mut argv = peek_argv(&row.name);
+    if row.harness.as_deref() == Some("footnote") {
+        argv.push("--ask".to_string());
+    }
+    argv
 }
 
 #[cfg(test)]

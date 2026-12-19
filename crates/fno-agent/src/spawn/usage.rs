@@ -12,7 +12,7 @@
 /// list against that set, so a new command cannot land without a `--help` entry
 ///.
 pub const CLIENT_COMMAND_USAGE: &[&str] = &[
-    "spawn <name> [prompt] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [-x left|right|up|down] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>]  # a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
+    "spawn [prompt] [--name <name>] [-H <harness>] [--route <provider/model|lane>] [--as pane|thread|headless|cloud] [--machine <host>] [-s <squad>] [--tab <N|name|new>] [--portal N|new] [-x|--split left|right|up|down] [--from <portal N|worker|current>] [--cwd <dir>|--fresh|--here] [--force] [--no-wait] [--max <n>] [--when <time>] [--every <interval>] [--on <command>] [--grace <duration>] [--list-scheduled] [--cancel-scheduled <id>] [--runbook <file>] [--rehearse]  # the one positional is the prompt, and a second refuses; --name names the worker, minted from --node or the prompt when omitted; a schedule flag queues the spawn for the daemon to fire through the gate at that time; local, named-zone or UTC time, both shown on every echo; --runbook makes the runbook file the prompt and writes a run file under the agents home, --rehearse skips its irreversible steps [+flag=<value> harness args folded to their -- spelling like the composer's + picker; a +token with a non-flag body stays prompt text; nothing folds after the fence] [--] [everything after the prompt is harness argv, never parsed; a spawn-owned flag there refuses with the corrected line; unowned flags before the prompt pass in the --flag=value form only] | --argv -- <cmd...>",
     "ask <name> <message> [--cwd <dir>|--fresh|--here] [--answer allow_once|deny]",
     "list [--all] [--status <writing|quiet|parked|orphaned|refused|unknown|signed_out|harness_error>] [--progress <advancing|awaiting-operator|parked|refused|unknown>]",
     "status",
@@ -27,7 +27,7 @@ pub const CLIENT_COMMAND_USAGE: &[&str] = &[
     "stop <name> [--force]",
     // retired-ok: help names the existing Claude callee to describe actual behavior, not to teach a direct retired command.
     "rm <name> [--force]   --force drops the registry row even when the row is LIVE or harness teardown fails; a live pane worker that cannot be stopped is still refused; a claude row's harness session is removed too (claude rm <short_id>), and claude removes that session's WORKTREE under its own guards - it keeps a worktree with uncommitted changes and refuses one holding commits it cannot confirm are saved elsewhere; a non-claude bg or headless process survives, a mux-hosted pane is killed with it",
-    "loop-check --state <target-state.md> --transcript <transcript.jsonl> --cwd <project-root> [--events <events.jsonl>] [--global-events <global.jsonl>] [--settings <config.toml>] [--ledger <ledger.json>] [--now <rfc3339>] [--gh-bin <path>] [--git-bin <path>]",
+    "loop-check --state <target-state.md> --transcript <transcript.jsonl> --cwd <project-root> [--events <events.jsonl>] [--global-events <global.jsonl>] [--settings <config.toml>] [--now <rfc3339>] [--gh-bin <path>] [--git-bin <path>]",
     "finalize --state <target-state.md> --cwd <project-root> --reason <TerminationReason> [--transcript <transcript.jsonl>]",
     "reconcile",
     "drive-authority [--json]",
@@ -47,7 +47,7 @@ pub const CLIENT_COMMAND_USAGE: &[&str] = &[
     "subscribe [--agent <name>] [--kinds state,exit] [--json]",
     "digest --session <s> [--since <ts> | --since-epoch <secs>] [--json]",
     "needs [--since-epoch <secs>] [--fires-floor <n>] [--json]",
-    "feed [--since-epoch <secs>] [--until-epoch <secs>] [--limit <n>] [--before <cursor>] [--after <cursor>] [--node <ids>] [--session <id>] [--kind <prefix>] [--area <names>] [--agent <name>] [--harness <names>] [--lead <name>] [--json] [--otlp]",
+    "feed [--since-epoch <secs>] [--until-epoch <secs>] [--limit <n>] [--before <cursor>] [--after <cursor>] [--node <ids>] [--session <id>] [--kind <prefix>] [--area <names>] [--agent <name>] [--harness <names>] [--lead <name>] [--json] [--otlp] [--serve]",
     // `review-coverage` deliberately has NO entry here: the per-command --help
     // intercept would print a one-line usage and shadow the command's own
     // --help, which states the load-bearing contract (no way to assert
@@ -78,7 +78,7 @@ pub fn command_usage(command: &str) -> Option<&'static str> {
 pub const LOOP_CHECK_USAGE: &str = "\
 usage: fno-agent loop-check --state <manifest> --transcript <transcript.jsonl> --cwd <project-root>
        [--driver target|lead] [--events <p>] [--global-events <p>] [--settings <p>]
-       [--global-settings <p>] [--ledger <p>] [--gh-budget-ledger <p>] [--now <rfc3339>]
+       [--global-settings <p>] [--gh-budget-ledger <p>] [--now <rfc3339>]
        [--author-harness <h>] [--hook-input-stdin] [--gh-bin <p>] [--git-bin <p>]
        [--fno-bin <p>] [--read-timeout-ms <n>] [--harness <h>] [--harness-session <id>]
 
@@ -103,6 +103,90 @@ shim forward-compat. stdout is one JSON decision; exit 0 = a decision
 (verdict allow or block), 2 = bad arguments.
 ";
 
+/// Machine doors fno invokes itself: they parse their own grammar and refused
+/// `--help`. The intercept in `main` answers before any door runs, so a help
+/// request never reaches one that would do real work on it. A door with a
+/// richer help of its own stays out of this list.
+pub const MACHINE_DOORS: &[&str] = &[
+    "backlog-orphan-plans",
+    "board",
+    "canonical-check",
+    "chats",
+    "claim",
+    "claude-birth-exec",
+    "codex-assign-project",
+    "context-run",
+    "day",
+    "delivery-evaluate",
+    "detect",
+    "do",
+    "docs",
+    "evals",
+    "evals-arm",
+    "evals-attempt",
+    "evals-trend",
+    "harness-roster",
+    "hook",
+    "lead-shape",
+    "lead-state",
+    "machine-mail-send",
+    "mail-backfill",
+    "mail-envelope",
+    "mail-hold",
+    "mail-inject",
+    "mail-notify-self",
+    "mail-receipt",
+    "mail-record",
+    "mail-remote",
+    "mail-threads",
+    "manifest-eval",
+    "manifest-for-session",
+    "name-mint",
+    "node-origin",
+    "node-route",
+    "notify-watch",
+    "org-remote",
+    "pane-rebind",
+    "pending-session-row",
+    "plugin-install",
+    "pr-heal",
+    "pr-park",
+    "pr-push",
+    "pr-rebase",
+    "pr-worktree",
+    "publish-review",
+    "question-clear",
+    "question-intake",
+    "reclaim",
+    "reentry-plan",
+    "registry-commit",
+    "release-notes",
+    "resume-argv",
+    "resume-receipt",
+    "review-start",
+    "roster-reap",
+    "scratch",
+    "spawn-remote",
+    "state",
+    "sync-canonical",
+    "term-shape",
+    "term-state",
+    "terminals",
+    "territory-verdict",
+    "test-delta",
+    "update-journal",
+    "user-hours",
+    "wave",
+    "worker-wake",
+];
+
+/// The help body for a machine door, or `None` when `command` is not one.
+pub fn machine_door_help(command: &str) -> Option<String> {
+    MACHINE_DOORS.contains(&command).then(|| {
+        format!("usage: fno-agent {command} [args]  # an internal machine door that fno invokes itself, not a public command; its argument grammar is its module's own")
+    })
+}
+
 /// The fuller help body for `command`, when one exists above. `None` falls
 /// through to the one-line `command_usage` entry.
 pub fn command_help(command: &str) -> Option<&'static str> {
@@ -123,6 +207,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "lead-checkin" => Some("fno agent checkin-raw - The check-in body over explicit scope and event paths."),
         "lead-history" => Some("fno agent history-raw - The check-in readback over explicit scope and event paths."),
         "lead-rundown" => Some("fno agent rundown-raw - The rundown page renderer over explicit inputs."),
+        "journal-text" => Some("fno agent journal-text - The typed events reader: committed rows of --type from --journal."),
         "mcp" => Some("fno agent mcp - MCP sidecar client commands."),
         "orphans" => Some("fno agent orphans - Processes that outlived whatever started them."),
         "org-fold" => Some("fno agent org chart fold - The role scope fold."),
@@ -142,7 +227,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "spawn-gate" => Some("fno agent gate - The one spawn gate: stdin JSON payload in, admitted or refused out."),
         "spawn-overlay" => Some("fno agent overlay - Harness-keyed spawn-defaults resolver over a stdin payload."),
         "test-run" => Some("fno agent test-run - The native test-suite process-group owner."),
-        "transcript" => Some("fno agent transcript - Move a session bundle to another computer."),
+        "transcript" => Some("fno agent registry transcript - Send or receive a session-transcript bundle between machines."),
         "verify-evidence" => Some("fno agent verify-evidence - Verify child-promise event evidence."),
         "worked-nodes" => Some("fno agent worked-nodes - The worked-overlay join over a stdin rows payload."),
         _ => None,
@@ -150,80 +235,5 @@ pub fn command_help(command: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use regex::Regex;
-
-    /// the + form the node shipped shows in the one line a user reads
-    #[test]
-    fn the_spawn_usage_line_names_the_plus_form() {
-        let line = command_usage("spawn").expect("spawn has a usage line");
-        assert!(
-            line.contains("+flag=<value>"),
-            "the usage line names the + form: {line}"
-        );
-        assert!(
-            line.contains("nothing folds after the fence"),
-            "the usage line states the byte-exact payload rule: {line}"
-        );
-    }
-
-    /// every flag loop-check's parser accepts appears in its help
-    /// body. This is the gate that retires the class: --driver was
-    /// load-bearing, accepted, and absent from the one place a user can
-    /// look, and nothing caught that. The gate reads parse_args's own
-    /// source, so a new flag cannot land undocumented.
-    #[test]
-    fn loop_check_help_covers_every_accepted_flag() {
-        let source = include_str!("../gate/loopcheck/args.rs");
-        let start = source
-            .find("fn parse_args(")
-            .expect("parse_args not found in loopcheck/args.rs");
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").expect("parse_args has no closing brace")];
-
-        let flag = Regex::new(r#"try_flag_value\(arg, "(--[\w-]+)"|arg == "(--[\w-]+)""#).unwrap();
-        let mut flags: Vec<&str> = Vec::new();
-        for caps in flag.captures_iter(body) {
-            let f = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .expect("one alternation matched")
-                .as_str();
-            if !flags.contains(&f) {
-                flags.push(f);
-            }
-        }
-        // Positive control: the extraction must find the known flags, so a
-        // broken scan fails loudly instead of passing on an empty set.
-        assert!(
-            flags.contains(&"--state"),
-            "scan missed --state; extraction is broken: {flags:?}"
-        );
-        assert!(
-            flags.contains(&"--driver"),
-            "scan missed --driver; extraction is broken: {flags:?}"
-        );
-        assert!(
-            flags.len() >= 16,
-            "unexpectedly few flags scanned: {flags:?}"
-        );
-
-        for f in &flags {
-            assert!(
-                LOOP_CHECK_USAGE.contains(f),
-                "loop-check accepts {f} but LOOP_CHECK_USAGE never names it"
-            );
-        }
-        // The contract words the node asked for, beyond the flag spellings.
-        // Whitespace-normalized: the const line-wraps its prose.
-        let one_line: String = LOOP_CHECK_USAGE
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(command_help("loop-check").is_some());
-        assert!(one_line.contains("target (the default)"));
-        assert!(one_line.contains("target manifest"));
-        assert!(one_line.contains("lead manifest"));
-    }
-}
+#[path = "usage_tests.rs"]
+mod tests;

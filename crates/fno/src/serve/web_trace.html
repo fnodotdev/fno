@@ -37,7 +37,7 @@
 const nav = document.querySelector("nav.fno-nav");
 const base = nav ? nav.dataset.base : "./";
 const qs = new URLSearchParams(location.search);
-const token = qs.get("t") || "";
+const token = window.fnoToken ? window.fnoToken() : "";
 const node = qs.get("node") || "";
 const q = (path, params) => base + path + "?" + new URLSearchParams(params).toString();
 const $ = id => document.getElementById(id);
@@ -162,7 +162,8 @@ function kids(m) {
   $("kids").replaceChildren(...list.map(c => {
     const r = el("div", "row");
     const a = el("a", null, c.id);
-    a.href = q("trace", {t: token, node: c.id});
+    a.href = q("trace", {node: c.id});
+    if (window.fnoOpen) window.fnoOpen(a);
     r.append(a, el("b", null, c.title), el("span", "sub", c.state || c.status));
     if (c.waiting) r.append(el("span", "badge bad", "waiting " + c.waiting));
     r.append(...badges(c.errors, true));
@@ -177,7 +178,8 @@ function waiting(m) {
     const r = el("div", "row wait");
     r.append(el("b", null, w.question));
     const a = el("a", null, "open the question");
-    a.href = q("hq", {t: token, question: w.id});
+    a.href = q("hq", {question: w.id});
+    if (window.fnoOpen) window.fnoOpen(a);
     r.append(a);
     const ol = el("ol", "opts");
     for (const o of w.options || []) ol.append(el("li", null, o.text));
@@ -189,6 +191,7 @@ let last = null;
 async function load() {
   let reason = null, res;
   try { res = await fetch(q("trace/model.json", {t: token, node}), {cache: "no-store"}); } catch (e) { reason = e.message; }
+  if (res && res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
   if (res && !res.ok) reason = (await res.text()) || res.status;
   $("banner").textContent = reason ? "trace not read: " + reason : "";
   if (reason) return;

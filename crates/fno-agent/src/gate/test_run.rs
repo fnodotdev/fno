@@ -19,6 +19,7 @@
 //! `cli/src/fno/test_runner.py` is the thin Python adapter that shells to
 //! this binary.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::{Pid, SignalResult};
 use std::io::Write as _;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -97,12 +98,14 @@ fn holds_build_slot(holder: &str, root: Option<&Path>) -> bool {
 }
 
 /// The program cargo asked the run door to start, from the wrapper. A test
-/// harness lives under `deps/`; a doctest runs from a `rustdoctest` temp dir.
-/// A `cargo run` program or an example is neither.
+/// harness lives under `deps/` or, in cargo's newer build-dir layout, at
+/// `build/<package>/<hash>/out/<name>-<hash>`; a doctest runs from a
+/// `rustdoctest` temp dir. A `cargo run` program or an example is neither.
 fn is_test_program(program: &str) -> bool {
     Path::new(program)
         .components()
         .any(|c| c.as_os_str() == "deps")
+        || crate::orphan_reap::is_build_dir_test_harness(program)
         || program.contains("rustdoctest")
 }
 
@@ -112,7 +115,7 @@ fn is_test_program(program: &str) -> bool {
 /// `test:priority` grant does too. An eval grader does as well: its refusal
 /// would record a grade for a suite that never ran. A fleet test-hold
 /// all-clear lifts only the incident hold, never this refusal.
-fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
+fn refuses_agent_tests(program: &str, worktree: &Path, cargo_pid: u32) -> bool {
     if program.is_empty()
         || !is_test_program(program)
         || install_build()
@@ -121,11 +124,60 @@ fn refuses_agent_tests(program: &str, worktree: &Path) -> bool {
     {
         return false;
     }
-    let worktree = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
-    !priority_lane(None).is_some_and(|p| p.worktree == worktree)
+    !holds_test_priority(worktree, cargo_pid)
 }
 
-const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; a lead can grant one checkout local tests for a while: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
+/// Whether `worktree` holds the `build:repro` grant a lead gives one
+/// checkout for a repro build, for this cargo.
+fn holds_repro_grant(worktree: &Path, cargo_pid: u32) -> bool {
+    holds_grant_window(REPRO_KEY, worktree, cargo_pid)
+}
+
+/// Whether `worktree` holds the grant on `key` for this cargo. The doors ask
+/// once per crate or test binary, and a release build or a long suite under
+/// load outlives a 30m grant: the lapsed grant then refused the cargo's last
+/// crates or binaries. So a cargo that started inside the grant window keeps
+/// it to the end. A released grant has no row and refuses.
+fn holds_grant_window(key: &str, worktree: &Path, cargo_pid: u32) -> bool {
+    let rec = match crate::claim_store::read(key, None) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return false,
+        Err(e) => {
+            eprintln!("cargo admission: the {key} grant is unreadable ({e})");
+            return false;
+        }
+    };
+    let (Some(raw), Some(expires_at)) = (rec.holder.strip_prefix("worktree:"), rec.expires_at)
+    else {
+        return false;
+    };
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canonical(Path::new(raw)) != canonical(worktree) {
+        return false;
+    }
+    let started = i32::try_from(cargo_pid)
+        .ok()
+        .and_then(crate::claims::process_create_time_ms);
+    grant_window_admits(crate::claims::now_ms(), started, expires_at)
+}
+
+/// The grant window rule: a live grant admits, and so does a lapsed one for
+/// a cargo that started before it lapsed. No lower bound: Linux reads a
+/// create time up to a second early, and a cargo started before the grant
+/// was refused at its first crate.
+fn grant_window_admits(now: i64, cargo_started: Option<i64>, expires_at: i64) -> bool {
+    now < expires_at || cargo_started.is_some_and(|s| s < expires_at)
+}
+
+/// Whether `worktree` holds the `test:priority` grant a lead gives one
+/// checkout for local tests: live, or lapsed after this cargo started.
+fn holds_test_priority(worktree: &Path, cargo_pid: u32) -> bool {
+    let canonical = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_path_buf());
+    priority_lane(None).is_some_and(|p| p.worktree == canonical)
+        || holds_grant_window(PRIORITY_KEY, worktree, cargo_pid)
+}
+
+const TESTS_REFUSED_LINE: &str = "[cargo test] an agent session runs no tests on this machine: commit, push with `fno do pr push`, and CI runs the tests. A fleet test-hold all-clear lifts only the hold, never this refusal; only a lead or the user can grant one checkout local tests for a while, and a worker's own acquire is refused, so ask your lead. The lead runs: fno agent claim acquire test:priority --holder worktree:<checkout> --ttl 30m --pid-unavailable -R \"<why>\"";
 /// How often a held build or a queued suite run repeats its waiting line on
 /// stderr.
 const BUILD_HOLD_NOTICE: Duration = Duration::from_secs(30);
@@ -239,31 +291,34 @@ fn refuses_frozen_build(worktree: &Path) -> bool {
 }
 
 /// The compile-door refusal (law D3323): an agent session's cargo build,
-/// check or clippy refuses like its cargo test. CI builds the pushed head;
+/// check, clippy or test refuses before rustc starts. CI builds the pushed head;
 /// the fleet incidents this closes measured 67 rust processes at once across
 /// seven worktrees. A human-typed call is never refused (D1746), and `fno
 /// doctor update`'s install build is the user's fno loading (law
-/// d-829648bb). A live `test:priority` grant lifts the test refusal only:
-/// it grants tests, not compiles.
-const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check and clippy refuse here. CI builds the pushed head: commit, push with `fno do pr push`. A build this turn genuinely needs (mux shots, a bug repro) declares itself: prefix the command with `FNO_BUILD_WHY=\"<why>\"` and it runs, journalled.";
+/// d-829648bb). A live `test:priority` grant lifts the refusal for `cargo
+/// test` only: it grants tests, not builds. The declared why covers the shot build
+/// only: a declared check or clippy refuses like an undeclared one, and the
+/// refusal names the CI log read.
+const AGENT_COMPILE_LINE: &str = "[cargo build] an agent session compiles nothing on this machine: cargo build, check, clippy and test refuse here, before rustc starts. CI builds and tests the pushed head: commit, push with `fno do pr push`; read a failed CI job's logs with `gh api --allow-escape-sequences repos/fnodotdev/fno/actions/jobs/<id>/logs`. Only the shot build declares itself (mux shots, a bug repro): `FNO_BUILD_WHY=\"<why>\" cargo build` runs, journalled; check and clippy admit under no why. A lead can grant one checkout a repro build: fno agent claim acquire build:repro --holder worktree:<checkout> --ttl 30m -R \"<why>\"";
 
 /// The cargo subcommands the compile door refuses for an agent session, in
 /// the forms cargo --list advertises (`build, b`, `check, c`).
-const AGENT_COMPILE_SUBCOMMANDS: [&str; 5] = ["build", "b", "check", "c", "clippy"];
+const AGENT_COMPILE_SUBCOMMANDS: [&str; 7] = ["build", "b", "check", "c", "clippy", "test", "t"];
 
 /// The advertised alias folded to the long form a journal key reads.
 pub(crate) fn long_compile_name(sub: &str) -> &'static str {
     match sub {
         "build" | "b" => "build",
         "check" | "c" => "check",
+        "test" | "t" => "test",
         _ => "clippy",
     }
 }
 
 /// The refused compile subcommand in a cargo command line, or None: the
 /// first bare token after the cargo basename, against
-/// [`AGENT_COMPILE_SUBCOMMANDS`]. `cargo test`, `cargo run`, `cargo clean`
-/// and every non-cargo head answer None here.
+/// [`AGENT_COMPILE_SUBCOMMANDS`]. `cargo run`, `cargo clean` and every
+/// non-cargo head answer None here.
 pub(crate) fn compile_subcommand_of(command: &str) -> Option<&'static str> {
     let mut words = command.split_whitespace();
     let head = words.next()?;
@@ -328,7 +383,7 @@ enum CompileVerdict {
     },
 }
 
-fn compile_verdict(cargo_pid: u32) -> CompileVerdict {
+fn compile_verdict(cargo_pid: u32, worktree: &Path) -> CompileVerdict {
     // A human-typed cargo never reads as agent origin (D1746), and the
     // install build is the user's fno loading. Both admit before any read.
     if install_build() || !crate::spawn_gate_admission::gate_agent_origin() {
@@ -340,12 +395,28 @@ fn compile_verdict(cargo_pid: u32) -> CompileVerdict {
     else {
         return CompileVerdict::Admit;
     };
+    // A test compile is part of a test run: a checkout holding the lead's
+    // test:priority grant compiles its tests, every other agent refuses
+    // before rustc starts.
+    if matches!(sub, "test" | "t") && holds_test_priority(worktree, cargo_pid) {
+        return CompileVerdict::Admit;
+    }
+    // A lead's repro grant admits the build alone, journalled like a
+    // declared one: test, check and clippy keep refusing.
+    if matches!(sub, "build" | "b") && holds_repro_grant(worktree, cargo_pid) {
+        return CompileVerdict::Declared {
+            subcommand: sub,
+            why: "lead-granted repro build (build:repro)".to_string(),
+        };
+    }
     match declared_build_why() {
-        Some(why) => CompileVerdict::Declared {
+        // The why admits the shot build only (D3323): check and clippy are
+        // the compile-confidence shapes the why exists to refuse.
+        Some(why) if matches!(sub, "build" | "b") => CompileVerdict::Declared {
             subcommand: sub,
             why,
         },
-        None => CompileVerdict::Refused { subcommand: sub },
+        _ => CompileVerdict::Refused { subcommand: sub },
     }
 }
 
@@ -629,6 +700,12 @@ pub(crate) fn selects_direct_set(argv: &[String]) -> bool {
 /// worktree:<checkout> --ttl 30m --pid-unavailable -R "<why>"`.
 pub const PRIORITY_KEY: &str = "test:priority";
 
+/// The claim key naming the one checkout a lead lets run a repro build
+/// (D3323's bug-repro exception): set with `fno agent claim acquire
+/// build:repro --holder worktree:<checkout> --ttl 30m -R "<why>"`. It admits
+/// `cargo build` only; tests stay refused.
+pub const REPRO_KEY: &str = "build:repro";
+
 /// The priority lane a live `test:priority` claim names: that checkout's
 /// canonical worktree path, and the claim's expiry.
 #[derive(Clone, Debug, PartialEq)]
@@ -643,7 +720,13 @@ pub(crate) struct PriorityLane {
 /// its TTL is its liveness, and a claim with no TTL never names a lane. The
 /// holder path is canonicalized, with the raw path as fallback.
 fn priority_lane(root: Option<&Path>) -> Option<PriorityLane> {
-    let (state, rec) = crate::claims::status(PRIORITY_KEY, root);
+    granted_lane(PRIORITY_KEY, root)
+}
+
+/// The checkout a live claim on `key` names, under the rules of
+/// [`priority_lane`].
+fn granted_lane(key: &str, root: Option<&Path>) -> Option<PriorityLane> {
+    let (state, rec) = crate::claims::status(key, root);
     let rec = rec?;
     if !matches!(
         state,
@@ -1481,7 +1564,7 @@ fn run_build_admit(args: &[String]) -> i32 {
     // reach: a cargo build already running meets it at its next crate, so
     // setting the law stops an in-flight agent build instead of letting it
     // run to completion.
-    match compile_verdict(cargo_pid) {
+    match compile_verdict(cargo_pid, &worktree) {
         CompileVerdict::Refused { subcommand } => {
             eprintln!("{AGENT_COMPILE_LINE}");
             let argv = compile_journal_argv(subcommand);
@@ -2139,7 +2222,7 @@ fn run_run_admit(args: &[String]) -> i32 {
         eprintln!("{AGENT_FREEZE_LINE}");
         return SLOT_BUSY;
     }
-    if refuses_agent_tests(&program, &worktree) {
+    if refuses_agent_tests(&program, &worktree, cargo_pid) {
         eprintln!("{TESTS_REFUSED_LINE}");
         return SLOT_BUSY;
     }
@@ -2361,7 +2444,8 @@ impl CargoWait {
                 // builds view shows every cargo job in its place.
                 if first {
                     eprintln!(
-                        "cargo admission: to give {wt} the next slot (user or lead): \
+                        "cargo admission: to give {wt} the next slot, the user or a lead runs \
+                         (a worker's own acquire is refused): \
                          fno agent claim acquire test:priority --holder worktree:{wt} \
                          --ttl 30m --pid-unavailable -R \"<why>\". Every cargo job and its \
                          place in line: fno doctor builds",
@@ -2812,7 +2896,7 @@ fn leaked_members(pgid: i32) -> Vec<String> {
     for flag in ["-g", "-s"] {
         let Ok(out) = std::process::Command::new("pgrep")
             .args([flag, &pgid.to_string()])
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };
@@ -2827,7 +2911,7 @@ fn leaked_members(pgid: i32) -> Vec<String> {
         }
         let Ok(ps) = std::process::Command::new("ps")
             .args(["-o", "pid=,command=", "-p", &pids.join(",")])
-            .output()
+            .output_bounded(LOCAL_SECS)
         else {
             continue;
         };
@@ -3166,120 +3250,5 @@ pub fn run_test_run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn held_waiters_poll_slower_the_deeper_they_queue() {
-        assert_eq!(held_poll_sleep(None), Duration::from_millis(500));
-        assert_eq!(held_poll_sleep(Some(0)), Duration::from_millis(500));
-        assert_eq!(held_poll_sleep(Some(3)), Duration::from_millis(2000));
-        assert_eq!(held_poll_sleep(Some(95)), Duration::from_secs(5));
-    }
-
-    /// Law D3323's compile-refusal parser: the first bare token after the
-    /// cargo basename decides, advertised aliases folded. Every shape a
-    /// worker types, plus the commands that must stay admitted.
-    #[test]
-    fn compile_subcommand_parse_covers_the_shapes_workers_type() {
-        assert_eq!(
-            compile_subcommand_of("cargo build --release"),
-            Some("build")
-        );
-        assert_eq!(
-            compile_subcommand_of("/Users/u/.cargo/bin/cargo check -p fno-agent"),
-            Some("check")
-        );
-        assert_eq!(
-            compile_subcommand_of("cargo +nightly clippy -- -D warnings"),
-            Some("clippy")
-        );
-        assert_eq!(compile_subcommand_of("cargo b"), Some("b"));
-        assert_eq!(compile_subcommand_of("cargo c"), Some("c"));
-        assert_eq!(
-            compile_subcommand_of("cargo --offline build"),
-            Some("build")
-        );
-        assert_eq!(compile_subcommand_of("cargo build --tests"), Some("build"));
-        // Out-of-scope commands stay admitted.
-        assert_eq!(compile_subcommand_of("cargo test -p fno-agent"), None);
-        assert_eq!(compile_subcommand_of("cargo run --bin fno"), None);
-        assert_eq!(compile_subcommand_of("cargo clean"), None);
-        assert_eq!(compile_subcommand_of("cargo doc"), None);
-        assert_eq!(compile_subcommand_of("cargo fmt"), None);
-        assert_eq!(
-            compile_subcommand_of("cargo metadata --format-version 1"),
-            None
-        );
-        assert_eq!(compile_subcommand_of("rustc --crate-name fno_agent"), None);
-        assert_eq!(compile_subcommand_of("sleep 60"), None);
-    }
-
-    /// A whitespace-only declared reason is undeclared: the door refuses a
-    /// build that carries an empty `FNO_BUILD_WHY=`.
-    #[test]
-    fn declared_build_why_rejects_whitespace_only() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let pin = crate::claims::EnvVarGuard::set("FNO_BUILD_WHY", "   ");
-        assert_eq!(declared_build_why(), None);
-        drop(pin);
-        let pin = crate::claims::EnvVarGuard::set("FNO_BUILD_WHY", "mux shots");
-        assert_eq!(declared_build_why(), Some("mux shots".to_string()));
-        drop(pin);
-        std::env::remove_var("FNO_BUILD_WHY");
-    }
-
-    #[test]
-    fn nested_owner_rejects_a_foreign_or_stale_token() {
-        // The env pins are process-global: hold the shared env lock so a
-        // sibling env test cannot clear these vars mid-read.
-        let _guard = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // A pid this test did not spawn (pid 1 on any unix machine) will never
-        // match a birth value this process invents, so the token is refused
-        // rather than trusted.
-        std::env::set_var("FNO_TEST_OWNER_PID", "1");
-        std::env::set_var("FNO_TEST_OWNER_BIRTH", "424242424242");
-        let result = nested_owner();
-        std::env::remove_var("FNO_TEST_OWNER_PID");
-        std::env::remove_var("FNO_TEST_OWNER_BIRTH");
-        assert_eq!(result, None);
-    }
-
-    /// The compile cap reads the spawn gate's fleet share against its
-    /// ceiling, from the payload the gate parses: an unreadable instrument
-    /// is no share, and no share admits one.
-    #[test]
-    fn compile_slots_follow_the_fleet_share_against_the_spawn_ceiling() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let pinned = std::env::var_os("FNO_TEST_BUILD_SLOTS");
-        std::env::remove_var("FNO_TEST_BUILD_SLOTS");
-        let share = |raw: &str| {
-            crate::spawn_gate::admission_of(raw).and_then(|a| crate::spawn_gate::fleet_share(&a))
-        };
-        let fleet = share(
-            r#"{"admission":{"verdict":"hold","axis":"fleet_cpu_share","reason":"r","share_low":0.6,"share_high":0.7}}"#,
-        );
-        assert_eq!(fleet, Some(0.7), "the upper bound decides");
-        let blind =
-            share(r#"{"admission":{"verdict":"refuse","axis":"cpu_instrument","reason":"r"}}"#);
-        assert_eq!(blind, None);
-        for (reading, want) in [
-            (None, 1),
-            (Some(0.25), 3),
-            (Some(0.5), 2),
-            (fleet, 1),
-            (Some(0.9), 0),
-        ] {
-            assert_eq!(build_slot_cap(reading, 0.5), want, "{reading:?}");
-        }
-        if let Some(v) = pinned {
-            std::env::set_var("FNO_TEST_BUILD_SLOTS", v);
-        }
-    }
-}
+#[path = "test_run_tests.rs"]
+mod tests;

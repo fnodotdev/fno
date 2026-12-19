@@ -3,6 +3,7 @@
 //! backoff window serves the row row degraded and the loop rides it out, and
 //! the exit prints the gh spend, so a caller re-arms on truth.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pr_status_facts::{GhProbe, RealGhProbe};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -44,14 +45,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// The local HEAD sha, free: the zero-network tick's head guard. The wait
+/// The local HEAD sha, free: the cache tick's head guard. The wait
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
-fn local_head_sha(cwd: &Path) -> Option<String> {
+pub(super) fn local_head_sha(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && sha.len() >= 40).then_some(sha)
@@ -177,11 +178,11 @@ pub(crate) fn wait_status(
                 .take(8)
                 .collect::<String>();
             let (stdout, stderr) = emit_tick(&payload, &lines, calls, ticks);
-            let stderr = format!(
-                "{stderr}wait: PR {pr} is CONFLICTING at {head}. Integrate the \
-                 base (`fno do pr push`), then re-arm the wait.\n"
+            return (
+                5,
+                stdout,
+                format!("{stderr}{}", conflict_receipt(pr, &head)),
             );
-            return (5, stdout, stderr);
         }
         // The pinned wait: the caller named the sha it pushed, so a live read
         // at any other head would answer settled about the wrong commit (the
@@ -214,8 +215,9 @@ pub(crate) fn wait_status(
         };
         // One failed check already decides this head: cancel its runs still
         // in flight and wake now, so the fix starts and the CI slots free.
-        // `green` waits for every check instead. A degraded serve cannot
-        // prove the failure belongs to the current head, so it rides out.
+        // `green` waits on the ci-required aggregate instead. A degraded
+        // serve cannot prove the failure belongs to the current head, so it
+        // rides out.
         let red = until != "green"
             && payload.get("verdict").and_then(Value::as_str) == Some("red")
             && payload.get("stale_reason").is_none();
@@ -275,6 +277,13 @@ pub(crate) fn wait_status(
     }
 }
 
+fn conflict_receipt(pr: u64, head: &str) -> String {
+    format!(
+        "wait: PR {pr} is CONFLICTING at {head}. Integrate the \
+         base (`fno do pr push`), then re-arm the wait.\n"
+    )
+}
+
 /// The review loop: wake when a NEW review posts past the first-read
 /// baseline. An unreadable tick is no-answer, never "no new review", so an
 /// API blip cannot fake a wake.
@@ -324,6 +333,117 @@ pub(crate) fn wait_review(
     }
 }
 
+/// The merge-slot loop: wake the moment the slot is free for this PR, so a
+/// ready PR does not sleep out a heartbeat while the slot sits idle. `busy`
+/// is a local claims read: `Some(true)` another merge holds the slot or the
+/// door lock, `Some(false)` free, `None` unreadable (no-answer, never free).
+pub(crate) fn wait_slot(
+    pr: u64,
+    timeout: f64,
+    interval: f64,
+    mut busy: impl FnMut() -> Option<bool>,
+    mut sleeper: impl FnMut(f64),
+    now: impl Fn() -> f64,
+) -> (i32, String, String) {
+    let interval = interval.max(MIN_INTERVAL);
+    let deadline = now() + timeout.max(0.0);
+    loop {
+        if busy() == Some(false) {
+            let stderr = format!("wait: the merge slot is free for PR {pr}; retry the merge.\n");
+            return (0, String::new(), stderr);
+        }
+        if now() + interval > deadline {
+            let stderr = format!(
+                "wait: the merge slot stayed busy for {}s. Re-arm the wait or read the PR.\n",
+                timeout as i64,
+            );
+            return (2, String::new(), stderr);
+        }
+        sleeper(interval);
+    }
+}
+
+/// The lock file one live wait holds: keyed by session, repo, PR and
+/// `--until` mode, so a second wait of the same shape from the same session
+/// meets it while a different mode (a `review` wait beside a `settled` one)
+/// does not. The flock dies with its holder, so a killed wait leaves nothing
+/// to clean up.
+fn wait_lock_path(
+    dir: &Path,
+    session: &str,
+    slug: &str,
+    pr: u64,
+    until: &str,
+) -> std::path::PathBuf {
+    let key: String = format!("{session}-{slug}-{pr}-{until}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join("pr-wait").join(format!("{key}.lock"))
+}
+
+/// The live wait that already holds the lock, as the receipt names it.
+#[derive(Debug)]
+struct WaitHeld {
+    pr: u64,
+    until: String,
+    pid: String,
+}
+
+impl std::fmt::Display for WaitHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pid = if self.pid.is_empty() {
+            "unknown"
+        } else {
+            &self.pid
+        };
+        writeln!(
+            f,
+            "fno do pr wait: this session already runs a wait on PR {} --until {} \
+             (pid {pid}). Nothing starts a second one. End the turn on the first wait's \
+             <watching> tag; it wakes this session when it exits. A different --until \
+             mode is allowed.",
+            self.pr, self.until
+        )
+    }
+}
+
+/// Take the one-wait-per-shape lock, or name the wait that holds it. `Ok(None)`
+/// is the no-guard answer: no session id or no lock dir means nothing to key
+/// on, and a wait never fails for want of a guard.
+fn single_wait_guard(
+    dir: Option<&Path>,
+    session: Option<&str>,
+    slug: &str,
+    pr: u64,
+    until: &str,
+) -> Result<Option<crate::gh_budget::FileLock>, WaitHeld> {
+    let (Some(dir), Some(session)) = (dir, session) else {
+        return Ok(None);
+    };
+    let path = wait_lock_path(dir, session, slug, pr, until);
+    match crate::gh_budget::FileLock::try_acquire_with(&path, 1, 0) {
+        Ok(lock) => Ok(Some(lock)),
+        // An unwritable lock dir is no reason to refuse the wait: only the
+        // "locked elsewhere" error from `FileLock` means a live holder.
+        Err(err) if !err.contains("locked elsewhere") => Ok(None),
+        Err(_) => Err(WaitHeld {
+            pr,
+            until: until.to_string(),
+            pid: std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        }),
+    }
+}
+
 /// The `status-wait` door op: `{cwd, pr, until, timeout, interval}`.
 /// Durations parse from the CLI's raw strings (`15m`, `60`).
 pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
@@ -350,11 +470,11 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
         .get("until")
         .and_then(Value::as_str)
         .unwrap_or("settled");
-    if !matches!(until, "settled" | "red" | "green" | "review") {
+    if !matches!(until, "settled" | "red" | "green" | "review" | "slot") {
         return (
             2,
             String::new(),
-            "fno do pr wait: --until must be one of settled/red/green/review\n".into(),
+            "fno do pr wait: --until must be one of settled/red/green/review/slot\n".into(),
         );
     }
     // The bare spelling (pr 0) resolves the current branch's PR once, up
@@ -373,8 +493,38 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
     // rows record for THIS pr, so a cross-repo additional_prs row pins its
     // own repo and a number no row names keeps the ambient origin (the
     // cutover shape: repo A checkout, repo B node).
-    let slug_override: Option<String> =
-        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
+    let slug_override: Option<String> = super::cache::payload_repo(payload)
+        .or_else(|| crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr));
+    let guard_slug = slug_override
+        .clone()
+        .or_else(|| super::cache::git_slug(cwd))
+        .unwrap_or_default();
+    let session = crate::claims::ambient_session_candidates()
+        .into_iter()
+        .next();
+    let locks = crate::agents_config::machine_locks_dir();
+    let _one_wait =
+        match single_wait_guard(locks.as_deref(), session.as_deref(), &guard_slug, pr, until) {
+            Ok(guard) => guard,
+            Err(held) => return (7, String::new(), held.to_string()),
+        };
+    if until == "slot" {
+        // The base ref resolves once; an unresolved one retries per tick.
+        let pinned = slug_override
+            .clone()
+            .or_else(|| super::cache::git_slug(cwd));
+        let mut base: Option<String> = None;
+        let busy = || {
+            if base.is_none() {
+                let slug = pinned.clone().or_else(|| super::cache::git_slug(cwd))?;
+                base = pr_base_ref(&RealGhProbe, cwd, &slug, pr);
+            }
+            let held = crate::authorized_merge::merge_slot_holder(cwd, base.as_deref()?)
+                .is_some_and(|m| m != pr);
+            Some(held || !crate::merge_command::merge_lock_is_free(cwd))
+        };
+        return wait_slot(pr, timeout, interval, busy, sleeper, clock);
+    }
     if until == "review" {
         // The slug resolves once, not per tick; an unresolvable slug retries
         // per tick, so a transient failure never wedges the wait. The node
@@ -387,6 +537,15 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             inner: RealGhProbe,
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
+        // A review at a conflicting head is wasted: the rebase that clears
+        // the conflict moves the head, and coverage is keyed by head. One
+        // probe up front refuses at once, as the status waits do. An
+        // unreadable probe rides on into the loop.
+        if let Some(slug) = pinned.as_deref() {
+            if let Some(head) = conflicting_open_head(&probe, cwd, slug, pr) {
+                return (5, String::new(), conflict_receipt(pr, &head));
+            }
+        }
         let counter = || {
             // No hold skip: the read chain (app-token swap, GraphQL route)
             // answers through a live hold, so a rate-limited tick still
@@ -450,15 +609,18 @@ pub(crate) fn run_wait(payload: &Value) -> (i32, String, String) {
             }
         }
         prev_hold_live = hold_live;
-        // The zero-network tick: a young row minted for the local HEAD
-        // answers with no gh call - the head guard is the sha local git
-        // read for free. A miss (no row, expired, a pushed head) falls to
-        // the network path below, same as today.
+        // The cache tick: a young row minted for the local HEAD answers
+        // with no gh call - the head guard is the sha local git read for
+        // free. One exception: a settled-plateau serve re-checks the head's
+        // newest run (one conditional listing read, a 304 when unchanged),
+        // so a row minted before a same-head re-fire cannot replay its
+        // green. A miss (no row, expired, a pushed head) falls to the
+        // network path below, same as today.
         if let Some(sha) = local_head_sha(cwd) {
-            if let Some((code, payload, lines)) =
+            if let Some((code, payload, lines, calls)) =
                 super::cache::fresh_tick(cwd, pr, Some(&sha), slug_override.as_deref())
             {
-                return (code, payload, lines, 0);
+                return (code, payload, lines, calls);
             }
         }
         // No hold gate on the head read: the route chain answers through a
@@ -567,8 +729,11 @@ fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
         })
 }
 
-/// Whether every failed row is the ci-required aggregate itself: the row is
-/// keyed by its workflow file, not the job display name.
+/// Whether every failed row is the ci-required aggregate itself. The row
+/// matches by its workflow file or by its job name. The aggregate fails
+/// seconds after a hold label lands, and the runs listing can lag the
+/// check-runs listing then: the row's workflow falls back to its check-suite
+/// id, and the file test alone would read the hold as a real failure.
 fn hold_only_red(latest: &[Value]) -> bool {
     let failed: Vec<crate::pr_status::de::RowTail> = latest
         .iter()
@@ -577,10 +742,12 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .collect();
     !failed.is_empty()
         && failed.iter().all(|row| {
-            row.workflow
-                .as_deref()
-                .unwrap_or("")
-                .ends_with("/ci-required.yml")
+            row.name.as_deref() == Some(super::AGGREGATE_JOB)
+                || row
+                    .workflow
+                    .as_deref()
+                    .unwrap_or("")
+                    .ends_with("/ci-required.yml")
         })
 }
 
@@ -651,7 +818,9 @@ pub(crate) fn cancel_in_flight(
     // cannot heal, so left in the failed set it would cancel the PR's own
     // fresh runs over a defect no commit fixes. An outside-hold-only red
     // then reads stale (failed empty -> red_is_stale), and the wait keeps
-    // polling until the deploy clears it. A real failing check beside the
+    // polling until the deploy clears it. A body hold is the same class
+    // again: its red fixes in the PR body, so the failed set drops it and
+    // the fresh code runs keep flying. A real failing check beside either
     // hold still cancels as today. The shared rule with the push's
     // in-flight read lives in `cancellable_rows`.
     let rows = crate::pr_status::cancellable_rows(rows);
@@ -696,7 +865,7 @@ pub(crate) fn cancel_in_flight(
             )
         })
         .collect();
-    let runs = crate::pr_push::pending_run_ids(&pending);
+    let runs = cancellable_runs(&pending);
     if runs.is_empty() {
         return Some(vec![format!(
             "wait: red at {short}; no run in flight to cancel"
@@ -729,6 +898,30 @@ pub(crate) fn cancel_in_flight(
     }
     journal_cancel(cwd, pr, head, &cause, &results);
     Some(cancelled)
+}
+
+/// Check names of artifact jobs a merge gate reads: a paint PR's merge
+/// needs the bell panel snapshot shots, and a red elsewhere on the head
+/// does not make them worth re-running.
+const SPARED_ARTIFACT_JOBS: [&str; 1] = ["bell panel snapshot shots"];
+
+/// The pending runs a red may cancel. The cancel endpoint speaks runs, so a
+/// run that hosts a pending artifact job stays alive whole: cancelling it
+/// would kill the shots with it.
+fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
+    let spared: Vec<&Value> = pending
+        .iter()
+        .copied()
+        .filter(|row| {
+            let tail = crate::lenient_de::parse::<crate::pr_status::de::RowTail>(row);
+            SPARED_ARTIFACT_JOBS.contains(&tail.name.as_deref().unwrap_or(""))
+        })
+        .collect();
+    let spared_runs = crate::pr_push::pending_run_ids(&spared);
+    crate::pr_push::pending_run_ids(pending)
+        .into_iter()
+        .filter(|id| !spared_runs.contains(id))
+        .collect()
 }
 
 /// One `ci_wait_cancel` row per cancel action, best-effort: the stderr
@@ -772,382 +965,44 @@ fn review_count<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Optio
     body.as_array().map(|a| a.len() as i64)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use std::cell::Cell;
-
-    fn staged_poll<'a>(
-        ticks: Vec<(i32, Value)>,
-    ) -> impl FnMut() -> (i32, Value, Vec<String>, usize) + 'a {
-        let mut it = ticks.into_iter();
-        move || {
-            let (code, payload) = it.next().unwrap_or((2, json!({"verdict": "pending"})));
-            (code, payload, Vec::new(), 1)
-        }
+/// The first 8 chars of the head sha when the PR is open and GitHub reports
+/// it conflicting (`mergeable_state` "dirty"); None otherwise, and None when
+/// the read fails (no-answer, never "conflicting"). `mergeable` is null
+/// while GitHub computes it, so only the settled "dirty" state refuses.
+fn conflicting_open_head<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct PullRead {
+        state: String,
+        mergeable_state: String,
+        head: PullHead,
     }
-
-    #[test]
-    fn a_conflicting_pr_exits_five_with_the_rebase_receipt() {
-        let payloads = vec![(
-            2,
-            json!({
-                "verdict": "pending",
-                "settled": false,
-                "mergeable": "CONFLICTING",
-                "pr_state": "OPEN",
-                "head": "abcdef1234567890",
-            }),
-        )];
-        let (code, _stdout, stderr) = wait_status(
-            9,
-            "settled",
-            None,
-            1800.0,
-            60.0,
-            staged_poll(payloads),
-            |_| Some(Vec::new()),
-            |_| {},
-            || 0.0,
-        );
-        assert_eq!(code, 5, "the rebase receipt exit");
-        assert!(stderr.contains("is CONFLICTING at abcdef12"), "{stderr}");
-        assert!(stderr.contains("Integrate the base"), "{stderr}");
+    #[derive(serde::Deserialize)]
+    struct PullHead {
+        sha: String,
     }
-
-    #[test]
-    fn a_red_verdict_cancels_the_head_runs_and_wakes_at_once() {
-        for until in ["settled", "red"] {
-            let t = Cell::new(0.0);
-            let heads = std::cell::RefCell::new(Vec::new());
-            let payloads: Vec<(i32, Value)> = (0..100)
-                .map(|_| {
-                    (
-                        1,
-                        json!({"verdict": "red", "settled": false, "head": "abcdef1234"}),
-                    )
-                })
-                .collect();
-            let (code, stdout, stderr) = wait_status(
-                9,
-                until,
-                None,
-                1800.0,
-                10.0,
-                staged_poll(payloads),
-                |p| {
-                    heads.borrow_mut().push(p["head"].clone());
-                    Some(vec![
-                        "wait: red at abcdef12; cancel of run 7 FAILED: 403".into()
-                    ])
-                },
-                |s| t.set(t.get() + s),
-                || t.get(),
-            );
-            assert_eq!(code, 1, "{until}: the red verdict's code");
-            assert!(stdout.contains("\"verdict\":\"red\""), "{stdout}");
-            assert_eq!(t.get(), 0.0, "{until}: the first red tick wakes");
-            assert_eq!(*heads.borrow(), vec![json!("abcdef1234")]);
-            assert!(stderr.contains("cancel of run 7 FAILED: 403"), "{stderr}");
-        }
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
     }
-
-    #[test]
-    fn red_is_stale_reads_each_failure_against_its_runs_attempt_start() {
-        let fail = |run: u64, done: &str| {
-            json!({
-                "bucket": "fail",
-                "link": format!("https://github.com/o/r/actions/runs/{run}/job/1"),
-                "completedAt": done,
-            })
-        };
-        let runs = vec![
-            json!({"id": 7, "status": "completed", "run_started_at": "2026-10-22T17:13:00Z"}),
-            json!({"id": 8, "status": "completed", "run_started_at": "2026-10-22T16:00:00Z"}),
-        ];
-        let mut queued = runs.clone();
-        queued[0]["status"] = json!("queued");
-        let pending =
-            json!({"bucket": "pending", "link": "https://github.com/o/r/actions/runs/7/job/2"});
-        assert!(
-            red_is_stale(&[fail(7, "2026-10-22T16:59:00Z"), pending.clone()], &runs),
-            "run 7 restarted after its job failed: the old attempt's red"
-        );
-        assert!(
-            !red_is_stale(&[fail(8, "2026-10-22T16:30:00Z"), pending.clone()], &runs),
-            "a failure inside the current attempt is live: the law's cancel runs"
-        );
-        assert!(
-            !red_is_stale(
-                &[
-                    fail(7, "2026-10-22T16:59:00Z"),
-                    fail(8, "2026-10-22T16:30:00Z")
-                ],
-                &runs
-            ),
-            "one live failure keeps the head red"
-        );
-        assert!(
-            !red_is_stale(&[fail(7, "2026-10-22T16:59:00Z")], &runs),
-            "nothing in flight: the old failure is final, as after a partial rerun"
-        );
-        assert!(
-            red_is_stale(&[fail(7, "2026-10-22T16:59:00Z")], &queued),
-            "a queued rerun with no job row yet is in flight"
-        );
-        assert!(
-            !red_is_stale(&[fail(7, ""), pending.clone()], &runs),
-            "no completion time is never stale"
-        );
-        assert!(
-            !red_is_stale(&[fail(9, "2026-10-22T16:59:00Z"), pending.clone()], &runs),
-            "an unlisted run is never stale"
-        );
-        assert!(
-            red_is_stale(&[json!({"bucket": "cancel"}), pending.clone()], &runs),
-            "a red made only of cancelled checks is no verdict: nothing cancels"
-        );
-        assert!(
-            red_is_stale(&[json!({"bucket": "pass"})], &runs),
-            "no live failure: the red was a cached row's"
-        );
-        let ghost_runs = vec![
-            json!({"id": 7, "status": "completed", "run_started_at": "2026-10-22T17:13:00Z"}),
-            json!({"id": 8, "status": "completed", "conclusion": "cancelled", "run_started_at": "2026-10-22T16:00:00Z"}),
-        ];
-        assert!(
-            red_is_stale(
-                &[fail(8, "2026-10-22T16:30:00Z"), pending.clone()],
-                &ghost_runs
-            ),
-            "a fail row of a run that concluded cancelled is a ghost: the rerun is not cancelled"
-        );
-        assert!(
-            red_is_stale(&[fail(8, "2026-10-22T16:30:00Z")], &ghost_runs),
-            "a ghost-only red reads pending, never red-cancel"
-        );
-        assert!(
-            !red_is_stale(
-                &[
-                    fail(8, "2026-10-22T16:30:00Z"),
-                    fail(7, "2026-10-22T17:20:00Z"),
-                    pending.clone()
-                ],
-                &ghost_runs
-            ),
-            "a live failure beside a ghost still cancels"
-        );
+    let read: PullRead = serde_json::from_str(&stdout).ok()?;
+    if read.state != "open" || read.mergeable_state != "dirty" {
+        return None;
     }
-
-    /// The pinned wait: armed on the sha just pushed. A live read at any
-    /// other head is exit 6 at once, naming the mismatch; a merged PR can
-    /// never answer settled for the named commit again.
-    #[test]
-    fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
-        let t = Cell::new(0.0);
-        let payloads = vec![
-            (2, json!({"verdict": "pending", "settled": false})),
-            (
-                0,
-                json!({
-                    "verdict": "green",
-                    "settled": true,
-                    "head": "37deafc2abcdef",
-                    "pr_state": "OPEN",
-                    "ready": true,
-                    "ready_blockers": [],
-                }),
-            ),
-        ];
-        let (code, stdout, stderr) = wait_status(
-            9,
-            "settled",
-            Some("aaaaaaaa1234aaaaaaaa1234aaaaaaaa1234"),
-            1800.0,
-            10.0,
-            staged_poll(payloads),
-            |_| Some(Vec::new()),
-            |s| t.set(t.get() + s),
-            || t.get(),
-        );
-        assert_eq!(code, 6, "the pinned mismatch exit");
-        assert!(stdout.contains("\"head_mismatch\""), "{stdout}");
-        assert!(stdout.contains("\"settled\":false"), "{stdout}");
-        assert!(
-            stderr.contains("head_mismatch: PR head is 37deafc2abcd"),
-            "{stderr}"
-        );
-        assert!(stderr.contains("expected aaaaaaaa1234"), "{stderr}");
-    }
-
-    /// A fake gh for the cancel read: failing row 201 - the ci-required
-    /// aggregate when `ci_only`, node-closure otherwise - one live
-    /// rust-ci run, and the labels answer the parameter picks.
-    /// `extra_fail` adds a real failing row beside the aggregate red.
-    fn hold_gate_stub(
-        dir: &std::path::Path,
-        labels: &str,
-        ci_only: bool,
-        extra_fail: bool,
-    ) -> std::path::PathBuf {
-        let (extra_checks, extra_runs) = if extra_fail {
-            (
-                r#"{"id":203,"name":"node-closure","status":"completed","conclusion":"failure","started_at":"2026-11-01T03:00:00Z","completed_at":"2026-11-01T03:05:00Z","html_url":"https://github.com/o/r/actions/runs/303/job/3","check_suite":{"id":13}},"#,
-                r#"{"id":303,"name":"node-closure","status":"completed","conclusion":"failure","created_at":"2026-11-01T03:00:00Z","run_started_at":"2026-11-01T03:00:00Z","check_suite_id":13,"path":".github/workflows/node-closure.yml"},"#,
-            )
-        } else {
-            ("", "")
-        };
-        let (row_name, row_path) = if ci_only {
-            (
-                "wait for every run at the head",
-                ".github/workflows/ci-required.yml",
-            )
-        } else {
-            ("node-closure", ".github/workflows/node-closure.yml")
-        };
-        let script = r#"#!/bin/sh
-for a in "$@"; do case "$a" in
-  *check-runs*)
-    echo '{"check_runs":[
-      @EXTRA_CHECKS@
-      {"id":201,"name":"@ROW_NAME@","status":"completed","conclusion":"failure","started_at":"2026-11-01T03:00:00Z","completed_at":"2026-11-01T03:05:00Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},
-      {"id":202,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-11-01T03:06:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}}]}'
-    exit 0 ;;
-  *head_sha=*)
-    echo '{"total_count":2,"workflow_runs":[
-      @EXTRA_RUNS@
-      {"id":301,"name":"@ROW_NAME@","status":"completed","conclusion":"failure","created_at":"2026-11-01T03:00:00Z","run_started_at":"2026-11-01T03:00:00Z","check_suite_id":11,"path":"@ROW_PATH@"},
-      {"id":302,"name":"rust-ci","status":"in_progress","conclusion":null,"created_at":"2026-11-01T03:06:00Z","run_started_at":"2026-11-01T03:06:00Z","check_suite_id":12,"path":".github/workflows/rust-ci.yml"}]}'
-    exit 0 ;;
-  *commits/*/status*)
-    echo '{"statuses":[]}'
-    exit 0 ;;
-  *issues/*/labels*)
-    echo '@LABELS@'
-    exit 0 ;;
-  *cancel*)
-    exit 0 ;;
-esac; done
-echo '{}'
-exit 1
-"#
-        .replace("@EXTRA_CHECKS@", extra_checks)
-        .replace("@EXTRA_RUNS@", extra_runs)
-        .replace("@ROW_NAME@", row_name)
-        .replace("@ROW_PATH@", row_path)
-        .replace("@LABELS@", labels);
-        crate::write_exec_stub(dir, "gh", &script)
-    }
-
-    /// The cancel surface at its owner boundary. A hold-only red - the
-    /// ci-required aggregate failing on the pr-hold label with no real row
-    /// beside it - cancels nothing and journals nothing; None keeps the
-    /// wait polling. The same red without the label, a real failing row
-    /// beside the hold, and a plain red all cancel, and the journal names
-    /// the cause: the failing checks, the head, the PR, and each run's
-    /// result. The stderr lines reach one session; the journal is the
-    /// record the rest of the fleet reads.
-    #[test]
-    fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // The env value IS the agents root; the journal lands at its parent.
-        let agents = home.path().join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        let _home =
-            crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, agents.to_str().unwrap());
-        let journal = home.path().join("events.jsonl");
-        let query =
-            crate::event_store::EventQuery::of_types(&["ci_wait_cancel", "ci_cancel_intent"]);
-        // Withhold: the only failed row is the aggregate and the pr-hold
-        // label is live. No cancel POST, no journal row.
-        let dir = tempfile::tempdir().unwrap();
-        let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, false);
-        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
-        assert!(lines.is_none(), "{lines:?}");
-        assert!(!journal.exists(), "the hold-only red wrote no cancel row");
-        // Journal: a plain red (a real failing row, no label) cancels and
-        // the row names its cause. The store lands the row: read it back
-        // through the sanctioned reader instead of the flat file the store
-        // replaces.
-        let dir = tempfile::tempdir().unwrap();
-        let gh = hold_gate_stub(dir.path(), "[]", false, false);
-        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
-        assert!(
-            lines.iter().all(|l| l.contains("cancelled run 302")),
-            "{lines:?}"
-        );
-        let text = crate::event_store::journal_text_checked(&journal, &query).unwrap();
-        let rows: Vec<Value> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
-        // Every cancel POST is preceded by a row naming who asked.
-        let intent = rows
-            .iter()
-            .find(|r| r["type"] == "ci_cancel_intent")
-            .expect("the intent row landed");
-        assert_eq!(intent["data"]["run"], 302);
-        assert_eq!(intent["data"]["actor"], "ci_wait");
-        assert!(intent["data"]["pid"].is_u64(), "{intent}");
-        let row = rows
-            .iter()
-            .find(|r| r["type"] == "ci_wait_cancel")
-            .expect("the cancel row landed");
-        assert_eq!(row["data"]["pr"], 4254);
-        assert_eq!(row["data"]["head"], "abc123");
-        assert_eq!(row["data"]["cause"], json!(["node-closure"]));
-        assert_eq!(row["data"]["runs"], json!([{"run": 302, "ok": true}]));
-        // The resolver answers None in a bare test process; the row still
-        // carries the field.
-        assert!(
-            row["data"].get("session_id").is_some(),
-            "the row carries the session field: {row}"
-        );
-
-        // Admit, label absent: the aggregate red with no label cancels.
-        let dir = tempfile::tempdir().unwrap();
-        let gh = hold_gate_stub(dir.path(), "[]", true, false);
-        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
-        assert!(
-            lines.iter().all(|l| l.contains("cancelled run 302")),
-            "{lines:?}"
-        );
-
-        // Admit, real row beside the hold: a node-closure failure beside
-        // the aggregate red cancels even with the label live.
-        let dir = tempfile::tempdir().unwrap();
-        let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, true);
-        let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
-        assert!(
-            lines.iter().all(|l| l.contains("cancelled run 302")),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn a_bare_wait_in_a_checkout_with_no_pr_refuses_instead_of_polling_pr_zero() {
-        // PR 0 404s on every tick; the old loop burned its whole timeout on
-        // the same error. The bare spelling now resolves the branch's PR once
-        // up front, and a checkout that names no PR refuses with the explicit
-        // spelling before the first tick.
-        let dir = std::env::temp_dir().join(format!("fno-pr-wait-bare-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let payload = json!({
-            "cwd": dir.to_string_lossy(),
-            "pr": 0,
-            "until": "settled",
-            "timeout": "2s",
-            "interval": "1s",
-        });
-        let (code, stdout, stderr) = run_wait(&payload);
-        assert_eq!(code, 2);
-        assert!(stdout.is_empty());
-        assert!(stderr.contains("fno do pr wait <number>"), "{stderr}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    Some(read.head.sha.chars().take(8).collect())
 }
+
+/// The PR's base branch via one REST read; None when the read fails.
+fn pr_base_ref<P: GhProbe>(probe: &P, cwd: &Path, slug: &str, pr: u64) -> Option<String> {
+    let args = vec!["api".to_string(), format!("repos/{slug}/pulls/{pr}")];
+    let (ok, stdout, _) = probe.run_gh(cwd, &args).ok()?;
+    if !ok {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&stdout).ok()?;
+    body.pointer("/base/ref")?.as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+#[path = "wait_tests.rs"]
+mod tests;

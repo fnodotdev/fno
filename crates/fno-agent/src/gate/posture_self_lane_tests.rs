@@ -12,6 +12,7 @@ fn report(verdicts: Vec<ReviewerVerdict>) -> CoverageReport {
         github_approval_satisfies: false,
         coverage: Coverage::Covered(verdicts.len()),
         verdicts,
+        min_reviewers_shortfall: None,
     }
 }
 

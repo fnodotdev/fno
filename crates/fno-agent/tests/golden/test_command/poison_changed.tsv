@@ -1,4 +1,6 @@
 AMBIENT_LEAK_CANARY	fno-poison-canary
+ANTIGRAVITY_AGENT	fno-poison-session-antigravity_agent
+ANTIGRAVITY_CONVERSATION_ID	fno-poison-session-antigravity_conversation_id
 CLAUDECODE	fno-poison-session-claudecode
 CLAUDECODE_SESSION_ID	fno-poison-session-claudecode_session_id
 CLAUDE_CODE_SESSION_ID	fno-poison-session-claude_code_session_id

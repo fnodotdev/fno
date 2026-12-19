@@ -145,6 +145,67 @@
       "title": "AgentBeatBlock",
       "type": "object"
     },
+    "AgentCapacityBlock": {
+      "description": "Learned worker-cap tuning (nested under 'config.agents.capacity').",
+      "properties": {
+        "cut_fleet_share": {
+          "default": 0.75,
+          "title": "Cut Fleet Share",
+          "type": "number"
+        },
+        "cut_fraction": {
+          "default": 0.25,
+          "title": "Cut Fraction",
+          "type": "number"
+        },
+        "cut_hold_seconds": {
+          "default": 600,
+          "title": "Cut Hold Seconds",
+          "type": "integer"
+        },
+        "floor": {
+          "default": 1,
+          "title": "Floor",
+          "type": "integer"
+        },
+        "raise_fleet_share": {
+          "default": 0.35,
+          "title": "Raise Fleet Share",
+          "type": "number"
+        },
+        "raise_hold_seconds": {
+          "default": 900,
+          "title": "Raise Hold Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "AgentCapacityBlock",
+      "type": "object"
+    },
+    "AgentConsultBlock": {
+      "description": "Worker consult line (nested under 'config.agents.consult').",
+      "properties": {
+        "context_bytes": {
+          "default": 400000,
+          "title": "Context Bytes",
+          "type": "integer"
+        },
+        "lanes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lanes",
+          "type": "array"
+        },
+        "max_calls": {
+          "default": 2,
+          "title": "Max Calls",
+          "type": "integer"
+        }
+      },
+      "title": "AgentConsultBlock",
+      "type": "object"
+    },
     "AgentProviderBlock": {
       "description": "Per-provider agent-runtime settings (nested under 'config.agents.<provider>').\n\n`headless_yolo` (redefined by the bounded-posture amendment)\nselects FULL yolo vs the BOUNDED posture for an autonomous (headless,\nMODE==exec) codex/gemini worker. Both postures never prompt (no hang); they\ndiffer on the sandbox:\n\n  - False (default) -> BOUNDED: sandboxed AND never-prompt. codex\n    `--sandbox workspace-write --ask-for-approval never`; gemini\n    `--approval-mode yolo --sandbox`. No hang, and the worker cannot roam\n    outside the workspace.\n  - True -> FULL YOLO: unsandboxed bypass. codex\n    `--dangerously-bypass-approvals-and-sandbox`; gemini bare `--yolo`. The\n    explicit opt-in for an operator who genuinely wants no sandbox.\n\nThe default is False (bounded) because it kills the headless hang WITHOUT\ndropping the sandbox - strictly safer than the full bypass. A malformed\nblock fails safe to bounded. Only the autonomous exec lane consults it; an\ninteractive `host`/`drive` launch and claude (yolo is a no-op) are never\naffected.",
       "properties": {
@@ -155,6 +216,18 @@
         }
       },
       "title": "AgentProviderBlock",
+      "type": "object"
+    },
+    "AgentRemoteBlock": {
+      "description": "Remote-store settings for agents (nested under 'config.agents.remote').",
+      "properties": {
+        "pull_interval_secs": {
+          "default": 15,
+          "title": "Pull Interval Secs",
+          "type": "integer"
+        }
+      },
+      "title": "AgentRemoteBlock",
       "type": "object"
     },
     "AgentsBlock": {
@@ -168,6 +241,9 @@
           "title": "Auto Register Sessions",
           "type": "boolean"
         },
+        "capacity": {
+          "$ref": "#/$defs/AgentCapacityBlock"
+        },
         "claude": {
           "$ref": "#/$defs/AgentBeatBlock"
         },
@@ -178,6 +254,9 @@
           "default": "auto",
           "title": "Confirm",
           "type": "string"
+        },
+        "consult": {
+          "$ref": "#/$defs/AgentConsultBlock"
         },
         "defaults": {
           "$ref": "#/$defs/SpawnDefaultsBlock"
@@ -206,6 +285,18 @@
           "default": null,
           "title": "Footprint Sustained Cpu Cores"
         },
+        "footprint_vault_root": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Footprint Vault Root"
+        },
         "gemini": {
           "$ref": "#/$defs/AgentProviderBlock"
         },
@@ -219,6 +310,13 @@
           "minimum": 0,
           "title": "Hold Escalate After S",
           "type": "integer"
+        },
+        "leads": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SpawnLeadBlock"
+          },
+          "title": "Leads",
+          "type": "object"
         },
         "max_fleet_cpu_share": {
           "default": 0.5,
@@ -293,6 +391,21 @@
         "reap_receipts": {
           "$ref": "#/$defs/ReapReceiptsBlock"
         },
+        "remote": {
+          "$ref": "#/$defs/AgentRemoteBlock"
+        },
+        "reserve_apps": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reserve Apps",
+          "type": "array"
+        },
+        "reserve_auto": {
+          "default": true,
+          "title": "Reserve Auto",
+          "type": "boolean"
+        },
         "retire_grace_s": {
           "default": 900,
           "minimum": 0,
@@ -323,6 +436,13 @@
         "state_reap": {
           "$ref": "#/$defs/StateReapBlock"
         },
+        "territory_caps": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Territory Caps",
+          "type": "object"
+        },
         "worker_qos": {
           "default": "utility",
           "title": "Worker Qos",
@@ -330,6 +450,26 @@
         }
       },
       "title": "AgentsBlock",
+      "type": "object"
+    },
+    "AllowRulesBlock": {
+      "description": "fno's allow rules ride each Claude Code spawn (user ruling D3653).",
+      "properties": {
+        "default": {
+          "default": true,
+          "title": "Default",
+          "type": "boolean"
+        },
+        "roles": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "title": "Roles",
+          "type": "object"
+        }
+      },
+      "title": "AllowRulesBlock",
       "type": "object"
     },
     "AppBlock": {
@@ -534,7 +674,7 @@
       "type": "object"
     },
     "BacklogBlock": {
-      "description": "Backlog hygiene settings (nested under 'config.backlog').\n\n``id_prefix`` / ``id_hex_width`` configure the node-ID minting scheme\n(``<prefix><hex>``). Schema defaults are the LEGACY values - an absent\n``id_prefix`` (``None``) falls back to ``ab-`` at the accessor, and the width\ndefaults to 8 - so an existing ``config.backlog`` block with no id keys is\nbyte-identical. The setup wizard OFFERS width 4 for new installs; that is the\nwizard's default, not the schema default (AC3-FR).",
+      "description": "Backlog hygiene settings (nested under 'config.backlog').\n\n``id_prefix`` / ``id_hex_width`` configure the node-ID minting scheme\n(``<prefix><hex>``). The width defaults to 8 at the accessor. An absent\n``id_prefix`` resolves to the documented fresh-install default ``x`` (one\nresolver, never the legacy ``ab-``; old ``ab-`` ids stay resolvable). The\nsetup wizard OFFERS width 4 for new installs; that is the wizard's default,\nnot the schema default (AC3-FR).",
       "properties": {
         "epic_max_open_children": {
           "anyOf": [
@@ -572,14 +712,14 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "x",
           "title": "Id Prefix"
         },
         "maintain": {
           "$ref": "#/$defs/MaintainBlock"
         },
         "max_open_ideas": {
-          "default": 25,
+          "default": 400,
           "minimum": 0,
           "title": "Max Open Ideas",
           "type": "integer"
@@ -692,6 +832,23 @@
       "title": "BlueprintBlock",
       "type": "object"
     },
+    "BoundsBlock": {
+      "description": "Wait bounds (nested under 'config.bounds').",
+      "properties": {
+        "merge_flow_ceiling_secs": {
+          "default": 120,
+          "title": "Merge Flow Ceiling Secs",
+          "type": "integer"
+        },
+        "merge_gh_read_secs": {
+          "default": 30,
+          "title": "Merge Gh Read Secs",
+          "type": "integer"
+        }
+      },
+      "title": "BoundsBlock",
+      "type": "object"
+    },
     "BranchBlock": {
       "description": "Dispatch branch naming (nested under 'config.branch', W3).\n\n``prefix`` is the leading segment of a dispatched worktree branch:\n``<prefix>/<slug>-<node>`` (e.g. ``fno/plan-docs-...-x-aaaa``). A legible\nbranch that round-trips back to its node beats the opaque ``feature/<hex>``.",
       "properties": {
@@ -742,15 +899,72 @@
       "type": "object"
     },
     "BuildBlock": {
-      "description": "Build-freeze switch (nested under 'config.build').",
+      "description": "Build switches (nested under 'config.build').",
       "properties": {
         "agent_freeze": {
           "default": false,
           "title": "Agent Freeze",
           "type": "boolean"
+        },
+        "sccache": {
+          "default": false,
+          "title": "Sccache",
+          "type": "boolean"
         }
       },
       "title": "BuildBlock",
+      "type": "object"
+    },
+    "BurnWatchBlock": {
+      "description": "Burn-watch sweep settings (nested under 'config.burn_watch').",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "escalate_conflict_merges": {
+          "default": 2,
+          "title": "Escalate Conflict Merges",
+          "type": "integer"
+        },
+        "escalate_diff_lines": {
+          "default": 2500,
+          "title": "Escalate Diff Lines",
+          "type": "integer"
+        },
+        "escalate_hours": {
+          "default": 24,
+          "title": "Escalate Hours",
+          "type": "integer"
+        },
+        "escalate_red_rounds": {
+          "default": 3,
+          "title": "Escalate Red Rounds",
+          "type": "integer"
+        },
+        "escalate_slot_wait_minutes": {
+          "default": 60,
+          "title": "Escalate Slot Wait Minutes",
+          "type": "integer"
+        },
+        "first_edit_minutes": {
+          "default": 20,
+          "title": "First Edit Minutes",
+          "type": "integer"
+        },
+        "idle_threshold_s": {
+          "default": 7200,
+          "title": "Idle Threshold S",
+          "type": "integer"
+        },
+        "spend_threshold_usd": {
+          "default": 0.01,
+          "title": "Spend Threshold Usd",
+          "type": "number"
+        }
+      },
+      "title": "BurnWatchBlock",
       "type": "object"
     },
     "CiBlock": {
@@ -885,18 +1099,6 @@
       "title": "CrossModelBlock",
       "type": "object"
     },
-    "DevBlock": {
-      "description": "Maintainer local-dev settings (nested under 'config.dev').\n\n``source`` is the machine-local pin the Rust bootstrap reads to re-provision\nfrom a checkout instead of the published PyPI wheel when its uv tool venv is\nwiped. Unset (the default) keeps the frictionless PyPI self-provision\nfor end users; a maintainer sets it to their checkout root to make recovery\nsource-first, matching the repo's \"unset = OSS-neutral, set = maintainer\nchoice\" pattern (``paths.worktrees_base``).\n\nThe bootstrap reads this key from ``~/.fno/config.toml`` DIRECTLY (fno-free:\nit runs precisely because ``fno`` is broken). The read is hard-coded in\n``crates/fno/src/cli/bootstrap.rs::parse_dev_source`` as ``[dev].source``; the\ncross-language test in ``cli/tests/unit/test_dev_source_pin.py`` pins the two\nsides so a rename here can't silently break recovery.",
-      "properties": {
-        "source": {
-          "default": "",
-          "title": "Source",
-          "type": "string"
-        }
-      },
-      "title": "DevBlock",
-      "type": "object"
-    },
     "DifficultyLaneBlock": {
       "description": "One difficulty rung of ``profiles.<command>.by_difficulty``.\n\nMirrors exactly what the Rust route-slot reader accepts inside an entry\n(crates/fno-agent/src/spawn/route_slot.rs:903: lanes plus the three policy\nleaves, nothing else). Any change to either side must move both.",
       "properties": {
@@ -923,7 +1125,7 @@
       "type": "object"
     },
     "DispatchBlock": {
-      "description": "Autonomous-dispatch profile (nested under 'config.dispatch').\n\nPer-environment overlay of the in-tree harness-capability map\n(crates/fno/src/harness_capabilities.toml): the shared `resolve_node_spawn`\nresolver reads these as the config rung between an explicit flag and the\nbuilt-in default.\nAll three are empty (\"\") = unset, so a fresh install resolves exactly as the\nbuilt-ins (harness=claude, per-harness substrate, `/target --no-merge {id}`).\n\nNo value validation here: the resolver checks harness and substrate at\nresolve time, fail-loud.\n\n`command` is a template with a single `{id}` placeholder. A node's\n`dispatch_command`/`dispatch_brief` (US3) layer on top: the resolver validates\nthe command against `allowed_commands` and carries the brief via env only, so a\ngraph field crossing into a worker prompt is a guarded trust boundary.",
+      "description": "Autonomous-dispatch profile (nested under 'config.dispatch').\n\nPer-environment overlay of the in-tree harness-capability map\n(crates/fno/src/harness_capabilities.toml): the shared `resolve_node_spawn`\nresolver reads these as the config rung between an explicit flag and the\nbuilt-in default.\nAll three are empty (\"\") = unset, so a fresh install resolves exactly as the\nbuilt-ins (harness=claude, per-harness lane, `/target --no-merge {id}`).\n\nNo value validation here: the resolver checks harness and lane at\nresolve time, fail-loud.\n\n`command` is a template with a single `{id}` placeholder. A node's\n`dispatch_command`/`dispatch_brief` (US3) layer on top: the resolver validates\nthe command against `allowed_commands` and carries the brief via env only, so a\ngraph field crossing into a worker prompt is a guarded trust boundary.",
       "properties": {
         "allowed_commands": {
           "items": {
@@ -931,6 +1133,11 @@
           },
           "title": "Allowed Commands",
           "type": "array"
+        },
+        "as": {
+          "default": "",
+          "title": "As",
+          "type": "string"
         },
         "auto_merge": {
           "default": false,
@@ -967,11 +1174,6 @@
         "on_exhaustion": {
           "default": "defer",
           "title": "On Exhaustion",
-          "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
           "type": "string"
         }
       },
@@ -1088,6 +1290,23 @@
       "title": "EvalsBlock",
       "type": "object"
     },
+    "ExperimentalBlock": {
+      "description": "Features still in progress (nested under 'config.experimental'). Each key is a boolean that is off until set. A feature names the release that retires its key.",
+      "properties": {
+        "other_machines": {
+          "default": false,
+          "title": "Other Machines",
+          "type": "boolean"
+        },
+        "pane_share": {
+          "default": false,
+          "title": "Pane Share",
+          "type": "boolean"
+        }
+      },
+      "title": "ExperimentalBlock",
+      "type": "object"
+    },
     "FailoverBlock": {
       "description": "Provider rotation failover configuration (nested under 'config.accounts.failover').",
       "properties": {
@@ -1099,6 +1318,47 @@
         }
       },
       "title": "FailoverBlock",
+      "type": "object"
+    },
+    "FleetBlock": {
+      "description": "Fleet identity (nested under 'config.fleet').",
+      "properties": {
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        }
+      },
+      "title": "FleetBlock",
+      "type": "object"
+    },
+    "FrictionBlock": {
+      "description": "Friction folding (nested under 'config.friction').",
+      "properties": {
+        "refusal_fold": {
+          "$ref": "#/$defs/FrictionRefusalFoldBlock"
+        }
+      },
+      "title": "FrictionBlock",
+      "type": "object"
+    },
+    "FrictionRefusalFoldBlock": {
+      "description": "Refusal-fold settings (nested under 'config.friction.refusal_fold').",
+      "properties": {
+        "file_nodes": {
+          "default": true,
+          "title": "File Nodes",
+          "type": "boolean"
+        }
+      },
+      "title": "FrictionRefusalFoldBlock",
       "type": "object"
     },
     "GateBlock": {
@@ -1215,6 +1475,11 @@
           "title": "Args",
           "type": "array"
         },
+        "as": {
+          "default": "",
+          "title": "As",
+          "type": "string"
+        },
         "effort": {
           "default": "",
           "title": "Effort",
@@ -1223,11 +1488,6 @@
         "permission_mode": {
           "default": "",
           "title": "Permission Mode",
-          "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
           "type": "string"
         }
       },
@@ -1519,6 +1779,33 @@
       "title": "LoopEntry",
       "type": "object"
     },
+    "MailBlock": {
+      "description": "Mail settings (nested under 'config.mail').",
+      "properties": {
+        "hold": {
+          "$ref": "#/$defs/MailHoldBlock"
+        }
+      },
+      "title": "MailBlock",
+      "type": "object"
+    },
+    "MailHoldBlock": {
+      "description": "Mail hold timings (nested under 'config.mail.hold').",
+      "properties": {
+        "answer_minutes": {
+          "default": 10,
+          "title": "Answer Minutes",
+          "type": "integer"
+        },
+        "max_minutes": {
+          "default": 480,
+          "title": "Max Minutes",
+          "type": "integer"
+        }
+      },
+      "title": "MailHoldBlock",
+      "type": "object"
+    },
     "MainRepairBlock": {
       "description": "Main-red repair settings (nested under 'config.main_repair').\n\nWhen main's CI stays red, the daemon's main-repair arm can revert the merge that broke it. Opt-in per repo: the arm runs only where auto_revert is true, and a red head that outlives revert_after_minutes and is a PR merge is a revert candidate. A malformed value reads as its default.\n\nKnobs:\n  auto_revert           - arm the auto-revert pass (default off).\n  revert_after_minutes  - minutes a red head waits before the arm reverts it (default 10).",
       "properties": {
@@ -1671,6 +1958,18 @@
     "ModelProvider": {
       "description": "One secondary model provider for role-based routing (z.ai, DeepSeek, ...).\n\nAnthropic-protocol only for the claude lane (the vendor's compatible\nendpoint, not its OpenAI ``/v4`` path); the key comes from\n``api_key_env`` / ``api_key_file``, never settings.yaml. ``zai`` is built\nin; list a provider here to override it or add another.",
       "properties": {
+        "anthropic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Anthropic"
+        },
         "api_key_env": {
           "default": "",
           "title": "Api Key Env",
@@ -1693,6 +1992,30 @@
           "title": "Base Url",
           "type": "string"
         },
+        "endpoints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderProbes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoints"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
         "haiku_model": {
           "anyOf": [
             {
@@ -1704,6 +2027,72 @@
           ],
           "default": null,
           "title": "Haiku Model"
+        },
+        "harness": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/ModelProviderHarness"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Harness"
+        },
+        "lifecycle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderLifecycle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lifecycle"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limits"
+        },
+        "models": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/ModelProviderModel"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Models"
+        },
+        "openai": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelProviderEndpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Openai"
         },
         "protocol": {
           "default": "anthropic",
@@ -1739,6 +2128,270 @@
         }
       },
       "title": "ModelProvider",
+      "type": "object"
+    },
+    "ModelProviderEndpoint": {
+      "description": "One protocol endpoint of a local inference server: the base URL for that protocol and, for openai, the wire API (responses or chat).",
+      "properties": {
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "wire_api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wire Api"
+        }
+      },
+      "title": "ModelProviderEndpoint",
+      "type": "object"
+    },
+    "ModelProviderHarness": {
+      "description": "Per-harness profile for a server: permission mode, wire API and extra args for one of claude, codex, opencode.",
+      "properties": {
+        "args": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Args"
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Permission Mode"
+        },
+        "wire_api": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wire Api"
+        }
+      },
+      "title": "ModelProviderHarness",
+      "type": "object"
+    },
+    "ModelProviderLifecycle": {
+      "description": "How a local server is started. Doctor prints it when the server is down and never runs it.",
+      "properties": {
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "survives_restart": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Survives Restart"
+        },
+        "where": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Where"
+        }
+      },
+      "title": "ModelProviderLifecycle",
+      "type": "object"
+    },
+    "ModelProviderLimits": {
+      "description": "Capacity of a local server: concurrent requests it holds and the lane cap fno spends.",
+      "properties": {
+        "lanes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lanes"
+        },
+        "max_concurrent": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Concurrent"
+        }
+      },
+      "title": "ModelProviderLimits",
+      "type": "object"
+    },
+    "ModelProviderModel": {
+      "description": "One model a local server holds: window, compaction point, thinking and the per-protocol served names.",
+      "properties": {
+        "compact_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compact At"
+        },
+        "context": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Context"
+        },
+        "names": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Names"
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thinking"
+        }
+      },
+      "title": "ModelProviderModel",
+      "type": "object"
+    },
+    "ModelProviderProbes": {
+      "description": "Probe paths of a local server: health, ready, status and metrics.",
+      "properties": {
+        "health": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Health"
+        },
+        "metrics": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metrics"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ready"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        }
+      },
+      "title": "ModelProviderProbes",
       "type": "object"
     },
     "ModelRoutingBlock": {
@@ -2107,6 +2760,18 @@
           "default": null,
           "title": "Data Dir"
         },
+        "docs_web_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Docs Web Dir"
+        },
         "evals_history": {
           "anyOf": [
             {
@@ -2154,18 +2819,6 @@
           ],
           "default": null,
           "title": "Inbox Path"
-        },
-        "ledger_json": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Ledger Json"
         },
         "memory_dir": {
           "anyOf": [
@@ -2531,7 +3184,7 @@
       "type": "object"
     },
     "ProviderCapBlock": {
-      "description": "Provider usage-cap actor settings (nested under 'config.provider_cap').\n\nA provider's usage cap arms this actor, independent of recovery.watchdog. It alone decides whether a cap may move sessions. A malformed value reads as its default.\n\nKnobs:\n  enabled                - arm the actor (default on).\n  mode                   - park (default), triage, ask or auto.\n  destinations           - route lanes a moving member tries, in order.\n  min_wait_minutes       - a reset closer than this is waited out.\n  sleep_hours            - HH:MM-HH:MM window in which ask mode moves without a question.\n  sleep_timezone         - IANA zone for sleep_hours (empty = local).\n  canary_survive_minutes - minutes a canary lives before parked members resume.\n  quorum                 - members on one lane needed to open a cap.",
+      "description": "Provider usage-cap actor settings (nested under 'config.provider_cap').\n\nA provider's usage cap arms this actor, independent of recovery.watchdog. It alone decides whether a cap may move sessions. A malformed value reads as its default.\n\nKnobs:\n  enabled                - arm the actor (default on).\n  mode                   - park (default), triage, ask or auto.\n  destinations           - route lanes a moving member tries, in order.\n  min_wait_minutes       - a reset closer than this is waited out.\n  canary_survive_minutes - minutes a canary lives before parked members resume.\n  quorum                 - members on one lane needed to open a cap.",
       "properties": {
         "canary_survive_minutes": {
           "default": 15,
@@ -2574,19 +3227,28 @@
           "minimum": 1,
           "title": "Quorum",
           "type": "integer"
-        },
-        "sleep_hours": {
-          "default": "",
-          "title": "Sleep Hours",
-          "type": "string"
-        },
-        "sleep_timezone": {
-          "default": "",
-          "title": "Sleep Timezone",
-          "type": "string"
         }
       },
       "title": "ProviderCapBlock",
+      "type": "object"
+    },
+    "ProvidersBlock": {
+      "description": "Provider selection (nested under 'config.providers').",
+      "properties": {
+        "active": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active"
+        }
+      },
+      "title": "ProvidersBlock",
       "type": "object"
     },
     "QuestionsBlock": {
@@ -2662,6 +3324,18 @@
         }
       },
       "title": "ReapReceiptsBlock",
+      "type": "object"
+    },
+    "ReclaimBlock": {
+      "description": "Reclaim-lane settings (nested under 'config.reclaim').",
+      "properties": {
+        "backups_retention_days": {
+          "default": 14,
+          "title": "Backups Retention Days",
+          "type": "integer"
+        }
+      },
+      "title": "ReclaimBlock",
       "type": "object"
     },
     "RecoveryBlock": {
@@ -2846,6 +3520,21 @@
           "title": "Cpu Busy Fraction",
           "type": "number"
         },
+        "hot_escalation_seconds": {
+          "default": 1800,
+          "title": "Hot Escalation Seconds",
+          "type": "integer"
+        },
+        "runaway_load_hold_seconds": {
+          "default": 600,
+          "title": "Runaway Load Hold Seconds",
+          "type": "integer"
+        },
+        "runaway_load_per_core": {
+          "default": 4.0,
+          "title": "Runaway Load Per Core",
+          "type": "number"
+        },
         "swap_used_gb": {
           "default": 1.0,
           "title": "Swap Used Gb",
@@ -2942,6 +3631,23 @@
           "title": "Hold Ttl Minutes",
           "type": "integer"
         },
+        "human": {
+          "anyOf": [
+            {
+              "enum": [
+                "never",
+                "ui",
+                "always"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Human"
+        },
         "invocation_ttl_minutes": {
           "default": 15,
           "minimum": 1,
@@ -2952,6 +3658,12 @@
           "default": 2,
           "minimum": 1,
           "title": "Max Rounds",
+          "type": "integer"
+        },
+        "min_reviewers": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Min Reviewers",
           "type": "integer"
         },
         "nonblocking_categories": {
@@ -3092,6 +3804,23 @@
           "title": "Asserts",
           "type": "string"
         },
+        "context": {
+          "anyOf": [
+            {
+              "enum": [
+                "fresh",
+                "shared"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the reviewer runs, declared by the entry author. fresh: a dispatch with no builder context (a subprocess, a fork, another model). shared: it runs inside the invoking session. /target passes the declared context to emit-attestation.sh as reviewer_context (positional 3) at the emit. A descriptor without the field leaves the stamp to how the dispatch actually ran. A typed stamp is a claim, not producer evidence.",
+          "title": "Context"
+        },
         "invocation": {
           "title": "Invocation",
           "type": "string"
@@ -3179,8 +3908,32 @@
       "type": "object"
     },
     "SandboxBlock": {
-      "description": "Confinement fallback policy (nested under ``config.sandbox``).",
+      "description": "Sandboxed workers and the confinement fallback policy (nested under ``config.sandbox``).",
       "properties": {
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image"
+        },
         "on_unavailable": {
           "default": "refuse",
           "enum": [
@@ -3188,6 +3941,18 @@
             "warn"
           ],
           "title": "On Unavailable",
+          "type": "string"
+        },
+        "provider": {
+          "default": "none",
+          "enum": [
+            "none",
+            "docker",
+            "podman",
+            "apple",
+            "devcontainer"
+          ],
+          "title": "Provider",
           "type": "string"
         }
       },
@@ -3249,12 +4014,35 @@
       "title": "SidelineColorsBlock",
       "type": "object"
     },
+    "SignalBlock": {
+      "description": "Fleet signal table overrides (nested under 'config.signal').\n\nEvery fleet problem is one condition row, built in, and one store decides\nwhen it speaks: on open, on a changed state, and when its receipt passes.\nA row here overrides a built-in condition's receipt_s.",
+      "properties": {
+        "conditions": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "title": "Conditions",
+          "type": "object"
+        }
+      },
+      "title": "SignalBlock",
+      "type": "object"
+    },
     "SpawnDefaultsBlock": {
       "description": "Default spawn routing (nested under 'config.agents.defaults').\n\nThe bottom-most operator rung of the spawn precedence chain: an explicit\nCLI flag > these defaults > the built-in. Every bare `fno agent spawn`\ninherits any field set here, autonomous dispatch included; an unpinned\n`model` or `effort` DOES inherit. Empty string = unset. No value\nvalidation here: config stays a leaf module ; provider and effort\nare checked at the spawn seam. `route`/`account` sit beside the legacy\n`provider` field (ruling 4), which keeps meaning harness.",
       "properties": {
         "account": {
           "default": "",
           "title": "Account",
+          "type": "string"
+        },
+        "as": {
+          "default": "",
+          "title": "As",
           "type": "string"
         },
         "effort": {
@@ -3288,14 +4076,26 @@
           "default": "",
           "title": "Route",
           "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
-          "type": "string"
         }
       },
       "title": "SpawnDefaultsBlock",
+      "type": "object"
+    },
+    "SpawnLeadBlock": {
+      "description": "Per-scope lead-spawn answers: the model and harness a --promote or --hand-off spawn runs when no explicit flag pins them. Keyed by team scope under agents.leads, with the special key default.",
+      "properties": {
+        "harness": {
+          "default": "",
+          "title": "Harness",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "SpawnLeadBlock",
       "type": "object"
     },
     "SpawnProfileBlock": {
@@ -3304,6 +4104,11 @@
         "account": {
           "default": "",
           "title": "Account",
+          "type": "string"
+        },
+        "as": {
+          "default": "",
+          "title": "As",
           "type": "string"
         },
         "by_difficulty": {
@@ -3366,11 +4171,6 @@
         "route": {
           "default": "",
           "title": "Route",
-          "type": "string"
-        },
-        "substrate": {
-          "default": "",
-          "title": "Substrate",
           "type": "string"
         }
       },
@@ -3785,6 +4585,18 @@
     "ThinkSpawnBlock": {
       "description": "Context-carrying /think spawn settings (nested under 'config.think_spawn').\n\nThe opt-in for node : when enabled, the node-birth path (``fno backlog\nidea``) OFFERS a context-carrying ``/think`` thread for a generated organic\nnode (a birth trigger never auto-spawns -), handing it the *resolved*\norigin transcript pointer (not a paraphrase) so a later pickup starts from\nground truth. A real spawn still happens for the explicit conversational\ncommand, an armed lifecycle trigger (``on_work_start``), or a\nconsented decompose fan-out.\n\nDefault ``False`` (Locked Decision 2): shipping this changes nothing until\nthe operator arms it; an absent key reads as off. The fail-safe posture\nmirrors ``config.auto_continue``: a malformed block degrades to disabled\nrather than failing the whole settings load - false-enabled (a background\n``/think`` dispatched against the operator's intent) is the dangerous\ndirection. The enable + presence + spawn logic lives in\n``crates/fno-agent/src/backlog/think_dispatch.rs`` and ``backlog/birth.rs``.\n\n``max_per_run`` is the per-node-generation-run blast-radius cap (AC4-EDGE):\na bulk run exceeding it skips the remainder and logs the truncation.\n``idle_threshold_s`` is the discretionary activity-recency refinement\n(Claude's Discretion 1); ``0`` (default) disables it so the primary\nattended-vs-headless signal stands alone.\n\nActual context-think launches use the shared ``config.dispatch`` profile;\nthis block controls when to offer or launch them, not their harness or\nsubstrate.",
       "properties": {
+        "as": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As"
+        },
         "attended": {
           "default": "offer",
           "title": "Attended",
@@ -3819,18 +4631,6 @@
           "default": false,
           "title": "On Work Start",
           "type": "boolean"
-        },
-        "substrate": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Substrate"
         }
       },
       "title": "ThinkSpawnBlock",
@@ -3851,6 +4651,11 @@
     "UserBlock": {
       "description": "How the machine addresses the human (nested under ``config.user``).\n\n``name`` is a form of address, never an identity and never an authority.\nEmpty is the unset state; the native birth read (backlog/birth.rs\n``display_name``) falls back to ``git config user.name`` so a fresh\ninstall already says something better than a role noun.",
       "properties": {
+        "auto_approve_routine": {
+          "default": false,
+          "title": "Auto Approve Routine",
+          "type": "boolean"
+        },
         "favorite_skills": {
           "items": {
             "type": "string"
@@ -3862,6 +4667,29 @@
           "default": "",
           "title": "Name",
           "type": "string"
+        },
+        "timezone": {
+          "default": "",
+          "title": "Timezone",
+          "type": "string"
+        },
+        "working_hours": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Working Hours"
         }
       },
       "title": "UserBlock",
@@ -4084,6 +4912,9 @@
     "agents": {
       "$ref": "#/$defs/AgentsBlock"
     },
+    "allow_rules": {
+      "$ref": "#/$defs/AllowRulesBlock"
+    },
     "app": {
       "$ref": "#/$defs/AppBlock"
     },
@@ -4114,6 +4945,9 @@
     "blueprint": {
       "$ref": "#/$defs/BlueprintBlock"
     },
+    "bounds": {
+      "$ref": "#/$defs/BoundsBlock"
+    },
     "branch": {
       "$ref": "#/$defs/BranchBlock"
     },
@@ -4122,6 +4956,9 @@
     },
     "build": {
       "$ref": "#/$defs/BuildBlock"
+    },
+    "burn_watch": {
+      "$ref": "#/$defs/BurnWatchBlock"
     },
     "ci": {
       "$ref": "#/$defs/CiBlock"
@@ -4135,9 +4972,6 @@
     "context": {
       "$ref": "#/$defs/ContextBlock"
     },
-    "dev": {
-      "$ref": "#/$defs/DevBlock"
-    },
     "dispatch": {
       "$ref": "#/$defs/DispatchBlock"
     },
@@ -4150,6 +4984,15 @@
     },
     "evals": {
       "$ref": "#/$defs/EvalsBlock"
+    },
+    "experimental": {
+      "$ref": "#/$defs/ExperimentalBlock"
+    },
+    "fleet": {
+      "$ref": "#/$defs/FleetBlock"
+    },
+    "friction": {
+      "$ref": "#/$defs/FrictionBlock"
     },
     "github": {
       "$ref": "#/$defs/GithubBlock"
@@ -4181,6 +5024,9 @@
       },
       "title": "Loops",
       "type": "object"
+    },
+    "mail": {
+      "$ref": "#/$defs/MailBlock"
     },
     "main_repair": {
       "$ref": "#/$defs/MainRepairBlock"
@@ -4237,8 +5083,14 @@
     "provider_cap": {
       "$ref": "#/$defs/ProviderCapBlock"
     },
+    "providers": {
+      "$ref": "#/$defs/ProvidersBlock"
+    },
     "questions": {
       "$ref": "#/$defs/QuestionsBlock"
+    },
+    "reclaim": {
+      "$ref": "#/$defs/ReclaimBlock"
     },
     "recovery": {
       "$ref": "#/$defs/RecoveryBlock"
@@ -4272,6 +5124,9 @@
     },
     "sideline": {
       "$ref": "#/$defs/SidelineBlock"
+    },
+    "signal": {
+      "$ref": "#/$defs/SignalBlock"
     },
     "state_dir": {
       "default": "~/.fno/",

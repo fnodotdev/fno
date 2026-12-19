@@ -48,6 +48,9 @@ pub struct Squad {
     /// A user-given workspace name (explicit `NewSquad`), or `None` when the
     /// display label derives from `origins`.
     pub name: Option<String>,
+    /// The config project id this workspace was made for (explicit
+    /// `NewSquad`), kept so the project link never rests on folder equality.
+    pub project: Option<String>,
     /// A DURABLE persistence identity, minted lazily the first time an unnamed
     /// squad is persisted (empty until then). Because the model permits two
     /// squads to share an origin, `origins` is NOT a stable key: an unnamed
@@ -214,6 +217,17 @@ impl Session {
         None
     }
 
+    /// Pane leaves across every tab, the count a Layout frame reports. The
+    /// server's pane map gains a pane only when its off-loop spawn lands, so
+    /// it can read 0 after a client already saw pane 1.
+    pub fn layout_pane_count(&self) -> usize {
+        self.squads
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .map(|t| tree::leaves(&t.root).len())
+            .sum()
+    }
+
     pub fn squad(&self, id: u64) -> Option<&Squad> {
         self.squads.iter().find(|s| s.id == id)
     }
@@ -270,6 +284,7 @@ impl Session {
             id,
             origins,
             name,
+            project: None,
             // Minted lazily at first persist (unnamed squads only); restore
             // adopts the persisted key so a rebuilt squad keeps its identity.
             key: String::new(),

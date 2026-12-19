@@ -68,8 +68,6 @@ pub(crate) struct DoctorReport {
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) path_gh: Option<String>,
-    #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) mux_front_door: Option<String>,

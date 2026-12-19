@@ -42,6 +42,24 @@ fn an_empty_read_flushes_a_lone_esc_in_every_fold() {
 }
 
 #[test]
+fn shift_tab_folds_to_back_tab_whole_or_split() {
+    let mut esc = Vec::new();
+    assert_eq!(
+        fold_modal_keys(&mut esc, b"\x1b[Z"),
+        vec![ModalKey::BackTab]
+    );
+    assert!(esc.is_empty());
+
+    assert!(fold_modal_keys(&mut esc, b"\x1b").is_empty());
+    assert_eq!(fold_modal_keys(&mut esc, b"[Z"), vec![ModalKey::BackTab]);
+    assert_eq!(
+        fold_modal_keys(&mut esc, b"\t"),
+        vec![ModalKey::Byte(b'\t')]
+    );
+    assert!(esc.is_empty());
+}
+
+#[test]
 fn a_split_arrow_still_rejoins_without_an_empty_read_between() {
     // The flush must not turn an arrow's leading ESC into an Esc: the two
     // halves arrive as back-to-back reads, never an empty read between.

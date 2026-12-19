@@ -379,8 +379,7 @@ gh api "repos/$OWNER/$REPO/pulls/$PR_NUMBER/comments" \
 - **Failure surfaced, never swallowed:** if a reply POST fails, report it and
   do NOT count the finding as addressed - the loop will keep blocking on it,
   and silently claiming success would strand the session.
-- **Scope:** only BLOCKING findings gate the loop. Medium/low/P2/P3 findings
-  do not require an in-thread reply (though one never hurts).
+- **Scope:** findings of any severity gate the loop. A P2/medium reply is owed like a P1's. An answer to a human reviewer's or a configured lane identity's inline comment is owed the same way.
 - **Local findings:** the review lane's findings live on real PR comment threads, so they use the same in-thread reply path as any reviewer; never invent a thread for one.
 - **Historical marker idempotency:** for every fixed or declined finding carrying a legacy `<!-- fno-sigma-disposition id=$STABLE_ID head=$PR_HEAD -->` marker, include that marker beside its disposition in the consolidated response; later checks consume the durable marker and exclude that stable id instead of implementing it again.
 - The reply must be in-thread (`in_reply_to`), not a new top-level comment:
@@ -471,104 +470,9 @@ Once all feedback is addressed:
 - Ready for human review
 ```
 
-### 11. Post-Merge Memory Pass (if sentinel present)
+### 11. Post-Merge Retro-Triage Pass
 
-After the review cycle completes, check for a pending post-merge memory pass:
-
-```bash
-STATE_DIR="$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.fno"
-SENTINEL="$STATE_DIR/.memory-pass-pending"
-```
-
-If `$SENTINEL` exists, run the discovery script and process its output:
-
-```bash
-PASS_JSON=$(bash "${CLAUDE_PLUGIN_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/scripts/memory/post-merge-pass.sh")
-```
-
-The script emits a single JSON object with keys `pr`, `merged_at`, `late_comments`,
-`late_reviews`, and `done_with_concerns`. It removes the sentinel on success, making
-it a one-shot operation.
-
-For each entry in `late_comments` and `late_reviews`, and each path in `done_with_concerns`, judge memory-worthiness. Use the pre-promise pass's bar and blocklist: see "What to skip" and "Blocklist" in `skills/target/references/pre-promise.md`. Skip purely operational comments ("thanks, merged!"). Capture a reviewer concern that flags a pattern existing rules miss.
-
-For each candidate that passes the bar, call `write-memory-entry.sh`:
-
-```bash
-SESSION_ID=$(grep -E "^[[:space:]]*session_id:" "$STATE_DIR/target-state.md" 2>/dev/null \
-    | tail -1 | sed -e 's/^[[:space:]]*session_id:[[:space:]]*//' -e 's/[[:space:]]*$//')
-# Memory dir uses Claude's slash-encoded full-path scheme (e.g.
-# /Users/foo/code/me/fno -> -Users-foo-code-me-fno). MUST match
-# the pre-promise pass recipe so both checkpoints land entries in the same
-# directory. Using basename here would write to ~/.claude/projects/<dir>/memory/
-# which is NOT where Claude reads MEMORY.md from.
-# Resolve the CANONICAL repo root, NOT the worktree: from a conductor worktree
-# `git rev-parse --show-toplevel` returns the worktree path, which slash-encodes
-# to a different dir and splits memory in two. The common git-dir's parent is
-# always the main worktree, so both checkpoints land in one place.
-_CANON_ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")"
-MEMORY_DIR="${HOME}/.claude/projects/$(printf '%s' "$_CANON_ROOT" | sed 's|/|-|g')/memory"
-
-# Evidence pointer: "<session id>:<transcript offset>" (same recipe as the
-# pre-promise pass). The writer refuses a candidate without it, and
-# use-tracked retirement reads the pointer.
-TRANSCRIPT="${HOME}/.claude/projects/$(printf '%s' "$PWD" | sed 's|/|-|g')/${SESSION_ID}.jsonl"
-EVIDENCE="${SESSION_ID}:$(wc -l < "$TRANSCRIPT" 2>/dev/null || echo 0)"
-
-CANDIDATE='<JSON for this candidate>'
-
-# Read-before-write, same guard as the pre-promise recipe. A memory
-# file with this name may already exist. If it does, the writer refuses the
-# update without proof you read the CURRENT content this turn. Read
-# "$TARGET" with the Read tool first, THEN hash it - the hash is proof of
-# the read, not a substitute for it.
-TYPE=$(jq -r '.type' <<<"$CANDIDATE")
-SLUG=$(jq -r '.name' <<<"$CANDIDATE" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_]+/_/g; s/^_+//; s/_+$//')
-TARGET="$MEMORY_DIR/${TYPE}_${SLUG}.md"
-SOURCE_SHA256=""
-if [[ -f "$TARGET" ]]; then
-  # `A | awk || B | awk` is a trap: a pipeline's exit status is the LAST
-  # command's (awk succeeds on empty input), so a missing shasum never falls
-  # through to sha256sum. Check which binary exists first, like the writer's
-  # own sha256_of() does.
-  if command -v sha256sum >/dev/null 2>&1; then
-    SOURCE_SHA256=$(sha256sum "$TARGET" | awk '{print $1}')
-  elif command -v shasum >/dev/null 2>&1; then
-    SOURCE_SHA256=$(shasum -a 256 "$TARGET" | awk '{print $1}')
-  fi
-fi
-
-bash "${CLAUDE_PLUGIN_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/scripts/memory/write-memory-entry.sh" \
-    --memory-dir "$MEMORY_DIR" \
-    --session-id "$SESSION_ID" \
-    --evidence "$EVIDENCE" \
-    --candidate "$CANDIDATE" \
-    --source-sha256 "$SOURCE_SHA256"
-# exit 3 = staged, not written (hand-written existing entry, or a stale/
-# missing hash) - the proposal lands in $MEMORY_DIR/.staged/ for a human.
-
-# Dual-emit ONLY for project-lesson candidates (type: project - a load-bearing
-# lesson a stranger cloning the repo would need, not session continuity). Warns +
-# exits 0 on failure - never blocks the merge or the review cycle.
-if jq -e '.type == "project"' <<<"$CANDIDATE" >/dev/null 2>&1; then
-    bash "${CLAUDE_PLUGIN_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/scripts/memory/append-lesson-candidate.sh" \
-        --session-id "$SESSION_ID" \
-        --candidate "$CANDIDATE"
-    # Appends one line to ~/.fno/db/history/lesson-candidates.jsonl (home-keyed, worktree-
-    # independent). Promotion into AGENTS.md is a reviewed PR, never automatic.
-fi
-```
-
-If the pass script exits non-zero or no candidates pass the bar, continue silently.
-This step is best-effort and must not block the review cycle from completing.
-
-### 12. Post-Merge Retro-Triage Pass (if `.triage-pending` present)
-
-Distinct from the memory pass above: the memory pass writes *lessons* (memory
-entries); the retro-triage pass writes *actionable work* (backlog nodes for
-left-out items - declined review findings, carve-outs, deferred findings). They
-run at the same checkpoint and read overlapping sources, but emit to different
-artifacts; the same reviewer comment can legitimately produce both.
+The retro-triage pass writes *actionable work* (backlog nodes for left-out items - declined review findings, carve-outs, deferred findings).
 
 `scripts/lib/pr-merge.sh` drops `.fno/.triage-pending` (carrying the
 PR number and the merge-time mode) on a successful merge. Consume it via the

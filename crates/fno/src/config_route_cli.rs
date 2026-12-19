@@ -1,5 +1,6 @@
 //! Front commands for the Rust route family. Config mutations keep the validated writer.
 
+use fno::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::Write;
@@ -71,7 +72,7 @@ pub fn run(args: &[OsString]) -> i32 {
         .arg("route-slot")
         .arg(&payload_path)
         .stdin(Stdio::null())
-        .output();
+        .output_bounded(LOCAL_SECS);
     let _ = std::fs::remove_file(&payload_path);
     let result = match ran {
         Ok(result) => result,
@@ -136,7 +137,7 @@ pub fn run(args: &[OsString]) -> i32 {
             } else {
                 "--global"
             });
-            let write = match command.stdin(Stdio::null()).output() {
+            let write = match command.stdin(Stdio::null()).output_bounded(LOCAL_SECS) {
                 Ok(result) => result,
                 Err(e) => {
                     eprintln!("error: {e}");

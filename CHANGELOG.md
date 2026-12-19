@@ -12,6 +12,11 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
+
+* Folded the fno-homes crate into fno-proto's `homes` module. fno now depends on fno-proto unconditionally (optional = true is gone and the `app` feature no longer gates it). The resolver API is unchanged: `ClassHome`, `class_home`, `class_home_fast` and `default_class_home` now live at `fno_proto::homes`. The crate never published to crates.io, so no downstream can break. The crates.io line restarts at 0.0.1 for fno-proto and fno-mail. The old versions get yanked.
+
+* Renamed the docs stamp action `fno do docs bind` to `fno do docs link`. The old word is a shell builtin. Claude Code refuses a worktree-isolated session's command whose string names it. The stamp step was refused in every isolated worker that owed the step. The new spelling is the only one the help names. The old spelling stays one release as a hidden alias that dispatches to link. Skills, help lines and the docs step carry the new name. The docs step names the hand-stamp route while an installed binary predates the rename.
 * Backlog filing stages the node facts. `fno backlog idea` and `fno backlog add` file with the coarse `--audience` and `--why` alone. At scoping, `--done-means` and a customer node's `customer:<persona>` become required. The move to ready, a blueprint, and a target start refuse an unscoped node. Each refusal names the flag that supplies the missing fact. Help for `idea`, `update`, the outstanding ask, and the decide door states which fields hold at which stage.
 * The builtin visual paint list covers the desktop app. An `fno-app` UI PR now carries the same look evidence a mux client PR takes. The CI selector answers paint the same way. The gate list also re-reads `crates/fno/src/ui/band_remap.rs` after the module regroup renamed it. The CI list had tracked the rename and the gate list had not.
 * Renamed `fno-agents` to `fno-agent`: the crate, the three binaries (`fno-agent`, `fno-agent-daemon`, `fno-agent-worker`), the release tarballs and the `FNO_AGENT_*` env vars. The `fno agents` command group is now `fno agent`. The old names still work for one release. `fno agents` is a hidden alias. The installer and `fno update` link each `fno-agents*` name to its new binary. In each fno binary, a set `FNO_AGENTS_*` var fills its unset `FNO_AGENT_*` name. Shell hooks read only the new names.
@@ -19,10 +24,15 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 ### Fixed
 
 * Fixed the merge door's main-repair exemption. A PR whose own node carries the `main-repair` tag merges through a red main again. The hold's graph slice returned a tags-less projection row for the node. The gate refused the PR while naming that same tagged node as the declared repair lane.
+* `fno inbox operator ack` and `fno inbox user ack` now refuse an unknown turn id. A typo exited 0 and wrote a ledger row that disposed nothing. The ask read as done while the real turn stayed pending. The refusal names the unknown id and lists the nearest open turn ids.
 
 ## Preview releases (0.0.x)
 
-The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code, next at v0.0.17.
+The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code.
+
+## [0.0.17] - 2026-11-20
+
+The first 0.0.x stamp that carries its own notes: 80 pull requests since 0.0.16. The mux gains a settings page that edits config.toml through a searchable list. Backlog node ids turn sequential in two waves, and `fno doctor migrate ids` moves the old hex ids over. The fno home shrinks: class homes move outside the state root, and every growing store gains retention. fno-app gains the cmd-k palette, cmd-f find, resizable split panes, blocked and done agent alerts and a universal macOS binary. A tailnet door lets a paired phone read the fleet. ([release notes](https://github.com/fnodotdev/fno/releases/tag/v0.0.17))
 
 ## [0.0.16] - 2026-11-16
 

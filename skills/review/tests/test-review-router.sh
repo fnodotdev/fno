@@ -20,21 +20,21 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 
 has() { grep -qF -- "$2" "$1"; }
 
-echo "== AC2-MARKER: bare invocation prints the route line AND dispatches zero subagents"
+echo "== AC2-MARKER: bare invocation prints the route line AND names both finder substrates"
 if has "$ROUTER" 'running fno review lane (default, level from diff)'; then
   pass "bare route line present"
 else
   fail "bare route line missing"
 fi
-if has "$ROUTER" 'dispatches ZERO review subagents'; then
-  pass "zero-dispatch marker present in the router"
+if has "$ROUTER" 'finders: workflow' && has "$ROUTER" 'finders: inline'; then
+  pass "router names both finder substrates"
 else
-  fail "zero-dispatch marker missing from the router"
+  fail "router lost finders: workflow or finders: inline"
 fi
-if has "$LANE" 'do not spawn subagents'; then
-  pass "lane reference forbids fan-out"
+if has "$LANE" 'assert-subagent-budget' && has "$LANE" 'workflow-ready.sh'; then
+  pass "lane gates the workflow on budget and grant"
 else
-  fail "lane reference lost the fan-out prohibition"
+  fail "lane lost the assert-subagent-budget or workflow-ready.sh gate"
 fi
 
 echo "== AC2-ERR: the retired token refuses and names the replacement"

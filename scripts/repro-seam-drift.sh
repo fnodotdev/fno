@@ -16,12 +16,12 @@ run_test() {
 }
 
 printf '%s\n' ' repro: stale pane selection must refuse'
-run_test resolve_selector_refuses_a_paneless_live_row_over_a_stale_pane_ref
+run_test resolve_selector_duplicate_identity_tie_breaks
 
 printf '%s\n' ' repro: pane ids must advance across restart reservation'
 run_test pane_id_reservation_survives_restart_and_advances_past_floor
 
 printf '%s\n' ' repro: pane send must refuse a captured-identity mismatch'
-run_test pane_send_refuses_when_registry_name_disagrees_with_pane_identity
+run_test pane_send_refuses_an_unreconciled_pane_and_names_the_label
 
 printf '%s\n' ' repro: positive markers observed'

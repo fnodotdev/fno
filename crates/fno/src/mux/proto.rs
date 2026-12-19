@@ -274,7 +274,7 @@ pub(crate) fn warn_once_legacy_yaml_state_dir() {
 
 /// Expand a leading `~` for an otherwise-absolute value. `None` when the
 /// value is empty or RELATIVE: Python's own cross-project surfaces
-/// (`paths.ledger_json`, `operator_lane`) follow `state_dir` only when it is
+/// (`operator_lane`) follow `state_dir` only when it is
 /// an absolute anchor, because a cwd-anchored root would fork shared
 /// per-machine state into whichever checkout a process started in - and the
 /// mux is the most cross-project surface there is. Also `None` for

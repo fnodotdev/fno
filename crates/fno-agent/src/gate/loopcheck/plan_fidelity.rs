@@ -2,7 +2,7 @@
 //!
 //! Ported from `cli/src/fno/plan/fidelity.py` (deleted in the same change,
 //! port protocol steps 2-4). The gate assembly reads its inputs in process:
-//! the tolerant ledger read, the graph rows, the plan's frontmatter, the
+//! the tolerant run-row read, the graph rows, the plan's frontmatter, the
 //! carveout ledger, the plan-fidelity join (one fold, two readers:
 //! `scoreboard::plan_join`), and the PR body leg through the one body
 //! parser (`scripts/ci/check-oos-tracked.sh`, still bash). The old shell hop
@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::backlog::api::{self as backlog_api, Store as GraphStore};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::merge_gates::breadcrumb;
 use crate::plan_doc::codec as fm_codec;
 use serde_json::json;
@@ -131,7 +132,7 @@ pub(crate) struct GateInputs<'a> {
     /// The gated checkout: the slug read, the carveout root and the resolve
     /// base all key on it.
     pub cwd: &'a Path,
-    pub ledger_path: &'a Path,
+    pub runs_journal: &'a Path,
     pub graph_path: &'a Path,
     pub since_days: i64,
     pub now: chrono::DateTime<chrono::Local>,
@@ -145,7 +146,7 @@ pub(crate) struct GateInputs<'a> {
 /// `paths._remote_url_to_slug`: the LAST `/`-or-`:` segment of the remote
 /// url, one trailing `.git` stripped. Not the owner/repo pair the merge
 /// gate's pr_url matcher builds - the gate's scoping slug is the bare repo
-/// name, and the ledger's `project` column carries the same shape.
+/// name, and the run rows' `project` field carries the same shape.
 pub(crate) fn remote_url_to_slug(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/');
     if url.is_empty() {
@@ -199,8 +200,8 @@ fn resolve_loose(path: &Path, base: &Path) -> PathBuf {
 }
 
 pub(crate) fn compute_plan_fidelity(plan_path: &str, cwd: &Path, since_days: i64) -> Value {
-    // Read-only: the ledger is global, so an undeclared test process answers
-    // the passthrough (the same fence `ledger_plan_path` carries) instead of
+    // Read-only: the run store is global, so an undeclared test process answers
+    // the passthrough (the same fence `run_plan_path` carries) instead of
     // reading the operator's real history.
     if cfg!(test) && !crate::paths::test_root_declared() {
         return json!({
@@ -214,13 +215,13 @@ pub(crate) fn compute_plan_fidelity(plan_path: &str, cwd: &Path, since_days: i64
             "unjoined": [],
         });
     }
-    let ledger = crate::paths_cli::ledger_json(cwd);
+    let runs_journal = crate::paths_cli::global_events_json(cwd);
     let graph = crate::org_board::scope::graph_json_path(cwd);
     let read_body = |pr: u64| read_pr_body_rest(pr, cwd);
     compute_plan_fidelity_from(&GateInputs {
         plan_path,
         cwd,
-        ledger_path: &ledger,
+        runs_journal: &runs_journal,
         graph_path: &graph,
         since_days,
         now: chrono::Local::now(),
@@ -243,32 +244,36 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
         ));
     }
 
-    // The tolerant ledger read (the one owner, `scoreboard::readers`); a
-    // broken ledger is no planned rows, not a crash.
-    let rows: Vec<Value> =
-        crate::scoreboard::readers::load_ledger_rows(inputs.ledger_path).unwrap_or_default();
-    let graph_nodes: Vec<Value> = graph_rows(inputs.graph_path).unwrap_or_default();
+    // The tolerant run-row read (the one owner, `scoreboard::readers`); a
+    // broken store is no planned rows, not a crash.
+    let rows = ledger_rows(inputs.runs_journal);
+    let graph_nodes = graph_rows(inputs.graph_path);
 
     let origin = git_origin_url(inputs.cwd).unwrap_or_default();
     let project = remote_url_to_slug(&origin);
     let target = gate_plan_key(inputs.plan_path, project.as_deref());
     let target_file = resolve_loose(Path::new(plan_file_txt), inputs.cwd);
-    let node_plan_paths: std::collections::HashMap<String, PathBuf> = graph_nodes
+    // Canonicalizing is a filesystem walk, so a node's plan path resolves only
+    // when a plan-less ledger row names that node.
+    let node_plan_paths: std::collections::HashMap<&str, &str> = graph_nodes
         .iter()
-        .filter_map(|node| {
-            let id = node.get("id")?.as_str()?;
-            let pp = node.get("plan_path")?.as_str()?;
-            Some((
-                id.to_string(),
-                resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd),
-            ))
-        })
+        .filter_map(|node| Some((node.get("id")?.as_str()?, node.get("plan_path")?.as_str()?)))
         .collect();
+    let resolved_nodes = std::cell::RefCell::new(std::collections::HashMap::<&str, PathBuf>::new());
+    let node_plan_is_target = |nid: &str| {
+        let Some((&id, &pp)) = node_plan_paths.get_key_value(nid) else {
+            return false;
+        };
+        let mut resolved = resolved_nodes.borrow_mut();
+        *resolved.entry(id).or_insert_with(|| {
+            resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd)
+        }) == target_file
+    };
 
     // Scope rows to this plan BEFORE the fold: it joins per plan, so an
-    // unscoped global ledger measures someone else's deliverables.
+    // unscoped global run store measures someone else's deliverables.
     let filtered: Vec<Value> = rows
-        .into_iter()
+        .iter()
         .filter(|row| {
             if let (Some(key), Some(t)) = (
                 gate_plan_key(
@@ -289,13 +294,11 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
                 return false;
             }
             match row.get("graph_node_id").and_then(Value::as_str) {
-                Some(nid) => node_plan_paths
-                    .get(nid)
-                    .map(|p| *p == target_file)
-                    .unwrap_or(false),
+                Some(nid) => node_plan_is_target(nid),
                 None => false,
             }
         })
+        .cloned()
         .collect();
 
     // Frontmatter declares the carveouts vocabulary and the node id; a
@@ -323,14 +326,13 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     };
     let node_id = scalar_word("node").or_else(|| scalar_word("claims"));
 
-    let now_iso = inputs.now.to_rfc3339();
-    let join = crate::scoreboard::plan_join::plan_fidelity_op(&json!({
-        "rows": filtered,
-        "entries": graph_nodes,
-        "since_days": inputs.since_days,
-        "now": now_iso,
-        "unmeasurable": "refuse",
-    }));
+    let join = crate::scoreboard::plan_join::plan_fidelity_over(
+        filtered,
+        std::sync::Arc::clone(&graph_nodes),
+        inputs.since_days,
+        inputs.now,
+        "refuse",
+    );
     let mut decision = match join {
         Ok(pf) if pf.get("state").and_then(Value::as_str) == Some("ok") => {
             let plan_rows = pf
@@ -460,16 +462,85 @@ fn read_plan_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn graph_rows(graph_path: &Path) -> Option<Vec<Value>> {
-    let store = GraphStore::new(graph_path);
-    backlog_api::rows(&store).ok()
+type Stamp = Vec<Option<(std::time::SystemTime, u64)>>;
+
+struct Held {
+    path: PathBuf,
+    stamp: Stamp,
+    rows: std::sync::Arc<Vec<Value>>,
+}
+
+/// A store file, its WAL and its shm: size and mtime of each moves on any
+/// committed write, so an unchanged stamp means unchanged rows.
+fn store_stamp(db: &Path) -> Stamp {
+    let side = |suffix: &str| {
+        let mut name = db.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    [db.to_path_buf(), side("-wal"), side("-shm")]
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        })
+        .collect()
+}
+
+/// One read per store version. The daemon's PR arms fold this decision for
+/// every open PR on every pass, and each fold parsed the whole run ledger and
+/// every graph row again.
+fn held_rows(
+    slot: &'static std::sync::Mutex<Option<Held>>,
+    path: &Path,
+    stamp: Stamp,
+    read: impl FnOnce() -> Option<Vec<Value>>,
+) -> std::sync::Arc<Vec<Value>> {
+    {
+        let held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = held.as_ref().filter(|h| h.path == path && h.stamp == stamp) {
+            return std::sync::Arc::clone(&h.rows);
+        }
+    }
+    // An unreadable store answers empty for this call only: holding the
+    // failure would outlive the moment the store comes back unchanged.
+    let Some(rows) = read() else {
+        return std::sync::Arc::default();
+    };
+    let rows = std::sync::Arc::new(rows);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Held {
+        path: path.to_path_buf(),
+        stamp,
+        rows: std::sync::Arc::clone(&rows),
+    });
+    rows
+}
+
+/// The tolerant run-row read; a broken store is no planned rows.
+fn ledger_rows(runs_journal: &Path) -> std::sync::Arc<Vec<Value>> {
+    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let stamp = crate::event_store::try_store_path(runs_journal)
+        .map(|db| store_stamp(&db))
+        .unwrap_or_default();
+    held_rows(&SLOT, runs_journal, stamp, || {
+        crate::scoreboard::readers::load_ledger_rows(runs_journal).ok()
+    })
+}
+
+fn graph_rows(graph_path: &Path) -> std::sync::Arc<Vec<Value>> {
+    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let stamp = store_stamp(&crate::backlog::database_path(graph_path));
+    held_rows(&SLOT, graph_path, stamp, || {
+        let store = GraphStore::new(graph_path);
+        backlog_api::rows(&store).ok()
+    })
 }
 
 fn git_origin_url(cwd: &Path) -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -616,20 +687,5 @@ pub(crate) fn body_guard_verdict(out: &GuardOutput) -> Option<String> {
 }
 
 #[cfg(test)]
-mod gate_tests {
-    use super::*;
-
-    #[test]
-    fn plan_key_scopes_by_last_two_segments() {
-        assert_eq!(
-            gate_plan_key("/a/plans/p.md", Some("widget")),
-            Some("widget::plans/p.md".to_string())
-        );
-        assert_eq!(
-            gate_plan_key("/a/plans/p.md#group-g2", Some("widget")),
-            Some("widget::plans/p.md".to_string())
-        );
-        assert_eq!(gate_plan_key("p.md", None), Some("::p.md".to_string()));
-        assert_eq!(gate_plan_key("", Some("w")), None);
-    }
-}
+#[path = "gate_tests.rs"]
+mod gate_tests;

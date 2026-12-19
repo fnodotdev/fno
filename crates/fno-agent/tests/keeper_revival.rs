@@ -6,6 +6,8 @@
 //! a pi row keeps its refusal, and the message delivery rides the keeper
 //! mail lane.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::harness_capabilities::HarnessContract;
 use serde_json::{json, Value};
 use std::fs;
@@ -14,6 +16,23 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 const SID: &str = "11111111-2222-3333-4444-555555555555";
 const PI_SID: &str = "22222222-3333-4444-5555-666666666666";
@@ -105,7 +124,9 @@ impl Fixture {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bins.display()))
             .env(
                 "FNO_AGENT_WORKER_BIN",
-                env!("CARGO_BIN_EXE_fno-agent-worker"),
+                // The bins are gone: the pin hands the resolver the lane
+                // shim, which re-execs this test binary's dispatch gate.
+                common::write_lane_shim(&self.bins, "worker"),
             )
             .env("FNO_SPAWN_GATE", "0")
             .env("FAKE_AGY_LOG", self.log())
@@ -299,7 +320,7 @@ fn a_pi_thread_row_keeps_a_refusal_that_names_its_keeper_row() {
         .env("PATH", &bins)
         .env(
             "FNO_AGENT_WORKER_BIN",
-            env!("CARGO_BIN_EXE_fno-agent-worker"),
+            common::write_lane_shim(&bins, "worker"),
         )
         .env("FNO_SPAWN_GATE", "0")
         .stdin(Stdio::null())

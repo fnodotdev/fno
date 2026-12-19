@@ -117,33 +117,33 @@ fi
 # Check 8: MEMORY_DIR is dynamically constructed AND resolves the CANONICAL
 # repo root, not the worktree. Hardcoding would write to the wrong dir for
 # every contributor except Jason; `git rev-parse --show-toplevel` returns the
-# worktree path, which slash-encodes to a different dir and splits memory when
+# worktree path, which encodes to a different dir and splits memory when
 # run from a conductor worktree. The recipe must derive the canonical root from
-# the common git-dir and slash-encode it, matching skills/ship/references/check.md.
+# the common git-dir and encode it.
 # -----------------------------------------------------------------------
 if grep -qE 'MEMORY_DIR="[^"]*projects/-Users-[a-z0-9-]+/memory"' "$PRE_PROMISE"; then
     fail "AC8: MEMORY_DIR appears hardcoded to a literal slash-encoded path; derive it dynamically"
-elif grep -q -- '--git-common-dir' "$PRE_PROMISE" && grep -qF "sed 's|/|-|g'" "$PRE_PROMISE"; then
-    pass "AC8: MEMORY_DIR derives the canonical root from git --git-common-dir + slash-encoding"
+elif grep -q -- '--git-common-dir' "$PRE_PROMISE" && grep -qF "LC_ALL=C tr -c '[:alnum:]' '-'" "$PRE_PROMISE"; then
+    pass "AC8: MEMORY_DIR derives the canonical root from git --git-common-dir + non-alphanumeric encoding"
 else
     fail "AC8: MEMORY_DIR construction not found or unrecognized (expected canonical git-common-dir scheme)"
 fi
 
 # -----------------------------------------------------------------------
-# Check 9: pre-promise MEMORY_DIR scheme matches check-pr SKILL.md scheme.
-# Both checkpoints MUST land entries in the same dir, and both must resolve the
-# CANONICAL root - drift here (or one using --show-toplevel from a worktree)
-# means pre-promise writes to project-A while post-merge writes to project-B,
-# silently splitting the index.
+# Check 10: the evidence TRANSCRIPT path encodes dots as well as slashes.
+# Claude keys ~/.claude/projects by every non-alphanumeric byte, so a
+# worktree cwd (/x/.fno/w -> -x--fno-w) misses under a slash-only sed and
+# the evidence pointer silently stamps offset 0. The recipe
+# must use the non-alphanumeric encoder for $PWD.
 # -----------------------------------------------------------------------
-CHECK_PR="$(cd "$(dirname "$0")/../.." && pwd)/skills/ship/references/check.md"
-if [[ -f "$CHECK_PR" ]]; then
-    if grep -q -- '--git-common-dir' "$CHECK_PR" && grep -qF "sed 's|/|-|g'" "$CHECK_PR"; then
-        pass "AC9: check-pr SKILL.md uses the same canonical MEMORY_DIR scheme"
+Q="'"
+for doc in "$PRE_PROMISE"; do
+    if grep -qF "TRANSCRIPT=\"\${HOME}/.claude/projects/\$(printf ${Q}%s${Q} \"\$PWD\" | LC_ALL=C tr -c ${Q}[:alnum:]${Q} ${Q}-${Q})/\${SESSION_ID}.jsonl\"" "$doc"; then
+        pass "AC10: $(basename "$doc") TRANSCRIPT uses the non-alphanumeric path encoder"
     else
-        fail "AC9: check-pr SKILL.md does not use the same canonical MEMORY_DIR scheme; the two checkpoints will write to different directories"
+        fail "AC10: $(basename "$doc") TRANSCRIPT missing or still uses a slash-only encoder; evidence pointers stamp offset 0 from worktree sessions"
     fi
-fi
+done
 
 # -----------------------------------------------------------------------
 # Summary

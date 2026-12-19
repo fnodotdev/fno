@@ -287,14 +287,8 @@ pub fn gates(out: &mut String) {
 }
 
 /// One state class: file, root class, selector and its resolved root.
-fn state_rows(settings: &Settings) -> [(&'static str, &'static str, &'static str, PathBuf); 7] {
+fn state_rows(settings: &Settings) -> [(&'static str, &'static str, &'static str, PathBuf); 6] {
     [
-        (
-            "ledger.json",
-            "OPERATOR",
-            "config.paths.ledger_json, else config.state_dir",
-            super::ledger_json(settings),
-        ),
         (
             "registry.json",
             "OPERATOR",
@@ -822,6 +816,29 @@ fn model_dump(schema: &Value, def: &Value, raw: &Value) -> Value {
 
 fn def_named<'a>(schema: &'a Value, name: &str) -> &'a Value {
     &schema["$defs"][name]
+}
+
+/// Name a refused `[user]` timezone or `[user.working_hours]` value, with its
+/// file and line. Silent when the hours read clean or the binary is absent.
+pub fn user_hours(out: &mut String) {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        ok: bool,
+        #[serde(default)]
+        refusal: String,
+    }
+    let Ok(answer) = agents_call(&["user-hours"], None) else {
+        return;
+    };
+    let Ok(Answer { ok: false, refusal }) = serde_json::from_value(answer) else {
+        return;
+    };
+    let refusal = if refusal.is_empty() {
+        "unreadable"
+    } else {
+        &refusal
+    };
+    out.push_str(&format!("user hours refused: {refusal}\n"));
 }
 
 /// Name the (config rung, field) pairs that are inert on spawn. Silent when

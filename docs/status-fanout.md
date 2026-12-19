@@ -16,7 +16,7 @@ Two ways the tick runs:
 ```toml
 [[status_sinks]]
 name = "discord"                       # keys .fno/status-sinks/<name>.cursor; must be filesystem-safe
-type = "text-webhook"                  # json-webhook | text-webhook | backlog-progress
+type = "text-webhook"                  # json-webhook | text-webhook | backlog-progress | lead-mail
 url_env = "FNO_STATUS_DISCORD"         # the webhook secret (see below); or inline url = "..."
 field = "content"                      # text-webhook: the message field (Discord=content, Slack=text)
 events = ["run_summary", "blocked"]    # route only these types; empty = every event (a firehose)
@@ -34,6 +34,20 @@ retries = 2
 - **`text-webhook`** renders `template` per event and POSTs `{field: rendered}`. One adapter serves Discord (`field = "content"`) and Slack-incoming (`field = "text"`). ntfy instead sets `raw_body = true`. With a topic in the URL, the body IS the raw message. A JSON envelope shows as literal JSON. `field = "content"` also sends `allowed_mentions: {"parse": []}`, so a worker-controlled reason containing `@everyone` cannot ping the channel. Other fields defang Slack broadcast tokens.
 - **`json-webhook`** POSTs the raw event JSON (optionally CloudEvents-wrapped via `cloudevents = true`). The escape hatch for n8n / Zapier / a custom receiver.
 - **`backlog-progress`** appends a progress note to the event's backlog node and its plan doc.
+- **`lead-mail`** appends one durable bus envelope per live lead holder of the sink's `scope`. The scope key is required and takes the same string `fno agent mail send --to-lead` takes. No url, no secret. The body is the machine-mail line `[fno:{type}] run=<run> node=<node>: <reason|outcome|termination_reason>`, sent from `fno/status-fanout`. A scope with no single live holder (vacant or split team) is a no-op advance. A failed bus append drops with an errors row. The kind exists so builders mail the lead for status as well as decisions. Point `events` at `["task_done", "run_summary"]` and the lead reads progress without waking the builder.
+
+```toml
+[[status_sinks]]
+name = "lead-status"
+type = "lead-mail"
+scope = "fnh,fno"                      # the team scope anycast; required
+events = ["task_done", "run_summary"]  # task_started is deliberately chatty; leave it out
+enabled = true
+```
+
+Status mail is addressed mail. Unread rows count toward the lead's wake trigger. The wake arm's debounce (900s) and ceiling bound it. The lead's check-in drains mail each beat. A parked lead is woken at most once per debounce window by a status stream, never once per event.
+
+One duplication to know: the finalize gate already pushes `run_summary` down the spawn lineage to the parent handle. When the parent is also the scope lead and the sink lists `run_summary`, a spawned run's terminal summary delivers twice. When every run on the project is spawned, leave `run_summary` out of `events`. If runs also start outside a spawn lineage, keep `run_summary` in the list.
 
 ### The secret: `url_env` vs `url`
 

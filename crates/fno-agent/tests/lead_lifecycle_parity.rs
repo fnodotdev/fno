@@ -10,12 +10,16 @@
 //! board's GraphQL read, so those lines follow this world's `gh` stub instead.
 //! A later hand edit added the check-in's `boot_revival` line and its coverage
 //! bump when that reading joined the render, after the old leg was gone.
+//! Another hand edit added the check-in's `pick:` line when a failed
+//! blueprint reading stopped dropping it.
 //!
 //! The temp root folds to `<ROOT>` (raw and canonical spellings) and its slug
 //! to `<ROOTSLUG>`. The check-in's control-plane rows name the host's service
 //! manager, so that block and the attention line that repeats it fold to
 //! `<FOLDED>`. A freshly minted manifest's `fno_id` folds to `<FNO_ID>`.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use common::{assert_golden, Golden};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -90,7 +94,6 @@ fn world(events: &str) -> tempfile::TempDir {
     assert!(init.success());
     fs::copy(fixture("registry.json"), p.join("home/registry.json")).unwrap();
     fs::copy(fixture(events), p.join("project/events.jsonl")).unwrap();
-    fs::write(p.join("state/.path-migration-done"), "").unwrap();
     fs::write(
         p.join(".fno/config.toml"),
         "[work.workspaces.t]\nprojects = [{ name = \"fno\", path = \"/nonexistent\" }]\n",
@@ -104,7 +107,7 @@ fn world(events: &str) -> tempfile::TempDir {
     write_script(
         &p.join("bin/fno-stub"),
         "#!/bin/bash\ncase \"$*\" in\n  \
-         \"doctor footprint --json\") echo '{\"cpu_pct\":12.5,\"processes\":40,\"lanes\":3}' ;;\n  \
+         \"doctor footprint --json --cause-only\") echo '{\"cpu_pct\":12.5,\"processes\":40,\"lanes\":3}' ;;\n  \
          \"agents hq --json\") echo '{\"summary\":{\"workers\":2},\"teams\":[]}' ;;\n  \
          *) exit 3 ;;\nesac\n",
     );
@@ -119,7 +122,7 @@ fn space(root: &Path) -> PathBuf {
 }
 
 /// Arm the scope manifest a promoted lead over epic-y holds. The fixture's
-/// baked `created_at` ages against the `span:96h` default term: four days
+/// baked `created_at` ages against the `span:72h` default term: three days
 /// after the capture date the undeclared default reads Reached and the
 /// declare case refuses, so the copy is stamped to now. Nothing the goldens
 /// see carries the stamp: this suite's outputs print no manifest timestamps.

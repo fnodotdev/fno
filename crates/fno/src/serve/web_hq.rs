@@ -10,7 +10,7 @@ use crate::backlog_model::Inputs;
 use crate::client::org_seats::{self, Fleet};
 use crate::digest_overlay::ObsidianCfg;
 use crate::link::{plan_link, PlanLink};
-use crate::needs_overlay::{AnsweredItem, QuestionItem, QuestionsFold};
+use crate::needs_overlay::{AnsweredItem, MineItem, QuestionItem, QuestionsFold};
 
 #[cfg_attr(not(feature = "web"), allow(dead_code))]
 pub const REFRESH_AFTER: Duration = Duration::from_secs(60);
@@ -57,6 +57,18 @@ pub struct Board {
     next: Vec<Value>,
     /// The last backlog read failed; `next` is the last good list.
     next_error: Option<String>,
+    /// The live rows whose node binds a plan, in keeper order, folded
+    /// beside `next` from the same read.
+    plans: Vec<Value>,
+    /// The last backlog read failed; `plans` is the last good list.
+    plans_error: Option<String>,
+    /// The last good operator MINE lane read (`fno inbox outstanding mine`).
+    mine: Vec<MineItem>,
+    /// The newest mine read failed; `mine` is the last good list.
+    mine_error: Option<String>,
+    /// False until the first mine read lands: the error then names "not
+    /// read yet", the same waiting arm the questions read pins.
+    mine_read: bool,
     read_at: Option<Instant>,
 }
 
@@ -89,30 +101,44 @@ impl HqCache {
         Some(q.item.node.clone())
     }
 
+    /// The node of a MINE row the page already shows, by file index. `None`
+    /// means the index is not in the cache; `Some(None)` means it has no
+    /// node. The door refuses an index the cache does not hold, never
+    /// guesses against a lane it did not render.
+    pub async fn mine_node(&self, n: usize) -> Option<Option<String>> {
+        let st = self.state.lock().await;
+        if st.mine_error().is_some() {
+            return None;
+        }
+        st.mine.iter().find(|m| m.n == n).map(|m| m.node.clone())
+    }
+
     pub async fn model(&self) -> Value {
         self.state.lock().await.model()
     }
 }
 
 impl Board {
-    /// Store one refresh. A failed fleet read keeps the last good fold, and a
-    /// failed question read keeps the last good questions. The local roster
-    /// joins the asker's session to a pane, so a question card can link to
-    /// the live session.
+    /// Store one refresh. A failed fleet read keeps the last good fold, a
+    /// failed question read keeps the last good questions, and a failed
+    /// mine read keeps the last good lane. The local roster joins the
+    /// asker's session to a pane, so a question card can link to the live
+    /// session.
     pub fn record(
         &mut self,
         fleet: Result<Value, String>,
         questions: Result<QuestionsFold, String>,
+        mine: Option<Vec<MineItem>>,
         backlog: &Inputs,
         measured_at: u64,
         agents: &[crate::proto::AgentRow],
     ) {
         let now = Instant::now();
+        let obsidian = ObsidianCfg::read(&std::env::current_dir().unwrap_or_default());
         match fleet {
             Ok(map) => {
                 let fleet = org_seats::fold(&map, backlog, &[], measured_at);
-                let cwd = std::env::current_dir().unwrap_or_default();
-                let machines = machines_json(&fleet, &ObsidianCfg::read(&cwd));
+                let machines = machines_json(&fleet, &obsidian);
                 self.good = Some((fleet, machines, now));
                 self.failure = None;
             }
@@ -127,14 +153,25 @@ impl Board {
             }
             Err(reason) => self.questions_error = Some(reason),
         }
+        self.mine_read = true;
+        match mine {
+            Some(rows) => {
+                self.mine = rows;
+                self.mine_error = None;
+            }
+            None => self.mine_error = Some("the mine fold failed".into()),
+        }
         match &backlog.rows_error {
             Some(reason) => {
                 self.prs_error = Some(reason.clone());
                 self.next_error = Some(reason.clone());
+                self.plans_error = Some(reason.clone());
             }
             None => {
                 (self.prs, self.prs_error) = (open_prs(backlog), None);
                 (self.next, self.next_error) = (next_nodes(backlog), None);
+                let plans = active_plans(backlog, self.fleet(), &obsidian);
+                (self.plans, self.plans_error) = (plans, None);
             }
         }
         self.read_at = Some(now);
@@ -181,6 +218,20 @@ impl Board {
         }
     }
 
+    /// The last good operator MINE lane rows, in file order.
+    pub fn mine(&self) -> &[MineItem] {
+        &self.mine
+    }
+
+    /// Why the newest mine read failed, or that none has run.
+    pub fn mine_error(&self) -> Option<&str> {
+        match (&self.mine_error, self.mine_read) {
+            (Some(reason), _) => Some(reason),
+            (None, false) => Some("mine not read yet"),
+            (None, true) => None,
+        }
+    }
+
     /// The last good read's recently answered rows, newest first. The stamps
     /// sort as strings, as the open list's `created_at` does.
     pub fn answered(&self) -> &[AnsweredItem] {
@@ -198,17 +249,36 @@ impl Board {
         self.next_error.as_deref()
     }
 
+    /// The live plan rows in keeper order, from the same read as `next`.
+    pub fn plans(&self) -> &[Value] {
+        &self.plans
+    }
+
+    /// Why the newest backlog read failed, so `plans` is the last good list.
+    pub fn plans_error(&self) -> Option<&str> {
+        self.plans_error.as_deref()
+    }
+
     pub fn model(&self) -> Value {
         let mut waiting = serde_json::Map::new();
         waiting.insert("prs".into(), json!(self.prs));
         waiting.insert("prs_error".into(), json!(self.prs_error));
         waiting.insert("next".into(), json!(self.next));
         waiting.insert("next_error".into(), json!(self.next_error));
+        waiting.insert("plans".into(), json!(self.plans));
+        waiting.insert("plans_error".into(), json!(self.plans_error));
         match self.questions_error() {
             Some(reason) => waiting.insert("questions_error".into(), json!(reason)),
             None => {
                 let items: Vec<Value> = self.questions.iter().map(question_json).collect();
                 waiting.insert("questions".into(), json!(items))
+            }
+        };
+        match self.mine_error() {
+            Some(reason) => waiting.insert("mine_error".into(), json!(reason)),
+            None => {
+                let rows: Vec<Value> = self.mine.iter().map(mine_json).collect();
+                waiting.insert("mine".into(), json!(rows))
             }
         };
         let fleet = self.fleet();
@@ -267,6 +337,17 @@ fn open_questions(
         .collect()
 }
 
+/// One MINE row as the page shows it: the file index the CLI owns, the
+/// text, the done state and the node it names, when one does.
+fn mine_json(item: &MineItem) -> Value {
+    json!({
+        "n": item.n,
+        "text": item.text,
+        "done": item.done,
+        "node": item.node,
+    })
+}
+
 /// The answered rows newest first by their `at` stamp.
 fn answered_newest_first(items: Vec<AnsweredItem>) -> Vec<AnsweredItem> {
     let mut out = items;
@@ -314,18 +395,24 @@ fn machines_json(fleet: &Fleet, obsidian: &ObsidianCfg) -> Value {
         .flat_map(|l| l["seats"].as_array_mut().into_iter().flatten());
     for (row, seat) in rows.zip(fleet.seats()) {
         let plan = seat.work.as_ref().and_then(|w| w.plan.as_deref());
-        match (plan_link(plan.map(Path::new), obsidian), plan) {
-            (PlanLink::Obsidian { uri }, _) => row["plan_uri"] = json!(uri),
-            (_, Some(plan)) if Path::new(plan).is_absolute() => {
-                row["plan_file"] = json!(format!(
-                    "file://{}",
-                    crate::link::percent_encode_query(plan)
-                ))
-            }
-            _ => {}
+        if let Some((key, link)) = plan_link_json(plan, obsidian) {
+            row[key] = json!(link);
         }
     }
     machines
+}
+
+/// A plan's open target as the page takes it: `plan_uri` for a vault note,
+/// `plan_file` for an absolute path outside it, nothing otherwise.
+fn plan_link_json(plan: Option<&str>, obsidian: &ObsidianCfg) -> Option<(&'static str, String)> {
+    match (plan_link(plan.map(Path::new), obsidian), plan) {
+        (PlanLink::Obsidian { uri }, _) => Some(("plan_uri", uri)),
+        (_, Some(plan)) if Path::new(plan).is_absolute() => Some((
+            "plan_file",
+            format!("file://{}", crate::link::percent_encode_query(plan)),
+        )),
+        _ => None,
+    }
 }
 
 /// PRs on in-review nodes, the primary binding and `additional_prs`, that the
@@ -357,44 +444,91 @@ fn open_prs(backlog: &Inputs) -> Vec<Value> {
         .collect()
 }
 
-/// The ready, unclaimed rows in the keeper's selection order: what the board
-/// could dispatch next. Claimed rows already show as seat work, so the
-/// `underway` set drops them here.
-fn next_nodes(backlog: &Inputs) -> Vec<Value> {
-    let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+/// The rows `keep` admits, in the keeper's selection order. A stable sort
+/// keeps the gather order for ids the keeper did not name.
+fn keeper_ordered<'a>(
+    backlog: &'a Inputs,
+    keep: impl Fn(&crate::node_row::NodeRow) -> bool,
+) -> Vec<&'a crate::node_row::NodeRow> {
     let rank = |id: &Option<String>| {
         id.as_deref()
             .and_then(|named| backlog.order.iter().position(|o| o == named))
             .unwrap_or(usize::MAX)
     };
-    let mut rows: Vec<&crate::node_row::NodeRow> = backlog
-        .rows
-        .iter()
-        .filter(|row| {
-            row.status.as_ref() == Some(&crate::node_row::Status::Ready)
-                && row
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| !backlog.underway.contains(id))
-        })
-        .collect();
-    // A stable sort keeps the gather order for ids the keeper did not name.
+    let mut rows: Vec<&crate::node_row::NodeRow> =
+        backlog.rows.iter().filter(|row| keep(row)).collect();
     rows.sort_by_key(|row| rank(&row.id));
-    rows.iter()
-        .map(|row| {
-            let priority = backlog
-                .effective_priority
-                .get(row.id.as_deref().unwrap_or_default())
-                .cloned()
-                .filter(|p| !p.is_empty())
-                .or_else(|| text(&row.priority));
-            json!({
-                "id": text(&row.id),
-                "title": text(&row.title),
-                "priority": priority,
-            })
+    rows
+}
+
+/// The ready, unclaimed rows in the keeper's selection order: what the board
+/// could dispatch next. Claimed rows already show as seat work, so the
+/// `underway` set drops them here.
+fn next_nodes(backlog: &Inputs) -> Vec<Value> {
+    let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    keeper_ordered(backlog, |row| {
+        row.status.as_ref() == Some(&crate::node_row::Status::Ready)
+            && row
+                .id
+                .as_deref()
+                .is_some_and(|id| !backlog.underway.contains(id))
+    })
+    .iter()
+    .map(|row| {
+        let priority = backlog
+            .effective_priority
+            .get(row.id.as_deref().unwrap_or_default())
+            .cloned()
+            .filter(|p| !p.is_empty())
+            .or_else(|| text(&row.priority));
+        json!({
+            "id": text(&row.id),
+            "title": text(&row.title),
+            "priority": priority,
         })
-        .collect()
+    })
+    .collect()
+}
+
+/// The rows whose node binds a plan and is not done or superseded, in
+/// keeper order: the HQ planning column. The holder is the seat working the
+/// node when the fleet shows one, else the claim holder's id; `waves` is the
+/// count fno-agent stamped from the plan's Execution Strategy.
+fn active_plans(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg) -> Vec<Value> {
+    use crate::node_row::Status;
+    let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    keeper_ordered(backlog, |row| {
+        text(&row.plan_path).is_some()
+            && !matches!(row.status, Some(Status::Done | Status::Superseded))
+    })
+    .iter()
+    .map(|row| {
+        let id = row.id.as_deref().unwrap_or_default();
+        let seat = fleet.and_then(|f| {
+            f.seats()
+                .find(|s| s.work.as_ref().is_some_and(|w| w.id == id))
+        });
+        let holder = seat.map(|s| s.name.clone()).or_else(|| {
+            let claim = backlog.live_claims.get(id)?;
+            Some(claim.rsplit(':').next().unwrap_or(claim).to_string())
+        });
+        let mut out = json!({
+            "id": text(&row.id),
+            "number": text(&row.number_label),
+            "title": text(&row.title),
+            "status": row.status.as_ref().map(Status::as_str),
+            "holder": holder,
+            "waves": row.waves_declared,
+        });
+        if let (Some((key, link)), Some(obj)) = (
+            plan_link_json(row.plan_path.as_deref(), obsidian),
+            out.as_object_mut(),
+        ) {
+            obj.insert(key.into(), json!(link));
+        }
+        out
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -481,8 +615,79 @@ mod tests {
             rows: crate::node_row::rows_from_values(rows),
             ..Inputs::default()
         };
-        cache.board().await.record(fleet, qs, &backlog, at, agents);
+        cache
+            .board()
+            .await
+            .record(fleet, qs, Some(Vec::new()), &backlog, at, agents);
         cache.model().await
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn mine_json_serializes_rows() {
+        let rows = vec![
+            MineItem {
+                n: 0,
+                text: "ship the release".into(),
+                done: false,
+                node: Some("x-1".into()),
+            },
+            MineItem {
+                n: 1,
+                text: "done thing".into(),
+                done: true,
+                node: None,
+            },
+        ];
+        let v: Vec<Value> = rows.iter().map(mine_json).collect();
+        assert_eq!(
+            v[0],
+            json!({"n": 0, "text": "ship the release", "done": false, "node": "x-1"})
+        );
+        assert_eq!(
+            v[1],
+            json!({"n": 1, "text": "done thing", "done": true, "node": null})
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::indexing_slicing)]
+    async fn record_keeps_last_good_mine_on_failed_read() {
+        let mine = vec![MineItem {
+            n: 0,
+            text: "kept".into(),
+            done: false,
+            node: None,
+        }];
+        let mut board = Board::default();
+        board.record(
+            Ok(two_machines()),
+            Ok(questions(&[])),
+            Some(mine),
+            &Inputs::default(),
+            1,
+            &[],
+        );
+        let m = board.model();
+        assert_eq!(m["waiting"]["mine"][0]["text"], "kept");
+        // A failed read keeps the lane and names the failure; the success
+        // key steps aside so the page never shows a stale list as fresh.
+        board.record(
+            Ok(two_machines()),
+            Ok(questions(&[])),
+            None,
+            &Inputs::default(),
+            2,
+            &[],
+        );
+        assert_eq!(board.mine()[0].text, "kept");
+        assert_eq!(board.mine_error(), Some("the mine fold failed"));
+        let m = board.model();
+        assert_eq!(m["waiting"]["mine_error"], "the mine fold failed");
+        assert!(
+            m["waiting"]["mine"].is_null(),
+            "a failed read carries no mine key"
+        );
     }
 
     #[tokio::test]
@@ -561,7 +766,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(fail("x"), Err("x".into()), &locked, 300, &[]);
+            .record(fail("x"), Err("x".into()), None, &locked, 300, &[]);
         let m = cache.model().await;
         assert_eq!(m["waiting"]["prs"].as_array().map(Vec::len), Some(2));
         assert_eq!(m["waiting"]["prs_error"], "graph locked");
@@ -585,10 +790,14 @@ mod tests {
                 .collect(),
             ..Inputs::default()
         };
-        cache
-            .board()
-            .await
-            .record(Ok(two_machines()), Ok(questions(&[None])), &backlog, 1, &[]);
+        cache.board().await.record(
+            Ok(two_machines()),
+            Ok(questions(&[None])),
+            None,
+            &backlog,
+            1,
+            &[],
+        );
         let m = cache.model().await;
         assert_eq!(
             m.pointer("/waiting/next"),
@@ -600,10 +809,42 @@ mod tests {
         assert_eq!(m.pointer("/waiting/next_error"), Some(&Value::Null));
     }
 
+    #[test]
+    fn plans_fold_bound_live_rows_with_holder_waves_and_link() {
+        let rows = vec![
+            json!({"id": "x-2", "_number": "x-12", "status": "ready", "title": "second",
+                "plan_path": "/v/p2.md"}),
+            json!({"id": "x-1", "status": "in_progress", "title": "first",
+                "plan_path": "/v/p1.md", "waves_declared": 3}),
+            json!({"id": "x-3", "status": "done", "plan_path": "/v/p3.md"}),
+            json!({"id": "x-4", "status": "superseded", "plan_path": "/v/p4.md"}),
+            json!({"id": "x-5", "status": "ready", "title": "no plan"}),
+        ];
+        let backlog = Inputs {
+            rows: crate::node_row::rows_from_values(rows),
+            order: vec!["x-1".into(), "x-2".into()],
+            live_claims: [("x-1".to_string(), "target-session:abcd".to_string())]
+                .into_iter()
+                .collect(),
+            ..Inputs::default()
+        };
+        assert_eq!(
+            active_plans(&backlog, None, &ObsidianCfg::default()),
+            vec![
+                json!({"id": "x-1", "number": null, "title": "first", "status": "in_progress",
+                    "holder": "abcd", "waves": 3, "plan_file": "file:///v/p1.md"}),
+                json!({"id": "x-2", "number": "x-12", "title": "second", "status": "ready",
+                    "holder": null, "waves": null, "plan_file": "file:///v/p2.md"}),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_failed_backlog_read_keeps_the_last_good_next_and_names_the_reason() {
         let cache = HqCache::default();
-        let rows = vec![json!({"id": "x-1", "status": "ready", "title": "first"})];
+        let rows = vec![
+            json!({"id": "x-1", "status": "ready", "title": "first", "plan_path": "/v/p1.md"}),
+        ];
         let good = Inputs {
             rows: crate::node_row::rows_from_values(rows),
             ..Inputs::default()
@@ -611,7 +852,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(Ok(two_machines()), Ok(questions(&[])), &good, 1, &[]);
+            .record(Ok(two_machines()), Ok(questions(&[])), None, &good, 1, &[]);
         let locked = Inputs {
             rows_error: Some("graph locked".into()),
             ..Inputs::default()
@@ -619,7 +860,7 @@ mod tests {
         cache
             .board()
             .await
-            .record(Err("x".into()), Err("x".into()), &locked, 2, &[]);
+            .record(Err("x".into()), Err("x".into()), None, &locked, 2, &[]);
         let board = cache.board().await;
         assert_eq!(board.next_error(), Some("graph locked"));
         let ids: Vec<&str> = board
@@ -628,6 +869,12 @@ mod tests {
             .filter_map(|row| row["id"].as_str())
             .collect();
         assert_eq!(ids, ["x-1"]);
+        assert_eq!(board.plans_error(), Some("graph locked"));
+        assert_eq!(
+            board.plans().len(),
+            1,
+            "a failed read keeps the last good plans"
+        );
     }
 
     #[test]
@@ -650,6 +897,7 @@ mod tests {
                 item("q-old", "2026-11-17T09:00:00Z"),
                 item("q-new", "2026-11-19T09:00:00Z"),
             ])),
+            None,
             &Inputs::default(),
             1,
             &[],
@@ -661,6 +909,7 @@ mod tests {
         board.record(
             Err("no fleet".into()),
             Err("needs timed out".into()),
+            None,
             &Inputs::default(),
             2,
             &[],

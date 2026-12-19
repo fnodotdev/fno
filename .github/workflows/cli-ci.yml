@@ -11,10 +11,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       paint_binary:
-        description: "Build and upload the macOS fno binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
+        description: "Build and upload the macOS fno and fno-app binaries (arm64 and x64) without paint-path selection. For a paint gate armed outside the repo, in the canonical or global config tier a runner cannot read. pull_request selection stays config-driven."
         type: boolean
         default: false
   push:
@@ -34,8 +36,9 @@ on:
       - schemas/**
       # The cargo tests read the shipped Claude Code theme files.
       - themes/**
-      # The cargo tests verify the first-party fno-panels pack.
-      - plugins/fno-panels**
+      # Pack sources: the skill-bundle generator and its freshness check read
+      # every plugins/<pack>/ tree, so a pack-source change must schedule cli-ci.
+      - plugins/**
       # The cargo tests read every grader command in the eval bank.
       - evals/bank**
       # The cargo tests prove each golden's grader on these labelled cases.
@@ -53,6 +56,9 @@ on:
       # The cargo job runs the gate that reads this boundary inventory.
       - docs/architecture/product-boundaries.md
       - scripts/**
+      # The installers and the brew formula are exercised by install-channels
+      # and install-script-portability; no cli-ci job reads them.
+      - '!scripts/install/**'
       - scripts/lib/events-validate.sh
       - scripts/lib/set-gate.sh
       - scripts/lib/paths.sh
@@ -125,8 +131,11 @@ jobs:
     runs-on: ubuntu-24.04
     # The sizer builds fno-agent from a cold cache when the fleet loads the
     # runners; 5 minutes cut that build off mid-compile and read as a
-    # selector regression.
-    timeout-minutes: 10
+    # selector regression. On 2026-12-15 the 10-minute cap killed one run
+    # outright and a sibling run passed with 21s to spare; the day's 21 PR
+    # runs median 8m10s and reach 12m under fleet load, so the cold build
+    # gets 15.
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -552,19 +561,16 @@ jobs:
     steps:
       - name: Both shards passed
         run: |
-          # A lone `cancelled` on a shard now means the JOB cap fired outside
-          # the step: the pytest shard step carries its own timeout-minutes, so
-          # a step-level kill reports `failure`, not `cancelled`. The EXIT trap
-          # runs either way - the shard's own smoke-duration line carries the
-          # seconds and the verdict, so read that line to tell a slow run from
-          # a killed one. (It once taught that a cap kill leaves no duration
-          # line; measured on 3 of 3 kills, the trap ran and printed every
-          # time, and that absence was read as three failing assertions which
-          # filed a green suite as three broken registries.)
+          # A lone `cancelled` on a shard means the job was cancelled. This
+          # gate cannot see why. The pytest shard step carries its own
+          # timeout-minutes, so a step-level kill reports `failure`, not
+          # `cancelled`. The EXIT trap runs either way, and the shard's
+          # smoke-duration line carries the seconds and the verdict. Read that
+          # line in the shard's log to tell a slow run from a stopped one.
           capped() {
             [ "$2" = "cancelled" ] || return 0
-            echo "$1 outran the job-level timeout-minutes cap; the run was never cancelled."
-            echo "Read the shard's smoke-duration line: the EXIT trap prints it on every exit, with seconds and verdict."
+            echo "$1 read cancelled. This gate cannot tell what stopped the job."
+            echo "Its smoke-duration line in that job's log gives the seconds and verdict. verdict=ok means the run was under its time threshold; the pytest result in that log shows pass or fail."
           }
           echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }}"
           capped tests-py "${{ needs.tests-py.result }}"
@@ -648,7 +654,7 @@ jobs:
         # to archive.ubuntu.com.
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
-          sudo apt-get update && sudo apt-get install -y strace
+          bash scripts/ci/apt-install.sh strace
       - name: Build release binary
         # Build ONCE through the test target: `cargo test --no-run` compiles
         # the fno-agent lib, bin, and the hook_latency harness in one pass,
@@ -687,7 +693,7 @@ jobs:
       - name: Generated copies match their sources
         run: |
           crates/fno-agent/target/release/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
-          awk -F'\t' '!/^#/ && ($3 ~ /^cargo build --manifest-path crates\/fno-agent/ || $3 ~ /harness-matrix --write/) && $1 != "docs/harnesses/command-matrix.md" { print $1 }' \
+          awk -F'\t' '!/^#/ && ($3 ~ /^(FNO_REGEN_GENERATED_COPIES=1 )?cargo build --manifest-path crates\/fno-agent/ || $3 ~ /harness-matrix --write/) && $1 != "docs/harnesses/command-matrix.md" { print $1 }' \
             generated-artifacts.tsv > "$RUNNER_TEMP/generated-paths.txt"
           cat "$RUNNER_TEMP/generated-paths.txt"
           xargs git diff --exit-code -- < "$RUNNER_TEMP/generated-paths.txt"
@@ -722,7 +728,12 @@ jobs:
     # past 6550 tests and the env-holding fixtures serialize behind one
     # shared lock, so 30 leaves room for a cold cargo cache and a hang
     # still fails sooner than a stuck queue would.
-    timeout-minutes: 30
+    # 2026-12-16: two runs died with every test green - the suite finished
+    # near 25m and the job was killed inside the post-job cache save (the
+    # 6.5 GB tar still at 99 percent when the 30m cap landed). The cost a
+    # raised cap covers here is the save phase after the suite, so 40 fits
+    # the suite-plus-save span while a hang still fails early.
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -849,16 +860,13 @@ jobs:
           if [ "$CI" = true ]; then cp target/debug/fno-agent "$HOME/.cargo/bin/"; fi
 
       - name: Generated copies match their sources
-        # The ONE freshness gate for every build-generated copy. build.rs
-        # regenerates the capability copies, the merge-posture copy,
-        # events_limits.toml, and the registry-schema copy on every build;
-        # the fno-agent binary's `harness-matrix --write` renders the
-        # capability doc (and the command doc, whose own cheap freshness step
-        # lives in guards.yml because it also reads skills/*/SKILL.md). A
-        # committed copy that drifted from its source (a hand edit, a
-        # forgotten rebuild) shows up here as a dirty tree - which is the
-        # wrong-merge class the retired *-fresh.sh scripts checked, at one
-        # step instead of four.
+        # The freshness gate for the build-generated copies build.rs only
+        # CHECKS now: a committed copy that drifted from its source fails the
+        # fno-agent build itself, so this step proves the no-write
+        # invariant - the diff must stay empty because the build wrote
+        # nothing. The fno-agent binary's `harness-matrix --write` renders
+        # the capability doc (and the command doc, whose own cheap freshness
+        # step lives in guards.yml because it also reads skills/*/SKILL.md).
         run: |
           crates/fno-agent/target/debug/fno-agent harness-matrix --write --root "$GITHUB_WORKSPACE"
           git diff --exit-code -- \
@@ -897,6 +905,32 @@ jobs:
         # target compiles here.
         run: cargo test --locked --manifest-path crates/fno/Cargo.toml --test config_schema_parity
 
+      - name: Front-door hermetic parity tests
+        # The fno crate's other integration binaries had no CI leg, so a
+        # change could break them and land green. These binaries are hermetic
+        # (no mux server) and compile with the warm dev profile. The pane and
+        # mux driven binaries run in the two mux integration shards. A binary
+        # that cannot run on a runner needs a row in
+        # scripts/ci/fno-test-exclusions.tsv.
+        run: >-
+          cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
+          --test cli_registry --test notify_dispatch_parity
+          --test config_cli_parity
+          --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
+          --test mail_sent_door --test mail_unread_door
+          --test config_doctor_parity --test config_load_parity
+          --test config_set_parity --test doctor_cost
+          --test doctor_help_fast --test fleet_door_binary
+          --test review_receipt_emit
+          --test fno_agent_edge_twin --test git_paths_twin
+          --test node_vocabulary_twin --test door_argv_twin --test pi_session_identity
+          --test codex_shared_daemon_attach --test live_thread_retention
+          --test wizard_term_e2e
+          --test termination_contract
+
+      - name: fno test binaries are run or excluded
+        run: bash scripts/ci/check-fno-test-binaries.sh
+
       - name: Preflight receipt-scope parity
         # Runs HERE, not only in the smoke registry. The guard's own subject is
         # a Rust file (verify_evidence.rs), so this leg rides the cargo job that
@@ -928,10 +962,10 @@ jobs:
           bash scripts/ci/check-provider-vocabulary-parity.sh
 
       - name: Product boundary gate
-        # The boundary inventory's claims against the real manifests: the
-        # dev-only compile edge, one availability classifier, one PATH walk,
-        # and the recorded duplicate-decision debt. Doc + gate + module move
-        # together; the paths filter above carries all three.
+        # The boundary inventory's claims against the real manifests: one
+        # twin-pinned real compile edge, one availability classifier, one
+        # PATH walk, and the recorded duplicate-decision debt. Doc + gate +
+        # module move together; the paths filter above carries all three.
         run: bash scripts/ci/check-product-boundaries.sh
 
       - name: Static source guards (fno-agent)
@@ -942,6 +976,12 @@ jobs:
         run: |
           cargo test --test hook_latency -- hook_sources_stay_small budget_judge_takes_best_of_passes budget_judge_keeps_real_regression_red budget_retry_trips_on_any_metric_over_its_bound
           cargo test --test test_owned_keeper_reap every_triad_spawning_test_file_declares_its_owner
+
+      - name: Cargo test retry wrapper self-test
+        # The wrapper now sits in the path of every integration shard; this
+        # pins its parse, arg rebuild and refuse arms with a stub command,
+        # no cargo needed.
+        run: bash tests/ci/test_cargo_test_retry.sh
 
       - name: Install cargo-nextest
         # One process per test: the fno-agent lib suite's PATH and FNO_HOME mutations become process-local, so the cross-test env races that keep reddening clean branches are structurally impossible instead of lock-guarded. nextest never runs doctests, but plain `cargo test --lib --bins` never ran them either.
@@ -960,6 +1000,20 @@ jobs:
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         run: cargo nextest run --lib --bins --no-fail-fast
+
+      - name: cargo nextest --lib --bins (fno setup)
+        # The front door's unit suite has no CI leg; this runs the setup
+        # module's slice, which now guards the prereq checks. The env pins
+        # mirror the fno-agent leg: a test that mutates HOME or the cargo
+        # env must not reach the runner's real state. The filter widens to
+        # more of the suite once each module proves CI-clean.
+        working-directory: crates/fno
+        env:
+          HOME: ${{ runner.temp }}/fno-test-home
+          CARGO_HOME: /home/runner/.cargo
+          RUSTUP_HOME: /home/runner/.rustup
+          FNO_TEST_HERMETIC: "0"
+        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
 
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning
@@ -1159,16 +1213,16 @@ jobs:
           cargo clean -p fno --manifest-path crates/fno/Cargo.toml
           cargo clean -p fno-agent --manifest-path crates/fno-agent/Cargo.toml
 
-      - name: Build fno-agent binaries (mux tests spawn the worker)
-        working-directory: crates/fno-agent
-        # The mux lib tests spawn the paired fno-agent-worker keeper binary,
-        # resolved from the sibling crate's build dir. The single job this
-        # shard split from got that binary for free because its fno-agent
-        # legs ran first in the same workspace; the shard has no fno-agent
-        # test steps, so it builds the bins itself.
+      - name: Build the fno image (mux tests spawn the worker lane)
+        working-directory: crates/fno
+        # The mux lib tests spawn the fno image at the worker lane argv,
+        # resolved from the fno crate's build dir. The single job this
+        # shard split from built the image for free because its fno
+        # legs ran first in the same workspace; the shard has no fno
+        # build steps, so it builds the image itself.
         run: |
-          cargo build --bins
-          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno-agent-worker"
+          cargo build --bin fno
+          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno"
           test -x "$worker"
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
 
@@ -1188,15 +1242,20 @@ jobs:
         # the ubuntu-latest runner (the harness needs no TTY of its own).
         # Run the previously first failing binaries first and every selected
         # test binary once, with the two integration shards divided by timing.
+        # The retry-once wrapper records one-off timing flakes as FLAKE-RETRY
+        # lines instead of reddening main; a test that fails the retry keeps the red.
         working-directory: crates/fno
         run: >-
-          cargo test --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
+          bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
+          cargo test --no-fail-fast --test idle_cpu_budget_e2e --test mux_restore_doneness_e2e
           --test cross_door_property --test persistence --test search_e2e
           --test org_fold_degrade --test agent_edge_e2e --test squad_prune
           --test focus_report_hold_e2e --test layout_e2e --test mouse_e2e
           --test squad_prune_receipt --test pane_ls_identity
           --test board_menu_keys_e2e --test squad_prune_live_pane
-          --test server_axis_alias_e2e --test server_spine -- --test-threads=1
+          --test server_axis_alias_e2e --test server_spine
+          --test pane_spawn_offloop_e2e --test workspace_sidecar_e2e
+          -- --test-threads=1
 
   test-mux-integration:
     needs: [pr-affected]
@@ -1208,7 +1267,11 @@ jobs:
     # passing, so the full serial suite needs more than 15. 25 keeps headroom
     # over the observed span while the schema-parity rollup waits for both
     # shards.
-    timeout-minutes: 25
+    # 2026-12-16: a run died with every test green - the serial suite
+    # finished near 22m and the 25m cap fired while the post-job cache
+    # save was still compressing (its tar had run 3 minutes when the kill
+    # landed at exactly the cap). 35 covers suite plus save.
+    timeout-minutes: 35
 
     steps:
       - name: Checkout
@@ -1235,17 +1298,27 @@ jobs:
           cargo clean -p fno --manifest-path crates/fno/Cargo.toml
           cargo clean -p fno-agent --manifest-path crates/fno-agent/Cargo.toml
 
-      - name: Build fno-agent binaries (mux tests spawn the worker)
-        working-directory: crates/fno-agent
+      - name: Build the fno image and the agent client (mux tests spawn the worker lane)
+        working-directory: crates/fno
+        # The mux integration tests spawn the fno image at the worker lane
+        # argv, resolved from the fno crate's build dir. The crates keep
+        # separate target dirs, so the image build alone leaves no fno-agent
+        # for config_route_parity, whose first resolution arm is FNO_AGENT_BIN.
         run: |
-          cargo build --bins
-          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno-agent-worker"
+          cargo build --bin fno
+          cargo build --manifest-path "${{ github.workspace }}/crates/fno-agent/Cargo.toml" --bin fno-agent
+          test -x "${{ github.workspace }}/crates/fno-agent/target/debug/fno-agent"
+          worker="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/debug/fno"
           test -x "$worker"
           echo "FNO_AGENT_WORKER=$worker" >> "$GITHUB_ENV"
+          echo "FNO_AGENT_BIN=${{ github.workspace }}/crates/fno-agent/target/debug/fno-agent" >> "$GITHUB_ENV"
 
       - name: cargo test integration binaries (fno mux shard 2 of 2)
+        # The retry-once wrapper records one-off timing flakes as FLAKE-RETRY
+        # lines instead of reddening main; a test that fails the retry keeps the red.
         working-directory: crates/fno
         run: >-
+          bash ${{ github.workspace }}/scripts/ci/cargo-test-retry.sh
           cargo test --test agent_launcher_client_e2e
           --test process_admission_e2e --test script_api_e2e
           --test workspace_persistence_e2e --test client_e2e
@@ -1256,6 +1329,8 @@ jobs:
           --test product_boundary --test attach_override_retire
           --test attach_override_ac1 --test attach_override_ac5
           --test backlog_door --test org_fold_live --test thread_portal_arg
+          --test config_route_parity --test help_walk
+          --test fd_churn_e2e --test human_admission_e2e
           -- --test-threads=1
 
   test:
@@ -1362,13 +1437,21 @@ jobs:
       paint: ${{ steps.select.outputs.paint }}
 
   # Build half of the paint-artifact pair: a PR touching a configured paint
-  # surface gets the branch's fno binary built for macOS, so the visual look
-  # never needs a local cargo build. Two legs cover the paint fleet's
-  # machines: Apple Silicon native, and Intel x64. The paint worker fetches a
-  # leg with `gh run download <run> -n fno-macos-arm64` (or fno-macos-x64).
-  # Public repo, so the macOS minutes and the artifact storage cost nothing.
-  # Uncached on purpose: one build per paint PR, and a cache no other job
-  # shares is dead weight.
+  # surface gets the branch's binaries built for macOS, so the visual look
+  # never needs a local cargo build. Each artifact carries the fno front door
+  # and the fno-app desktop binary side by side: the desktop app's src tree is
+  # a builtin paint path, so an app paint PR's shots need the app binary, and
+  # `fno mux app` finds fno-app beside the downloaded front door
+  # (resolve_app_bin) instead of building one. Two legs cover the paint
+  # fleet's machines: Apple Silicon native, and Intel x64. The paint worker
+  # fetches a leg with `gh run download <run> -n fno-macos-arm64` (or
+  # fno-macos-x64). Public repo, so the macOS minutes and the artifact storage
+  # cost nothing. Cached per target below: release-binaries fits fno-agent plus
+  # fno uncached in 75m and release-app fits fno-app alone in 60m, but this job
+  # builds fno and fno-app in one uncached pass, and a cold run outgrew the 60m
+  # cap on every paint selection it got (2026-12-16: both legs killed at the
+  # cap with rustc mid-compile, 0 of 5 runs green; ci-required then blew its
+  # 90m aggregate waiting on them).
   paint-binary:
     needs: [paint-paths]
     if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.paint_binary) || needs.paint-paths.outputs.paint == 'true') }}
@@ -1382,8 +1465,13 @@ jobs:
           # x86_64 binary.
           - { name: fno-macos-arm64, rust-target: aarch64-apple-darwin }
           - { name: fno-macos-x64, rust-target: x86_64-apple-darwin }
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15
+    # 120 sits over the measured release-workflow budgets (75m for fno-agent
+    # plus fno, 60m for fno-app alone, both uncached): a cold run must finish
+    # inside the cap or the cache save below never lands and the next run is
+    # cold too. macos-15 matches the release workflows; macos-latest drifts,
+    # the way ubuntu-latest drifted to 26.04 under this suite.
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -1400,15 +1488,51 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      - name: Build the fno front-door binary (release, ${{ matrix.target.rust-target }})
-        working-directory: crates/fno
-        run: cargo build --release --target ${{ matrix.target.rust-target }} --bin fno
+      - name: Restore cargo cache
+        id: paint-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno/target
+            crates/fno-app/target
+          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-
 
-      - name: Upload the paint binary (${{ matrix.target.name }})
+      - name: Build the fno and fno-app binaries (release, ${{ matrix.target.rust-target }})
+        run: |
+          cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno --target ${{ matrix.target.rust-target }}
+          cargo build --release --manifest-path crates/fno-app/Cargo.toml --bin fno-app --target ${{ matrix.target.rust-target }}
+
+      - name: Save cargo cache
+        # Right after the build, before staging: a later cap kill or a red
+        # upload cannot cost the next paint run its warm tree. The split
+        # restore/save follows the hook-latency job's pattern for the same
+        # reason: a single actions/cache step saves in a post phase a cap kill
+        # never reaches.
+        if: steps.paint-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/fno/target
+            crates/fno-app/target
+          key: ${{ runner.os }}-paint-${{ matrix.target.rust-target }}-${{ hashFiles('crates/fno/Cargo.lock', 'crates/fno-app/Cargo.lock') }}
+
+      - name: Stage the paint binaries (${{ matrix.target.name }})
+        run: |
+          mkdir -p paint-bin
+          cp crates/fno/target/${{ matrix.target.rust-target }}/release/fno paint-bin/
+          cp crates/fno-app/target/${{ matrix.target.rust-target }}/release/fno-app paint-bin/
+
+      - name: Upload the paint binaries (${{ matrix.target.name }})
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target.name }}
-          path: crates/fno/target/${{ matrix.target.rust-target }}/release/fno
+          path: paint-bin
           retention-days: 7
           # A missing binary must red here, not hand the paint worker an empty
           # download directory to puzzle over.

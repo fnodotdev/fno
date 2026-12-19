@@ -26,6 +26,7 @@ Pick the stage you are at. Each entry page answers one question and links onward
 - [guides/reading-shipped-plans.md](guides/reading-shipped-plans.md) - the completion-stamp format
 - [troubleshooting.md](troubleshooting.md) and [best-practices.md](best-practices.md) - first-run failures and habits
 - [auth.md](auth.md) - credential setup and multi-account notes
+- [recording/README.md](recording/README.md) - the twelve agentic asciinema casts and the runner that regenerates them
 
 ## Reference
 

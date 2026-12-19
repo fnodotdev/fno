@@ -15,12 +15,14 @@ pub mod cli;
 pub mod keeper;
 pub mod outage;
 pub mod recoverable;
+pub mod stranded;
 pub mod sweep;
 pub mod tail;
 pub mod tick;
 pub mod unfinished;
 
 use crate::backlog::worked::FleetRow;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -46,9 +48,15 @@ pub(crate) const SILENCE: &str = "silence";
 /// A past-ceiling row whose evidence says finished work; it never enters the
 /// needs-human ask it could never age out of.
 pub(crate) const SPENT: &str = "spent";
+/// A claude row whose tail ends in a quota refusal that names no reset, with no
+/// provider quorum to open a cap lane. Nothing else owns it, so it is moved.
+pub(crate) const STRANDED: &str = "stranded";
+
+/// Silence after a reset-less terminal 429 before the row reads stranded.
+const STRANDED_AFTER_S: f64 = 600.0;
 
 /// Every verdict word, sorted. `--only` validates against this list.
-pub(crate) const VERDICTS: [&str; 12] = [
+pub(crate) const VERDICTS: [&str; 13] = [
     CONTENDED,
     GHOST,
     KEEPER,
@@ -59,6 +67,7 @@ pub(crate) const VERDICTS: [&str; 12] = [
     SILENCE,
     SPENT,
     STALE,
+    STRANDED,
     UNCLAIMED,
     WAKE,
 ];
@@ -201,6 +210,16 @@ pub(crate) fn rate_limit_window(
     ("none", None, String::new())
 }
 
+/// The session's newest assistant record is a provider refusal the harness
+/// flagged, with no assistant turn after it. Structural, so a turn that merely
+/// discusses rate limits never reads as one; the text must still classify as a
+/// quota refusal on its leading clause.
+fn tail_ends_in_quota_refusal(facts: &TailFacts) -> bool {
+    facts.api_error_text.as_deref().is_some_and(|text| {
+        crate::recovery_sweep::classify_worker_refusal(None, Some(text), None).is_some()
+    })
+}
+
 fn tail_word(facts: &TailFacts, age_s: Option<f64>) -> String {
     crate::session_truth::classify_tail(
         facts.last_role.as_deref(),
@@ -289,7 +308,7 @@ pub(crate) fn branch_commit_count(cwd: &str) -> Option<i64> {
     }
     let out = std::process::Command::new("git")
         .args(["-C", cwd, "rev-list", "--count", "origin/main..HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -576,6 +595,22 @@ fn verdict_one(
             );
         };
         if window == "unknown" {
+            if !in_quorum_breaker
+                && stamp.is_empty()
+                && row.agent.as_harness() == Harness::Claude
+                && tail_ends_in_quota_refusal(f)
+                && facts_age_s.is_some_and(|age| age >= STRANDED_AFTER_S)
+            {
+                return verdict_of(
+                    row,
+                    STRANDED,
+                    format!(
+                        "terminal 429 naming no reset, {}m silent, no provider quorum",
+                        mins(now_s, Some(epoch)).unwrap_or(0)
+                    ),
+                    "reroute",
+                );
+            }
             let named = if stamp.is_empty() {
                 "no stamp"
             } else {

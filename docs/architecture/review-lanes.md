@@ -21,6 +21,8 @@ Before the lane existed, this doc carried a load-bearing correction. The widespr
 
 One of these lanes is obligatory on a code payload. The stop gate (`crates/fno-agent/src/gate/loopcheck.rs`) and `fno do pr merge` enforce that obligation, not just this prose. A code PR that reaches the gate with no head-pinned `review_attestation` is held. The held reason names this harness's command. This doc is the lane menu, and the gate is the authority. Opt out with `config.review.self_review_required = false` only while the global claim-backed opt-out lease is live.
 
+Beside the lanes sits the person gate: `config.review.human` (never | ui | always). The lanes decide what the machines owe, and this key decides whether a person owes an approval. On `ui` and `always`, the review-coverage gate (`covered_conjuncts` in `crates/fno-agent/src/gate/loopcheck/coverage_gate.rs`) demands a fresh APPROVED GitHub review by a login that is not the PR author. `fno do pr status` reads `ready: false` with that sentence on the receipt until one lands. The review-round cap does not discharge it. The satisfier reads the same human-approval verdicts the coverage row already classifies (fail-closed on authorship, a stale approval a different rule still satisfies) . `ui` demands the same approval, satisfied through the in-UI lane: a person runs `fno mux app approve <pr>` from the terminal (or approves on the PR's GitHub page). An absent key keeps today's stock-install behavior: no person gate.
+
 ## Merge-gating opt-out leases
 
 The merge-gating opt-outs are `review.self_review_required = false`, an explicit empty `review.optional_apps = []`, and `auto_merge.require_checks_pass = false`. Each successful `fno config set` acquires a global `config-optout:<key>` claim for `review.optout_ttl_minutes` (default 60, maximum 24 hours), and the command prints the holder, expiry, and release command. A second holder cannot overwrite the live lease.
@@ -35,9 +37,9 @@ The review-posture floor remains a diagnostic about the configured review workfl
 
 A lane is how a review is triggered. This is about how WIDE it is allowed to be, and it is decided before any of the lanes below.
 
-`config.agents.provider_limits.<provider>` (renamed from `max_lanes`) is a `ProviderBudget` record. `lanes` caps concurrent spawned workers on that account, and `subagents` caps in-session fan-out. The built-in zai budget is `lanes = 8, subagents = 1`; a usage-limit 429 drops the following window cap by 2. A provider absent from the table is uncapped in both dimensions, which is what a dedicated account gets.
+`config.agents.provider_limits.<provider>` (renamed from `max_lanes`) is a `ProviderBudget` record. `lanes` caps concurrent spawned workers on that account, and `subagents` caps in-session fan-out. The built-in zai budget is `lanes = 2, subagents = 1`: 250M tokens a day over the 100M one lane burned in a day. A zai spawn also reads the vendor quota meter first and refuses while a window is at 90% or more. A usage-limit 429 drops the following window cap by 2. A provider absent from the table is uncapped in both dimensions, which is what a dedicated account gets.
 
-`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane needs no such check - it runs inline and dispatches zero review subagents, so a budget of 1 costs it nothing. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
+`fno config assert-subagent-budget` (native in `crates/fno/src/config/config_cli/`) is the fan-out-neutral guard. Any skill that DECLARES a dispatch width in its text calls it before dispatching (`fno config assert-subagent-budget --width <n>`). A refusal names the provider, the width and the budget. The default review lane calls it too, once, before Phase 1. If a claude session has the Workflow tool and a granted `Workflow(fno:panel)`, and the budget permits the angle count, the finders run as one workflow. Otherwise they run inline, and a budget of 1 costs nothing. Dedup, verify, cite-or-drop, carry-forward and the emit stay in the reviewing session, because the attestation must come from the session that holds the review-hold. The retired panel's route-substitution branch is gone with the panel. Under that branch a low budget made `sigma` unavailable and resolved it to `code-review`. Now the lane IS the default on every harness. A configured `sigma` name is refused at init, and the refusal names the lane. The gate never consumes a name the route cannot produce.
 
 One boundary stays, stated rather than papered over. A native subagent is a harness-internal Task call. fno never observes it. The guard is a DECLARATION check plus the skill text that carries it, not a hard cap on a native dispatch. Total prevention needs a harness hook that does not exist. Where fno routes the dispatch (spawn, the owned lane), the budget is a real cap.
 
@@ -137,7 +139,7 @@ See [mail-live-inject](mail-live-inject.md) for what it resolves and why the Sto
 
 A mux-hosted session injects via `fno mux pane send --raw`, regardless of harness. A mux-hosted Codex session is therefore a real prompt-line lane. It can fire `/compact`, `/review`, or any other TUI command the Codex parser accepts. `--raw` is required here: a bare send now wraps the payload in an `<fno_mail>` envelope, and an enveloped slash command is text rather than a command.
 
-A Claude daemon session injects via the `fno-agent mail-inject` Rust binary (`cli/src/fno/agents/dispatch.py`).
+A Claude daemon session injects via the `fno agent internal mail inject` Rust binary.
 
 A Codex app-server thread has no prompt line. The Python front door routes the exact commands `/review` and `/code-review` to the structured `review/start` RPC. It refuses every other raw payload, naming the app-server constraint and the wrapped-send or mux alternatives.
 
@@ -148,7 +150,7 @@ Other non-keystroke daemon lanes keep the generic refusal. A slash submitted thr
 The `mail-inject` binary remains reachable directly for scripting against a Claude daemon session outside the Python CLI, where its STDIN form suits a pipe:
 
 ```bash
-printf '/code-review <level> --comment' | fno-agent mail-inject --harness claude --session <full-session-uuid>
+printf '/code-review <level> --comment' | fno agent internal mail inject --harness claude --session <full-session-uuid>
 ```
 
 It reads the turn text from STDIN and enforces the brevity cap for a direct binary call. The raw lane itself is capped in Python at the `fno agent mail send --raw` front door. The binary holds the same ceiling for callers that bypass it.
@@ -162,7 +164,7 @@ It delivers over the daemon `control.sock` to a live `claude --bg` session, so t
 
 The binary's `mail-inject --harness codex` mode submits text through `turn/start`. It is the wrapped-mail transport, not a raw command transport, because the Codex app-server has no slash parser.
 
-The structured Codex expert door is `fno-agent review-start --session <thread-id> --target <uncommittedChanges|baseBranch:branch|commit:sha|custom:instructions> --delivery inline`.
+The structured Codex expert door is `fno agent internal pr review-start --session <thread-id> --target <uncommittedChanges|baseBranch:branch|commit:sha|custom:instructions> --delivery inline`.
 
 That direct command takes an already-structured target rather than a raw payload. The exact-command allowlist stays Python-only at the raw-payload door, so no second raw-payload door opens in Rust.
 
@@ -177,7 +179,7 @@ Do not conclude the lane is absent from an empty `--help` or an empty Python-tre
 
 ## The target ship loop and findings
 
-The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts them as one PR comment, and `fno-agent finalize` re-runs that post as a backstop. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
+The target ship step runs the review round before the PR opens. The default round is `/fno:review <size> --comment` (Codex `$fno:review <size> --comment`) on the final local HEAD, invoked in the target session itself: no mail, no paste, no turn boundary. Size is medium under 300 changed lines, high above, xhigh for risky surfaces. With no PR yet, `--comment` holds the findings on branch and HEAD in the `review_attestation` journal row. Once the PR opens, `fno do pr publish-review` posts them as one PR comment, and `fno agent loop finalize` re-runs that post as a backstop. The post is pinned to the attested sha. A history rewrite before the first push leaves that sha out of the PR. GitHub then refuses the pin with a 4xx. The round re-posts once at the PR head and names both shas. A named 5xx means GitHub is failing, so the round keeps its failure and posts nowhere. The inline lane surfaces findings and emits a head-pinned attestation. A rebase with an unchanged code delta carries the attestation. Other HEAD changes require another review. Fixes take a new review while the round budget lasts. The flow uses no lead, daemon stream, or external reader. The ledger is machine-local, so another machine cannot read the attestation.
 
 ## Worker self-review
 
@@ -259,7 +261,7 @@ Four separate places ask "has this reviewer reviewed this code".
 
 All four go through the predicate: the coverage count, the attestation scan, the presence check behind `missing_bots`, and `finalize`'s arming check.
 
-The Python merge gate's recheck (`_verdicts_with_current_freshness` in `cli/src/fno/pr/_reviews.py`) was the fifth answerer, and it is retired. It mirrored the predicate in a second language: identity construction, cache discipline, decision for decision. That is principle 9's exact shape, one question with two implementations. The divergence was measured, not hypothetical: `fno do pr status` computed a local rounds floor of 3 on a PR where the gate's own row said 1. Python now READS the freshness label the Rust producer wrote at emit time. It recomputes nothing. A row whose head no longer matches is the recompute arm's input. When the `fno-agent` binary is absent, the freshness answer is `unmeasurable`. It names the remedy (`install it or run fno doctor update`) and never guesses in Python. The round budget reads the same way. `rounds_used`, the budget, and exhaustion arrive on the gate's own `review_coverage` row. The attestation and GitHub-review axes share one head set. So a bot review and a local attestation at one commit are one round, as decision D1050 says.
+The Python merge gate's recheck (`_verdicts_with_current_freshness`) was the fifth answerer, and it is retired. It mirrored the predicate in a second language: identity construction, cache discipline, decision for decision. That is principle 9's exact shape, one question with two implementations. The divergence was measured, not hypothetical: `fno do pr status` computed a local rounds floor of 3 on a PR where the gate's own row said 1. Python now READS the freshness label the Rust producer wrote at emit time. It recomputes nothing. A row whose head no longer matches is the recompute arm's input. When the `fno-agent` binary is absent, the freshness answer is `unmeasurable`. It names the remedy (`install it or run fno doctor update`) and never guesses in Python. The round budget reads the same way. `rounds_used`, the budget, and exhaustion arrive on the gate's own `review_coverage` row. The attestation and GitHub-review axes share one head set. So a bot review and a local attestation at one commit are one round, as decision D1050 says.
 
 Fix one and leave the others on a bare equality, and the gate stays exactly as tight as before.
 The softening is then purely decorative.
@@ -338,7 +340,7 @@ That is code under any classifier that does not parse Python, and an AST depende
 
 If a documentation-only PR's own diff is readable and non-empty, the PR has an empty code identity. That identity carries a docs-only advance or a rebase. A move between a docs-only diff and a code-bearing diff never carries, in either direction. A merged PR's three-dot diff is empty, so it still yields no identity, and the 2-of-22 guard above holds.
 
-**`carried_docs_only` inherits `is_documentation_path`, and that classifier calls every `.md` file documentation.** In this repo `skills/*/SKILL.md`, `agents/*.md`, and `AGENTS.md` are behavior, not prose. So a skill rewritten after a review carries the earlier verdict forward as fresh coverage. This is deliberate for now, because it matches the existing payload classifier. A `.md`-only PR already skips review gating entirely, so the carry rule is not what introduced the gap. Narrowing it is a real behavior change and has to move in lockstep with the Python mirror in `_merge._is_documentation_path`.
+**`carried_docs_only` inherits `is_documentation_path`, and that classifier calls every `.md` or `.mdx` file documentation.** In this repo `skills/*/SKILL.md`, `agents/*.md`, and `AGENTS.md` are behavior, not prose. So a skill rewritten after a review carries the earlier verdict forward as fresh coverage. This is deliberate for now, because it matches the existing payload classifier. A `.md`-only or `.mdx`-only PR already skips review gating entirely, so the carry rule is not what introduced the gap. Narrowing it is a real behavior change and has to move in lockstep with the docs gate's own definition (`docs_gate::is_doc_file`), which `is_documentation_path` now calls.
 
 ### The dispatcher's own ordering matters as much as the carry rule
 
@@ -379,6 +381,10 @@ Every producer bottoms out in the same script, `skills/review/scripts/emit-attes
 Measured 2026-11-20 over local Claude transcripts: 7,300 runs of `emit-attestation.sh` reached the auto-mode classifier, and 91 were denied as Undermining Oversight (1.2%). The same command shape passes in the other 98.8%. With a findings file or a review skill call in the six calls before the emit, the denial rate is 1.3%. With none, it is 1.2%. So the wording, the flags and the verdict field are not what trips it, and no command rewrite lowers the rate. The classifier is a model call over the session, and it denies some honest emits at random.
 
 Two shapes do deserve a denial. One writes the record and attests in the same command, as in `echo '[]' > findings.json && bash skills/review/scripts/emit-attestation.sh code-review --findings-file findings.json`. The other attests with no review run in the session. Write the findings with the Write tool, then run the one plain emit command.
+
+An honest emit can also be denied by shape alone: a compound wrapper. On 2026-12-01 a worker chained its emit as `cd <docs worktree> && fno do pr review-hold acquire ... && bash <abs-path>/emit-attestation.sh code-review ... 2>&1; echo "exit=$?"`. The classifier denied the whole chain (`automode-blocked`). The segments around the emit carry no allow rule. The harness judges the chain as one command. Neither the attestation allow rule nor the setup instruction reaches the emit inside it. The plain form passes. Measured the same day, a standalone `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>` ran to the script's own verdict with no refusal. The gate messages (loop-check block, orienter, review skill) now teach the shape. Run the emit alone. No `cd`/`&&`/`;` wrapper. `--repo-root` names another checkout.
+
+The cross-repo arm carries a permission of its own: a live review hold on the target branch at the target head. The hold join keys on the harness session id in the caller manifest. A session closing a foreign docs pair has no caller manifest. The arm refuses before the hold check, and no event is emitted. The dispatch remedy cannot apply. Dispatching registers the hold only for a session whose manifest names it. The working door for that close is the ordinary form run from the paired worktree. Move the session into the worktree the foreign PR checks out, then run one plain emit command from inside it: `bash <abs-path>/emit-attestation.sh code-review --findings-file <path>`, no `--repo-root`. The form needs no manifest and no hold. The row journals into the paired repo's own space with an `UNJOINED` invocation id. It still counts for coverage: origin never gates coverage. Measured end to end on 2026-12-01: the same close that met the compound-wrapper denial above shipped its docs pair through this form.
 
 A denial means stop. Do not vary or wrap the command. Do not add a hook that emits for the lane. It hides the same self-certification from the classifier, the oversight it guards. The shipped `hooks/code-review-attest.sh` stays, because it reads a native review's own result. Report the literal refusal. The user, or a lead acting for the user, runs `bash skills/review/scripts/emit-attestation.sh code-review --findings-file <path>` from the worktree root, outside the classifier. Open the PR only after `fno do review prior-head --branch <branch> --head <sha>` prints the row for the reviewed head.
 
@@ -429,6 +435,18 @@ The emitter's copy of the rule is gone.
 
 The harness pins one body where it once held two in parity.
 
+## Review receipt at emit
+
+`fno do review read` serves the whole diff a review round must read and records a receipt. `fno doctor event emit -t review_attestation` refuses a clean `code-review` pass without one.
+
+The scope comes from git and the attestation journals, never from flags or the emit's data. A first round covers everything the branch changed against its merge base. When the newest attested head also has a receipt and is an ancestor, a later round starts there. Otherwise it starts at the merge base.
+
+The receipt names the session, the head, the base, the changed files and the sha256 of the scoped diff. The emit needs a receipt from the same session at the same head, and the sha256 must match a fresh computation. The emit's own `head_sha` and `branch` must also name the receipt's head and branch. A different session, an older head, a changed diff, a mismatched or missing claim, or a git failure refuses the pass. The round, flags, counts and execution context in the emit's data relax nothing.
+
+The check is harness-neutral. It reads no transcript, so Claude, Codex and opencode sessions meet the same rule.
+
+The limit is plain: a receipt proves the diff was served to the session. It does not prove the session read or understood it. A session that writes the receipt file by hand can also pass the check.
+
 ## Attestation origin: whose process rendered the verdict
 
 A local attestation records `attester_session_id`, the harness session of the
@@ -454,7 +472,7 @@ A match is strong evidence of self-attestation. A mismatch is weak evidence of a
 
 ## Reviewer context
 
-Each local `review_attestation` can carry `reviewer_context`. When the harness records a forked code-review context, the value is `fresh`. A positive same-context review tool result records `shared`. If no positive context marker exists, including Codex native review, the value is `unknown`. This field measures execution-context evidence, not who invoked the command. It does not affect coverage or merge policy.
+Each local `review_attestation` can carry `reviewer_context`. When the harness records a forked code-review context, the value is `fresh`. A positive same-context review tool result records `shared`. If no positive context marker exists, including Codex native review, the value is `unknown`. A cross-model peer review records `fresh`: the peer runs in its own session and never shares the builder's context. This field measures execution-context evidence, not who invoked the command. It does not affect the coverage count. At the merge gate it is not inert. A posture rung demanding an independent reviewer refuses a covered row with no reviewed fresh-context attestation at the head. One attestation lands, or the round budget is spent and the posture waives at the cap. A typed stamp is a claim the caller makes about the review's context. The hook-derived stamps are the stronger evidence. The Skill fork's `fresh` is measured. The 2026-11-26 canary probe found zero builder-transcript rows in the fork transcript. Its first row is `parentUuid:null`, with only the compiled skill prompt and the invocation args. The probe lives at `skills/review/scripts/probe-skill-fork-context.sh`.
 
 The origin is recorded, not gating.
 
@@ -491,7 +509,7 @@ Two rules are hard. Width is 1: `fno config assert-subagent-budget --width 1` ga
 
 The fresh row's provenance feeds the posture `independent` component, which rewards only a positive `reviewer_context=fresh` marker at the reviewed head. Coverage counting is unchanged: every `reviewed` verdict counts regardless of origin. Two readings are pinned. A fresh round runs FIRST-ROUND SCOPE. The reviewer never reads prior rounds' findings and never narrows to the incremental delta. The fresh marker therefore never rides a round that reviewed only part of the diff. And `execution_context=fork` names not-the-builder's-context. It never means an Agent-tool fork, which inherits the builder's whole conversation. The fresh dispatch is a subagent that starts empty.
 
-The per-harness picker is designed and pending: a `fresh_review` capability field on each harness row. Its designed readers are setup, for the install offer, and the lane, for the fresh-vs-self pick. None ships here. Until it lands, `--fresh` is explicit, and the fallback above is the whole wiring.
+Each harness row now carries a `fresh_review` field (`native`, `package`, or `none`) in `harness_capabilities.toml`. Its readers are still pending: setup, for the install offer, and the lane, for the fresh-vs-self pick. Until they land, `--fresh` is explicit, and the fallback above is the whole wiring.
 
 ## The pass condition and the four verdict states
 
@@ -545,7 +563,7 @@ The producer is now reachable from every path that can reach the gate.
 | `fno do pr status <n>` | yes | reads through the same recompute-then-read helper |
 | `fno do pr coverage-check <n>` without `--recompute` | no by default; `--recompute` yes | the row is read as-is, never added to; `--recompute` shells the producer, same as `fno do pr merge` |
 | `finalize`'s auto-merge arm | not added, by decision | reached only from a terminal-allow, which implies `run_done` already ran this fire, and a failed arm leaves a green reviewed PR for a human |
-| a human running the command by hand | yes | `fno-agent review-coverage --cwd <dir> [--pr <n>] [--head <sha>]` |
+| a human running the command by hand | yes | `fno agent loop review-coverage --cwd <dir> [--pr <n>] [--head <sha>]` |
 
 The table is asserted, not trusted. `crates/fno-agent/tests/review_coverage_paths.rs` runs the Rust-drivable rows. It holds the safe-direction row to its reason. When a new call site reads `review_coverage` without joining the table, it fails. The command's payload is pinned equal to `run_done`'s by `review_coverage_command.rs`, on the whole data object.
 
@@ -553,7 +571,7 @@ The command cannot assert coverage without performing the reads. There is no `--
 
 That pre-empts the aggregate-that-overstates-its-inputs shape at the field that becomes a bypass on the day anything enforces it.
 
-A bare `gh pr merge` from an agent tool call used to be a fourth reader of the same predicate: the merge hook in `crates/fno-agent/src/runtime/hook/git_protection/merge_gate.rs` ran the `fno do pr coverage-check` operand from the PreToolUse hook and denied on a missing or stale row. That hook gate was removed on 2026-11-10 (the guard-diet ruling): a PreToolUse budget cannot host a minutes-budgeted producer, and agents routed around the gate instead of through it. The coverage predicate's readers are now `fno do pr merge` in process and, once the ruleset is applied, the server itself.
+A bare `gh pr merge` from an agent tool call used to be a fourth reader of the same predicate. The merge hook under `crates/fno-agent/src/runtime/hook/git_protection/` ran the `fno do pr coverage-check` operand from the PreToolUse hook. It denied on a missing or stale row. That hook gate was removed on 2026-11-10 (the guard-diet ruling). A PreToolUse budget cannot host a minutes-budgeted producer. Agents routed around the gate instead of through it. The coverage predicate's readers are now `fno do pr merge` in process and, once the ruleset is applied, the server itself.
 
 ### The GitHub status is a projection, not a latch
 
@@ -561,7 +579,7 @@ The local `review_coverage` event is the computed verdict. The `fno/review-cover
 
 ### Zero rows vs a frozen streak: the discriminator
 
-Two symptoms read alike and are different defects. Count `loop_check` rows in the worktree's own `.fno/events.jsonl`. Zero rows means the producer never ran there. A manual `fno-agent review-coverage --cwd <worktree>` settles it. Rows present with `consecutive_unchanged` frozen below `MUTE_PROBE_N` is the streak-gated shape the merge recompute makes moot.
+Two symptoms read alike and are different defects. Count `loop_check` rows in the worktree's own `.fno/events.jsonl`. Zero rows means the producer never ran there. A manual `fno agent loop review-coverage --cwd <worktree>` settles it. Rows present with `consecutive_unchanged` frozen below `MUTE_PROBE_N` is the streak-gated shape the merge recompute makes moot.
 
 ## The bot identity: posting a verdict GitHub can count
 

@@ -1,5 +1,7 @@
 {
- "agents_calls": [],
+ "agents_calls": [
+  "attest identity --json"
+ ],
  "claims": [],
  "global": {},
  "global_yaml_left": false,

@@ -2,7 +2,7 @@
 //!
 //! A wedged cargo test binary never exits and never reaps its children; its
 //! dead children stack up as `<defunct>` rows until the machine runs out of
-//! pids. A deps binary that is parentless (ppid 1) or holds a zombie pile at
+//! pids. A test binary that is parentless (ppid 1) or holds a zombie pile at
 //! any ppid is always wrong. Confirmation demands a CACHEDIR.TAG in the
 //! owning target dir, because a path-shape match alone is a name match:
 //! `cli/src/fno/target` is a source tree. This module owns the whole question
@@ -11,6 +11,7 @@
 //! The daemon tick's whole arm lives here because its waitpid sweep sees only
 //! daemon children; this sweep catches wedged test binaries with ppid 1.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use crate::pid::{Pid, SignalResult};
 use regex::Regex;
@@ -61,8 +62,27 @@ fn argv0(command: &str) -> &str {
     command.split_whitespace().next().unwrap_or("")
 }
 
-pub(crate) fn is_deps_test_binary(command: &str) -> bool {
-    deps_binary_re().is_match(argv0(command))
+/// Cargo's newer build-dir layout puts a test harness at
+/// `<profile>/build/<package>/<hash>/out/<name>-<hash>`, never under `deps/`.
+/// A bin target in the same `out/` carries no hash suffix.
+pub(crate) fn is_build_dir_test_harness(program: &str) -> bool {
+    let mut parts = program.rsplit('/');
+    let (Some(name), Some("out"), Some(hash), Some(_), Some("build")) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    name.rsplit_once('-')
+        .is_some_and(|(stem, suffix)| !stem.is_empty() && suffix == hash)
+}
+
+pub(crate) fn is_cargo_test_binary(command: &str) -> bool {
+    let program = argv0(command);
+    deps_binary_re().is_match(program) || is_build_dir_test_harness(program)
 }
 
 /// Parse the `ps etime` forms `DD-HH:MM:SS`, `HH:MM:SS`, `MM:SS`.
@@ -117,7 +137,7 @@ pub fn detect(ps_output: &str) -> Vec<OrphanedTestBinary> {
     let mut candidates: Vec<OrphanedTestBinary> = processes
         .iter()
         .filter(|(pid, ppid, _, command)| {
-            if !is_deps_test_binary(command) {
+            if !is_cargo_test_binary(command) {
                 return false;
             }
             *ppid == 1 || zombies_of.get(pid).copied().unwrap_or(0) >= ORPHAN_MIN_ZOMBIES
@@ -136,10 +156,16 @@ pub fn detect(ps_output: &str) -> Vec<OrphanedTestBinary> {
 /// A candidate is confirmed only when its owning build tree carries
 /// CACHEDIR.TAG. A path-shape match alone is a name match. Under
 /// build.build-dir the grandparent of `deps` is the hash dir, which is where
-/// cargo puts the marker (no ancestor is named `target` there).
+/// cargo puts the marker (no ancestor is named `target` there); a
+/// `build/<package>/<hash>/out` dir sits five levels below it.
 pub fn confirmed(orphan: &OrphanedTestBinary) -> bool {
-    let path = Path::new(argv0(&orphan.command));
-    let Some(build_root) = path.parent().and_then(Path::parent).and_then(Path::parent) else {
+    let program = argv0(&orphan.command);
+    let depth = if is_build_dir_test_harness(program) {
+        6
+    } else {
+        3
+    };
+    let Some(build_root) = Path::new(program).ancestors().nth(depth) else {
         return false;
     };
     build_root.join("CACHEDIR.TAG").is_file()
@@ -205,7 +231,7 @@ pub fn reap_rows(ps_output: &str, apply: bool, min_elapsed: u64) -> Vec<ReapRow>
 fn read_ps() -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-Ao", "pid,ppid,state,etime,%cpu,rss,command"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -780,7 +806,7 @@ fn pid_exists(pid: u32) -> bool {
 fn process_parent(pid: u32) -> Option<u32> {
     let output = std::process::Command::new("ps")
         .args(["-p", &pid.to_string(), "-o", "ppid="])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !output.status.success() {
         return None;
@@ -867,126 +893,5 @@ pub fn run_orphan_reap(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn confirmation_demands_a_cachedir_tag() {
-        let dir = temp_dir("confirm");
-        let deps = dir.join("crates/x/target/debug/deps");
-        std::fs::create_dir_all(&deps).unwrap();
-        let mk = || OrphanedTestBinary {
-            pid: 1,
-            command: format!("{} 300", deps.join("probe-0123456789abcdef").display()),
-            zombies: 0,
-            elapsed_seconds: 3600,
-        };
-        assert!(
-            !confirmed(&mk()),
-            "no tag yet: shape alone must not confirm"
-        );
-        std::fs::write(dir.join("crates/x/target/CACHEDIR.TAG"), "Signature: x").unwrap();
-        assert!(confirmed(&mk()));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The incident this module's drain fix encodes: a released child reaps,
-    /// and an owned child that exited unwarned keeps its exit status through a
-    /// drain tick. The waitpid(-1) sweep stole it and the owner's try_wait
-    /// failed with ECHILD.
-    #[test]
-    fn the_drain_reaps_only_released_children_and_never_steals_an_owned_status() {
-        let spawn_exit = |code: u8| {
-            std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(format!("exit {code}"))
-                .spawn()
-                .unwrap()
-        };
-        // An owned child that has already exited, unreaped: exactly the shape
-        // the drain used to steal from.
-        let mut owned = spawn_exit(7);
-        while owned.try_wait().unwrap().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        // A released child, exited the same way.
-        let released = spawn_exit(0);
-        let released_pid = released.id();
-        drop(released);
-        release_child(released_pid);
-        // Drain until the registry empties (first pass may precede its exit).
-        for _ in 0..100 {
-            reap_daemon_children();
-            if detached_children().lock().unwrap().is_empty() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(
-            detached_children().lock().unwrap().is_empty(),
-            "the released child never reaped"
-        );
-        // The released zombie is gone: a direct waitpid answers ECHILD.
-        let mut status: libc::c_int = 0;
-        let rc = Pid::new(released_pid)
-            .map(|pid| unsafe { libc::waitpid(pid.as_raw(), &mut status, libc::WNOHANG) })
-            .unwrap_or(-1);
-        assert_eq!(rc, -1, "the released child must already be reaped");
-        // The owned child's status survived the drain ticks.
-        let status = owned
-            .try_wait()
-            .unwrap()
-            .expect("an owned child's status is never stolen");
-        assert_eq!(status.code(), Some(7));
-    }
-
-    /// A unique per-test tempdir so parallel tests never share a fixture.
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("fno-orphan-reap-{}-{tag}", std::process::id()))
-    }
-
-    /// An on-demand Claude daemon inherits the lease of the claude that started
-    /// it. When that owner dies, the daemon and every worker under it carry a
-    /// dead lease, yet killing them drops every bg session. The sweep holds the
-    /// whole daemon tree, even a pty host orphaned to ppid 1.
-    #[test]
-    fn the_lease_sweep_holds_the_claude_daemon_tree() {
-        let ps = [
-            "PID PPID S ELAPSED %CPU RSS COMMAND",
-            "700 1 S 20:00 0.0 4096 /Users/u/.local/bin/claude daemon run",
-            "701 700 S 20:00 0.0 4096 claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/x/a.pty.sock 200 50 -- /Users/u/.local/share/claude/versions/2.1.321 --bg-spare",
-            "702 701 S 20:00 0.0 4096 /Users/u/.local/share/claude/versions/2.1.321 --resume /x.jsonl",
-            "703 1 S 20:00 0.0 4096 claude bg-pty-host --bg-pty-host /tmp/cc-daemon-501/x/b.pty.sock 200 50",
-            "704 703 S 20:00 0.0 4096 claude bg-spare --bg-spare /tmp/cc-daemon-501/x/b.claim.sock",
-            "705 1 S 20:00 0.0 4096 /tmp/rig/bin/footnote daemon run",
-        ]
-        .join("\n");
-        let dead = |_: u32| {
-            crate::process_owner::OwnerRead::Owner(crate::process_owner::OwnerLease {
-                pid: 500,
-                birth: 1,
-                session: "dead-owner".into(),
-            })
-        };
-        let registry = BTreeSet::new();
-        let killed = std::cell::RefCell::new(Vec::new());
-        let seams = LeaseSweepSeams {
-            lease_of: &dead,
-            owner_alive: &|_, _| false,
-            carrier_birth: &|_| Some(1),
-            registry_pids: &registry,
-            kill: &|pid, _| {
-                killed.borrow_mut().push(pid);
-                true
-            },
-        };
-        let rows = leased_process_rows(&ps, true, &seams);
-        assert_eq!(*killed.borrow(), vec![705], "{rows:?}");
-        let held: Vec<u32> = rows
-            .iter()
-            .filter(|row| row.reason == "held: claude daemon process tree")
-            .map(|row| row.pid)
-            .collect();
-        assert_eq!(held, vec![700, 701, 702, 703, 704], "{rows:?}");
-    }
-}
+#[path = "orphan_reap_tests.rs"]
+mod tests;

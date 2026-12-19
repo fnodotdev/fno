@@ -35,7 +35,10 @@ use super::{
     ArmBind, ArmPlan, PaneArm, PaneContext, PaneFacts, PaneRefusal, EXIT_CMD_NOT_FOUND,
     EXIT_REFUSAL,
 };
-use crate::claude_ask::py_repr;
+use crate::claude_ask::{
+    blank_slate_tokens, claude_plugin_root, mcp_config_tokens, merge_authority_tokens, py_repr,
+    BLANK_SLATE_ENV,
+};
 use crate::spawn_route::Target;
 
 /// The one claude pane arm. Stateless: every per-spawn fact rides the
@@ -147,6 +150,15 @@ fn overlay_for(ctx: &PaneContext, route: Option<Target>) -> Vec<(String, String)
         .collect()
 }
 
+/// The `--permission-mode` tokens a routed server's declared mode adds:
+/// none while the spawn's own passthrough names a posture, the same rule
+/// the thread and headless lanes follow.
+pub(crate) fn declared_mode_tokens(passthrough: &[String], declared: Option<&str>) -> Vec<String> {
+    crate::claude_ask::route_default_permission_mode(passthrough, declared)
+        .and_then(|mode| crate::codex_posture::permission_pane_tokens("claude", mode).ok())
+        .unwrap_or_default()
+}
+
 /// The claude argv before the monitor, route and happy legs: the declared
 /// `interactive_create` head (`claude --session-id <uuid>`), `--name`, the
 /// `--add-dir` grant, the passthrough tail, then the seed fence. Token order
@@ -156,6 +168,7 @@ pub(crate) fn claude_core_argv(
     ctx: &PaneContext,
     seed: &str,
     uuid: Option<&str>,
+    declared_mode: Option<&str>,
 ) -> Result<Vec<String>, PaneRefusal> {
     let contract =
         crate::harness_capabilities::HarnessContract::packaged().expect("embedded contract");
@@ -167,6 +180,13 @@ pub(crate) fn claude_core_argv(
         argv.push(ctx.worker_name.clone());
     }
     argv.extend(grant_tokens("claude"));
+    argv.extend(blank_slate_tokens(
+        &ctx.passthrough,
+        claude_plugin_root().as_deref(),
+    ));
+    argv.extend(mcp_config_tokens(&ctx.passthrough, &ctx.cwd));
+    argv.extend(merge_authority_tokens(&ctx.passthrough));
+    argv.extend(declared_mode_tokens(&ctx.passthrough, declared_mode));
     argv.extend(ctx.passthrough.iter().cloned());
     if !seed.is_empty() {
         // The seed rides behind `--` so a leading-flag seed reaches claude as
@@ -294,6 +314,39 @@ fn inject_route_model_argv(
     out
 }
 
+/// Happy discards `--settings`. A settings file that carries only permission
+/// rules has no route to lose, so the happy lane drops it and says so.
+fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
+    let Some(at) = argv.iter().position(|tok| tok == "--settings") else {
+        return argv;
+    };
+    let rules_only = argv
+        .get(at + 1)
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|doc| {
+            // The writer always emits `env`, so an empty one is no route.
+            doc.as_object().map(|obj| {
+                obj.iter().all(|(key, value)| match key.as_str() {
+                    "permissions"
+                    | "theme"
+                    | "autoMemoryEnabled"
+                    | "skipDangerousModePermissionPrompt" => true,
+                    "env" => value.as_object().is_some_and(|env| env.is_empty()),
+                    _ => false,
+                })
+            })
+        })
+        .unwrap_or(false);
+    if !rules_only {
+        return argv;
+    }
+    eprintln!("fno: skipping the auto-approve rules for the happy lane, which discards --settings");
+    let mut out = argv;
+    out.drain(at..=at + 1);
+    out
+}
+
 /// The happy wrap (`happy_pane_argv` port): refuse the two flags happy eats,
 /// demand the binary, then carry the argv on `happy` with the route's
 /// non-secret keys as `--claude-env` pairs. The secrets (ANTHROPIC_API_KEY,
@@ -303,6 +356,7 @@ fn happy_wrap(
     argv: Vec<String>,
     route_env: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, PaneRefusal> {
+    let argv = drop_rules_only_settings(argv);
     if argv
         .iter()
         .any(|tok| tok == "--settings" || tok.starts_with("--settings="))
@@ -360,7 +414,10 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
         )
     };
     let route = resolve_route(ctx)?;
-    let mut argv = claude_core_argv(ctx, &seed, uuid.as_deref())?;
+    let declared_mode = route
+        .as_ref()
+        .and_then(|r| crate::spawn_route::declared_permission_mode(&ctx.cwd, &r.provider));
+    let mut argv = claude_core_argv(ctx, &seed, uuid.as_deref(), declared_mode.as_deref())?;
     // The billing guard reads the COMPOSED argv, so a passthrough token faces
     // the identical check an fno-emitted one would (mux_spawn.py:3541-3544).
     if argv.iter().any(|tok| tok == "-p" || tok == "--print") {
@@ -389,6 +446,8 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     // anything inherited.
     let mut overlay = overlay_for(ctx, route);
     overlay.extend(crate::accounts::launch::pane_stamp());
+    overlay.push((BLANK_SLATE_ENV.0.to_string(), BLANK_SLATE_ENV.1.to_string()));
+    overlay.extend(crate::spawn::git_identity::overlay_for(&ctx.cwd));
     let seed_prov = seed_provenance_env(&seed);
     let qos_argv = qos_wrap_for(ctx, argv);
     let wrapped = mesh_env_wrapper(
@@ -403,6 +462,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     Ok(ArmPlan {
         wrapped,
         held_seed: None,
+        delivered_seed: (!seed.is_empty()).then(|| seed.clone()),
         preassigned_id: uuid,
     })
 }
@@ -461,3 +521,15 @@ impl PaneArm for ClaudeArm {
         bind_claude(ctx, pane, plan)
     }
 }
+
+#[cfg(test)]
+#[path = "blank_slate_tests.rs"]
+mod blank_slate_tests;
+
+#[cfg(test)]
+#[path = "happy_rules_tests.rs"]
+mod happy_rules_tests;
+
+#[cfg(test)]
+#[path = "delivered_seed_tests.rs"]
+mod delivered_seed_tests;

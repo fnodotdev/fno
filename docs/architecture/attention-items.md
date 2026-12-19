@@ -1,8 +1,8 @@
 # Attention items
 
-Questions and pins reach a user away from a terminal, and the answer returns. One model, no new store: an attention item is a read-time projection over the question journals, the escalation notes and the user lane. `fno-agent needs --items --json` prints it. The daemon's `attention` arm delivers it. The answer returns through `fno inbox outstanding clear`, the same door the mux overlay uses.
+Questions and pins reach a user away from a terminal, and the answer returns. One model, no new store: an attention item is a read-time projection over the question journals, the escalation notes and the user lane. `fno agent fleet needs --items --json` prints it. The daemon's `attention` arm delivers it. The answer returns through `fno inbox outstanding clear`, the same door the mux overlay uses.
 
-Question pages need no setup. The attention arm writes one page per open question or pin into the vault's questions folder whenever it beats. Resolve it with `fno-agent state path questions`: with obsidian enabled it is the project's questions folder under the vault's internal tree, without it `<space>/questions`. One page per question, a `done/` folder for closed pages, a `questions.md` index, and a `questions.base` Obsidian Base over the folder. `[[attention]]` and `[[reach_me]]` md rows are retired: a row still in config.toml is ignored and named once per beat in the tick detail.
+Question pages need no setup. The attention arm writes one page per open question or pin into the vault's questions folder whenever it beats. Resolve it with `fno agent internal target state path questions`: with obsidian enabled it is the project's questions folder under the vault's internal tree, without it `<space>/questions`. One page per question, a `done/` folder for closed pages, a `questions.md` index, and a `questions.base` Obsidian Base over the folder. `[[attention]]` and `[[reach_me]]` md rows are retired: a row still in config.toml is ignored and named once per beat in the tick detail.
 
 ## Is this page for you?
 
@@ -18,7 +18,7 @@ Not for: one-way event pushes to phones and webhooks. Those are the status fanou
 | `pin` | An action the fleet left for the user; nobody waits. | the same, with answer `done` |
 | `mine` | The user's own lane line. | ticked, linked or parked |
 
-A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead.
+A fleet pin is an `operator_question` with no options and an `ask` line. Agents stop hand-writing `#jc` lines for fleet pins and run `fno inbox outstanding ask` instead. A question is filed only with every field filled. A pin names its `--node` and carries `## Blocked because` and `## Not thought through` in a question file. A status or warning with no decision is an operator notice (`fno inbox notify`), never a question.
 
 ## What is not a question
 
@@ -26,7 +26,7 @@ A machine chore whose row names the command that clears it is a `fleet_task`, no
 
 ## The ten context fields and the readiness gate
 
-The context fields: `asker`, `node`, `blocked_because`, `options_rationale`, `recommendation` (the pick, its reason, its downside), `options` (each with next, pros and cons), `unknowns`, `reversible`, `cost_if_wrong`, `meanwhile`. `reversible` is `yes`, `costly`, or `no`. Two fields sit beside them, not inside the readiness gate. `audience` names who the question serves, read through the stored-row alias (an unset row renders the `audience?` chip in the mux). `job` names the persona jobs the ask named. A question missing a required field is `ready: false`, and `fno-agent needs --items --json` prints the `missing` list so the asker can re-ask with the fields. The re-ask door: the same asker passes a full question file with `--question-file` on the same subject and node. The open question amends in place: fresh context, same id. The row keeps what the file does not name. A different asker still refuses as a duplicate. If the row has a `person`, the `asker` object carries it: the user the asking machine's certificate proves, else its `fleet.owner`, else its login name. On a question row it is display only, and no gate reads it.
+The context fields: `asker`, `node`, `blocked_because`, `options_rationale`, `recommendation` (the pick, its reason, its downside), `options` (each with next, pros and cons), `unknowns`, `reversible`, `cost_if_wrong`, `meanwhile`. `reversible` is `yes`, `costly`, or `no`. Two fields sit beside them, not inside the readiness gate. `audience` names who the question serves, read through the stored-row alias (an unset row renders the `audience?` chip in the mux). `job` names the persona jobs the ask named. A question missing a required field is `ready: false`, and `fno agent fleet needs --items --json` prints the `missing` list so the asker can re-ask with the fields. The re-ask door: the same asker passes a full question file with `--question-file` on the same subject and node. The open question amends in place: fresh context, same id. The row keeps what the file does not name. A different asker still refuses as a duplicate. If the row has a `person`, the `asker` object carries it: the user the asking machine's certificate proves, else its `fleet.owner`, else its login name. On a question row it is display only, and no gate reads it.
 
 ## Who asks: the ladder, by default
 
@@ -168,7 +168,7 @@ A head-scoped subject names one commit. Its last token, after the last space or 
 
 The derived close claims no authority. The row keeps the answer empty and puts the outcome in `reason`, so the page reads `closed`, not `answered`. No decision row, no grant, no answer mail. The machine close never answers for the user. It never touches a question whose subject has not resolved. A taste ask about rules on a live node stays open.
 
-The close runs two ways: the daemon sweep every hour, and the bell's Questions-tab `c` key, which runs `fno-agent needs --clear-settled` on demand. A re-ask at a new head also closes the older head's question at the intake, so one open question stays per head family. Preview the read with `fno-agent needs --items --json`: settled items carry `settled: true`. Count them before the sweep or the key.
+The close runs two ways: the daemon sweep every hour, and the bell's Questions-tab `c` key, which runs `fno agent fleet needs --clear-settled` on demand. A re-ask at a new head also closes the older head's question at the intake, so one open question stays per head family. Preview the read with `fno agent fleet needs --items --json`: settled items carry `settled: true`. Count them before the sweep or the key.
 
 ## Question pages
 
@@ -227,7 +227,7 @@ What a file answer can do: close the question, reach the asker, unblock the node
 
 `fno mux serve --attention-api` serves the contract's three paths on `127.0.0.1`, with its own router and port. `--attention-port` sets the port, default 8724. The endpoint runs beside the read-only web bridge, never inside it. `GET /v1/attention/items` lists the projection with `state`, `kind`, `ready` and `project` filters. `GET /v1/attention/items/{id}` returns one item. `POST /v1/attention/items/{id}/answer` records an answer. Remote reach is the user's own tunnel, `tailscale serve` on its own port. fno never binds a public address. The fleet read a paired phone makes goes through a different door, with per-device keys: [the remote door](remote-door.md).
 
-A write or a chat read requires a bearer token that matches the `token_env` value of a sink in [the trusted file](#the-trusted-file). `GET /v1` requires it too. The token identifies the sink, never a person. A refused request lands no row. The statuses are `401` for a bad token, `404` for an unknown id, and `409` for a closed item. `422` covers a bad shape, an out-of-range option, `done` on a question, and more than one choice.
+A write or a chat read requires a bearer token that matches the `token_env` value of a sink in [the trusted file](#the-trusted-file). `GET /v1` requires it too. The token identifies the sink, never a person. A GET read takes the bearer header or, on the one-item route, the `t=` query form, because a phone tap cannot set a header. The tap link percent-encodes the token, so any sink token works in a tap. A refused request lands no row. The statuses are `401` for a bad token, `404` for an unknown id, and `409` for a closed item. `422` covers a bad shape, an out-of-range option, `done` on a question, and more than one choice.
 
 The door also serves `GET /v1`, a version document that lists every `/v1` route, and `GET /v1/chat/{harness}/{session_id}`, a WebSocket of one worker's chat events. Both take the same sink token. [chat-event-stream](chat-event-stream.md#the-app-route) has the frame shape and the two auth forms.
 
@@ -235,7 +235,7 @@ An accepted answer appends the same `attention_answer` row the arm writes. The a
 
 ## The HQ page answer
 
-The question drawer on `/hq` answers in place. `POST /hq/answer/{id}?t=<token>` takes one of `{"option": n}`, `{"words": "..."}` or `{"done": true}`. A page cannot delegate: that key is refused. The route never writes a row itself. It starts the same door the mux uses, `fno-agent needs --answer <id> --sink command_page --email <login>`, so the writer stays `append_answer_row` and first answer wins.
+The question drawer on `/hq` answers in place. `POST /hq/answer/{id}?t=<token>` takes one of `{"option": n}`, `{"words": "..."}` or `{"done": true}`. A page cannot delegate: that key is refused. The route never writes a row itself. It starts the same door the mux uses, `fno agent fleet needs --answer <id> --sink command_page --email <login>`, so the writer stays `append_answer_row` and first answer wins.
 
 The row carries `sink: command_page`, `authority: sink`, `email`, `person` and `machine_id`. An invite has no name beyond the login, so `person` is the login. The reply ladder reads every unsuperseded row whatever its sink, so the arm clears the question and delivers on its next beat.
 
@@ -255,13 +255,17 @@ Sinks are `[[attention.sinks]]` rows in [the trusted file](#the-trusted-file), r
 
 A sink's `token_env` resolves from the process env first, then from `~/.fno/.env`. A daemon that launchd starts never sees a var the user exported in a shell, so the file is the reliable place for a token.
 
-When a sink's `answer_base_url` or `view_base_url` names a loopback address, the load refuses the sink. The tick detail names the refusal every beat. A phone cannot answer this machine's loopback. The supported setups are a tailnet address through Tailscale Serve, or a public URL behind the sink token. `fno config setup run --only attention-remote` writes the sink row, the `[[web.invites]]` owner row and the `tailscale serve` route in one pass.
+When a sink's `answer_base_url` or `view_base_url` names a loopback address, the load refuses the sink. The tick detail names the refusal every beat. A phone cannot answer this machine's loopback. The supported setups are a tailnet address through Tailscale Serve, or a public URL behind the sink token. `fno config setup run --only attention-remote` writes the sink row, the `[[web.invites]]` owner row and the `tailscale serve` route in one pass. When a bridge is live, the step also prints the HQ link with that bridge's token. A bridge restart mints a new token, and `fno mux serve --web` prints the fresh link.
 
 The arm delivers each ready question or pin once per sink. The delivery id is `sha256(sink, item id, event)`. A transient failure retries next beat with the same id. The transient classes are connect errors, 5xx, 401, 403, 408 and 429, the status fanout's retry classes. A permanent 4xx marks the delivery `dropped`. A dropped delivery whose item stays open resends at its `next_at`. The first resend waits 5 minutes. The gap then doubles, at most 6 hours and 8 tries. A beat sends at most 10 resends. Past the 8th try the row reads `abandoned` and never resends. When a delivered item leaves the open set, the arm posts `item.closed`. A returned `external_id` rides that body. Outbound posts run one `curl` child per call. The URL, the bearer header and the body never appear in argv.
 
-ntfy shows at most three actions per notification. A question with an `answer_base_url` carries up to three `http` actions, with the recommended option first. Each action posts `{"option": N, "idempotency_key": "<delivery_id>:N"}` to the answer endpoint with the sink's bearer header. The tap target rides the `click` key. With a `view_base_url` the tap opens `{view_base_url}/hq?question=<id>`, the full question with every option, a words box and the recommendation. Without one the tap opens the `/v1` JSON route. A view-only sink (no `answer_base_url`) pushes the page click and no answer buttons, because the page answers through `/hq/answer` with invites identity. When the item has fewer options, a literal `view` button fills a free slot and opens the same link. A pin gets one `Done` action.
+ntfy shows at most three actions per notification. A question with an `answer_base_url` carries up to three `http` actions, with the recommended option first. Each action posts `{"option": N, "idempotency_key": "<delivery_id>:N"}` to the answer endpoint with the sink's bearer header. The tap target rides the `click` key. With a `view_base_url` the tap opens `{view_base_url}/hq?question=<id>`, the full question with every option, a words box and the recommendation. Without one the tap opens the `/v1` JSON route and carries the sink's token as `t=`. A view-only sink (no `answer_base_url`) pushes the page click and no answer buttons, because the page answers through `/hq/answer` with invites identity. When the item has fewer options, a literal `view` button fills a free slot and opens the same link. A pin gets one `Done` action.
 
 A webhook sink receives the `Delivery` body. The body carries `delivery_id`, `event` (`item.opened` or `item.closed`), `sink`, and the item. A sink with an `answer_base_url` also carries the `answer_url`. The adapter's `external_id` returns on `item.closed`. fno ships no adapter. The contract and the endpoint are the deliverable.
+
+### Where a push stopped
+
+A sink 2xx is a server accept, not a device receipt. The Claude `PushNotification` tool answers "requested" and skips the push while the terminal is active. `hooks/push-receipt.sh` writes each answer to `~/.fno/agents/ask-push/receipts.jsonl`. `scripts/diagnostics/ask-push-delivery.sh <qid>` reads the hook claim, that receipt and the sink delivery row, and prints the first failing hop. No path returns a device receipt, so the device hop reads `unconfirmed`.
 
 ## Chat channels
 
@@ -281,7 +285,7 @@ Discord needs Message Content Intent turned on for the bot. Without it Discord r
 
 ## Checks the user's agent runs
 
-`fno-agent needs --items --json` prints what the pages will carry: the items, their readiness and the named sources. The user runs no command.
+`fno agent fleet needs --items --json` prints what the pages will carry: the items, their readiness and the named sources. The user runs no command.
 
 ## Delivery
 
@@ -301,4 +305,4 @@ A standing question is not news. Three rules keep each surface from repeating it
 
 A question with no `deadline` gets one a day after it was asked, with `on_silence: wait`. `quiet_from` in `attention.rs` returns `Snoozed`, `BeforeDeadline` or `Due`. A `Due` question counts whole 24h windows past its deadline, so a `wait` question surfaces once per window.
 
-The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A turn lists only questions not yet shown, or whose window is newer than the recorded one. Otherwise it prints one count line. The check-in `held:` line lists due rows and counts the quiet ones. `fno inbox outstanding` still lists every open question, with a `(snoozed until <date>)` or `(quiet until <date>)` suffix.
+The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A turn lists only questions not yet shown, or whose window is newer than the recorded one. Otherwise it prints one count line. The check-in `held:` line keeps its own record, `seen-held.json`, keyed by scope and question id. It lists a due row once per 24h window and counts every other row as quiet. A row that says `overdue: take option N` lists every beat, because it is a work order. `fno inbox outstanding` still lists every open question, with a `(snoozed until <date>)` or `(quiet until <date>)` suffix.

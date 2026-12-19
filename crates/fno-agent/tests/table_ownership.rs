@@ -161,8 +161,10 @@ fn scan_root(root: &Path, owners: &[(&str, &str)]) -> (Vec<String>, usize) {
         let lines: Vec<&str> = text.lines().collect();
         let test_module = (1..lines.len())
             .find(|&index| {
+                // The attribute may carry a #[path] attr between it and the
+                // mod: the test-sibling decl form gates the same way.
                 lines[index].trim_start().starts_with("mod tests")
-                    && lines[index - 1].trim() == "#[cfg(test)]"
+                    && (1..=index.min(3)).any(|back| lines[index - back].trim() == "#[cfg(test)]")
             })
             .unwrap_or(lines.len());
         let (production_lines, _) = lines.split_at(test_module);
@@ -229,8 +231,10 @@ fn graph_db_opens(root: &Path) -> (Vec<String>, usize) {
         let lines: Vec<&str> = text.lines().collect();
         let test_module = (1..lines.len())
             .find(|&index| {
+                // The attribute may carry a #[path] attr between it and the
+                // mod: the test-sibling decl form gates the same way.
                 lines[index].trim_start().starts_with("mod tests")
-                    && lines[index - 1].trim() == "#[cfg(test)]"
+                    && (1..=index.min(3)).any(|back| lines[index - back].trim() == "#[cfg(test)]")
             })
             .unwrap_or(lines.len());
         for index in 0..test_module {

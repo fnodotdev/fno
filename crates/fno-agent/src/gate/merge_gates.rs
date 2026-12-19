@@ -8,6 +8,7 @@ use crate::authorized_merge::{
     node_carries_tag, pr_bound_entry, Blocker, PrFacts, ProbeOutcome, Probes, MAIN_REPAIR_TAG,
 };
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::loopcheck::coverage_gate::{refusal_line, GateState};
 use crate::visual_screen;
 use serde_json::Value;
@@ -75,9 +76,7 @@ impl ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-        let client = crate::merge_command::hop_client_bin(&exe)
-            .ok_or("candidate reader binary is unavailable")?;
+        let client = std::env::current_exe().map_err(|error| error.to_string())?;
         let payload =
             serde_json::json!({"op":"status-pr-info", "cwd":cwd, "repo":repo, "pr":pr}).to_string();
         let out = self.program(
@@ -135,6 +134,13 @@ impl GateReads for ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
+        // The merge command's visual and docs gates read decisions through
+        // here. A spawned CLI re-read the whole store cold each time, 60 to
+        // 76 s under fleet load; the in-process cache answers once per store
+        // version, as it does for the decide pass.
+        if let Some(out) = crate::backlog::decisions_cache::as_cli_output(args) {
+            return Ok(out);
+        }
         let refs: Vec<_> = args.iter().map(String::as_str).collect();
         crate::authorized_merge::RealProbes::fno_env(
             cwd,
@@ -241,7 +247,7 @@ fn stub_manifest_path(root: &Path, node_id: &str) -> PathBuf {
 /// The node-side half of the stub-manifest gate, pure over graph entries: the
 /// `dep=contract` node this PR closes, or None. PR numbers are per-repo and
 /// the graph store is global, so a ref whose pr_url names another repo never
-/// answers (the shared-number specimen the ledger leg fixed); a ref with no
+/// answers (the shared-number specimen the run-row leg fixed); a ref with no
 /// url, or one naming this checkout's remote, does. The graph read degrades
 /// to None (the default hard merge path), exactly as the Python `dep` did.
 pub(crate) fn contract_node_for_pr(entries: &[Value], pr: u64, slug: &str) -> Option<String> {
@@ -377,6 +383,12 @@ fn is_documentation_path(path: &str) -> bool {
     crate::loopcheck::is_documentation_path(path)
 }
 
+/// Whether the plan-fidelity gate will read the PR's changed files: only a
+/// PR whose run row names a plan reaches `pr_payload_is_code`.
+pub(crate) fn plan_fidelity_reads_files(cwd: &Path, pr: u64) -> bool {
+    run_plan_path(cwd, pr).is_some_and(|plan| !plan.trim().is_empty())
+}
+
 /// Mechanical plan-fidelity evidence for the merge warning list. An
 /// explicit shortfall is reported; unreadable probes add no invented finding.
 pub(crate) fn plan_fidelity_blocker<P: GateReads>(
@@ -384,7 +396,7 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     cwd: &Path,
     pr: u64,
 ) -> Option<Blocker> {
-    let plan_path = ledger_plan_path(cwd, pr)?;
+    let plan_path = run_plan_path(cwd, pr)?;
     let plan_path = plan_path.trim();
     if plan_path.is_empty() {
         return None;
@@ -409,12 +421,6 @@ pub(crate) fn plan_fidelity_blocker<P: GateReads>(
     }
 }
 
-/// The plan_path bound to this PR's delivery row in the ledger, or None.
-/// PR numbers are per-repo and the ledger is global, so when several rows
-/// match, the one whose pr_url names this checkout's remote wins; a row
-/// with no pr_url answers next. A row whose pr_url names another repo never
-/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
-/// merge here). A missing or broken ledger is None: no signal, no gate.
 /// Whether a pr_url names this checkout's remote. GitHub spells the pair as
 /// the path segment before `/pull/`, so the match is segment-tight: a
 /// prefix-sibling repo (`org/fno` vs `org/fno-web`) never contains-matches.
@@ -423,7 +429,7 @@ fn pr_url_names_this_repo(url: &str, slug: &str) -> bool {
 }
 
 /// The `owner/name` slug this checkout's origin names, empty when
-/// unresolvable. One shell so the ledger leg and the graph leg of the
+/// unresolvable. One shell so the run-row leg and the graph leg of the
 /// merge-gate scoping cannot disagree about which remote answered.
 fn origin_slug(cwd: &Path) -> String {
     use std::process::Command;
@@ -431,7 +437,7 @@ fn origin_slug(cwd: &Path) -> String {
     let origin = Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
         .unwrap_or_default();
@@ -442,15 +448,20 @@ fn origin_slug(cwd: &Path) -> String {
     repo_slug_from_origin(&origin).unwrap_or_default()
 }
 
-fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
-    // Read-only: the ledger is global (the Python writer appends to the
-    // same file), so an undeclared test process answers None, the same
-    // no-signal shape as a missing ledger, instead of reading the
-    // operator's history.
+/// The plan_path bound to this PR's run row in the event store, or None.
+/// PR numbers are per-repo and the run store is global, so when several rows
+/// match, the one whose pr_url names this checkout's remote wins; a row
+/// with no pr_url answers next. A row whose pr_url names another repo never
+/// answers (the fnh/fno-web PR 70 specimen: another repo's plan refused a
+/// merge here). A missing or broken store is None: no signal, no gate.
+fn run_plan_path(cwd: &Path, pr: u64) -> Option<String> {
+    // Read-only: the run store is global, so an undeclared test process
+    // answers None, the same no-signal shape as an empty store, instead of
+    // reading the operator's history.
     if cfg!(test) && !crate::paths::test_root_declared() {
         return None;
     }
-    let rows = crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd));
+    let rows = crate::loopcheck::run_rows(&crate::paths_cli::global_events_json(cwd));
     if rows.is_empty() {
         return None;
     }
@@ -487,13 +498,7 @@ fn ledger_plan_path(cwd: &Path, pr: u64) -> Option<String> {
 /// file). A read miss answers false, which skips the gate (fail-open: the
 /// fidelity guard never wedges a merge because gh hiccuped).
 fn pr_payload_is_code<P: GateReads>(probes: &P, cwd: &Path, pr: u64) -> bool {
-    let args = vec![
-        "pr".to_string(),
-        "view".to_string(),
-        pr.to_string(),
-        "--json".to_string(),
-        "files".to_string(),
-    ];
+    let args = crate::gate::gh_files_cache::pr_view_args(pr, "files");
     let Ok((true, stdout)) = probes.gh_read(cwd, &args) else {
         return false;
     };
@@ -793,11 +798,171 @@ fn comment_only_on<P: GateReads>(probes: &P, cwd: &Path, pr: u64, touched: &[&st
     })
 }
 
+/// The hold for an open look ask on this PR. Any repo gets it, paint paths
+/// declared or not: a worker or lead that asked the user for a look has made
+/// the merge wait for the answer. `touched` names the paint files when the PR
+/// touches the paint surface.
+fn open_look_hold(root: &Path, pr: u64, touched: Option<&[&str]>) -> Option<Blocker> {
+    let ask = open_look_ask(root, pr)?;
+    let surface = match touched {
+        Some(files) => format!("touches the paint surface ({})", files.join(", ")),
+        None => "has a look the user was asked for".to_string(),
+    };
+    Some(Blocker::held(
+        "visual_look_pending",
+        format!(
+            "PR {pr} {surface}; look question {ask} is open and unanswered, so the merge \
+             holds until the user answers it; a stale ask clears when its page closes"
+        ),
+    ))
+}
+
 /// The visual verdicts that hold a merge: a user decline at this head, or a
 /// look ask the user has not answered yet. A missing look with no ask is a
 /// process condition and only warns.
 pub(crate) fn visual_holds_merge(code: &str) -> bool {
     matches!(code, "visual_declined" | "visual_look_pending")
+}
+
+/// The note a lead posts on the PR's node when it adds a Visual Log entry:
+/// `Visual Log entry: PR <pr> head <sha> on <page> by <lead>`. The page sits
+/// on claude.ai, out of the gate's reach, so this note is the local record
+/// that the user was asked to look.
+const ENTRY_NOTE: &str = "Visual Log entry:";
+
+/// The reader's notes for an Approve tap on a page or a board.
+const ENTRY_APPROVALS: [&str; 2] = ["Visual Log: Approve", "Board verdict: Approve"];
+
+/// A Visual Log entry for the PR that the user has not approved.
+#[derive(Debug, PartialEq)]
+pub(crate) struct OpenEntry {
+    pub(crate) page: String,
+    pub(crate) head: String,
+    pub(crate) lead: String,
+    pub(crate) at: String,
+}
+
+/// The word after `key` in a note, without trailing punctuation.
+fn note_word<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let mut words = text.split_whitespace();
+    words.find(|w| *w == key)?;
+    words
+        .next()
+        .map(|w| w.trim_end_matches(['.', ',', ';', ')']))
+        .filter(|w| !w.is_empty())
+}
+
+/// The open Visual Log entries for this PR among a node's notes. Only the
+/// newest entry on each page counts: a push adds a new entry and keeps the
+/// old one, whose taps then read Stale. An Approve note at the entry's head,
+/// written at or after the entry, closes it. A Change or Reject tap records
+/// no approval, so the entry stays open.
+pub(crate) fn open_entries(notes: &[Value], pr: u64) -> Vec<OpenEntry> {
+    #[derive(serde::Deserialize, Default)]
+    struct Note {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        ts: String,
+        #[serde(default)]
+        source_session_id: String,
+    }
+    let notes: Vec<Note> = notes
+        .iter()
+        .map(|n| <Note as serde::Deserialize>::deserialize(n).unwrap_or_default())
+        .collect();
+    let mut newest: std::collections::BTreeMap<String, OpenEntry> = Default::default();
+    for note in &notes {
+        let Some(rest) = note.text.strip_prefix(ENTRY_NOTE) else {
+            continue;
+        };
+        let is_sha = |h: &&str| h.len() >= 7 && h.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(head) = note_word(rest, "head").filter(is_sha) else {
+            continue;
+        };
+        if !page_names_pr(rest, pr) {
+            continue;
+        }
+        let page = note_word(rest, "on").unwrap_or("its page").to_string();
+        // The lead may be several words: the reader names "the lead of <epic>".
+        let lead = rest
+            .rsplit_once(" by ")
+            .map(|(_, lead)| lead.trim().trim_end_matches('.'))
+            .filter(|lead| !lead.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let session = match note.source_session_id.as_str() {
+                    "" => "unknown",
+                    id => id,
+                };
+                format!(
+                    "the lead that posted it (session {})",
+                    session.get(..8).unwrap_or(session)
+                )
+            });
+        let at = note.ts.clone();
+        if newest.get(&page).is_some_and(|e| e.at > at) {
+            continue;
+        }
+        let entry = OpenEntry {
+            page: page.clone(),
+            head: head.to_string(),
+            lead,
+            at,
+        };
+        newest.insert(page, entry);
+    }
+    newest
+        .into_values()
+        .filter(|entry| {
+            !notes.iter().any(|note| {
+                ENTRY_APPROVALS.iter().any(|p| note.text.starts_with(p))
+                    && page_names_pr(&note.text, pr)
+                    && note.ts >= entry.at
+                    && note_word(&note.text, "head").is_some_and(|h| {
+                        sha_names_head(h, &entry.head) || sha_names_head(&entry.head, h)
+                    })
+            })
+        })
+        .collect()
+}
+
+/// The hold for an open Visual Log entry on a paint PR: the user was asked to
+/// look on a lead's page and has not tapped Approve. The refusal names each
+/// open entry and the lead to ask.
+fn open_entry_hold(node: Option<&Value>, pr: u64, touched: &[&str]) -> Option<Blocker> {
+    #[derive(serde::Deserialize)]
+    struct Noted {
+        #[serde(default)]
+        progress_notes: Vec<Value>,
+    }
+    let noted = <Noted as serde::Deserialize>::deserialize(node?).ok()?;
+    let open = open_entries(&noted.progress_notes, pr);
+    if open.is_empty() {
+        return None;
+    }
+    let entries = open
+        .iter()
+        .map(|e| {
+            format!(
+                "the entry for head {} on page {} (posted {}) reads open; ask {} for the user's look",
+                e.head.get(..10).unwrap_or(&e.head),
+                e.page,
+                e.at,
+                e.lead
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(Blocker::held(
+        "visual_look_pending",
+        format!(
+            "PR {pr} touches the paint surface ({}); Visual Log: {entries}. The merge holds \
+             until the user taps Approve on that entry. A Change tap keeps it open: fix, push, \
+             and post a new entry at the new head",
+            touched.join(", ")
+        ),
+    ))
 }
 
 /// Visual evidence for this head. Missing looks warn; an explicit user
@@ -844,7 +1009,7 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
     }
     let paint_paths = crate::agents_config::visual_paint_paths(cwd);
     if paint_paths.is_empty() {
-        return (None, None);
+        return (open_look_hold(&root, pr, None), None);
     }
     let Some(files) = pr_file_paths(probes, cwd, pr) else {
         // An unreadable file list is evidence, not a user decline.
@@ -858,13 +1023,18 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
             None,
         );
     };
+    // A doc file renders text, never UI: a paint hit on one carries no
+    // look, so the docs-tree paint list does not drag every docs-only
+    // PR into the Visual Log queue. The docs gate satisfies itself on
+    // the same files (crate::docs_gate::is_doc_file); a non-doc paint
+    // file still produces the evidence.
     let touched: Vec<&str> = files
         .iter()
-        .filter(|f| path_matches_paint(f, &paint_paths))
+        .filter(|f| path_matches_paint(f, &paint_paths) && !crate::docs_gate::is_doc_file(f))
         .map(String::as_str)
         .collect();
     if touched.is_empty() {
-        return (None, None);
+        return (open_look_hold(&root, pr, None), None);
     }
     // Comments and code names cannot move a pixel, so a look would judge
     // nothing. The code diff alone clears the gate: no shots, no ruling, no
@@ -895,6 +1065,11 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
     if exact_head_clear {
         return (None, None);
     }
+    // An open Visual Log entry is a look the user was asked for at a named
+    // head: no carried approval from an earlier head answers it.
+    if let Some(hold) = open_entry_hold(entry.as_ref(), pr, &touched) {
+        return (Some(hold), None);
+    }
     let mut declined_by = None;
     let mut carry_ask = None;
     if !open_look_names_head(&root, pr, head) {
@@ -920,19 +1095,8 @@ pub(crate) fn visual_approval_verdict<P: GateReads>(
     // The user was asked for this look and has not answered: the merge
     // waits for the answer. Only an ask with no page at all is the process
     // condition that warns.
-    if let Some(ask) = open_look_ask(&root, pr) {
-        return (
-            Some(Blocker::held(
-                "visual_look_pending",
-                format!(
-                    "PR {pr} touches the paint surface ({}); look question {ask} is open and \
-                     unanswered, so the merge holds until the user answers it; a stale ask \
-                     clears when its page closes",
-                    touched.join(", ")
-                ),
-            )),
-            None,
-        );
+    if let Some(hold) = open_look_hold(&root, pr, Some(&touched)) {
+        return (Some(hold), None);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let shots = node_id
@@ -2062,7 +2226,7 @@ pub(crate) fn law_chat_clears_pr<P: GateReads>(
 
 /// The `owner/name` pair a remote url names, normalized across the ssh
 /// (`git@host:owner/repo.git`), https (`https://host/owner/repo.git`), and
-/// trailing-slash spellings, so the ledger scoping test reads the same
+/// trailing-slash spellings, so the run-row scoping test reads the same
 /// repository whatever form the checkout's origin takes.
 pub(crate) fn repo_slug_from_origin(url: &str) -> Option<String> {
     let trimmed = url.trim().trim_end_matches('/');
@@ -2080,460 +2244,5 @@ pub(crate) fn repo_slug_from_origin(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn path_matches_paint_skips_test_files_under_a_subtree() {
-        let client = ["crates/fno/src/ui/client/**".to_string()];
-        assert!(path_matches_paint(
-            "crates/fno/src/ui/client/sideline.rs",
-            &client
-        ));
-        for test_path in [
-            "crates/fno/src/ui/client/tests/overlay_pad_tests.rs",
-            "crates/fno/src/ui/client/tests/snapshots/a.snap",
-            "crates/fno/src/ui/client/sideline_tests.rs",
-            "crates/fno/src/ui/client/tests.rs",
-        ] {
-            assert!(!path_matches_paint(test_path, &client), "{test_path}");
-        }
-        // A name the user listed on purpose still counts, test word or not.
-        assert!(path_matches_paint("tests.rs", &["tests.rs".to_string()]));
-    }
-
-    #[test]
-    fn a_paint_diff_of_comments_only_skips_the_look() {
-        let comments = "@@ -1,2 +1,2 @@\n ctx\n-// a busy box\n+// a busy machine\n+\n";
-        assert!(patch_is_comment_only("a.rs", comments));
-        let code = "@@ -1 +1 @@\n-let a = \"box\"; // c\n+let a = \"machine\"; // c\n";
-        assert!(!patch_is_comment_only("a.rs", code));
-        let mixed = "@@ -1 +1 @@\n-// old\n+// new\n+draw();\n";
-        assert!(!patch_is_comment_only("a.rs", mixed));
-        // Only Rust files read as comments; an html `//` is script code.
-        assert!(!patch_is_comment_only("page.html", comments));
-        // An empty patch (binary, oversized) never releases the hold.
-        assert!(!patch_is_comment_only("a.rs", ""));
-    }
-
-    #[test]
-    fn an_unreconciled_manifest_of_a_contract_node_holds() {
-        // AC6's gate half: mocks would ship; the merge holds by code.
-        let root = std::env::temp_dir().join(format!("x53c5-stub-{}", std::process::id()));
-        std::fs::create_dir_all(root.join(".fno")).unwrap();
-        let node = "x-test";
-        std::fs::write(
-            root.join(".fno").join(format!("stub-manifest-{node}.json")),
-            r#"{"reconciled": false, "stubs": [{"stub_id": "a"}]}"#,
-        )
-        .unwrap();
-        let blocker = stub_manifest_blocker(&root, node).expect("held");
-        assert_eq!(blocker.code, "stub_manifest_unreconciled");
-        assert!(blocker.detail.contains("1 stub(s)"), "{}", blocker.detail);
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn a_page_names_the_pr_only_at_a_word_start_with_the_number() {
-        assert!(page_names_pr("May PR 3036 merge?", 3036));
-        assert!(page_names_pr("pr-3036 ships the splash", 3036));
-        assert!(page_names_pr("(PR #3036)", 3036));
-        assert!(!page_names_pr("PRs 3036 land", 3036));
-        assert!(!page_names_pr("the PR is 3036", 3036));
-        assert!(!page_names_pr("PR 30365", 3036));
-        assert!(!page_names_pr("plain 3036", 3036));
-    }
-
-    #[test]
-    fn an_approval_names_a_head_by_any_unique_hex_prefix_of_seven_or_more() {
-        let head = "52caec1527aabbccddeeff00112233445566778";
-        assert!(text_names_head("Approve PR 4444 at 52caec1527", head));
-        assert!(text_names_head("at 52CAEC1 please", head));
-        assert!(text_names_head(&format!("full {head}"), head));
-        assert!(!text_names_head("at 52caec", head), "six is too short");
-        assert!(!text_names_head("at 52caec9", head), "a diverging prefix");
-        assert!(!text_names_head("", ""));
-    }
-
-    #[test]
-    fn a_decline_after_the_approved_commit_voids_the_carry() {
-        let head = "0123456789abcdef0123456789abcdef01234567";
-        let look = "May PR 9 merge as painted? (node at 01234567)\nHold for changes";
-        assert!(visual_decline_at_head(look, 9, head));
-        assert!(!visual_decline_at_head(
-            look,
-            9,
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ));
-        assert!(!visual_decline_at_head(look, 8, head));
-        for (question, expected) in [
-            ("visual approval PR 9 at 01234567", true),
-            ("Approve the look of PR 9 at 01234567?", true),
-            ("May PR 9 merge at 01234567?", true),
-            ("Can PR 9 merge at 01234567?", true),
-            ("May PR 9 change its merge-base at 01234567?", false),
-            (
-                "How does PR 9 configure visual approval at 01234567?",
-                false,
-            ),
-            ("How does PR 9 configure routing at 01234567?", false),
-        ] {
-            let text = format!("{question}\nHold for changes");
-            assert_eq!(visual_decline_at_head(&text, 9, head), expected, "{text}");
-        }
-        let question = look.lines().next().unwrap();
-        let page = |answer| {
-            format!(
-                "---\nquestion_id: q-1\nstatus: answered\nask: {question}\nanswer: {answer}\n---\n"
-            )
-        };
-        for (answer, expected) in [
-            ("Hold for changes", true),
-            ("b", true),
-            ("2. Hold for changes", true),
-            ("No, change the border", true),
-            ("not sure", false),
-            ("Resolved by the team", false),
-        ] {
-            assert_eq!(
-                visual_decline_at_head(&page(answer), 9, head),
-                expected,
-                "{answer}"
-            );
-        }
-        assert!(!visual_decline_at_head(question, 9, head));
-        let declines = vec!["May PR 9 merge? answer 2 at c3".to_string()];
-        assert!(declined_after(&declines, &["c3", "c4"]));
-        let spelled = vec!["May PR 9 merge? answer 2 at 0123456789".to_string()];
-        assert!(declined_after(
-            &spelled,
-            &["0123456789abcdef0123456789abcdef01234567"]
-        ));
-        assert!(!declined_after(&declines, &["c4"]));
-        assert!(!declined_after(&[], &["c3"]));
-        // A decline answered on another machine arrives as a board row, not a page.
-        let board = |answer: &str| {
-            json!({
-                "trace": {"comms": "question", "recipient_kind": "user"},
-                "question_id": "q-1",
-                "question": "May PR 9 merge at 0123456789?",
-                "decision": answer,
-            })
-        };
-        let text = board_decline_text(&board("Hold for changes"), 9).unwrap();
-        assert!(declined_after(
-            &[text],
-            &["0123456789abcdef0123456789abcdef01234567"]
-        ));
-        assert!(board_decline_text(&board("Approve"), 9).is_none());
-        assert!(board_decline_text(&board("Hold for changes"), 8).is_none());
-        // A reworded option label reads as an approval, so it never voids
-        // the carry, and the gate reads the board answer it came from.
-        assert!(answer_approves("Ship as painted"));
-        assert!(board_decline_text(&board("Ship as painted"), 9).is_none());
-    }
-
-    /// The specimen behind the scoping rule: the ledger is global and fnh
-    /// PR 70 exists, so a fno-web checkout asking about its own PR 70 saw
-    /// fnh's plan answer and the fidelity gate refused the wrong PR. A row
-    /// whose pr_url names another repo never answers; a slug-matching row or
-    /// a row with no pr_url still does.
-    #[test]
-    fn a_foreign_repos_pr_url_never_answers_a_shared_pr_number() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        // Saved-env guard: other tests read these pins, so restore, not remove.
-        // Claiming hermetic manufactures the fence's claim, so every root the
-        // fence judges must be pinned under std::env::temp_dir() here: the CI
-        // cargo job exports FNO_AGENT_HOME=$RUNNER_TEMP/fno-agent for the
-        // whole job, and an unpinned claim made the fence refuse that ambient
-        // value (the cli-ci red this test shipped).
-        struct Pins {
-            hermetic: Option<std::ffi::OsString>,
-            state: Option<std::ffi::OsString>,
-            agents_home: Option<std::ffi::OsString>,
-            spaces: Option<std::ffi::OsString>,
-            fno_home: Option<std::ffi::OsString>,
-        }
-        impl Drop for Pins {
-            fn drop(&mut self) {
-                match &self.hermetic {
-                    Some(v) => std::env::set_var("FNO_TEST_HERMETIC", v),
-                    None => std::env::remove_var("FNO_TEST_HERMETIC"),
-                }
-                match &self.state {
-                    Some(v) => std::env::set_var("FNO_STATE_DIR", v),
-                    None => std::env::remove_var("FNO_STATE_DIR"),
-                }
-                match &self.agents_home {
-                    Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
-                    None => std::env::remove_var("FNO_AGENT_HOME"),
-                }
-                match &self.spaces {
-                    Some(v) => std::env::set_var("FNO_SPACES_DIR", v),
-                    None => std::env::remove_var("FNO_SPACES_DIR"),
-                }
-                match &self.fno_home {
-                    Some(v) => std::env::set_var("FNO_HOME", v),
-                    None => std::env::remove_var("FNO_HOME"),
-                }
-            }
-        }
-        let _pins = Pins {
-            hermetic: std::env::var_os("FNO_TEST_HERMETIC"),
-            state: std::env::var_os("FNO_STATE_DIR"),
-            agents_home: std::env::var_os("FNO_AGENT_HOME"),
-            spaces: std::env::var_os("FNO_SPACES_DIR"),
-            fno_home: std::env::var_os("FNO_HOME"),
-        };
-        std::env::set_var("FNO_TEST_HERMETIC", "1");
-        let state = tempfile::tempdir().unwrap();
-        std::env::set_var("FNO_STATE_DIR", state.path());
-        std::env::set_var("FNO_AGENT_HOME", state.path().join("agents-home"));
-        std::env::set_var("FNO_SPACES_DIR", state.path().join("spaces"));
-        std::env::set_var("FNO_HOME", state.path().join("fno-home"));
-
-        // The checkout: fno-web origin, so the slug is fnodotdev/fno-web.
-        let repo = tempfile::tempdir().unwrap();
-        for args in [
-            ["init", "-q"].as_slice(),
-            [
-                "config",
-                "remote.origin.url",
-                "git@github.com:fnodotdev/fno-web.git",
-            ]
-            .as_slice(),
-        ] {
-            let status = std::process::Command::new("git")
-                .args(args)
-                .current_dir(repo.path())
-                .status()
-                .expect("git runs");
-            assert!(status.success(), "git {args:?} failed");
-        }
-
-        let ledger_path = crate::paths_cli::ledger_json(repo.path());
-        std::fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
-        let write_ledger = |entries: serde_json::Value| {
-            std::fs::write(
-                &ledger_path,
-                serde_json::to_string(&json!({ "entries": entries })).unwrap(),
-            )
-            .unwrap();
-        };
-        let fnh_row = json!({
-            "pr_number": 70,
-            "pr_url": "https://github.com/fnodotdev/fnh/pull/70",
-            "plan_path": "/fnh/plan.md",
-        });
-
-        // The specimen: only the other repo's row exists. It names another
-        // repo, so it never answers and the gate stays silent.
-        write_ledger(json!([fnh_row]));
-        assert_eq!(ledger_plan_path(repo.path(), 70), None);
-
-        // An unresolvable origin cannot prove any pr_url is ours, so a row
-        // that carries one stays silent there too.
-        let bare = tempfile::tempdir().unwrap();
-        write_ledger(json!([fnh_row]));
-        assert_eq!(ledger_plan_path(bare.path(), 70), None);
-
-        // A row with no pr_url may answer: unmarked provenance keeps the old
-        // first-match fail-open shape.
-        write_ledger(json!([
-            fnh_row,
-            json!({"pr_number": 70, "plan_path": "/web/plan.md"})
-        ]));
-        assert_eq!(
-            ledger_plan_path(repo.path(), 70).as_deref(),
-            Some("/web/plan.md")
-        );
-
-        // The slug match outranks the rest, whatever order the rows hold.
-        write_ledger(json!([
-            fnh_row,
-            json!({
-                "pr_number": 70,
-                "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-                "plan_path": "/web/chosen.md",
-            }),
-        ]));
-        assert_eq!(
-            ledger_plan_path(repo.path(), 70).as_deref(),
-            Some("/web/chosen.md")
-        );
-
-        // A prefix-sibling repo's url contains this slug as a substring but
-        // names a different path segment; it never reads as a match.
-        write_ledger(json!([json!({
-            "pr_number": 70,
-            "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-            "plan_path": "/web/plan.md",
-        })]));
-        let sibling = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(sibling.path())
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git init failed");
-        let status = std::process::Command::new("git")
-            .args([
-                "config",
-                "remote.origin.url",
-                "git@github.com:fnodotdev/fno.git",
-            ])
-            .current_dir(sibling.path())
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git config failed");
-        let sibling_ledger = crate::paths_cli::ledger_json(sibling.path());
-        std::fs::create_dir_all(sibling_ledger.parent().unwrap()).unwrap();
-        std::fs::write(
-            &sibling_ledger,
-            serde_json::to_string(&json!({ "entries": [json!({
-                "pr_number": 70,
-                "pr_url": "https://github.com/fnodotdev/fno-web/pull/70",
-                "plan_path": "/web/plan.md",
-            })] }))
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(ledger_plan_path(sibling.path(), 70), None);
-    }
-    #[test]
-    fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
-        // The verdict mapping itself, over facts the fakes serve: no look
-        // record anywhere is Absent; a decline after the approved commit is
-        // Declined; a compare naming no paint file Clear; paint hunks Ask
-        // with the payload naming what moved; an unreadable compare Warn.
-        struct RouteFake(Vec<(String, String)>);
-        impl GateReads for RouteFake {
-            fn gh_read(&self, _cwd: &Path, args: &[String]) -> Result<(bool, String), String> {
-                let joined = args.join(" ");
-                for (needle, out) in &self.0 {
-                    if joined.contains(needle.as_str()) {
-                        return Ok((true, out.clone()));
-                    }
-                }
-                Err("no route".to_string())
-            }
-            fn fno_read(
-                &self,
-                _cwd: &Path,
-                _args: &[String],
-            ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-                Err("no fno route".to_string())
-            }
-        }
-        let tmp = std::env::temp_dir().join(format!("xc-map-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join(".fno")).unwrap();
-        let spaces = std::env::temp_dir().join(format!("xc-map-spaces-{}", std::process::id()));
-        std::fs::create_dir_all(&spaces).unwrap();
-        let _env_lock = crate::pr_status::cache_env_lock();
-        crate::paths::pin_test_claims_root(&spaces);
-        // A guard, not a manual restore: a mid-test assert must not leak the
-        // pinned env into the tests that follow in this process.
-        struct RestoreEnv(Option<std::ffi::OsString>, Option<std::ffi::OsString>);
-        impl Drop for RestoreEnv {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(v) => std::env::set_var("FNO_SPACES_DIR", v),
-                    None => std::env::remove_var("FNO_SPACES_DIR"),
-                }
-                match self.1.take() {
-                    Some(v) => std::env::set_var("FNO_HOME", v),
-                    None => std::env::remove_var("FNO_HOME"),
-                }
-            }
-        }
-        let _env = RestoreEnv(
-            std::env::var_os("FNO_SPACES_DIR"),
-            std::env::var_os("FNO_HOME"),
-        );
-        std::env::set_var("FNO_SPACES_DIR", &spaces);
-        std::env::set_var("FNO_HOME", &tmp);
-        std::fs::write(
-            tmp.join(".fno/config.toml"),
-            "merge.visual_paint_paths = [\"crates/fno/src/ui/client/**\"]\n",
-        )
-        .unwrap();
-        let qdir = crate::escalation::questions_dir(&tmp);
-        std::fs::create_dir_all(&qdir).unwrap();
-        let head = "a".repeat(40);
-        let pushed = "b".repeat(40);
-        let node = "x-carrymap";
-        let paint = vec!["crates/fno/src/ui/client/**".to_string()];
-        let page = |answer: &str, body: &str| {
-            format!(
-                "---\nquestion_id: q-map\nstatus: answered\ntitle: May PR 9 merge?\n\
-                 answer: {answer}\n---\n{body}\n"
-            )
-        };
-        let approve = page("1. Merge as painted", &format!("PR 9 at head {head}"));
-        let hold = page(
-            "2. Hold for changes",
-            &format!("PR 9 at {}", pushed.get(..10).unwrap_or(&pushed)),
-        );
-        // The compare read between the approved commit and the pushed head;
-        // each case serves its own body, and Warn serves no compare route.
-        let routes = |compare: &str| -> Vec<(String, String)> {
-            vec![
-                ("/commits".to_string(), format!("{head}\n{pushed}\n")),
-                (format!("compare/{head}...{pushed}"), compare.to_string()),
-            ]
-        };
-        // Absent: no page anywhere, whatever the compare answers.
-        let fake = RouteFake(routes(""));
-        assert!(matches!(
-            approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
-            Carry::Absent
-        ));
-        // Declined: an approve at head, then a hold naming the pushed commit.
-        std::fs::write(qdir.join("q-map-approve.md"), &approve).unwrap();
-        std::fs::write(qdir.join("q-map-hold.md"), &hold).unwrap();
-        assert!(matches!(
-            approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
-            Carry::Declined(_)
-        ));
-        std::fs::remove_file(qdir.join("q-map-hold.md")).unwrap();
-        // Clear: files moved since the approved commit, none on the paint
-        // surface, so the look stands.
-        std::fs::write(qdir.join("q-map-approve.md"), &approve).unwrap();
-        let fake = RouteFake(routes("PAINTFILE README.md\n@@ -1,2 +1,3 @@\n"));
-        assert!(matches!(
-            approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
-            Carry::Clear
-        ));
-        // Ask: paint moved, and the payload names the approved commit and
-        // the hunk that moved, so the re-ask page can list it.
-        let fake = RouteFake(routes(
-            "PAINTFILE crates/fno/src/ui/client/theme.rs\n@@ -10,7 +10,9 @@ fn theme()\n",
-        ));
-        let Carry::Ask(ask) = approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint) else {
-            panic!("paint moved since the approval, so the carry asks");
-        };
-        assert_eq!(ask.approved, head);
-        let [hunk] = ask.hunks.as_slice() else {
-            panic!("one paint file moved, so the payload names one hunk");
-        };
-        assert_eq!(hunk.file, "crates/fno/src/ui/client/theme.rs");
-        assert_eq!(hunk.headers, vec!["@@ -10,7 +10,9 @@ fn theme()"]);
-        // Warn: the compare read fails, and the carry warns instead of
-        // holding.
-        let fake = RouteFake(vec![(
-            "/commits".to_string(),
-            format!("{head}\n{pushed}\n"),
-        )]);
-        assert!(matches!(
-            approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
-            Carry::Warn(_)
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let _ = std::fs::remove_dir_all(&spaces);
-    }
-}
+#[path = "merge_gates_tests.rs"]
+mod tests;

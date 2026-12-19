@@ -4,6 +4,7 @@
 //! it.
 
 use super::pane_spawn::{SpawnOrder, KEEPER_ROAD};
+use super::reach_landing::unused_geometry;
 use super::*;
 use crate::harness::Harness;
 
@@ -562,7 +563,7 @@ fn portal_reply(landed: bool, landing: Option<String>, name: &str, portal: u8) -
 /// caller's geometry (split, tab, target), so a claude-row reach opens the
 /// split the operator asked for instead of dropping to a new tab. `here`
 /// never reaches this point - reach_portal refuses it at the gate - and a
-/// replay that lands on a live seat is told "a portal takes no split" once,
+/// replay that lands on a live seat is told its geometry was not used, once,
 /// which matches the repoint arm's documented contract.
 pub(super) fn portal_replay_placement(placement: &PanePlacement, portal_idx: u8) -> PanePlacement {
     PanePlacement {
@@ -701,12 +702,9 @@ impl Core {
             return Flow::Continue;
         }
         // Geometry a fresh open could honor. Computed once, before the slot
-        // lookup: every live-seat arm ignores it (with a notice) and only
-        // the fresh-open arm consumes it.
-        let caller_geometry = placement.split.is_some()
-            || placement.at.is_some()
-            || placement.tab.is_some()
-            || !matches!(placement.target, PaneTarget::CurrentRoute);
+        // lookup: every live-seat arm ignores it (with a notice naming the
+        // unused flags) and only the fresh-open arm consumes it.
+        let unused = unused_geometry(placement);
         // A remote row has no registry row here. It stands in as a row that
         // carries only its `name@host`, which is also the key its portal
         // stores, and its seat runs the link instead of a tier argv.
@@ -800,20 +798,18 @@ impl Core {
             };
             match self.session.find_pane(other_seat) {
                 Some((sid, _)) => {
-                    // This focus ignores caller geometry; saying so
-                    // beats a silent drop.
-                    if caller_geometry {
-                        self.notice(client_id, "a portal takes no split, target, or anchor");
-                    }
                     self.set_view(client_id, sid, other_tab);
                     if let Some(tab) = self.viewed_tab_mut((sid, other_tab)) {
                         tab.focus = other_seat;
                     }
                     self.mark_seen_if_done(other_seat);
-                    self.notice(
-                        client_id,
-                        format!("portal {other_idx}: already showing {}", row.name),
-                    );
+                    let mut text = format!("portal {other_idx}: already showing {}", row.name);
+                    // This focus ignores caller geometry; saying so beats a
+                    // silent drop.
+                    if let Some(unused) = &unused {
+                        text = format!("{text}; {unused}");
+                    }
+                    self.notice(client_id, text);
                     self.push_layout(true);
                     return Flow::Continue;
                 }
@@ -892,7 +888,7 @@ impl Core {
             (None, Reach::Locate, serve_attach::ServeSeat::Honest(truth)) => {
                 locate_argv_with(&row, Some(truth.why.as_str()), &truth.facts)
             }
-            (None, Reach::Follow, _) => peek_argv(&row.name),
+            (None, Reach::Follow, _) => portal_follow_argv(&row),
             (None, Reach::Locate, serve_attach::ServeSeat::Outside) => locate_argv(&row),
         };
         let mechanism = match serve_env.is_empty() {
@@ -963,8 +959,11 @@ impl Core {
                         // was taken above; put it back - a focus is not a
                         // close. Caller geometry is ignored here too (the
                         // seat keeps its place), visibly.
-                        if caller_geometry {
-                            self.notice(client_id, "a portal takes no split, target, or anchor");
+                        if let Some(unused) = &unused {
+                            self.notice(
+                                client_id,
+                                format!("portal {portal_idx} was open: {unused}"),
+                            );
                         }
                         self.portals.insert(
                             portal_idx,
@@ -996,9 +995,6 @@ impl Core {
                     // seat is replaced IN PLACE, the tab never moves - so
                     // caller geometry is ignored. The notice is what makes
                     // that a decision rather than a silent drop (AC2-REG).
-                    if caller_geometry {
-                        self.notice(client_id, "a portal takes no split, target, or anchor");
-                    }
                     let permit = match crate::process_admission::admit_tab(0, None) {
                         Ok(p) => p,
                         Err(error) => {
@@ -1112,6 +1108,15 @@ impl Core {
                             client_id,
                             format!("thread pane -> {} (portal {})", row.name, portal_idx),
                         );
+                        if let Some(unused) = &unused {
+                            core.notice(
+                                client_id,
+                                format!(
+                                    "portal {portal_idx} was open: it now shows {}; {unused}",
+                                    row.name
+                                ),
+                            );
+                        }
                         core.push_layout(true);
                         Flow::Continue
                     });
@@ -1149,20 +1154,12 @@ impl Core {
         // The named anchor cell (`--from`): resolved once, honored
         // wherever the caller's geometry is. `at` wins when both name a
         // pane.
-        let from_anchor = match placement
-            .from
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(from) => match self.resolve_from_anchor(from) {
-                Ok(pid) => Some(pid),
-                Err(e) => {
-                    self.notice(client_id, e);
-                    return Flow::Continue;
-                }
-            },
-            None => None,
+        let anchor = match self.named_anchor(placement) {
+            Ok(anchor) => anchor,
+            Err(e) => {
+                self.notice(client_id, e.to_string());
+                return Flow::Continue;
+            }
         };
         // Owner routing asks the one thread-workspace resolver: the row's
         // recorded member, then its spawner's workspace, then the project
@@ -1177,43 +1174,32 @@ impl Core {
                 let eff = PanePlacement {
                     tab: Some(crate::proto::TabSel::Id(tid)),
                     split: placement.split,
-                    at: placement.at.or(from_anchor),
+                    // An anchor in another tab cannot steer the remembered one.
+                    at: anchor.filter(|pane| {
+                        self.session.find_pane(*pane).is_some_and(|(found, ti)| {
+                            found == sid
+                                && self
+                                    .session
+                                    .squad(found)
+                                    .and_then(|s| s.tabs.get(ti))
+                                    .is_some_and(|tab| tab.id == tid)
+                        })
+                    }),
                     ..Default::default()
                 };
                 (Some(sid), eff)
             }
             None => {
-                let dest = match self.resolve_placement_target(&placement.target, Some(owner)) {
-                    Ok(d) => d,
+                // A tab or anchor the server cannot resolve refuses BEFORE a
+                // pane exists - never spawn-then-reap. The thread door's
+                // pre-birth check asks this same resolver.
+                match self.fresh_landing(owner, placement, anchor) {
+                    Ok(landing) => landing,
                     Err(e) => {
-                        self.notice(client_id, e);
+                        self.notice(client_id, e.to_string());
                         return Flow::Continue;
                     }
-                };
-                // AC4-EDGE: a tab the server cannot resolve refuses BEFORE a
-                // pane exists - never spawn-then-reap. `New` is born with the
-                // pane in place_with and needs no pre-check.
-                if let (Some(sid), Some(sel)) = (dest, placement.tab.as_ref()) {
-                    if !matches!(sel, crate::proto::TabSel::New) {
-                        if let Err(e) = self.resolve_tab_index(sid, sel) {
-                            self.notice(client_id, e);
-                            return Flow::Continue;
-                        }
-                    }
                 }
-                // The portal fields are this reach's ADDRESSING, not
-                // placement geometry: place_with reads none of them, and a
-                // portal inside a placement is the overlap the decode edge
-                // used to forbid. Strip them so the effective placement is
-                // pure geometry.
-                let mut eff = placement.clone();
-                eff.portal = None;
-                eff.portal_new = false;
-                eff.thread_pane = false;
-                eff.view = false;
-                eff.from = None;
-                eff.at = eff.at.or(from_anchor);
-                (dest, eff)
             }
         };
         let permit = match crate::process_admission::admit_tab(
@@ -1283,10 +1269,13 @@ impl Core {
             if fell_back {
                 core.notice(client_id, "tab full - opened as tab");
             }
-            core.notice(
-                client_id,
-                format!("thread pane -> {} (portal {})", row.name, portal_idx),
+            let line = core.landing_line(
+                &row.name,
+                portal_idx,
+                (sid, tid, fell_back),
+                effective.split,
             );
+            core.notice(client_id, line);
             core.push_layout(true);
             Flow::Continue
         })
@@ -1335,7 +1324,7 @@ impl Core {
             // Same source and cadence as the off-loop reader's tick; assigning
             // only guarantees the command resolves against the snapshot the
             // CLI just saw.
-            self.agents = rows;
+            self.set_agent_rows(rows);
         }
         // Names are not unique; a name that matches two rows must refuse,
         // never pick, same as reach_portal's own guard. The count is over
@@ -1414,6 +1403,15 @@ impl Core {
             });
             return;
         }
+        let mut placement = placement;
+        if let Err(refusal) = self.split_open_portal(&mut placement) {
+            // A caller that gave up waiting needs no answer.
+            drop(reply.send(ServerMsg::Err {
+                code: err_code::BAD_REQUEST,
+                msg: refusal.to_string(),
+            }));
+            return;
+        }
         // `--portal new` resolves to the next free index HERE, before
         // any park, so the parked replay lands where the reply says. Same
         // allocator the TUI's new-portal gesture uses. The one-park guard
@@ -1459,7 +1457,6 @@ impl Core {
         // the reach's addressing in exactly one field, the way every pre-v66
         // caller already sent it. `portal` is the resolved index by
         // here, so a `new` reach names the index the server picked.
-        let mut placement = placement;
         let view = placement.view;
         if !view {
             placement.portal = Some(portal);
@@ -1488,13 +1485,18 @@ impl Core {
             });
             return;
         }
-        self.command(
-            CONTROL_CLIENT,
-            Command::AttachAgent {
+        // `name@host` with no row here is a worker on another machine: its
+        // seat runs the link, as a remote launch's portal does.
+        let remote = crate::proto::RemoteRow::from_address(name)
+            .filter(|_| !self.agents.iter().any(|a| row_answers_input(a, name)));
+        let reach = match remote {
+            Some(remote) => Command::ReachRemote { remote, placement },
+            None => Command::AttachAgent {
                 id: name.to_string(),
                 placement,
             },
-        );
+        };
+        self.command(CONTROL_CLIENT, reach);
         // A reach whose viewer is still spawning off the loop has emitted
         // nothing yet: park the reply, and the spawn's landing answers it.
         if self.spawn_in_flight_for(CONTROL_CLIENT) {
@@ -1909,6 +1911,167 @@ impl Core {
         match (hits.next(), hits.next()) {
             (Some(row), None) if !row.name.is_empty() => row.name.clone(),
             _ => key.to_string(),
+        }
+    }
+
+    /// The one registry row a parked channel key names, exited rows
+    /// included: the fill refuses an ended row, the parked screen has to
+    /// read it. `None` for zero rows or several that are not one session.
+    fn parked_row(&self, key: &str) -> Option<&RegistryAgent> {
+        let mut hits = self
+            .agents
+            .iter()
+            .filter(|a| a.mux.is_none() && a.keyed_by(key));
+        match (hits.next(), hits.next()) {
+            (Some(row), None) => Some(row),
+            (Some(a), Some(b)) if same_session_twins(a, b) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Whether the revive key can run for this row: a claude row whose
+    /// registry reading is dead. A live row attaches on focus and a
+    /// non-claude row has no re-entry plan to ask for.
+    fn parked_row_revivable(row: &RegistryAgent) -> bool {
+        row.harness.as_deref().map(Harness::parse) == Some(Harness::Claude)
+            && Self::row_resumable(row)
+    }
+
+    /// What the no-signal screen says after `ended`: the reading the
+    /// registry holds about the row, then the key or the reason there is
+    /// none. It names only what the row carries: the registry keeps no stop
+    /// cause for a clean exit.
+    pub(super) fn parked_cause_line(&self, key: &str) -> String {
+        let Some(row) = self.parked_row(key) else {
+            return "no registry row answers it".to_string();
+        };
+        let reading = match (row.exited, &row.liveness) {
+            (true, agents_view::Liveness::Dead) => {
+                "the registry reads it exited and its process gone"
+            }
+            (true, _) => "the registry reads it exited",
+            (false, agents_view::Liveness::Dead) => "its process is gone",
+            (false, agents_view::Liveness::Alive) => "its session is still live",
+            (false, agents_view::Liveness::Unmeasured) => "its liveness was never measured",
+        };
+        if Self::parked_row_revivable(row) {
+            return format!("{reading}, no stop cause recorded - press r to revive");
+        }
+        match Self::row_no_pane_reason(row) {
+            Some(reason) => format!(
+                "{reading} - no revive: {}",
+                Self::no_pane_reason_text(reason)
+            ),
+            None => reading.to_string(),
+        }
+    }
+
+    /// The revive key on a parked portal seat. `true` means the key was
+    /// consumed: the focused pane is a parked seat, so no byte reaches it
+    /// (its `tail` reads nothing). The canonical revive plan resolves off
+    /// the core loop and `ReviveSeat` lands in [`Self::finish_seat_revive`].
+    pub(super) fn request_seat_revive(&mut self, client_id: u64, pid: u64) -> bool {
+        let parked = self
+            .panes
+            .get(&pid)
+            .is_some_and(|e| e.portal_hold.is_some());
+        let Some(idx) = self.portal_of(Some(pid)).filter(|_| parked) else {
+            return false;
+        };
+        let key = self
+            .portals
+            .get(&idx)
+            .map(|p| p.row_key.clone())
+            .unwrap_or_default();
+        let Some(row) = self.parked_row(&key) else {
+            self.notice(
+                client_id,
+                format!("portal {idx}: no registry row answers {key}"),
+            );
+            return true;
+        };
+        if !Self::parked_row_revivable(row) {
+            let why = Self::row_no_pane_reason(row)
+                .map(Self::no_pane_reason_text)
+                .unwrap_or("this row is not a dead claude session");
+            let text = format!("portal {idx}: no revive - {why}");
+            self.notice(client_id, text);
+            return true;
+        }
+        let name = row.name.clone();
+        self.notice(client_id, format!("portal {idx}: reviving {name}"));
+        self.resolve_reentry(
+            client_id,
+            &name,
+            "revive",
+            ReentrySpawnRequest::ReviveSeat { pid },
+        );
+        true
+    }
+
+    /// The revive plan landed, staged in `reentry_verdict`: spawn its argv
+    /// and swap it into the parked seat, the same swap the resume re-attach
+    /// makes for a viewer whose job restarted. The seat must still be
+    /// parked; a seat the operator closed or filled while the plan resolved
+    /// is left alone.
+    pub(super) fn finish_seat_revive(&mut self, client_id: u64, pid: u64) {
+        let Some(verdict) = self.reentry_verdict.take() else {
+            return;
+        };
+        let parked = self
+            .panes
+            .get(&pid)
+            .is_some_and(|e| e.portal_hold.is_some());
+        let (Some(idx), Some((sid, ti))) = (
+            self.portal_of(Some(pid)).filter(|_| parked),
+            self.session.find_pane(pid),
+        ) else {
+            self.notice(client_id, "revive: the portal seat is no longer parked");
+            return;
+        };
+        let (rows, cols) = self
+            .panes
+            .get(&pid)
+            .map(|e| e.vt.size())
+            .unwrap_or((24, 80));
+        let cwd = self
+            .session
+            .squad(sid)
+            .map(|s| s.canonical_cwd().to_string())
+            .unwrap_or_default();
+        let key = self
+            .portals
+            .get(&idx)
+            .map(|p| p.row_key.clone())
+            .unwrap_or_default();
+        let (name, attach_id) = self
+            .parked_row(&key)
+            .map(|row| (row.name.clone(), row.attach_id.clone()))
+            .unwrap_or_else(|| (key.clone(), None));
+        let new_pid = match self.spawn_pane_cmd(&verdict.prefixed_argv(), rows, cols, &cwd) {
+            Ok(new_pid) => new_pid,
+            Err(error) => {
+                self.notice(client_id, format!("portal {idx}: revive failed: {error}"));
+                return;
+            }
+        };
+        let line = format!("portal {idx}: {name} revived - re-attached");
+        if self.swap_dead_seat(
+            pid,
+            sid,
+            ti,
+            Some(idx),
+            new_pid,
+            &name,
+            &line,
+            "seat revived",
+            "revived from its portal",
+        ) {
+            if let Some(id) = attach_id {
+                self.attached.insert(id, new_pid);
+            }
+        } else {
+            self.reap_pane(new_pid);
         }
     }
 

@@ -37,6 +37,7 @@
 //! - schema-drift guards: `session_id` (str|null), `response` (present +
 //!   str|null), `stats` (present) — any drift is a parse error.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
@@ -107,7 +108,7 @@ fn gemini_sandbox_available() -> bool {
         if (sel == "docker" || sel == "podman") && gemini_on_path(&sel) {
             return std::process::Command::new(&sel)
                 .arg("info")
-                .output()
+                .output_bounded(LOCAL_SECS)
                 .map(|o| o.status.success())
                 .unwrap_or(false);
         }
@@ -445,6 +446,7 @@ fn run_gemini(
         cmd.current_dir(cwd);
     }
     crate::claims::stamp_command_env(&mut cmd, agent_self, "gemini", bound_session_id);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
@@ -1433,15 +1435,5 @@ pub fn maybe_run_gemini_ask(
 }
 
 #[cfg(test)]
-mod sandbox_posture_tests {
-    use super::sandbox_flag;
-
-    #[test]
-    fn bounded_without_provider_falls_back_never_prompting() {
-        let fb = sandbox_flag(false, Some(false));
-        assert_eq!(fb, vec!["--approval-mode".to_string(), "yolo".to_string()]);
-        // the fallback NEVER emits a prompting mode
-        assert!(!fb.iter().any(|t| t == "default" || t == "auto_edit"));
-        assert!(!fb.contains(&"--sandbox".to_string()));
-    }
-}
+#[path = "sandbox_posture_tests.rs"]
+mod sandbox_posture_tests;

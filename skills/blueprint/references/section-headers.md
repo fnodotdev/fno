@@ -29,7 +29,7 @@ In emit order, inside the single plan doc's `## Execution Strategy` waves:
 | `## File Ownership Map` | optional | Per-task file ownership for parallel-wave conflict detection |
 | `## Out of Scope` | optional | Explicit non-goals |
 
-Quick plans skip waves entirely and carry `kill_criteria` in frontmatter (never a `## Kill Criteria` heading — the heading form is invisible to the stamp/validate parser) — they do not produce wave headers.
+Quick plans skip waves and carry `kill_criteria` in the `## Gate records` fence, never under a `## Kill Criteria` heading. They do not produce wave headers.
 
 ## Obsidian slug rules
 
@@ -91,7 +91,7 @@ When splitting a previously-monolithic plan into per-wave nodes, point each sibl
 
 | File | Role |
 |------|------|
-| `fno-agent plan-cli mutate` (`crates/fno-agent/src/backlog/plan_doc/mutate.rs`) | Appends the authoritative `## Execution Strategy` YAML to the single plan doc |
+| `fno agent internal target plan-cli mutate` (`crates/fno-agent/src/backlog/plan_doc/mutate.rs`) | Appends the authoritative `## Execution Strategy` YAML to the single plan doc |
 | [`../scripts/validate-plan.sh`](../scripts/validate-plan.sh) | Routes semantic plans to `fno do plan validate --execution` and preserves legacy heading checks |
 | This file | Reference doc — slug rules, examples, backlog usage |
 

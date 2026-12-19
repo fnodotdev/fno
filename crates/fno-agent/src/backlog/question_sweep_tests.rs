@@ -1,0 +1,175 @@
+use super::*;
+use std::path::Path;
+
+const TEST_LADDER: LadderDoors = LadderDoors {
+    on: |_| true,
+    place: |_, _, _| {
+        Some(json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}))
+    },
+    wake: |_, _, _, _| {},
+};
+
+fn tmp_home(tag: &str) -> AgentsHome {
+    let mut p = std::env::temp_dir();
+    p.push(format!(
+        "fno-agent-qswp-{}-{}-{}",
+        tag,
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    // The question store resolves one level ABOVE the home root, so the
+    // home gets an "agents" child: the store then lands beside it, in
+    // this test's own unique directory instead of the shared temp root.
+    let home = AgentsHome::at(p.join("agents"));
+    home.ensure_root().unwrap();
+    home
+}
+
+fn fixture_read(
+    statuses: Vec<(String, String)>,
+    raw: String,
+) -> impl Fn(&Path, &AgentsHome) -> RungFacts {
+    move |_, _| RungFacts {
+        statuses: statuses.iter().cloned().collect(),
+        merged_prs: Default::default(),
+        raw: raw.clone(),
+        ..Default::default()
+    }
+}
+
+fn fixture_read_merged(
+    statuses: Vec<(String, String)>,
+    merged: Vec<(String, u64)>,
+    raw: String,
+) -> impl Fn(&Path, &AgentsHome) -> RungFacts {
+    move |_, _| {
+        let mut merged_prs: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+        for (node, pr) in &merged {
+            merged_prs.entry(node.clone()).or_default().push(*pr);
+        }
+        RungFacts {
+            statuses: statuses.iter().cloned().collect(),
+            merged_prs,
+            raw: raw.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+fn open_row(qid: &str, node: &str) -> String {
+    format!(
+        r#"{{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"which way?","node":"{node}","blocks":["{node}"]}}}}"#
+    )
+}
+
+#[test]
+fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
+    let home = tmp_home("partial");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let index = crate::provider_cap::questions_path(&home);
+    let blocked_store = crate::event_store::store_path(&index);
+    std::fs::create_dir_all(&blocked_store).unwrap();
+    let read = fixture_read(
+        vec![("x-done".to_string(), "done".to_string())],
+        open_row("q-done", "x-done"),
+    );
+
+    assert_eq!(
+        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        0
+    );
+    assert!(!home.root().join("question-sweep.stamp").exists());
+    let events = crate::events::committed_journal_text(&home.events_jsonl());
+    assert!(events.contains(r#""outcome":"partial""#), "{events}");
+    assert!(events.contains("question q-done:"), "{events}");
+
+    std::fs::remove_dir_all(blocked_store).unwrap();
+    assert_eq!(
+        question_sweep_in(&home, &emitter, 1_000_001, &read, &TEST_LADDER),
+        1
+    );
+    assert_eq!(
+        crate::event_store::journal_text(&index, &["operator_question_closed"])
+            .matches("q-done")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
+    // A resolved subject settles what it can: the paint ask closes
+    // pr-merged (why_user never blocks that rule), the machine
+    // question node-closed. The user-class ask is the filing node's
+    // deliverable - only the user answers it - so the node's done
+    // rung leaves it open. A relay go/no-go ask once closed moot the
+    // moment its campaign node merged, before the user answered.
+    let home = tmp_home("user-only");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let user_row = format!(
+        r#"{{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{{"question_id":"q-user","question":"approve the rules?","node":"x-done","blocks":["x-done"],"why_user":"a product or taste call"}}}}"#
+    );
+    let paint_row = r#"{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-paint","question":"does the paint look right?","node":"x-done","blocks":["x-done"],"why_user":"taste - whether the paint looks right is the user's call","subject":"visual approval PR 7 at 1111111a"}}"#;
+    let read = fixture_read_merged(
+        vec![("x-done".to_string(), "done".to_string())],
+        vec![("x-done".to_string(), 7)],
+        format!("{user_row}\n{paint_row}\n{}", open_row("q-mach", "x-done")),
+    );
+    assert_eq!(
+        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        1
+    );
+    let questions = crate::event_store::journal_text(
+        &crate::provider_cap::questions_path(&home),
+        &["operator_question_closed"],
+    );
+    assert!(
+        !questions.contains(r#""question_id":"q-user""#),
+        "the user-class ask stays open: {questions}"
+    );
+    assert!(
+        questions.contains("q-paint")
+            && questions.contains(r#""reason":"pr-merged: PR 7 merged (node x-done)""#)
+            && questions.contains(r#""answer":""#),
+        "{questions}"
+    );
+    assert!(
+        questions.contains("q-mach")
+            && questions.contains(r#""reason":"node-closed: x-done done""#),
+        "{questions}"
+    );
+}
+
+#[test]
+fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open() {
+    let home = tmp_home("open-pr");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let raw = r#"{"ts":"2026-10-18T21:33:38Z","type":"operator_question","source":"target","data":{"question_id":"q-land","question":"Close PR 3212 (x-gone)?","cwd":"/repo","node":"x-gone"}}"#;
+    let read = |_: &Path, _: &AgentsHome| {
+        let mut facts = RungFacts {
+            raw: raw.to_string(),
+            ..Default::default()
+        };
+        facts.statuses.insert("x-gone".into(), "done".into());
+        facts.pr_open.insert(("/repo".into(), 3212), true);
+        facts
+    };
+    assert_eq!(
+        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        1
+    );
+    let index = crate::provider_cap::questions_path(&home);
+    assert!(
+        !crate::event_store::journal_text(&index, &["operator_question_closed"]).contains("q-land")
+    );
+    let rows = crate::event_store::journal_text(&index, &["operator_question"]);
+    assert!(rows.contains(r#""holder_name":"muriel""#), "{rows}");
+    assert!(rows.contains(r#""action":"open-pr""#), "{rows}");
+    assert!(
+        rows.contains("node x-gone reads done; PR 3212 is still open"),
+        "{rows}"
+    );
+}

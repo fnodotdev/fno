@@ -55,8 +55,8 @@ struct ServeHealth {
 
 /// Resolve the agents home: `FNO_AGENT_HOME` when declared, else
 /// `$HOME/.fno/agents` - the same shape the runtime's AgentsHome resolves
-/// (paths.rs), mirrored here because the dep direction forbids importing
-/// it (fno-agent depends on fno, never the reverse).
+/// (paths.rs), mirrored before the twin-pinned edge opened the import;
+/// the mirror retires when the attach path folds onto the edge.
 fn agents_home() -> Option<std::path::PathBuf> {
     if let Some(declared) = std::env::var_os("FNO_AGENT_HOME") {
         if !declared.is_empty() {
@@ -463,6 +463,15 @@ pub(super) fn set_pinned_state(base_url: &str, port: Option<u16>, pid: Option<u3
             token: token.to_string(),
             api: None,
         }))
+    });
+}
+
+#[cfg(test)]
+pub(super) fn set_pinned_api(api: Option<&str>) {
+    STATE_OVERRIDE.with(|p| {
+        if let Some(Some(state)) = p.borrow_mut().as_mut() {
+            state.api = api.map(str::to_string);
+        }
     });
 }
 

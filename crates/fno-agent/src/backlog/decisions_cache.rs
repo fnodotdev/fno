@@ -257,12 +257,30 @@ fn graph_from_cache(
     Ok(rows)
 }
 
+/// The graph entries a subject query reads: its own row, or the whole graph
+/// shared with every other query until the graph changes.
+enum Soft {
+    Own(Vec<Value>),
+    Shared(Arc<Vec<Value>>),
+}
+
+impl Soft {
+    fn rows(&self) -> &[Value] {
+        match self {
+            Soft::Own(rows) => rows,
+            Soft::Shared(rows) => rows,
+        }
+    }
+}
+
 /// The graph entries a subject query needs. A scheme-shaped subject
 /// (`pr-hold:`, `merge-grant:`, waiver) is no node spelling, so the
 /// resolution tiers cannot answer it and the graph read the CLI pays
-/// is pure waste; node ids keep the `read_one` fast path and every
-/// other spelling keeps the CLI's soft read.
-fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Vec<Value>> {
+/// is pure waste; node ids keep the `read_one` fast path. Every other
+/// spelling needs the whole graph, which the daemon's PR passes ask for
+/// once per open PR: the shared snapshot serves them one read per graph
+/// change, not one per PR.
+fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Soft> {
     let subject = subject?;
     let subject = subject.trim();
     if !crate::backlog::node_ref::is_wellformed_node_id(subject)
@@ -271,7 +289,24 @@ fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Vec<Value>> 
     {
         return None;
     }
-    super::decisions_cli::soft_entries(subject, lane)
+    match super::decisions_cli::soft_scope(subject, lane) {
+        super::decisions_cli::SoftScope::Row(row) => Some(Soft::Own(vec![row])),
+        super::decisions_cli::SoftScope::Whole => whole_graph().map(Soft::Shared),
+        super::decisions_cli::SoftScope::Nothing => None,
+    }
+}
+
+fn whole_graph() -> Option<Arc<Vec<Value>>> {
+    static GRAPH: crate::gc_sweep::graph_snapshot::Snapshot<Arc<Vec<Value>>> =
+        crate::gc_sweep::graph_snapshot::Snapshot::new();
+    let graph = crate::graph_get::default_graph_path();
+    GRAPH
+        .get_or_read(crate::gc_sweep::graph_snapshot::token(&graph, &[]), || {
+            super::decisions_cli::read_entries_soft_at(&graph)
+                .map(Arc::new)
+                .ok_or(())
+        })
+        .ok()
 }
 
 /// One cached answer: the payload bytes the CLI stdout would carry, or
@@ -286,7 +321,68 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
-    Some(render(&query))
+    let graph = crate::graph_get::default_graph_path();
+    let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
+    let key = store_key(&graph, &jsonl);
+    if let Some(bytes) = rendered_hit(&key, args) {
+        return Some(Answer::Bytes(bytes));
+    }
+    let answer = render(&query);
+    if let Answer::Bytes(bytes) = &answer {
+        remember_rendered(key, args, bytes);
+    }
+    Some(answer)
+}
+
+/// How long one rendered answer serves the same argv over the same store
+/// version. One gate pass asks the identical law listing several times per
+/// PR; the bound keeps the clock-read expiry lifecycle current.
+const RENDER_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const RENDERED_CAP: usize = 16;
+
+struct Rendered {
+    key: StoreKey,
+    args: Vec<String>,
+    at: std::time::Instant,
+    bytes: Vec<u8>,
+}
+
+fn rendered() -> &'static Mutex<Vec<Rendered>> {
+    static RENDERED: OnceLock<Mutex<Vec<Rendered>>> = OnceLock::new();
+    RENDERED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn rendered_hit(key: &StoreKey, args: &[String]) -> Option<Vec<u8>> {
+    let guard = rendered().lock().ok()?;
+    guard
+        .iter()
+        .find(|r| r.key == *key && r.args == args && r.at.elapsed() < RENDER_REUSE)
+        .map(|r| r.bytes.clone())
+}
+
+fn remember_rendered(key: StoreKey, args: &[String], bytes: &[u8]) {
+    let Ok(mut guard) = rendered().lock() else {
+        return;
+    };
+    guard.retain(|r| r.key == key && r.args != args && r.at.elapsed() < RENDER_REUSE);
+    if guard.len() >= RENDERED_CAP {
+        guard.clear();
+    }
+    guard.push(Rendered {
+        key,
+        args: args.to_vec(),
+        at: std::time::Instant::now(),
+        bytes: bytes.to_vec(),
+    });
+}
+
+/// The cached answer shaped as a spawned CLI's `(exit code, stdout,
+/// stderr)`, so a probe swaps the spawn for it without a second match.
+pub(crate) fn as_cli_output(args: &[String]) -> Option<(Option<i32>, Vec<u8>, Vec<u8>)> {
+    Some(match payload(args)? {
+        Answer::Bytes(bytes) => (Some(0), bytes, Vec::new()),
+        Answer::Unreadable(reason) => (Some(1), Vec::new(), format!("{reason}\n").into_bytes()),
+    })
 }
 
 fn render(query: &Query) -> Answer {
@@ -315,7 +411,10 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         None => (None, None),
     };
     let ent = super::decisions_cli::GraphEntries {
-        graph: soft.as_deref().or(graph_rows.as_deref().map(|v| &v[..])),
+        graph: soft
+            .as_ref()
+            .map(Soft::rows)
+            .or(graph_rows.as_deref().map(|v| &v[..])),
         unread: unread.as_deref(),
     };
     let listing = super::decisions_cli::list_core_over(
@@ -359,214 +458,5 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn argv(parts: &[&str]) -> Vec<String> {
-        parts.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn parses_the_gate_argv_shapes() {
-        let held = argv(&[
-            "backlog",
-            "decisions",
-            "pr-hold:o/r#7",
-            "--lane",
-            "law",
-            "--state",
-            "live",
-            "--json",
-        ]);
-        let q = parse_query(&held).expect("gate shape parses");
-        assert_eq!(q.subject, Some("pr-hold:o/r#7"));
-        assert_eq!(q.lane, Some("law"));
-        assert_eq!(q.state, Some("live"));
-        assert_eq!(q.limit, 0);
-
-        let lane_only = argv(&[
-            "backlog",
-            "decisions",
-            "--lane",
-            "law",
-            "--state",
-            "live",
-            "--limit",
-            "0",
-            "--json",
-        ]);
-        let q = parse_query(&lane_only).expect("lane listing parses");
-        assert_eq!(q.subject, None);
-        assert_eq!(q.limit, 0);
-
-        let dash_j = argv(&["backlog", "decisions", "x", "-J"]);
-        let q = parse_query(&dash_j).expect("the machine-output twin spelling parses");
-        assert_eq!(q.subject, Some("x"));
-    }
-
-    #[test]
-    fn non_decisions_or_human_argv_answers_none() {
-        assert!(parse_query(&argv(&["doctor", "test"])).is_none());
-        assert!(
-            parse_query(&argv(&["backlog", "decisions", "x", "--lane", "law"])).is_none(),
-            "no --json falls through to the CLI"
-        );
-        assert!(
-            parse_query(&argv(&[
-                "backlog",
-                "decisions",
-                "x",
-                "--json",
-                "--output",
-                "f.json"
-            ]))
-            .is_none(),
-            "an --output ask renders through the CLI"
-        );
-        assert!(
-            parse_query(&argv(&["backlog", "decisions", "x", "--wat", "--json"])).is_none(),
-            "an unknown flag refuses at the CLI"
-        );
-    }
-
-    #[test]
-    fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
-        // The branch is structural: scheme-shaped subjects answer with no
-        // entries, and the function delegates everything else. Assert the
-        // skip arm directly through a colon subject on the law lane.
-        let entries = entries_for(Some("pr-hold:o/r#7"), Some("law"));
-        assert_eq!(
-            entries, None,
-            "scheme subject on the law lane skips the read"
-        );
-        // A colon-free non-id subject keeps the CLI's soft read (which may
-        // load the graph); only the shape decision is asserted here, so run
-        // it only when a graph exists.
-        if crate::graph_get::default_graph_path().exists() {
-            let entries = entries_for(Some("no-such-subject-shape"), Some("law"));
-            assert!(entries.is_some(), "colon-free subject keeps the soft read");
-        }
-    }
-
-    #[test]
-    fn store_key_changes_when_a_store_file_moves() {
-        let dir = std::env::temp_dir().join(format!("x51c4-key-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let graph = dir.join("graph.db");
-        std::fs::write(&graph, b"one").unwrap();
-        let jsonl = dir.join("decisions.jsonl");
-        let before = store_key(&graph, &jsonl);
-        std::fs::write(&graph, b"one-two-three").unwrap();
-        let after = store_key(&graph, &jsonl);
-        assert_ne!(before, after, "a rewritten store file invalidates the key");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cache_render_parity_with_the_full_read() {
-        // A wide row, a retraction, and a superseder: the lifecycle
-        // derivation must answer identically through the cached render and
-        // the full read over the same rows.
-        let rows = vec![
-            json!({
-                "_event_type": "operator_decision",
-                "decision_id": "d-00000001",
-                "subject": "pr-hold:o/r#7",
-                "decision": "hold",
-                "authority_source": "operator",
-                "scope": "global",
-                "ts": "2026-11-10T00:00:01Z",
-                "text": "veto this merge",
-            }),
-            json!({
-                "_event_type": "decision_retracted",
-                "target_decision_id": "d-00000001",
-                "retraction_id": "r-00000001",
-                "ts": "2026-11-10T00:00:02Z",
-                "reason": "released",
-            }),
-            json!({
-                "_event_type": "operator_decision",
-                "decision_id": "d-00000002",
-                "subject": "pr-hold:o/r#7",
-                "decision": "hold",
-                "authority_source": "operator",
-                "scope": "global",
-                "supersedes": "d-00000001",
-                "ts": "2026-11-10T00:00:03Z",
-                "text": "hold again",
-            }),
-            json!({
-                "_event_type": "operator_decision",
-                "decision_id": "d-00000003",
-                "subject": "unrelated-subject",
-                "decision": "note",
-                "authority_source": "operator",
-                "scope": "global",
-                "ts": "2026-11-10T00:00:04Z",
-            }),
-        ];
-        let held = argv(&[
-            "backlog",
-            "decisions",
-            "pr-hold:o/r#7",
-            "--lane",
-            "law",
-            "--state",
-            "live",
-            "--json",
-        ]);
-        let query = parse_query(&held).unwrap();
-        let Answer::Bytes(cached) = render_rows(&rows, 0, &query) else {
-            panic!("the fixture's readable rows render as bytes");
-        };
-        #[derive(serde::Deserialize)]
-        struct RenderedDecisions {
-            decisions: Vec<Value>,
-        }
-        let rendered: RenderedDecisions = serde_json::from_slice(&cached).unwrap();
-        let full = crate::backlog::decisions_cli::list_core_over(
-            &rows,
-            0,
-            crate::backlog::decisions_cli::GraphEntries::default(),
-            Some("pr-hold:o/r#7"),
-            Some("law"),
-            Some("live"),
-            false,
-        );
-        assert_eq!(
-            rendered.decisions, full.rows,
-            "the cached render answers the same rows the full read derives"
-        );
-    }
-
-    #[test]
-    fn graph_slot_serves_repeated_reads_and_rebuilds_on_a_key_change() {
-        // The graph slot answers every ask under one key from one read, and
-        // a key change rebuilds: the merge gate's per-PR law listing costs
-        // one graph read per store version, not one per PR.
-        let lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let count = std::cell::Cell::new(0usize);
-        let read = || {
-            count.set(count.get() + 1);
-            Ok(vec![json!({"subject": "fixture"})])
-        };
-        let key = store_key(
-            Path::new("/graph-cache-fixture/graph.db"),
-            Path::new("/graph-cache-fixture/decisions.jsonl"),
-        );
-        let _first = graph_from_cache(key.clone(), read).unwrap();
-        assert_eq!(count.get(), 1, "the first ask reads");
-        let _second = graph_from_cache(key.clone(), read).unwrap();
-        assert_eq!(count.get(), 1, "a same-key ask answers from the slot");
-        let other = store_key(
-            Path::new("/graph-cache-fixture/other/graph.db"),
-            Path::new("/graph-cache-fixture/other/decisions.jsonl"),
-        );
-        let _third = graph_from_cache(other, read).unwrap();
-        assert_eq!(count.get(), 2, "a key change rebuilds");
-        drop(lock);
-    }
-}
+#[path = "decisions_cache_tests.rs"]
+mod tests;

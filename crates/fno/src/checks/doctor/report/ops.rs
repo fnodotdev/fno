@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::super::bounded_command_for;
 use super::super::python_json;
-use super::state_dir;
+use super::global_events_path;
 
 /// `fno doctor --find-transcript <uuid>`: the transcript walk the mux pane
 /// sender's confirm mode resolves through. Prints `{"path": ...}` and exits 0
@@ -44,20 +44,11 @@ fn find_transcript_for(session_id: &str) -> Option<PathBuf> {
     None
 }
 
-/// Most recent ledger-registered session whose transcript survives
+/// Most recent recorded run session whose transcript survives
 /// (doctor.py:897-911).
 pub(crate) fn find_recent_session_with_transcript() -> Option<(String, PathBuf)> {
-    let ledger = crate::state_layout::place(&state_dir(), "ledger.json");
-    let data = std::fs::read_to_string(&ledger).ok()?;
-    let payload: Value = serde_json::from_str(&data).ok()?;
-    let entries = match &payload {
-        Value::Array(items) => items.clone(),
-        v => v
-            .get("entries")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-    };
+    let entries =
+        crate::event_store::runs::query_runs(&global_events_path(), &Default::default()).ok()?;
     for entry in entries.iter().rev() {
         let Some(sessions) = entry.get("sessions").and_then(Value::as_array) else {
             continue;

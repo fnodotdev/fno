@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from _bins import find_dev_binary, resolve_binary
+from _bins import find_dev_binary, front_dev_binary, resolve_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -225,7 +225,7 @@ def _door_binary_from_this_checkout(monkeypatch):
             monkeypatch.setenv("FNO_AGENT_BIN", str(found))
     pinned_worker = (os.environ.get("FNO_AGENT_WORKER") or "").strip()
     if not (pinned_worker and Path(pinned_worker).is_file()):
-        worker = find_dev_binary("fno-agent-worker")
+        worker = front_dev_binary()
         if worker is not None:
             monkeypatch.setenv("FNO_AGENT_WORKER", str(worker))
 
@@ -277,7 +277,7 @@ if not os.environ.get("PYTEST_XDIST_WORKER"):
         if _real_home
         else []
     )
-    _TRIPWIRE = (_roots, snapshot(_roots))
+    _TRIPWIRE = (_roots, snapshot(_roots), _real_env.get("HOME"))
 
 
 def _hermetic_env(sandbox: Path) -> dict:
@@ -322,9 +322,9 @@ def _config_search_ceiling(tmp_path_factory: pytest.TempPathFactory):
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Fail the run on a write outside the sandbox, then remove the sandbox."""
     if _TRIPWIRE is not None:
-        from prod_tripwire import find_leaks
+        from prod_tripwire import _slug_token, find_leaks, graph_store_leaks
 
-        roots, before = _TRIPWIRE
+        roots, before, real_home = _TRIPWIRE
         markers: set[str] = {str(_SANDBOX), os.path.realpath(_SANDBOX)}
         try:
             basetemp = Path(session.config._tmp_path_factory.getbasetemp())
@@ -334,6 +334,12 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         leaks = find_leaks(before, roots, markers)
         for leak in leaks:
             print(f"prod tripwire: {leak} was created by this test session", file=sys.stderr)
-        if leaks:
-            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+        if real_home:
+            store = Path(real_home) / ".fno" / "db" / "graph.db"
+            tokens = markers | {_slug_token(m) for m in markers}
+            store_leaks = graph_store_leaks(store, tokens)
+            for leak in store_leaks:
+                print(f"prod tripwire: {leak}", file=sys.stderr)
+            if store_leaks:
+                session.exitstatus = pytest.ExitCode.TESTS_FAILED
     shutil.rmtree(_SANDBOX, ignore_errors=True)

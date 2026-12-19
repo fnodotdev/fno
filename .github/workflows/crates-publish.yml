@@ -12,6 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - crates/fno-agent/**
@@ -19,11 +21,79 @@ on:
       - crates/fno-mail/**
       - crates/fno-proto/**
       - .github/workflows/crates-publish.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse: cargo publish --dry-run, no upload, no pin follow"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# The leaf door: one dispatch publishes the self-versioned
+# crates whose manifest versions are not on crates.io yet, without an fno
+# release. It sits behind the same release-environment approval as the
+# stable leg (crates.io uploads are permanent, so the one click stays the
+# only path), and a dry_run=true dispatch rehearses with --dry-run. After a
+# real publish, bump-leaf-pins.sh rides the published versions onto the
+# dependents' pin lines and opens the pin PR; it arms NO auto-merge, because
+# main's ruleset requires the ci-required aggregate and a GITHUB_TOKEN PR
+# fires no CI events - the operator merges by hand.
 jobs:
+  publish-leaves:
+    name: publish leaves (one approval click)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The workflow-level group keys on run_id for dispatch events, so it
+    # would not serialize two rapid dispatches; a publish in flight is never
+    # cancelled, and a queued one would hit the registry's already-exists
+    # skip anyway - this group only keeps the races orderly.
+    concurrency:
+      group: publish-leaves-${{ github.ref || github.run_id }}
+      cancel-in-progress: false
+    environment: release
+    permissions:
+      contents: write # the pin-follow branch
+      pull-requests: write # the pin-follow PR
+      statuses: write # the stacked-base-guard stamp
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run || false }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Restore cargo registry cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-crates-publish-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-crates-publish-
+      - name: Restore freshness tarball cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-publish-freshness-
+      - name: Publish leaves
+        id: publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/publish-crates.sh --leaves
+      - name: Ride pins onto dependents
+        if: ${{ !cancelled() && inputs.dry_run != true && steps.publish.outcome == 'success' }}
+        run: bash scripts/release/bump-leaf-pins.sh
+
   dry-run:
     name: cargo publish --dry-run (${{ matrix.crate }})
     if: github.event_name == 'pull_request'
@@ -47,18 +117,56 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Restore cargo registry cache
+        # The dry run downloads every dependency .crate from crates.io,
+        # including the registry copies of fno-mail, fno-proto or fno-agent
+        # when the API check finds their versions published. Those downloads inflate the
+        # crates' public download counters on crates.io. Key the cache on
+        # the four crate lockfiles: a re-run on an unchanged lockfile
+        # downloads nothing, and a version bump misses the key exactly once
+        # before the new entry is warm.
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-crates-publish-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock', 'crates/fno-mail/Cargo.lock', 'crates/fno-proto/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-crates-publish-
+      - name: Restore freshness tarball cache
+        # The freshness check fetches each published crate's tarball from the
+        # /download endpoint, and crates.io counts every serve as a public
+        # download. Key on the three crate manifests: unchanged versions hit
+        # the cache and download nothing; a version bump misses exactly once.
+        # File-level keys inside the dir are <name>-<version>.crate, so a
+        # restore-keys hit serving an older sibling set stays correct.
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-publish-freshness-
+      - name: Publish freshness
+        # The decoupled-version preflight: a crate whose tree changed while
+        # its manifest still reads a version crates.io has would be skipped
+        # by the release probe and strand that change off the registry.
+        env:
+          FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
+        run: bash scripts/release/check-publish-freshness.sh
       - name: Dry-run package + verify
         # Explicit --manifest-path (never a cwd/glob resolution) so the stale
         # untracked pre-rename crate dir can never be packaged by mistake (AC5-FR).
         run: |
           set -euo pipefail
           extra=()
-          # fno-mail and fno-proto version on their own. A version not on
-          # crates.io yet resolves through the tree, as release publishes it
-          # first. A version already there is what release will skip, so the
-          # dry run verifies against the registry copy: an API change merged
-          # without a version bump fails here, not at release.
-          for sib in fno-mail fno-proto; do
+          # The fno-mail, fno-proto and fno-agent versions bump on their
+          # own. A
+          # version not on crates.io yet resolves through the tree, as
+          # release publishes it first. A version already there is what
+          # release will skip, so the dry run verifies against the registry
+          # copy: an API change merged without a version bump fails here,
+          # not at release.
+          for sib in fno-mail fno-proto fno-agent; do
             # Patch only what this crate depends on: an unused patch makes
             # cargo rewrite the lockfile, and the dry run refuses a dirty tree.
             grep -qE "^${sib} *=" "${{ matrix.dir }}/Cargo.toml" || continue
@@ -70,3 +178,8 @@ jobs:
             fi
           done
           cargo publish --dry-run --manifest-path "${{ matrix.dir }}/Cargo.toml" "${extra[@]}"
+      - name: Packaged size gate
+        # The dry run leaves the .crate in target/package. Refuse over 9.5
+        # MiB so the crates.io 10 MiB upload cap (413 at release publish) is
+        # caught here, on the PR, not at release.
+        run: bash scripts/release/check-crate-size.sh "${{ matrix.crate }}" "${{ matrix.dir }}"

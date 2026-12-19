@@ -258,7 +258,7 @@ pub struct Seams {
     pub scope_read: Arc<dyn Fn(&str, &[Value]) -> ScopeRead + Send + Sync>,
     /// The dispatch seam: `None` uses the real detached walk spawn.
     pub dispatch: Option<Box<dyn FnMut(&Target, &str, Option<&str>, Option<&str>, bool) -> bool>>,
-    /// The durable ceiling question, already deduped by the caller.
+    /// The ceiling notice, already deduped by the caller.
     pub ask: Box<dyn FnMut(&Target, i64, i64, &str)>,
     /// The journal emitter (kind, payload).
     pub emit: Box<dyn Fn(&str, Value)>,
@@ -810,8 +810,7 @@ fn projection_rows(questions_path: &Path, mode: &str, query: &Value) -> Result<V
         .ok_or_else(|| "projection door answered without rows".to_string())
 }
 
-/// The durable ceiling question: one per scope per marker, deduped through
-/// the shared already-asked fold over the machine's outstanding listing.
+/// The ceiling notice: one per scope per marker per day.
 fn ask_marker_question(target: &Target, count: i64, ceiling: i64, marker: &str) {
     let (question, ask) = if marker == SUCCESSOR_CEILING_MARKER {
         (
@@ -838,46 +837,18 @@ fn ask_marker_question(target: &Target, count: i64, ceiling: i64, marker: &str) 
             ),
         )
     };
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let src = crate::outstanding::sources(&cwd);
-    let existing = crate::outstanding::collect(&src, Ok(Vec::new()))
-        .ok()
-        .and_then(|o| {
-            let needle = format!("[{marker}:{}]", target.scope);
-            o.questions
-                .iter()
-                .find(|q| q.question.contains(&needle))
-                .map(|q| q.id.clone())
-        });
-    if existing.is_some() {
-        return;
-    }
-    // The marker prefix is the dedupe key's other half: the next pass finds
-    // the question by the same `[{marker}:{scope}]` needle it stores. The
-    // subject keys the outbox row, because the count in the text moves.
-    let stored = format!("[{marker}:{}] {question}", target.scope);
-    let mut data = serde_json::Map::new();
-    data.insert("question".into(), json!(stored));
-    data.insert(
-        "subject".into(),
-        json!(format!("{marker}:{}", target.scope)),
+    // A spent budget is a status for the operator, not a question: it names
+    // no node and no options. One notice per scope and marker per UTC day;
+    // the signal store holds the repeat passes.
+    let day: String = iso_stamp(now_epoch()).chars().take(10).collect();
+    crate::operator_notice::notify_signal(
+        &format!("{marker}:{}", target.scope),
+        &day,
+        "lead respawn held",
+        &format!("{question} Next: {ask}."),
+        Some("fno agent hq"),
+        0,
     );
-    data.insert("cwd".into(), json!(target.root.display().to_string()));
-    data.insert("ask".into(), json!(ask));
-    crate::identity::stamp_person(&mut data);
-    let envelope = json!({
-        "ts": iso_stamp(now_epoch()),
-        "type": "operator_question",
-        "source": "daemon",
-        "data": data,
-    });
-    // events-discipline:allow: the space journal the question door appends
-    // to; the raw writes in this window are the walk's wake log.
-    let journal = crate::paths::space_dir(&target.root).join("events.jsonl");
-    let index = crate::provider_cap::questions_path(&AgentsHome::from_env());
-    if let Err(error) = crate::numbers::mint::file_question(envelope, journal, index) {
-        eprintln!("lead-wake-triggers: the ceiling question could not be raised: {error}");
-    }
 }
 
 /// The real walk spawn, detached in its own process group, the wake log as

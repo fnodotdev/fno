@@ -14,6 +14,8 @@ use crate::state::RegistryEntry;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// One session candidate, the row shape every source yields.
 #[derive(Debug, Clone, Default)]
@@ -120,11 +122,39 @@ impl Sources {
             recency_s: recency_seconds(),
             live_procs: sources::live_claude_procs(),
             loaded_threads: sources::codex_loaded_threads(),
-            bg_socket_pids: crate::footprint_cause::bg_socket_pid_map(None)
-                .into_iter()
-                .collect(),
+            bg_socket_pids: cached_socket_pids(),
         }
     }
+}
+
+/// How long one `lsof` read of the bg socket farm stays good. One `send` runs
+/// one to three sweeps back to back, and the read costs 1 to 8s under load.
+const SOCKET_PIDS_TTL: Duration = Duration::from_secs(10);
+
+static SOCKET_PIDS: Mutex<Option<(Instant, Vec<(String, u32)>)>> = Mutex::new(None);
+
+fn cached_socket_pids() -> Vec<(String, u32)> {
+    let mut slot = SOCKET_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+    socket_pids_through(&mut slot, Instant::now(), || {
+        crate::footprint_cause::bg_socket_pid_map(None)
+            .into_iter()
+            .collect()
+    })
+}
+
+fn socket_pids_through(
+    slot: &mut Option<(Instant, Vec<(String, u32)>)>,
+    now: Instant,
+    read: impl FnOnce() -> Vec<(String, u32)>,
+) -> Vec<(String, u32)> {
+    if let Some((at, pids)) = slot.as_ref() {
+        if now.saturating_duration_since(*at) < SOCKET_PIDS_TTL {
+            return pids.clone();
+        }
+    }
+    let pids = read();
+    *slot = Some((now, pids.clone()));
+    pids
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {
@@ -458,31 +488,5 @@ pub fn run_discovered_json(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn candidate(agent: &str, sid: &str) -> Candidate {
-        Candidate {
-            session_id: sid.to_string(),
-            short_id: crate::identity::canonical_handle(sid),
-            agent: agent.to_string(),
-            ..Candidate::default()
-        }
-    }
-
-    #[test]
-    fn identity_is_harness_and_id_never_the_id_alone() {
-        let mut claude = candidate("claude", "ABCDEF01-x");
-        claude.cwd = String::new();
-        let mut upper = candidate("claude", "abcdef01-X");
-        upper.cwd = "/repo".to_string();
-        upper.name = Some("named".to_string());
-        let codex = candidate("codex", "abcdef01-x");
-        let live = dedup_candidates(vec![claude, upper, codex]);
-        assert_eq!(live.len(), 2);
-        assert_eq!(live[0].session_id, "ABCDEF01-x");
-        assert_eq!(live[0].cwd, "/repo");
-        assert_eq!(live[0].name.as_deref(), Some("named"));
-        assert_eq!(live[1].agent, "codex");
-    }
-}
+#[path = "discovered_sessions_tests.rs"]
+mod tests;

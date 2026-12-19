@@ -1,13 +1,13 @@
 //! Ship-gate verifier advisory: judge the shipped diff against the plan's
-//! acceptance criteria and record a `verifier_verdict` event plus a ledger
-//! stamp. The event is canonical; the ledger row is a denormalized
-//! convenience. Advisory-only: a spawn failure, timeout, or parse miss
+//! acceptance criteria and record a `verifier_verdict` event. The run row
+//! carries the same verdict, set when finalize builds it. Advisory-only: a
+//! spawn failure, timeout, or parse miss
 //! records verdict `error` (a doc ship or an AC-free plan records
 //! `not_applicable`), and no failure on this path wedges the loop.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::events::now_rfc3339 as now_rfc3339_utc;
 
@@ -197,88 +197,6 @@ fn recorded_verdict(session_id: &str, events_path: &Path) -> Option<String> {
     verdict
 }
 
-/// Denormalize the verdict onto this session's ledger rows (the same
-/// `/tmp` flock the cost writer holds). Best-effort: every failure prints
-/// and returns false; the event is canonical. Dropping the lock file
-/// releases the flock on every return path.
-fn stamp_ledger(session_id: &str, verdict: &str, ledger_path: &Path) -> bool {
-    if session_id.is_empty() || !ledger_path.exists() {
-        return false;
-    }
-    use std::os::fd::AsRawFd;
-    let lock_file = match fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(crate::ledger_axes::LOCK_PATH)
-    {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            return false;
-        }
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            break;
-        }
-        if Instant::now() >= deadline {
-            eprintln!("verify_advise: ledger lock busy; skipping stamp (event is canonical)");
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let text = match fs::read_to_string(ledger_path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            return false;
-        }
-    };
-    let mut doc: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    let has_entries = doc.get("entries").is_some_and(|v| v.is_array());
-    let entries: &mut Vec<serde_json::Value> = if has_entries {
-        doc.get_mut("entries")
-            .and_then(|v| v.as_array_mut())
-            .unwrap()
-    } else {
-        match doc.as_array_mut() {
-            Some(a) => a,
-            None => return false,
-        }
-    };
-    let mut hit = false;
-    for entry in entries.iter_mut() {
-        let Some(obj) = entry.as_object_mut() else {
-            continue;
-        };
-        let matches = obj.get("fno_id").and_then(|v| v.as_str()) == Some(session_id)
-            || obj.get("session_id").and_then(|v| v.as_str()) == Some(session_id);
-        if matches {
-            obj.insert(
-                "verifier_verdict".to_string(),
-                serde_json::Value::String(verdict.to_string()),
-            );
-            hit = true;
-        }
-    }
-    if !hit {
-        return false;
-    }
-    match crate::ledger_axes::write_ledger(ledger_path, &doc) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("verify_advise: ledger stamp failed: {e}");
-            false
-        }
-    }
-}
-
 /// The spawn seam finalize passes its own verifier through.
 pub(crate) type Spawn<'a> = &'a dyn Fn(&str, &Path, &str) -> Result<(i32, String, String), String>;
 
@@ -354,12 +272,12 @@ pub(crate) struct AdviseArgs {
     pub(crate) cwd: PathBuf,
     pub(crate) project_events: PathBuf,
     pub(crate) global_events: PathBuf,
-    pub(crate) ledger: PathBuf,
 }
 
 /// Record the advisory verdict: reuse a verdict already in the project log,
 /// otherwise spawn the verifier once; mirror the event to every log still
-/// missing it; stamp the ledger best-effort. Never fails the caller.
+/// missing it. Never fails the caller; the run row carries the verdict at
+/// build time.
 pub(crate) fn run(args: &AdviseArgs, spawn: Spawn<'_>) -> String {
     let prior = recorded_verdict(&args.session_id, &args.project_events);
     let verdict = match prior {
@@ -413,128 +331,10 @@ pub(crate) fn run(args: &AdviseArgs, spawn: Spawn<'_>) -> String {
             }
         }
     }
-    let _ = stamp_ledger(&args.session_id, &verdict, &args.ledger);
     eprintln!("verify_advise: verdict={verdict}");
     verdict
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Tests 1-3 touch the shared /tmp ledger lock the production stamp path
-    // holds, and the lib suite runs multithreaded: a sibling stamp would
-    // race the busy-lock expectation. Serialize the lock-touching tests.
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn lock_guard() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[test]
-    fn run_records_prior_event_and_backfills_global() {
-        let _g = lock_guard();
-        let tmp = tempfile::TempDir::new().unwrap();
-        let project = tmp.path().join("project-events.jsonl");
-        fs::write(
-            &project,
-            concat!(
-                r#"{"ts":"t","type":"verifier_verdict","source":"target","data":{"graph_node_id":null,"pr_number":null,"verdict":"pass","source":"ship-gate","session_id":"S1"}}"#,
-                "\n"
-            ),
-        )
-        .unwrap();
-        let global = tmp.path().join("global-events.jsonl");
-        let ledger = tmp.path().join("ledger.json");
-        let cwd = tmp.path().join("cwd");
-        fs::create_dir_all(&cwd).unwrap();
-        let never_spawn =
-            |_prompt: &str, _cwd: &Path, _sid: &str| -> Result<(i32, String, String), String> {
-                panic!("no verifier spawn when a prior verdict is recorded");
-            };
-        let args = AdviseArgs {
-            node_id: Some(String::new()),
-            plan_path: None,
-            session_id: "S1".to_string(),
-            reason: "DonePRGreen".to_string(),
-            cwd: cwd.clone(),
-            project_events: project.clone(),
-            global_events: global.clone(),
-            ledger: ledger.clone(),
-        };
-        let verdict = run(&args, &never_spawn);
-        assert_eq!(verdict, "pass");
-        let q = crate::event_store::EventQuery::of_types(&["verifier_verdict"]);
-        let rows = crate::event_store::query_events(&global, &q).unwrap();
-        assert_eq!(rows.len(), 1, "backfill commits exactly one store row");
-        let backfilled = rows[0].line.clone();
-        assert!(backfilled.contains(r#""type":"verifier_verdict""#));
-        assert!(backfilled.contains(r#""session_id":"S1""#));
-        assert!(backfilled.contains(r#""verdict":"pass""#));
-        assert!(backfilled.contains(r#""source":"ship-gate""#));
-        assert_eq!(fs::read_to_string(&project).unwrap().lines().count(), 1);
-        assert!(!ledger.exists());
-        let _ = run(&args, &never_spawn);
-        let after = crate::event_store::query_events(&global, &q).unwrap();
-        assert_eq!(after.len(), rows.len(), "second run must not re-backfill");
-        assert_eq!(after[0].line, backfilled);
-        assert_eq!(fs::read_to_string(&project).unwrap().lines().count(), 1);
-    }
-
-    #[test]
-    fn stamp_ledger_refuses_when_lock_busy() {
-        let _g = lock_guard();
-        use std::os::fd::AsRawFd;
-        let tmp = tempfile::TempDir::new().unwrap();
-        let ledger = tmp.path().join("ledger.json");
-        fs::write(&ledger, r#"{"entries":[{"session_id":"S1"}]}"#).unwrap();
-        let blocker = fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .open(crate::ledger_axes::LOCK_PATH)
-            .unwrap();
-        unsafe {
-            assert_eq!(
-                libc::flock(blocker.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB),
-                0
-            );
-        }
-        let started = std::time::Instant::now();
-        assert!(!stamp_ledger("S1", "pass", &ledger));
-        assert!(started.elapsed() >= std::time::Duration::from_secs(4));
-        drop(blocker); // closing the fd releases the flock
-        assert!(stamp_ledger("S1", "pass", &ledger));
-    }
-
-    #[test]
-    fn decide_verdict_unparseable_reply_is_error() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let d = tmp.path();
-        fs::write(
-            d.join("plan.md"),
-            "## Acceptance Criteria\n\nAC1-HP: it works\n",
-        )
-        .unwrap();
-        let timeout_spawn =
-            |_prompt: &str, _cwd: &Path, _sid: &str| -> Result<(i32, String, String), String> {
-                Ok((
-                    124,
-                    String::new(),
-                    "reader timed out after 120s: model lane slow or provider wait".to_string(),
-                ))
-            };
-        assert_eq!(
-            decide_verdict("DonePRGreen", Some("plan.md"), d, "S9", &timeout_spawn),
-            "error"
-        );
-        let err_spawn =
-            |_prompt: &str, _cwd: &Path, _sid: &str| -> Result<(i32, String, String), String> {
-                Err("spawn broke".to_string())
-            };
-        assert_eq!(
-            decide_verdict("DonePRGreen", Some("plan.md"), d, "S9", &err_spawn),
-            "error"
-        );
-    }
-}
+#[path = "verify_advise_tests.rs"]
+mod tests;

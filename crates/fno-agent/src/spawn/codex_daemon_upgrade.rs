@@ -9,6 +9,7 @@
 //! success-shaped line. Never a blind retry. This module is the ONLY caller
 //! of the vendor restart (exactly one writer).
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::codex_daemon_readiness::{codex_daemon_readiness, CodexDaemonReadiness, VersionVerdict};
 use crate::codex_inject::{
     connect_app_server, loaded_list_request_json, parse_loaded_list_response,
@@ -381,43 +382,8 @@ async fn verify_after_restart(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{snapshot_refusal, SnapshotThread};
-
-    fn thread(id: &str, status: Option<&str>) -> SnapshotThread {
-        SnapshotThread {
-            id: id.to_string(),
-            cwd: "/tmp/x".to_string(),
-            status: status.map(str::to_string),
-            fno_row: None,
-        }
-    }
-
-    #[test]
-    fn refusal_holds_on_active_systemerror_and_unreadable() {
-        let idle = vec![thread("a", Some("idle")), thread("b", Some("notLoaded"))];
-        assert_eq!(snapshot_refusal(&idle), None, "idle and notLoaded are safe");
-
-        let active = vec![thread("a", Some("idle")), thread("b", Some("active"))];
-        assert!(
-            snapshot_refusal(&active)
-                .expect("active refuses")
-                .contains("b"),
-            "the refusal names the holding thread"
-        );
-
-        let error = vec![thread("c", Some("systemError"))];
-        assert!(snapshot_refusal(&error)
-            .expect("systemError refuses")
-            .contains("c"));
-
-        let unreadable = vec![thread("d", None)];
-        assert!(
-            snapshot_refusal(&unreadable).is_some(),
-            "unreadable status refuses"
-        );
-    }
-}
+#[path = "codex_daemon_upgrade_tests.rs"]
+mod tests;
 
 /// The vendor restart command: `codex app-server daemon restart` under the
 /// resolved CODEX_HOME, holding the launching terminal's Rex markers out.
@@ -444,7 +410,8 @@ fn vendor_restart(codex: &Path) -> Result<(), String> {
     let codex = codex.to_path_buf();
     let waited = std::thread::spawn(move || {
         let mut cmd = vendor_restart_command(&codex);
-        cmd.output().map_err(|e| format!("run codex: {e}"))
+        cmd.output_bounded(LOCAL_SECS)
+            .map_err(|e| format!("run codex: {e}"))
     });
     let output = waited
         .join()

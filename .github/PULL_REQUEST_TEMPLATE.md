@@ -10,7 +10,7 @@
 
 ## How was it tested?
 
-<!-- Commands you ran, e.g. `cd cli && uv run pytest`, `cargo test`, manual steps. -->
+<!-- Commands you ran, e.g. `cargo test`, `fno doctor test <paths>`, manual steps. -->
 
 ## Checklist
 

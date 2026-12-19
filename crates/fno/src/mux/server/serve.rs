@@ -23,6 +23,7 @@ pub(super) async fn serve(
     // Attached-client count for the periodic readers: Core owns the
     // sender; each reader holds a receiver as its work gate + 0->1 wakeup.
     let (client_count_tx, client_count_rx) = watch::channel(0usize);
+    crate::squad_store::scope_to_server(&session_name);
     let persisted_pane_floor = crate::squad_store::load().next_pane_id;
     let initial_agents = read_guard_agents().await;
     let next_pane_id = pane_id_floor(
@@ -40,8 +41,11 @@ pub(super) async fn serve(
     );
 
     spawn_registry_reader(core_tx.clone(), client_count_rx.clone());
+    tokio::task::spawn_blocking(pasted_images::sweep_dead_sessions);
 
     crate::board_reader::spawn(core_tx.clone(), client_count_rx.clone());
+
+    super::row_set::pr_status_sweep::spawn();
 
     spawn_pane_stats_tick(core_tx.clone());
 
@@ -187,19 +191,20 @@ fn new_core(
         wheel_passthrough_rate: crate::digest_overlay::wheel_passthrough_rate(
             &std::env::current_dir().unwrap_or_default(),
         ),
-        fno_token_claims: HashMap::new(),
-        link_click_claims: HashMap::new(),
+        click_claims: HashMap::new(),
         touch_emit_failures: Arc::new(AtomicU64::new(0)),
         started_at: crate::server_stats::stamp_now(),
         client_count: client_count_tx,
         seen: HashSet::new(),
         attached: HashMap::new(),
+        guests: HashMap::new(),
         worker_pane: HashMap::new(),
         worker_session_pane: HashMap::new(),
         held_workers: HashMap::new(),
         detached_panes: HashMap::new(),
         diff_pane: None,
         recall: crate::server::focus_recall::FocusRecall::default(),
+        shell_runs: Default::default(),
         portals: BTreeMap::new(),
         portal_noticed: false,
         squad_members: HashMap::new(),

@@ -138,26 +138,6 @@ pub(crate) enum FileError {
     Write(String),
 }
 
-/// File a question the machine raised: numbered now, or queued (`Ok(None)`).
-pub(crate) fn file_question(
-    mut event: Value,
-    journal: PathBuf,
-    index: PathBuf,
-) -> Result<Option<String>, FileError> {
-    let Some(id) = super::mint_key()? else {
-        queue(&Queued::Question {
-            event,
-            journal,
-            index,
-        })?;
-        return Ok(None);
-    };
-    stamp(&mut event, "question_id", &id);
-    crate::question_intake::append_question_event(&event, &journal, &index)
-        .map_err(|(_, line)| FileError::Write(line))?;
-    Ok(Some(id))
-}
-
 /// Write the id into a record, and into its span: the row is the span.
 fn stamp(event: &mut Value, field: &str, id: &str) {
     if let Some(data) = event.pointer_mut("/data").and_then(Value::as_object_mut) {
@@ -392,7 +372,10 @@ fn follow_up(queued: &Queued, label: &str) {
         After::Law { sweep } => crate::law_match::after_law(label, subject, decision, sweep),
         After::Decide { question } => {
             let authority = data.authority_source.as_deref();
-            if let Some(line) = crate::pr_admission::after_record(subject, decision, authority) {
+            let supersedes = data.supersedes.as_deref();
+            if let Some(line) =
+                crate::pr_admission::after_record(subject, decision, authority, supersedes)
+            {
                 eprintln!("{line}");
             }
             crate::decide_door::after_decide(

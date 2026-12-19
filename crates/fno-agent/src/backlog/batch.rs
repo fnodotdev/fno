@@ -7,6 +7,8 @@
 //! Exit codes: open 3 exists / 1 invalid; join 2 no-batch / 4 full / 1
 //! invalid; ship 2 abandoned / 3 noop / 0 shipped; prepare always 0
 //! (fail-safe solo); the rest 0 or 1.
+use crate::bounded_cmd::OutputBounded;
+use crate::bounded_cmd::LOCAL_SECS;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -529,7 +531,7 @@ fn should_close(batch: Option<&Value>, next_node: Option<&Value>) -> (bool, Stri
 fn get_node(node_id: &str) -> Option<Value> {
     let out = std::process::Command::new(std::env::current_exe().ok()?)
         .args(["backlog", "get", node_id])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -555,7 +557,7 @@ fn peek_next(project: Option<&str>, mission: Option<&str>) -> Result<Option<Valu
         cmd.args(["--mission", m]);
     }
     let out = cmd
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("fno backlog next spawn failed: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -926,7 +928,7 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
     let fetch = std::process::Command::new("git")
         .args(["fetch", remote, refname, "--quiet"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(crate::bounded_cmd::NET_SECS);
     match fetch {
         Err(_) => {
             return (
@@ -948,7 +950,7 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
         std::process::Command::new("git")
             .args(args)
             .current_dir(cwd)
-            .output()
+            .output_bounded(LOCAL_SECS)
             .ok()
     };
     let mb = run_git(&["merge-base", "HEAD", &compare]);
@@ -1127,7 +1129,7 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
                 "--cwd",
                 &worktree,
             ])
-            .output();
+            .output_bounded(LOCAL_SECS);
         if let Ok(dup) = dup {
             if !dup.status.success() {
                 let detail = String::from_utf8_lossy(&dup.stderr).trim().to_string();
@@ -1151,7 +1153,7 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
         let pushed = std::process::Command::new("git")
             .args(["push", "-u", "origin", &branch])
             .current_dir(&wt)
-            .output();
+            .output_bounded(crate::bounded_cmd::NET_SECS);
         match pushed {
             Ok(p) if p.status.success() => {}
             Ok(p) => {
@@ -1554,33 +1556,9 @@ fn batch_ship_closeable(rest: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_domain_guard_refuses_paths_and_traversal() {
-        assert!(safe_domain("code").is_ok());
-        assert!(safe_domain("a/b").is_err());
-        assert!(safe_domain("..").is_err());
-        assert!(safe_domain("").is_err());
-    }
-}
+#[path = "batch_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod door_tests {
-    use super::*;
-
-    #[test]
-    fn join_is_idempotent_and_the_ceiling_refuses() {
-        let dir = tempfile::TempDir::new().unwrap();
-        open_batch("code", "feature/a", "/tmp/wt-a", 2, dir.path()).unwrap();
-        let once = join_batch("code", "x-node0001", "s", dir.path()).unwrap();
-        let twice = join_batch("code", "x-node0001", "s", dir.path()).unwrap();
-        assert_eq!(member_ids(&once).len(), 1);
-        assert_eq!(member_ids(&twice).len(), 1, "idempotent re-join");
-        join_batch("code", "x-node0002", "s", dir.path()).unwrap();
-        let (message, code) = join_batch("code", "x-node0003", "s", dir.path()).unwrap_err();
-        assert_eq!(code, 4, "the full exit");
-        assert!(message.contains("is full"), "{message}");
-    }
-}
+#[path = "door_tests.rs"]
+mod door_tests;

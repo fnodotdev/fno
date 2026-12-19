@@ -74,8 +74,8 @@ Options:
   -k, --kind TEXT      Filter to one kind (deferred | oos-bug | backfill).
   --session-id TEXT    Filter to rows recorded under this session id.
                        Repeatable.
-  --pr-number INTEGER  Resolve the merged PR's owning session(s) from
-                       ledger.json and filter to them. Mutually exclusive with
+  --pr-number INTEGER  Resolve the merged PR's owning session(s) from the
+                       run history and filter to them. Mutually exclusive with
                        --session-id.
   -A, --all            Read the whole ledger, not just this session's rows.
   -J, --json           One JSON object per line. With --pr-number, one object
@@ -657,6 +657,12 @@ pub(crate) fn scope_rows(
         .collect()
 }
 
+/// Every row of the ledger, every session: the `list --all --json` read.
+/// `None` when the ledger cannot be read.
+pub(crate) fn read_all() -> Option<Vec<Value>> {
+    ledger::read_carveouts(&ledger_root(), None).ok()
+}
+
 fn cmd_list(args: &[String]) -> i32 {
     let parsed = match parse(
         args,
@@ -699,9 +705,9 @@ fn cmd_list(args: &[String]) -> i32 {
     if let Some(pr) = pr {
         let gh: &crate::retro::harvest::GhRunner = &crate::retro::harvest::default_gh_runner;
         let slug = crate::retro::cli::current_repo_slug(gh);
-        let ledger_json = crate::paths_cli::ledger_json(&cwd());
+        let runs_journal = crate::paths_cli::global_events_json(&cwd());
         (sessions, reason) =
-            crate::ledger_axes::pr_sessions(Some(&ledger_json), pr, slug.as_deref());
+            crate::ledger_axes::pr_sessions(Some(&runs_journal), pr, slug.as_deref());
     }
 
     // The default scope is this session. --all restores the global read for
@@ -853,21 +859,5 @@ fn internal_session() -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_ownerless_row_rides_only_the_default_scope() {
-        let rows = vec![
-            json!({"id": "a", "session_id": "s1"}),
-            json!({"id": "b", "session_id": null}),
-            json!({"id": "c", "session_id": "s2"}),
-        ];
-        let want = ["s1".to_string()];
-        let ids = |rows: Vec<Value>| -> Vec<String> {
-            rows.iter().map(|r| py_str(r.get("id"))).collect()
-        };
-        assert_eq!(ids(scope_rows(rows.clone(), Some(&want), false)), ["a"]);
-        assert_eq!(ids(scope_rows(rows, Some(&want), true)), ["a", "b"]);
-    }
-}
+#[path = "carveout_tests.rs"]
+mod tests;

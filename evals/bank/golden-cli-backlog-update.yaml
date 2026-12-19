@@ -4,7 +4,7 @@ id: golden-cli-backlog-update
 tier: capability
 grade:
   - kind: exit
-    command: "fno backlog --help 2>&1 | grep -Eq '^ +update '"
+    command: "fno backlog --help 2>&1 | tee \"${FNO_EVALS_PROBE_OUT:-/dev/null}\" | grep -Eq '^ +update '"
     expect: 0
 timeout_minutes: 5
 tags: [golden]

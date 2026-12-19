@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
-use crate::mux_cli::{self, Resolution};
+use crate::mux_cli::selector::{registry_rows_or, resolve_node_tier, resolve_selector, Resolution};
+use crate::mux_cli::{self};
 use crate::observe::{default_name, spawn_keys};
 use crate::proto::{self, ClientMsg, Frame, LinkHello, MouseEvent, ServerMsg};
 use crate::screen::Screen;
@@ -106,11 +107,11 @@ pub fn attach_command(bin: &Path, name: &str) -> std::process::Command {
 pub fn serve(args: &LinkArgs) -> Door {
     const COMMAND: &str = "fno mux serve --link";
     let session = mux_cli::resolve_session(args.session.as_deref(), None);
-    let (rows, now) = match mux_cli::registry_rows_or(COMMAND) {
+    let (rows, now) = match registry_rows_or(COMMAND) {
         Ok(read) => read,
         Err(_) => return Door::Exit(EXIT_RETRY),
     };
-    let row = match mux_cli::resolve_selector(&rows, &args.key, now) {
+    let row = match resolve_selector(&rows, &args.key, now) {
         Resolution::Found(row) => *row,
         Resolution::Ambiguous(_) => {
             eprintln!(
@@ -119,10 +120,15 @@ pub fn serve(args: &LinkArgs) -> Door {
             );
             return Door::Exit(EXIT_GONE);
         }
-        Resolution::NotFound => {
-            eprintln!("{COMMAND}: no row answers {:?} on this machine", args.key);
-            return Door::Exit(EXIT_GONE);
-        }
+        Resolution::NotFound => match resolve_node_tier(COMMAND, &args.key, now, &rows) {
+            // The tier prints its own refusal; the door keeps its exit class.
+            Some(Ok(row)) => row,
+            Some(Err(_)) => return Door::Exit(EXIT_GONE),
+            None => {
+                eprintln!("{COMMAND}: no row answers {:?} on this machine", args.key);
+                return Door::Exit(EXIT_GONE);
+            }
+        },
     };
     let pane = row
         .mux

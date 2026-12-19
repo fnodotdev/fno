@@ -7,7 +7,9 @@
 //! resolves (a transient pid would read stale at once), and the session id.
 
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -147,7 +149,7 @@ fn open_row_to_end<'a>(
 /// (the port of `store._observe_model` -> `provenance.observed`). Only claude
 /// and codex keep a per-session file; a prefix-shaped id can never be proven
 /// to be this session, so it reads `unreadable`. Never fails a stamp.
-fn observe_model(harness: &str, session_id: &str) -> Value {
+pub(crate) fn observe_model(harness: &str, session_id: &str) -> Value {
     match harness.as_harness() {
         Harness::Claude | Harness::Codex => {}
         _ => return json!({"kind": "not-file-backed"}),
@@ -160,10 +162,9 @@ fn observe_model(harness: &str, session_id: &str) -> Value {
         });
     }
     let path = match harness.as_harness() {
-        Harness::Claude => {
-            let projects = crate::claude_drive::claude_projects_dir();
-            super::super::claude_transcript_paths::resolve_transcript(&projects, session_id)
-        }
+        Harness::Claude => claude_transcript_roots().iter().find_map(|projects| {
+            super::super::claude_transcript_paths::resolve_transcript(projects, session_id)
+        }),
         _ => crate::codex_store::codex_rollout_path(None, session_id),
     };
     let Some(path) = path else {
@@ -172,74 +173,108 @@ fn observe_model(harness: &str, session_id: &str) -> Value {
     read_transcript_model(harness, &path)
 }
 
-/// The bounded tail read (256 KiB) with the per-harness model reader; a torn
-/// final line stays `unreadable` and corrects itself on the next stamp.
+/// Every claude projects root a transcript can live under: the ambient one,
+/// then each configured isolated account's. A pinned
+/// `FNO_CLAUDE_PROJECTS_DIR` is the only root, so a fixture never picks up an
+/// ambient sibling.
+fn claude_transcript_roots() -> Vec<PathBuf> {
+    let mut roots = crate::claude_drive::claude_projects_dirs();
+    if std::env::var_os(crate::claude_drive::PROJECTS_DIR_ENV).is_none() {
+        roots.extend(
+            crate::claude_roster::isolated_account_dirs()
+                .into_iter()
+                .map(|(_, dir)| dir.join("projects")),
+        );
+    }
+    roots
+}
+
+/// The model one window of transcript lines names: the last real model, how
+/// many records named one, and whether a `<synthetic>` placeholder appeared.
+fn scan_model_window(harness: &Harness, text: &str) -> (Option<String>, usize, bool) {
+    let (mut last, mut samples, mut synthetic) = (None, 0usize, false);
+    for line in text.lines() {
+        let Ok(rec) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let model = match harness {
+            Harness::Claude => (rec.get("type").and_then(Value::as_str) == Some("assistant"))
+                .then(|| rec.get("message")?.get("model")?.as_str())
+                .flatten(),
+            _ => (rec.get("type").and_then(Value::as_str) == Some("turn_context"))
+                .then(|| rec.get("payload")?.get("model")?.as_str())
+                .flatten(),
+        };
+        match model {
+            Some("<synthetic>") => synthetic = true,
+            Some(m) if !m.is_empty() => {
+                last = Some(m.to_string());
+                samples += 1;
+            }
+            _ => {}
+        }
+    }
+    (last, samples, synthetic)
+}
+
+/// The bounded read (256 KiB windows) with the per-harness model reader. The
+/// tail answers first. A codex rollout records its `turn_context` near the
+/// top, so a long one whose tail names no model falls back to the head. A
+/// transcript whose only assistant message is `<synthetic>` (a limit or error
+/// before any model ran) reads `synthetic-only`, not work. A torn final line
+/// stays `unreadable` and corrects itself on the next stamp.
 fn read_transcript_model(harness: &str, path: &PathBuf) -> Value {
-    const TAIL: u64 = 256 * 1024;
+    use std::io::{Read, Seek, SeekFrom};
+    const WINDOW: u64 = 256 * 1024;
     let harness = Harness::parse(harness);
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(mut file) = std::fs::File::open(path) else {
         return json!({"kind": "no-transcript"});
     };
-    let size = meta.len();
-    let windowed = size > TAIL;
-    let Ok(blob) = std::fs::read(path) else {
-        return json!({"kind": "unreadable", "reason": "read failed"});
+    let Ok(size) = file.metadata().map(|m| m.len()) else {
+        return json!({"kind": "no-transcript"});
     };
-    let start = if windowed { (size - TAIL) as usize } else { 0 };
-    let text = String::from_utf8_lossy(&blob[start..]).into_owned();
+    let windowed = size > WINDOW;
+    let mut blob = Vec::new();
+    let read = file
+        .seek(SeekFrom::Start(if windowed { size - WINDOW } else { 0 }))
+        .and_then(|_| file.read_to_end(&mut blob));
+    if read.is_err() {
+        return json!({"kind": "unreadable", "reason": "read failed"});
+    }
+    let text = String::from_utf8_lossy(&blob).into_owned();
     if text.is_empty() {
         return json!({"kind": "no-model-yet"});
     }
     if !text.ends_with('\n') {
         return json!({"kind": "unreadable", "reason": "torn final line (mid-write)"});
     }
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if windowed {
-        lines.remove(0);
-    }
-    let mut last: Option<String> = None;
-    let mut samples = 0usize;
-    for line in &lines {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(rec) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let model = match harness {
-            Harness::Claude => {
-                if rec.get("type").and_then(Value::as_str) != Some("assistant") {
-                    None
-                } else {
-                    rec.get("message")
-                        .and_then(|m| m.get("model"))
-                        .and_then(Value::as_str)
-                        .filter(|m| *m != "<synthetic>")
-                        .map(str::to_string)
-                }
-            }
-            _ => {
-                if rec.get("type").and_then(Value::as_str) != Some("turn_context") {
-                    None
-                } else {
-                    rec.get("payload")
-                        .and_then(|p| p.get("model"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                }
-            }
-        };
-        if let Some(model) = model {
-            if !model.is_empty() {
-                last = Some(model);
-                samples += 1;
+    // A windowed tail starts mid-line: drop the partial first line.
+    let tail = if windowed {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        text.as_str()
+    };
+    let (mut last, mut samples, mut synthetic) = scan_model_window(&harness, tail);
+    if last.is_none() && windowed {
+        let mut head = vec![0u8; WINDOW as usize];
+        let head_read = file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_exact(&mut head));
+        if head_read.is_ok() {
+            let head = String::from_utf8_lossy(&head);
+            // The head window ends mid-line: keep whole lines only.
+            let whole = head.rsplit_once('\n').map_or("", |(lines, _)| lines);
+            let (head_last, head_samples, head_synthetic) = scan_model_window(&harness, whole);
+            synthetic |= head_synthetic;
+            if head_last.is_some() {
+                (last, samples) = (head_last, head_samples);
             }
         }
     }
     match last {
-        None => json!({"kind": "no-model-yet"}),
         Some(model) => json!({"kind": "observed", "model": model, "samples": samples}),
+        None if synthetic => json!({"kind": "synthetic-only"}),
+        None => json!({"kind": "no-model-yet"}),
     }
 }
 
@@ -319,7 +354,10 @@ fn run_open(args: &[String]) -> i32 {
     // A claim this session already holds - the spawn handover, or the
     // session's own target claim on an unplanned node - is planned under.
     let own_target = format!("target-session:{s}");
-    for own in own_handover_holder(&s).into_iter().chain([own_target]) {
+    for own in own_handover_claim(&s, rec.as_ref())
+        .into_iter()
+        .chain([own_target])
+    {
         let own_held = rec.as_ref().map(|r| r.holder == own).unwrap_or(false);
         if own_held
             && matches!(
@@ -427,6 +465,26 @@ fn own_handover_holder(session_id: &str) -> Option<String> {
         }
     }
     roster_name_for_session(session_id).map(|name| format!("{HANDOVER_HOLDER_PREFIX}{name}"))
+}
+
+/// The spawn-handover holder this session owns on the claim `rec`, or None.
+/// The claim's own holder is judged by the one own-session check `target
+/// start` uses, so a thread whose ambient identity does not resolve (an
+/// inherited foreign-family marker) still joins the window naming it. The
+/// env and roster lookup stays as the fallback for a claim the check cannot
+/// see.
+fn own_handover_claim(
+    session_id: &str,
+    rec: Option<&crate::claims::ClaimRecord>,
+) -> Option<String> {
+    if let Some(rec) = rec {
+        if rec.holder.starts_with(HANDOVER_HOLDER_PREFIX)
+            && crate::gate::target_start::claim_names_current_session(&rec.holder, rec)
+        {
+            return Some(rec.holder.clone());
+        }
+    }
+    own_handover_holder(session_id)
 }
 
 /// The roster name bound to this harness session id, or None. Two DIFFERENT
@@ -561,7 +619,7 @@ pass --harness/--session-id or run inside a session."
     if started_at.is_none() {
         let own = blueprint_held
             || (!free
-                && own_handover_holder(&s)
+                && own_handover_claim(&s, claim.as_ref())
                     .map(|holder| holder == claim_holder)
                     .unwrap_or(false));
         let acquired = if own {
@@ -578,6 +636,25 @@ pass --harness/--session-id or run inside a session."
         }
     }
     let ended_at = now_utc_stamp();
+    let env_holder = std::env::var("FNO_NODE_CLAIM_HOLDER")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let extras = if phase == "blueprint" {
+        let node_row = rows
+            .iter()
+            .find(|r| RowFacts::id_of(r) == Some(node_id.as_str()));
+        Some(blueprint_extras(
+            &claim_holder,
+            blueprint_held,
+            &env_holder,
+            &s,
+            claim.as_ref(),
+            node_row,
+        ))
+    } else {
+        None
+    };
     let row = match crate::graph_keeper::session_row(
         &phase,
         &h,
@@ -587,6 +664,7 @@ pass --harness/--session-id or run inside a session."
         Some(&ended_at),
         Some(observe_model(&h, &s)),
         None,
+        extras.as_ref(),
     ) {
         Ok(row) => row,
         Err(e) => {
@@ -644,15 +722,11 @@ pass --harness/--session-id or run inside a session."
 '{launch_command}' is not a plugin-qualified command."
         );
     }
-    let env_holder = std::env::var("FNO_NODE_CLAIM_HOLDER")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
     if env_holder.starts_with(HANDOVER_HOLDER_PREFIX) {
         release_into(&receipt, &claim_key, &env_holder, root.as_deref());
     } else if blueprint_held {
         release_into(&receipt, &claim_key, &blueprint_holder, root.as_deref());
-    } else if let Some(handover) = own_handover_holder(&s) {
+    } else if let Some(handover) = own_handover_claim(&s, claim.as_ref()) {
         if handover == claim_holder {
             release_into(&receipt, &claim_key, &handover, root.as_deref());
         }
@@ -665,6 +739,53 @@ pass --harness/--session-id or run inside a session."
         println!("launch: {launch}");
     }
     0
+}
+
+/// The extras a blueprint close pins on its session row: how the run was
+/// held (lane), what kind of claim holder that was, and the plan file's
+/// SHA256 at close (the plans dir is unversioned, so the hash is the only
+/// edit-after-close signal). Every field the close cannot prove reads as a
+/// named state, never a guess: lane `unknown`, holder kind null, hash null.
+/// A subagent shares its parent's session id, so its close looks identical
+/// to an inline one and records `unknown` like any other unprovable arm.
+fn blueprint_extras(
+    claim_holder: &str,
+    blueprint_held: bool,
+    env_holder: &str,
+    sid: &str,
+    claim: Option<&crate::claims::ClaimRecord>,
+    node: Option<&Value>,
+) -> Value {
+    let handover = env_holder.starts_with(HANDOVER_HOLDER_PREFIX)
+        || own_handover_claim(sid, claim)
+            .map(|holder| holder == claim_holder)
+            .unwrap_or(false);
+    let lane = if blueprint_held {
+        "inline"
+    } else if handover {
+        "spawned"
+    } else if claim_holder.strip_prefix("target-session:") == Some(sid) {
+        "target"
+    } else {
+        "unknown"
+    };
+    let holder_kind = claim_holder
+        .split_once(':')
+        .map(|(prefix, _)| format!("{prefix}:"))
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    let plan_sha256 = node
+        .and_then(RowFacts::of)
+        .and_then(|n| n.plan_path().as_str())
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|bytes| Value::String(format!("{:x}", Sha256::digest(&bytes))))
+        .unwrap_or(Value::Null);
+    json!({
+        "lane": lane,
+        "holder_kind": holder_kind,
+        "plan_sha256": plan_sha256,
+    })
 }
 
 /// Node ids carrying `pr_number`, optionally narrowed to one repo slug
@@ -683,7 +804,7 @@ fn find_nodes_for_pr(rows: &[Value], pr: i64, repo: Option<&str>) -> Vec<String>
 pub(crate) fn resolve_current_repo_slug() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -1091,6 +1212,7 @@ fn stamp_row(
         ended_at,
         Some(observe_model(h, s)),
         None,
+        None,
     ) {
         Ok(row) => row,
         Err(e) => {
@@ -1389,31 +1511,5 @@ status={status} remaining_open_do={remaining}"
 }
 
 #[cfg(test)]
-mod tests {
-
-    #[test]
-    fn origin_first_fill_writes_once_and_names_the_holder() {
-        let dir = tempfile::tempdir().unwrap();
-        let graph = dir.path().join("graph.json");
-        crate::graph_store::seed_rows(
-            &graph,
-            &[serde_json::json!({"id": "x-aaaa", "title": "t", "status": "ready"})],
-        )
-        .unwrap();
-        // AC19, first clause: the empty origin takes the appending session.
-        let holder = super::first_fill_origin(&graph, "x-aaaa", "claude", "sid-earlier").unwrap();
-        assert_eq!(holder, None);
-        let rows = crate::graph_store::read_rows(&graph).unwrap();
-        let row = rows.iter().find(|r| r["id"] == "x-aaaa").unwrap();
-        assert_eq!(row["source_session_id"], "sid-earlier");
-        assert_eq!(row["source_harness"], "claude");
-        // AC19, second clause: a filled origin is never overwritten; the
-        // caller's receipt names the session that holds it.
-        let holder = super::first_fill_origin(&graph, "x-aaaa", "codex", "sid-later").unwrap();
-        assert_eq!(holder.as_deref(), Some("sid-earlier"));
-        let rows = crate::graph_store::read_rows(&graph).unwrap();
-        let row = rows.iter().find(|r| r["id"] == "x-aaaa").unwrap();
-        assert_eq!(row["source_session_id"], "sid-earlier");
-        assert_eq!(row["source_harness"], "claude");
-    }
-}
+#[path = "session_cli_tests.rs"]
+mod tests;

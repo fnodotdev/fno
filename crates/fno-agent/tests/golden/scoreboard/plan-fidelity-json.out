@@ -110,6 +110,11 @@
         "malformed_lines": 0
       },
       {
+        "path": "<CASE>/state/agents/events.jsonl.ephemeral",
+        "status": "ok",
+        "malformed_lines": 0
+      },
+      {
         "path": "<CASE>/state/spaces/<SPACEREPO>/events.jsonl",
         "status": "missing",
         "malformed_lines": 0

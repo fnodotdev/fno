@@ -6,6 +6,8 @@
 //! used to print `nothing to prune` and to put `would close 0` beside the
 //! number it had just acted on. Refusals and the dry-run mood need no server.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{spawn_server, FakeClient, Scratch};
@@ -243,6 +245,7 @@ fn the_named_row_tap_closes_exactly_the_count_the_dry_run_showed() {
     client.cmd(Command::NewSquad {
         name: "named".into(),
         origin: Some(scratch.home_cwd()),
+        project: None,
     });
     client.wait_layout(10, "the named workspace", |l| {
         l.squads.iter().any(|s| s.name == "named")

@@ -72,20 +72,8 @@ fn stage_or_skip(stage: impl FnOnce() -> Result<(), String>) -> (bool, Option<St
 }
 
 #[cfg(test)]
-mod stage_gate_tests {
-    use super::*;
-
-    /// The swept python writeahead guard: a refused stage holds the live lane
-    /// closed and names the skip, so an inject can never confirm into an id
-    /// with no staged row and the receipt carries why. The durable floor
-    /// carrying the unstaged message is the demote path the goldens pin.
-    #[test]
-    fn the_failed_stage_holds_the_live_lane_closed() {
-        let (staged, reason) = stage_or_skip(|| Err("bus lock timeout".to_string()));
-        assert!(!staged, "a failed stage must not open the live lane");
-        assert_eq!(reason.as_deref(), Some("stage-failed"));
-    }
-}
+#[path = "stage_gate_tests.rs"]
+mod stage_gate_tests;
 
 /// The audit row naming the lane actually
 /// injected into.
@@ -214,6 +202,9 @@ pub(crate) struct NameLaneArgs<'a> {
     pub(crate) recipient: Option<&'a str>,
     pub(crate) provider: Option<&'a str>,
     pub(crate) reply_to: Option<&'a str>,
+    /// A msg id the caller minted (a bus delivery keeps the bus id); `None`
+    /// mints a fresh one.
+    pub(crate) msg_id: Option<&'a str>,
     pub(crate) token: Option<&'a str>,
     pub(crate) force: bool,
     pub(crate) origin: Option<&'a str>,
@@ -332,7 +323,10 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
     };
 
     // Mint the msg-id ONCE, before wrapping.
-    let msg_id = generate_msg_id();
+    let msg_id = args
+        .msg_id
+        .map(str::to_string)
+        .unwrap_or_else(generate_msg_id);
     let sender = stamp_from(args.from_name);
     let reservation = reserve_send_budget(&sender, &recipient, args.message, &msg_id);
     if let Err((msg, code)) = &reservation {
@@ -1035,40 +1029,8 @@ pub(super) fn demotion_door_args(
 }
 
 #[cfg(test)]
-mod project_demotion_tests {
-    use super::*;
-
-    /// Python test_cli_send_to_project_carries_the_lock_timeout_reason: the
-    /// anycast lane reaches the same demotion door as the by-name lane, so a
-    /// cause pinned on one path only is pinned on neither - the reason the
-    /// dispatch reports must reach the receipt, verbatim.
-    #[test]
-    fn the_lock_timeout_reason_rides_the_demotion_door() {
-        let result = DispatchSendResult {
-            msg_id: "msg-lock01".to_string(),
-            delivery: "durable".to_string(),
-            reason: Some(LOCK_TIMEOUT_REASON.to_string()),
-            durable_owner: None,
-            to: Some("alpha".to_string()),
-            to_harness: None,
-            to_session: None,
-            state: DeliveryState::Queued,
-            fallback_receipt: None,
-        };
-        let door = demotion_door_args(&result, "projA", None);
-        let pos = door
-            .iter()
-            .position(|a| a == "--reason")
-            .expect("the reason rides the door");
-        assert_eq!(door[pos + 1], LOCK_TIMEOUT_REASON);
-        let target = door
-            .iter()
-            .position(|a| a == "--target")
-            .map(|p| door[p + 1].clone())
-            .expect("the peer names the receipt");
-        assert_eq!(target, "alpha");
-    }
-}
+#[path = "project_demotion_tests.rs"]
+mod project_demotion_tests;
 
 // ---------------------------------------------------------------------------
 // The kind lane (cli.py cmd_send's --kind branch twin)
@@ -1311,13 +1273,13 @@ pub(super) fn job_lane_send(
     let wrapped = turn.as_str();
     let provider = job.harness.clone().unwrap_or_else(|| "claude".to_string());
     let mut reasons: Vec<String> = Vec::new();
-    // A job holder's claude lane is control.sock, which parks on a new line,
-    // so the child types the one-line turn a running session absorbs.
+    // A job holder's claude lane is control.sock. The non-submitting LF
+    // keeps the header on its own line, and a mid-turn session absorbs it
+    // (measured on claude 2.1.325: `absorbed_mid_turn` in 1.4 s).
     let state = if provider.as_harness() == Harness::Codex {
         mail_inject_codex(&session_id, wrapped, Some(&mut reasons), None)
     } else {
-        // `--steer`: the child types the whole turn as one line.
-        mail_inject_claude(&session_id, wrapped, Some(&mut reasons), None, true)
+        mail_inject_claude(&session_id, wrapped, Some(&mut reasons), None, false)
     };
     crate::mail_receipt::record(&msg_id, &state, &sender, &recipient);
     let injected = state.reached();
@@ -1448,6 +1410,7 @@ pub(super) fn run_name_lane_force(
         recipient: None,
         provider: args.harness.as_deref(),
         reply_to: args.reply_to.as_deref(),
+        msg_id: args.bus_id.as_deref(),
         token: if reach.hit.is_none() {
             Some(token)
         } else {
@@ -1635,6 +1598,7 @@ pub(super) fn run_dispatch_then_name_lane(
                 recipient: None,
                 provider: args.harness.as_deref(),
                 reply_to: args.reply_to.as_deref(),
+                msg_id: args.bus_id.as_deref(),
                 token: if live.is_none() { Some(token) } else { None },
                 force: false,
                 origin,

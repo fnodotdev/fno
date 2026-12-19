@@ -6,6 +6,7 @@
 //! false-positive rate is measured from (d-44800d59). v1 warns; turning a
 //! verdict into a refusal is a measured follow-up, never this command.
 use crate::backlog::row_facts::RowFacts;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,7 +76,7 @@ fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
         .arg("-C")
         .arg(repo)
         .args(args)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     out.status
         .success()
@@ -308,6 +309,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
         .unwrap_or(i64::MAX);
     cites.sort();
     let mut changed: Vec<String> = Vec::new();
+    let mut latest_ts = 0;
     for path in &cites {
         let mut subjects: Vec<&str> = Vec::new();
         for fact in &ctx.stream {
@@ -318,6 +320,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
             }
             if fact.paths.iter().any(|p| p == path) {
                 subjects.push(&fact.subject);
+                latest_ts = latest_ts.max(fact.ts);
             }
         }
         if !subjects.is_empty() {
@@ -339,6 +342,7 @@ pub(crate) fn premise_verdict_in(ctx: &PremiseCtx, node_id: &str, row: &Value) -
     json!({
         "verdict": "changed",
         "evidence": format!("changed since {since}: {}", changed.join(", ")),
+        "latest_ts": latest_ts,
     })
 }
 
@@ -354,15 +358,20 @@ fn resolve_main(repo: &Path) -> Option<String> {
     git_out(repo, &["rev-parse", "--verify", "origin/main^{commit}"])
 }
 
+/// `code_index.main_sha` from frontmatter, else from the `## Gate records`
+/// fence (the body form).
 fn frontmatter_main_sha(text: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()? != "---" {
         return None;
     }
+    let fm: Vec<&str> = lines.take_while(|l| *l != "---").collect();
+    let fence = crate::plan_doc::records::fence_text(text).unwrap_or_default();
+    main_sha_in(fm.into_iter()).or_else(|| main_sha_in(fence.lines()))
+}
+
+fn main_sha_in<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
     for line in lines {
-        if line == "---" {
-            break;
-        }
         // The key nests under `code_index:` in every real plan, so match the
         // trimmed line, not the raw indentation.
         if let Some(v) = line.trim().strip_prefix("main_sha:") {
@@ -576,6 +585,113 @@ fn line_of(v: &Value, head: &str) -> String {
     }
 }
 
+/// One main commit that may already hold a node's fix.
+pub(crate) struct MainMatch {
+    pub sha: String,
+    pub subject: String,
+    pub score: f64,
+}
+
+/// Commits on origin/main since the node was filed whose subject reads like
+/// the node's own work, best first. A commit that names the node id outranks
+/// every text match. The text match is the share of the subject's terms that
+/// also sit in the node's title or details, with at least three shared. The
+/// read is advisory: it names where to look first, never a verdict.
+pub(crate) fn main_matches(repo: &Path, row: &Value, k: usize) -> Vec<MainMatch> {
+    let Some(since) = super::workflows::text_at(row, "created_at").and_then(parse_ts) else {
+        return Vec::new();
+    };
+    let node_id = RowFacts::id_of(row).unwrap_or_default().to_string();
+    let mut node_text = String::new();
+    for field in ["title", "details"] {
+        if let Some(v) = row.get(field).and_then(Value::as_str) {
+            node_text.push(' ');
+            node_text.push_str(v);
+        }
+    }
+    let node_terms = super::relatedness::text_tokens(&node_text);
+    if node_terms.is_empty() {
+        return Vec::new();
+    }
+    let since_arg = format!("--since={since}");
+    let Some(log) = git_out(
+        repo,
+        &[
+            "log",
+            "origin/main",
+            "--first-parent",
+            "--max-count=3000",
+            &since_arg,
+            "--format=%h%x1f%s%x1f%b%x1e",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(f64, usize, String, String)> = Vec::new();
+    for (order, record) in log.split('\x1e').enumerate() {
+        let mut parts = record.trim().splitn(3, '\x1f');
+        let (Some(sha), Some(subject)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let body = parts.next().unwrap_or("");
+        let named = !node_id.is_empty() && (subject.contains(&node_id) || body.contains(&node_id));
+        let subject_terms = super::relatedness::text_tokens(subject);
+        let shared = subject_terms.intersection(&node_terms).count();
+        let coverage = if subject_terms.is_empty() {
+            0.0
+        } else {
+            shared as f64 / subject_terms.len() as f64
+        };
+        let score = if named {
+            1.0
+        } else if shared >= 3 && coverage >= 0.5 {
+            coverage
+        } else {
+            continue;
+        };
+        scored.push((score, order, sha.to_string(), subject.to_string()));
+    }
+    // Best score first; the log is newest first, so a tie keeps the newer.
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
+    scored
+        .into_iter()
+        .take(k)
+        .map(|(score, _, sha, subject)| MainMatch {
+            sha,
+            subject,
+            score: (score * 100.0).round() / 100.0,
+        })
+        .collect()
+}
+
+/// `fno backlog freshness <node> --matches`: print the top three main commits
+/// that may already fix the node, one `main-match:` line each. Silent when
+/// none match. Advisory, exit 0.
+fn run_matches(graph: &Path, repo: &Path, token: &str) -> i32 {
+    let entries = crate::graph_store::read_rows_where(
+        graph,
+        &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(vec![token.to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    let Some(row) = crate::graph_get::find_entry(&entries, token) else {
+        return 0;
+    };
+    for m in main_matches(repo, row, 3) {
+        println!("main-match: {} {} ({})", m.sha, m.subject, m.score);
+    }
+    0
+}
+
 /// Print, emit, exit. Advisory: every reading exits 0; 2 is usage only.
 pub fn run_report(
     graph: &Path,
@@ -612,7 +728,7 @@ pub fn run_report(
     }
 }
 
-const USAGE: &str = "usage: fno backlog freshness --ids <comma-separated-node-ids> [--graph <path>]\n       fno backlog freshness <node> [--plan <path>] [--json] [--graph <path>]";
+const USAGE: &str = "usage: fno backlog freshness --ids <comma-separated-node-ids> [--graph <path>]\n       fno backlog freshness <node> [--plan <path>] [--json] [--graph <path>]\n       fno backlog freshness <node> --matches [--graph <path>]";
 
 /// Dispatch body for the `fno backlog freshness` native aux command.
 pub fn run(tail: &[String]) -> i32 {
@@ -621,11 +737,13 @@ pub fn run(tail: &[String]) -> i32 {
     let mut plan: Option<String> = None;
     let mut graph: Option<String> = None;
     let mut json_out = false;
+    let mut matches_only = false;
     let mut it = tail.iter();
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned();
         match arg.as_str() {
             "--json" | "-J" => json_out = true,
+            "--matches" => matches_only = true,
             "--ids" => match value() {
                 Some(v) => ids = Some(split_ids(&v)),
                 None => {
@@ -685,6 +803,9 @@ pub fn run(tail: &[String]) -> i32 {
         None => crate::graph_get::default_graph_path(),
     };
     let repo = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    if matches_only {
+        return run_matches(&graph_path, &repo, node);
+    }
     let events: std::path::PathBuf = match std::env::var_os("FNO_EVENTS_PATH") {
         Some(p) => std::path::PathBuf::from(p),
         None => crate::paths::events_path(&repo),
@@ -700,153 +821,5 @@ pub fn run(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn git(dir: &Path, args: &[&str], env_date: Option<&str>) {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(dir).args(args);
-        if let Some(d) = env_date {
-            cmd.env("GIT_COMMITTER_DATE", d).env("GIT_AUTHOR_DATE", d);
-        }
-        let out = cmd.output().expect("git");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-    }
-
-    fn init_repo(dir: &Path) {
-        git(dir, &["init", "-q"], None);
-        git(dir, &["config", "user.email", "t@example.com"], None);
-        git(dir, &["config", "user.name", "t"], None);
-    }
-
-    fn commit(dir: &Path, path: &str, body: &str, msg: &str, date: &str) {
-        let p = dir.join(path);
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&p, body).unwrap();
-        git(dir, &["add", path], None);
-        git(dir, &["commit", "-q", "-m", msg], Some(date));
-    }
-
-    fn advance_main(dir: &Path) {
-        git(dir, &["branch", "-f", "origin/main", "HEAD"], None);
-    }
-
-    fn head_sha(dir: &Path) -> String {
-        git_out(dir, &["rev-parse", "HEAD"]).unwrap()
-    }
-
-    fn graph_with(dir: &Path, row: Value) -> PathBuf {
-        let graph = dir.join("graph.json");
-        crate::graph_store::seed_rows(&graph, &[row]).unwrap();
-        graph
-    }
-
-    #[test]
-    fn a_changed_cited_path_reads_drifted_and_records_the_event() {
-        let repo_dir = tempfile::tempdir().unwrap();
-        init_repo(repo_dir.path());
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "one\n",
-            "base",
-            "2026-09-01T00:00:00Z",
-        );
-        git(repo_dir.path(), &["branch", "origin/main"], None);
-        let plan_sha = head_sha(repo_dir.path());
-        let plan_path = repo_dir.path().join("plan.md");
-        std::fs::write(
-            &plan_path,
-            format!("---\ncode_index:\n  main_sha: {plan_sha}\n---\n\nedit `src/a.rs` now\n"),
-        )
-        .unwrap();
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "two\n",
-            "touch",
-            "2026-09-02T00:00:00Z",
-        );
-        advance_main(repo_dir.path());
-
-        let store = tempfile::tempdir().unwrap();
-        let graph = graph_with(
-            store.path(),
-            json!({"id": "x-1", "status": "ready", "created_at": "2026-09-01T00:00:00Z"}),
-        );
-        crate::paths::pin_test_claims_root(store.path());
-        let events = store.path().join("events.jsonl");
-        let code = run_report(
-            &graph,
-            repo_dir.path(),
-            "x-1",
-            Some(&plan_path),
-            true,
-            Some(&events),
-        );
-        assert_eq!(code, 0);
-        let report = freshness_report(&graph, repo_dir.path(), "x-1", Some(&plan_path)).unwrap();
-        assert_eq!(report["plan"]["verdict"], "drifted");
-        assert!(report["plan"]["evidence"]
-            .as_str()
-            .unwrap()
-            .contains("src/a.rs"));
-        let _ = crate::event_store::import_all(&events);
-        let rows =
-            crate::event_store::query_events(&events, &crate::event_store::EventQuery::default())
-                .unwrap_or_default();
-        let verdict_row = rows
-            .iter()
-            .find(|r| r.line.contains(EVENT_KIND))
-            .unwrap_or_else(|| panic!("no verdict event in {} rows", rows.len()));
-        assert!(
-            verdict_row.line.contains("\"node\":\"x-1\""),
-            "row: {}",
-            verdict_row.line
-        );
-        assert!(
-            verdict_row.line.contains("\"premise\":\""),
-            "row: {}",
-            verdict_row.line
-        );
-    }
-
-    #[test]
-    fn a_plan_without_a_main_sha_reads_unmeasured_and_exits_zero() {
-        let repo_dir = tempfile::tempdir().unwrap();
-        init_repo(repo_dir.path());
-        commit(
-            repo_dir.path(),
-            "src/a.rs",
-            "one\n",
-            "base",
-            "2026-09-01T00:00:00Z",
-        );
-        advance_main(repo_dir.path());
-        let plan_path = repo_dir.path().join("plan.md");
-        std::fs::write(&plan_path, "---\nstatus: ready\n---\n\nedit `src/a.rs`\n").unwrap();
-
-        let store = tempfile::tempdir().unwrap();
-        crate::paths::pin_test_claims_root(store.path());
-        let graph = graph_with(store.path(), json!({"id": "x-1", "status": "ready"}));
-        let report = freshness_report(&graph, repo_dir.path(), "x-1", Some(&plan_path)).unwrap();
-        assert!(report["plan"]["verdict"]
-            .as_str()
-            .unwrap()
-            .starts_with("unmeasured:"));
-        assert_eq!(
-            run_report(
-                &graph,
-                repo_dir.path(),
-                "x-1",
-                Some(&plan_path),
-                false,
-                None
-            ),
-            0
-        );
-    }
-}
+#[path = "freshness_tests.rs"]
+mod tests;

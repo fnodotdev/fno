@@ -1,5 +1,7 @@
 //! x-920a wave 3: lossless migration, real-store tests (AC8-AC10).
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use fno_agent::backlog::node_state;
 use serde_json::json;
 use std::path::PathBuf;

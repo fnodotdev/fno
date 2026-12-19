@@ -12,6 +12,12 @@ use std::path::Path;
 const SENDER: &str = "fno/quiet-recovery";
 const TAIL_BYTES: u64 = 256 * 1024;
 
+/// What a worker parked by order runs to stop these wakes: a park ruling
+/// on its node holds the seat until the date lapses (`parked_by_newest_ruling`).
+fn park_hint(node: &str) -> String {
+    format!("If parked by order: fno inbox decide {node} \"Park: <reason>\" --expiry date:<YYYY-MM-DD>T00:00:00Z --audience internal --why <reason>.")
+}
+
 /// A parked session stays shielded for one quiet interval past its watch's
 /// ring: the moment its alarm last went off. The ring is the bound itself,
 /// or an earlier wake row's stamp when the watch woke ahead of its bound.
@@ -75,7 +81,26 @@ struct Episode {
     /// is one more rejected request against the shared pool.
     #[serde(default)]
     quota_reset_at: Option<i64>,
+    /// The terminal reason the session's run ended with, while its newest
+    /// terminal-vocabulary row stands: the hold emits one quiet_worker_skip
+    /// per new reason, then waits silently. Cleared when a newer loop_check
+    /// row revives the session, so a later finalization emits again.
+    #[serde(default)]
+    terminal_skip: Option<String>,
 }
+
+/// A tool call the transcript shows open: a `tool_use` with no `tool_result`
+/// yet. A foreground wait (a REST poll loop inside one Bash call) leaves
+/// exactly this at the tail while it runs, so the worker is busy, not quiet.
+/// Fields: call id, start in unix seconds, timeout in milliseconds.
+struct OpenCall {
+    id: String,
+    started_s: i64,
+    timeout_ms: i64,
+}
+
+/// The harness default for a tool call that names no timeout (Claude Bash).
+const DEFAULT_CALL_TIMEOUT_MS: i64 = 120_000;
 
 #[derive(Default)]
 pub(super) struct Tail {
@@ -84,6 +109,129 @@ pub(super) struct Tail {
     failed: bool,
     read: bool,
     pub(super) touched: i64,
+    open_calls: Vec<OpenCall>,
+}
+
+impl Tail {
+    /// True while an open tool call has not yet passed its own timeout. The
+    /// call's timeout is its bound: past it, the call is stale, and the
+    /// ladder reads the worker quiet again.
+    pub(super) fn call_open(&self, now: i64) -> bool {
+        self.open_calls
+            .iter()
+            .any(|call| now * 1000 < call.started_s * 1000 + call.timeout_ms)
+    }
+}
+
+/// The timeout a tool call declares, in milliseconds. Claude `input.timeout`
+/// and Codex `timeout_ms` both carry it; a call that names none gets the
+/// harness default.
+fn declared_timeout_ms(declared: Option<DeclaredTimeout>) -> i64 {
+    declared
+        .and_then(|d| d.timeout.or(d.timeout_ms))
+        .filter(|ms| *ms > 0)
+        .unwrap_or(DEFAULT_CALL_TIMEOUT_MS)
+}
+
+/// The timeout fields a tool call's arguments may carry. Claude puts them in
+/// `input`, Codex in its JSON-string `arguments`.
+#[derive(Deserialize)]
+struct DeclaredTimeout {
+    timeout: Option<i64>,
+    timeout_ms: Option<i64>,
+}
+
+/// One `message.content` item of a Claude row. Only the fields a tool call
+/// opens or closes with are read.
+#[derive(Deserialize)]
+struct ToolItem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    id: Option<String>,
+    tool_use_id: Option<String>,
+    input: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ToolMessage {
+    content: Option<Vec<ToolItem>>,
+}
+
+#[derive(Deserialize)]
+struct ToolRow {
+    message: Option<ToolMessage>,
+}
+
+/// A Codex `response_item` payload that opens or closes a call.
+#[derive(Deserialize)]
+struct CodexCall {
+    call_id: Option<String>,
+    arguments: Option<String>,
+}
+
+/// Fold one transcript row into the set of open tool calls. Claude carries
+/// calls as `message.content` items (`tool_use` opens, `tool_result` closes).
+/// Codex carries them as payload items (`function_call` opens,
+/// `function_call_output` closes), with arguments as a JSON string.
+fn fold_tool_calls(
+    row: &Value,
+    payload: &Value,
+    event: &str,
+    at: Option<i64>,
+    open: &mut Vec<OpenCall>,
+) {
+    let items = ToolRow::deserialize(row)
+        .ok()
+        .and_then(|r| r.message)
+        .and_then(|m| m.content)
+        .unwrap_or_default();
+    for item in items {
+        match item.kind.as_deref() {
+            Some("tool_use") => {
+                if let (Some(id), Some(started_s)) = (item.id, at) {
+                    let declared = item
+                        .input
+                        .as_ref()
+                        .and_then(|input| DeclaredTimeout::deserialize(input).ok());
+                    open.push(OpenCall {
+                        id,
+                        started_s,
+                        timeout_ms: declared_timeout_ms(declared),
+                    });
+                }
+            }
+            Some("tool_result") => {
+                if let Some(id) = item.tool_use_id {
+                    open.retain(|call| call.id != id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(call) = CodexCall::deserialize(payload) else {
+        return;
+    };
+    match event {
+        "function_call" => {
+            if let (Some(id), Some(started_s)) = (call.call_id, at) {
+                let declared = call
+                    .arguments
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str::<DeclaredTimeout>(text).ok());
+                open.push(OpenCall {
+                    id,
+                    started_s,
+                    timeout_ms: declared_timeout_ms(declared),
+                });
+            }
+        }
+        "function_call_output" => {
+            if let Some(id) = call.call_id {
+                open.retain(|open_call| open_call.id != id);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
@@ -120,6 +268,7 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
             .and_then(Value::as_str)
             .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
             .map(|t| t.timestamp());
+        fold_tool_calls(&row, payload, event, timestamp, &mut out.open_calls);
         if event == "task_started" {
             out.failed = false;
             out.started_at = timestamp.or(out.started_at);
@@ -147,8 +296,14 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
 /// tail all read `None`: the hold must never be older news than the worker.
 /// The verdict scan is the provider-cap sweep's own, so quiet recovery and
 /// the lane readout cannot disagree on what "capped" means. A naive stamp
-/// no zone resolves holds one window from the error's stamp.
-fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> {
+/// no zone resolves holds one window from the error's stamp. `zone` is read
+/// only once a capped excerpt exists, so a healthy tail never touches config.
+fn quota_reset_ahead(
+    path: Option<&Path>,
+    codex: bool,
+    now: i64,
+    zone: impl FnOnce() -> Option<String>,
+) -> Option<i64> {
     let path = path?;
     // The window-miss unknown pairs with a None excerpt, so dropping the
     // third field reads the same not-blocked answer.
@@ -158,13 +313,30 @@ fn quota_reset_ahead(path: Option<&Path>, codex: bool, now: i64) -> Option<i64> 
         crate::provider_cap::capped_tail(path)
     };
     let excerpt = excerpt?;
-    let reset =
-        crate::provider_cap::reset_epoch_from_excerpt(&excerpt, None, now).or_else(|| {
+    let zone = zone();
+    let reset = crate::provider_cap::reset_epoch_from_excerpt(&excerpt, zone.as_deref(), now)
+        .or_else(|| {
             ts.as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp() + QUOTA_UNKNOWN_RESET_HOLD_S)
         })?;
     (reset > now).then_some(reset)
+}
+
+/// The zone this worker's vendor writes naive reset stamps in: the same
+/// account-then-record-then-vendor chain the provider-cap snapshot walks,
+/// keyed by the lane the row's model and account name.
+fn entry_reset_zone(entry: &RegistryEntry) -> Option<String> {
+    let provider = match entry.model.as_deref().filter(|m| !m.is_empty()) {
+        Some(model) => crate::provider_cap::provider_from_model(model),
+        None => entry.provider.clone().unwrap_or_else(|| "unknown".into()),
+    };
+    let account = entry
+        .account_record_id
+        .as_deref()
+        .or(entry.launch_account.as_deref())
+        .unwrap_or("unknown");
+    crate::provider_cap::reset_zone_for(Path::new(&entry.cwd), &provider, account)
 }
 
 /// The newest `help_route` row per emitting session, folded from the
@@ -261,6 +433,31 @@ enum Action {
     Stop(&'static str),
 }
 
+/// Fold the terminal reading into the ladder verdict: a finished run's
+/// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
+/// per new reason, persisted in the episode), and a revival clears the
+/// persisted reason so a later finalization emits again. The `Some` side of
+/// the pair names the reason to emit now. Stop passes through: freeing a
+/// finished seat is not a request against the pool.
+fn terminal_hold(
+    decision: Action,
+    terminal: Option<&str>,
+    skip: &mut Option<String>,
+) -> (Action, Option<String>) {
+    match (terminal, decision) {
+        (Some(reason), Action::Nudge(_) | Action::Recover | Action::Help) => {
+            let emit_now = (skip.as_deref() != Some(reason)).then(|| reason.to_string());
+            *skip = Some(reason.to_string());
+            (Action::Wait, emit_now)
+        }
+        (None, decision) => {
+            *skip = None;
+            (decision, None)
+        }
+        (_, decision) => (decision, None),
+    }
+}
+
 /// The reason a node is closed to its worker, or `None` while work remains.
 /// Deferred stays a silent skip: a parked node may come back to the same seat.
 pub(super) fn closed(row: &Value) -> Option<&'static str> {
@@ -285,6 +482,41 @@ fn on_closed(decision: Action, closed: Option<&'static str>) -> Action {
     }
 }
 
+/// The reason the session's run already ended, when its newest
+/// terminal-vocabulary row is a termination or mission_complete row newer
+/// than the session's newest loop_check row. Ordinary stop passes emit
+/// loop_check rows, so a newer loop_check means the session is running
+/// again and lifts the hold; the intent field alone is no terminal test (a
+/// plain stop pass carries a non-watching intent). Codex native threads key
+/// rows by thread id in either field, the same dual join the watch shield
+/// uses at the settle check below.
+fn terminal_run(evidence: &[crate::watch_expiry::Evidence], sid: &str) -> Option<String> {
+    let mut best: Option<((i64, i64), String)> = None;
+    for row in evidence.iter().filter(|row| {
+        row.session_id.as_deref() == Some(sid)
+            || row.data.pointer("/codex_thread_id").and_then(Value::as_str) == Some(sid)
+    }) {
+        let key = (row.ts_ms, row.seq);
+        match row.kind.as_str() {
+            "termination" | "mission_complete" => {
+                let reason = row
+                    .data
+                    .pointer("/reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| row.kind.clone());
+                if best.as_ref().map_or(true, |(k, _)| key >= *k) {
+                    best = Some((key, reason));
+                }
+            }
+            "loop_check" if best.as_ref().is_some_and(|(k, _)| key > *k) => best = None,
+            _ => {}
+        }
+    }
+    best.map(|(_, reason)| reason)
+}
+
 /// The skip a deliberately-stopped row records when its node also delivered:
 /// the revival rule's "record a skip reason instead". `None` proceeds into
 /// the ladder - an open node's revival stands.
@@ -305,11 +537,29 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
     rows: &'a [Value],
     node: &str,
 ) -> Option<(String, &'a str)> {
+    parked_by_newest_ruling_text_with(rows, node, &|token| crate::numbers::resolve_node(token))
+}
+
+/// `parked_by_newest_ruling_text` over an injected resolver, so tests pin
+/// resolution without a store. Production binds `numbers::resolve_node`.
+pub(crate) fn parked_by_newest_ruling_text_with<'a>(
+    rows: &'a [Value],
+    node: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, &'a str)> {
     let mut best: Option<(&Value, (String, String))> = None;
-    for row in rows
-        .iter()
-        .filter(|r| r.get("subject").and_then(Value::as_str) == Some(node))
-    {
+    for row in rows.iter().filter(|r| {
+        match r.get("subject").and_then(Value::as_str) {
+            Some(subject) if subject == node => true,
+            // Older decide doors stored a typed display number ("x-aaaa")
+            // where the canonical id is "x-bbbb"; the CLI list reader
+            // already resolves both sides, so the daemon predicate
+            // resolves the same way. Exact ids never touch the resolver,
+            // and an unresolvable token parks nothing (fail-open).
+            Some(subject) => resolve(subject).as_deref() == Some(node),
+            None => false,
+        }
+    }) {
         let key = (
             row.get("ts")
                 .and_then(Value::as_str)
@@ -340,27 +590,49 @@ pub(crate) fn parked_by_newest_ruling_text<'a>(
 /// unreadable store parks nothing: a damaged decision index must never
 /// strand quiet workers. The parked resume route's revive arm reads the same
 /// predicate, so the watchdog and the resume door cannot disagree on what
-/// "parked" means.
+/// "parked" means. Unit tests bind no resolver, so they stay store-free and
+/// pin the exact-id tier alone.
+#[cfg(test)]
 pub(crate) fn parked_by_newest_ruling(rows: &[Value], node: &str) -> bool {
-    parked_by_newest_ruling_text(rows, node).is_some()
+    parked_by_newest_ruling_text_with(rows, node, &|_: &str| None::<String>).is_some()
 }
 
 /// The route kinds whose wake owner is not the quiet ladder: a `timer`
 /// wait is the help-router sweep's to fire, and an off-session delivery,
 /// its ladder climbs, and a user-page filing all wait on a person. A
+/// `holder-self` row is a holder reporting its own node held: nothing is
+/// mailed, and the hold's owner or the worker's own watcher wakes it. A
 /// `ruled` row names a settled escalation and an `in-session` row names a
 /// session the stop hook is still driving. An unknown kind holds nothing:
 /// a missed park re-wakes a parked worker, while a wrong park strands a
 /// worker whose only waker now refuses.
 fn route_parks_the_seat(route: &str) -> bool {
-    matches!(route, "timer" | "off-session" | "climbed" | "question-page")
+    matches!(
+        route,
+        "timer" | "off-session" | "climbed" | "question-page" | "holder-self"
+    )
 }
 
 fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) -> Action {
     if episode.activity == 0 {
         episode.activity = tail.started_at.unwrap_or_default();
     }
-    if tail.activity > episode.activity {
+    // The nudge's own delivery writes the transcript: the accepted turn's
+    // harness rows advance tail.activity one pass behind the read, so the
+    // reset below would wipe read_stage on the very pass the read lands.
+    // Resolve the read first and take the contact as the new activity; a
+    // real advance after the read still resets on a later pass.
+    let mut read_confirmed = false;
+    if let Some((_, _, stage)) = episode.pending.as_ref() {
+        if tail.read {
+            episode.read_stage = *stage;
+            episode.pending = None;
+            read_confirmed = true;
+        }
+    }
+    if read_confirmed {
+        episode.activity = episode.activity.max(tail.activity);
+    } else if tail.activity > episode.activity {
         *episode = Episode {
             activity: tail.activity,
             ..Default::default()
@@ -380,19 +652,15 @@ fn action(episode: &mut Episode, tail: &Tail, now: i64, live: bool, dead: bool) 
             Action::Recover
         };
     }
-    if let Some((_, _, stage)) = episode.pending.as_ref() {
-        if tail.read {
-            episode.read_stage = *stage;
-            episode.pending = None;
-        } else if fresh {
+    if episode.pending.is_some() {
+        if fresh {
             return Action::Wait;
-        } else {
-            return if episode.recovered {
-                Action::Help
-            } else {
-                Action::Recover
-            };
         }
+        return if episode.recovered {
+            Action::Help
+        } else {
+            Action::Recover
+        };
     }
     if !live {
         return Action::Wait;
@@ -473,6 +741,46 @@ fn help(entry: &RegistryEntry, scope: &str, node: &str, reason: &str) -> Result<
     }
 }
 
+/// The ways an escalation handoff fails. The caller journals the Display
+/// message either way.
+#[derive(Debug, thiserror::Error)]
+enum HandoffError {
+    #[error("no live team owner resolved for node {0}")]
+    OwnerMiss(String),
+    #[error("{0}")]
+    SendRefused(String),
+}
+
+/// The escalation handoff: the ladder fires once per episode. The
+/// escalation persists before the owner lookup and the send, so a refused
+/// delivery journals once instead of re-deciding Help every tick; the
+/// caller's error arm does the journaling.
+#[allow(clippy::too_many_arguments)]
+fn escalate_handoff(
+    dir: &Path,
+    state_path: &Path,
+    sid: &str,
+    episode: &mut Episode,
+    entry: &RegistryEntry,
+    rows: &[Value],
+    registry_json: &Path,
+    owners: &mut Option<std::collections::HashMap<String, String>>,
+    node: &str,
+    reason: &str,
+) -> Result<(), HandoffError> {
+    episode.escalated = true;
+    let bytes =
+        serde_json::to_vec(episode).map_err(|e| HandoffError::SendRefused(e.to_string()))?;
+    let tmp = dir.join(format!("{sid}.tmp"));
+    std::fs::write(&tmp, bytes)
+        .and_then(|_| std::fs::rename(tmp, state_path))
+        .map_err(|e| HandoffError::SendRefused(e.to_string()))?;
+    let scope =
+        crate::burn_watch::node_owner(Path::new(&entry.cwd), registry_json, rows, owners, node)
+            .ok_or_else(|| HandoffError::OwnerMiss(node.to_string()))?;
+    help(entry, &scope, node, reason).map_err(|e| HandoffError::SendRefused(e.to_string()))
+}
+
 fn send_recovery(entry: &RegistryEntry, sid: &str, text: &str) -> Result<(), String> {
     let (code, out, error) = command(
         &[
@@ -491,6 +799,7 @@ fn send_recovery(entry: &RegistryEntry, sid: &str, text: &str) -> Result<(), Str
     );
     if crate::mail_inject::mail_send_accepted(code, &out)
         || crate::mail_inject::mail_send_receipt(&out).contains("durable")
+        || crate::mail_inject::mail_send_queued_for_drain(&out)
     {
         Ok(())
     } else {
@@ -748,14 +1057,24 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             else {
                 return Ok(());
             };
-            if row.get("status").and_then(Value::as_str) == Some("deferred") {
+            let field = |k: &str| row.get(k).and_then(Value::as_str);
+            if field("status") == Some("deferred") {
                 return Ok(());
             }
             let closed = closed(row);
-            // A node whose newest ruling parks it holds any worker in the
-            // seat: the ruling, not quiet recovery, decides when the work
-            // resumes. A closed node keeps its stop-and-free-seat ritual.
-            if closed.is_none() && parked_by_newest_ruling(&rulings, node) {
+            // A park ruling on the node or a pause ruling on its project
+            // holds any worker in the seat: the ruling, not quiet recovery,
+            // decides when the work resumes. A closed node keeps its
+            // stop-and-free-seat ritual.
+            if closed.is_none()
+                && crate::gc::paused_reason(
+                    node,
+                    field("status").unwrap_or(""),
+                    field("project"),
+                    &rulings,
+                )
+                .is_some()
+            {
                 return Ok(());
             }
             if settle_watches.iter().any(|w| {
@@ -851,6 +1170,12 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             let Some(tail) = transcript_tail else {
                 return Ok(());
             };
+            // A tool call still open inside its own timeout is a worker in
+            // a foreground wait (a REST loop, a long test run). Not quiet.
+            // A dead pid cannot be waiting on its own call, so it skips the hold.
+            if !dead && tail.call_open(now) {
+                return Ok(());
+            }
             // A worker whose newest help route still parks it waits on the
             // route's own owner, the sweep's timer or a human answer, so the
             // ladder holds. Activity newer than the row lifts the park back
@@ -874,6 +1199,26 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 ),
                 closed,
             );
+            // A run that already reached a terminal verdict (DonePRGreen and
+            // every other TerminationReason) reads to this ladder like a
+            // merely quiet worker: a stale transcript tail plus a live
+            // run-driver claim is exactly the ended-run shape. The newest
+            // termination row holds every move past Wait - no nudge, resume
+            // or help against finished work - while the closed-node stop
+            // still passes through, freeing a finished seat is not a request
+            // against the pool.
+            let terminal = terminal_run(&watches, sid);
+            let (decision, skip_reason) =
+                terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
+            if let Some(reason) = skip_reason {
+                emitter
+                    .emit(
+                        "quiet_worker_skip",
+                        &json!({"session_id": sid, "node": node,
+                    "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             // A worker blocked on a provider quota wall reads exactly like a
             // stuck one: silent transcript, failing tail. Every nudge, resume
             // and help mail is one more rejected request against the shared
@@ -881,7 +1226,12 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
             // lane reading carries the block instead.
             let quota_reading =
                 if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help) {
-                    quota_reset_ahead(path.as_deref(), entry.harness_kind() == Harness::Codex, now)
+                    quota_reset_ahead(
+                        path.as_deref(),
+                        entry.harness_kind() == Harness::Codex,
+                        now,
+                        || entry_reset_zone(entry),
+                    )
                 } else {
                     None
                 };
@@ -915,10 +1265,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         if tail.failed {
                             format!("control: previous turn failed on {node}. Continue the assigned work or emit <help>. [{marker}]")
                         } else {
-                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. [{marker}]")
+                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {} [{marker}]", park_hint(node))
                         }
                     } else {
-                        format!("control: quiet 30 min on {node}. Continue or emit <help>. Exact harness resume: {} [{marker}]", receipt.resume)
+                        format!("control: quiet 30 min on {node}. Continue or emit <help>. {} Exact harness resume: {} [{marker}]", park_hint(node), receipt.resume)
                     };
                     // A transport ack is only handed. The next transcript read
                     // confirms read before this attempt can advance the ladder.
@@ -977,6 +1327,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                     if result.is_err() {
                         episode.recovery_reason = Some(reason.clone());
                         handoff = Some(reason);
+                        // The escalation intent persists with the state save
+                        // below, before the handoff runs: a failed owner
+                        // resolution must not re-decide this on a later pass.
+                        episode.escalated = true;
                     } else {
                         episode.recovery_reason = Some(reason.clone());
                         episode.pending = Some((marker, now, 3));
@@ -996,6 +1350,10 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                         .map_err(|e| e.to_string())?;
                 }
                 Action::Help => {
+                    // Persisted with the save below, before the handoff: one
+                    // escalation attempt per episode, and the single error
+                    // row names the failure when the lead never gets it.
+                    episode.escalated = true;
                     handoff = Some(episode.recovery_reason.clone().unwrap_or_else(|| {
                         "worker stayed quiet after read-confirmed nudges".to_string()
                     }));
@@ -1027,21 +1385,19 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
                 .and_then(|_| std::fs::rename(tmp, &state_path))
                 .map_err(|e| e.to_string())?;
             if let Some(reason) = handoff {
-                let scope = crate::burn_watch::node_owner(
-                    Path::new(&entry.cwd),
-                    &home.registry_json(),
+                escalate_handoff(
+                    &dir,
+                    &state_path,
+                    sid,
+                    &mut episode,
+                    entry,
                     &rows,
+                    &home.registry_json(),
                     &mut owners,
                     node,
+                    &reason,
                 )
-                .ok_or_else(|| format!("no live team owner resolved for node {node}"))?;
-                help(entry, &scope, node, &reason)?;
-                episode.escalated = true;
-                let bytes = serde_json::to_vec(&episode).map_err(|e| e.to_string())?;
-                let tmp = dir.join(format!("{sid}.tmp"));
-                std::fs::write(&tmp, bytes)
-                    .and_then(|_| std::fs::rename(tmp, &state_path))
-                    .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?;
             }
             Ok(())
         })();
@@ -1095,776 +1451,9 @@ fn prune_salvage_refs(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "quiet_tests.rs"]
+mod tests;
 
-    /// One assistant row: real work, or a quota 429 naming its reset.
-    fn quota_row(ts: i64, reset: Option<i64>) -> String {
-        let stamp = reset
-            .map(|r| format!(" reset at {}", crate::provider_cap::epoch_to_rfc3339(r)))
-            .unwrap_or_default();
-        format!(
-            concat!(
-                r#"{{"timestamp":"{ts}","type":"assistant","isApiErrorMessage":true,"#,
-                r#""message":{{"content":[{{"type":"text","text":"API Error: 429 usage limit{stamp}"}}]}}}}"#,
-                "\n"
-            ),
-            ts = crate::provider_cap::epoch_to_rfc3339(ts),
-            stamp = stamp,
-        )
-    }
-
-    #[test]
-    fn quota_tail_holds_only_for_a_future_reset() {
-        // The verdict scan and the stamp parse run over the in-memory lines:
-        // the same contracts `quota_reset_ahead` composes, without the file
-        // round-trip whose read this runner's tests cannot order reliably.
-        let now = chrono::Utc::now().timestamp();
-        let row = quota_row(now - 2000, Some(now + 3600));
-        let lines: Vec<String> = row.lines().map(String::from).collect();
-        let (ts, excerpt, unknown) =
-            crate::provider_cap::capped_tail_lines(&lines, row.len() as u64);
-        assert!(
-            excerpt.is_some(),
-            "the scan said {unknown:?} (ts {ts:?}); lines: {n}; marker: {marker}; serde: {serde_ok:?}; row: {row:?}",
-            n = lines.len(),
-            marker = lines.iter().any(|l| l.contains("\"type\":\"assistant\"")),
-            serde_ok = lines
-                .first()
-                .map(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()),
-        );
-        let reset = crate::provider_cap::reset_epoch_from_excerpt(
-            excerpt.as_deref().expect("quota excerpt"),
-            None,
-            now,
-        );
-        assert_eq!(reset, Some(now + 3600), "the offset stamp parses");
-    }
-
-    #[test]
-    fn quota_tail_reads_not_blocked_for_passed_reset_or_clean_work() {
-        let now = chrono::Utc::now().timestamp();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("transcript.jsonl");
-        std::fs::write(&path, quota_row(now - 2000, Some(now - 60))).unwrap();
-        assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
-        // A 429 with no parsable reset holds one pool window from the error.
-        std::fs::write(&path, quota_row(now - 30, None)).unwrap();
-        let reset = quota_reset_ahead(Some(&path), false, now).unwrap_or_else(|| {
-            panic!(
-                "a resetless 429 still holds one window; the tail reading: {:?}",
-                crate::provider_cap::capped_tail(&path)
-            )
-        });
-        assert!(
-            reset >= now + QUOTA_UNKNOWN_RESET_HOLD_S - 60,
-            "the fallback holds one 5h window from the error stamp: {reset}"
-        );
-        // Real work at the tail is never a hold.
-        let work = format!(
-            r#"{{"timestamp":"{ts}","type":"assistant","message":{{"content":[{{"type":"text","text":"building the gate"}}]}}}}"#,
-            ts = crate::provider_cap::epoch_to_rfc3339(now - 30),
-        );
-        std::fs::write(&path, work).unwrap();
-        assert_eq!(quota_reset_ahead(Some(&path), false, now), None);
-    }
-
-    #[test]
-    fn the_hold_folds_the_ladder_and_reports_each_transition() {
-        let now = 1_000_000i64;
-        let mut armed = None;
-        let reading = |reset: i64| Some(reset);
-        let (decision, event) = hold(Action::Nudge(1), &mut armed, reading(now + 3600), now);
-        assert_eq!(
-            decision,
-            Action::Wait,
-            "the nudge holds under a future reset"
-        );
-        assert_eq!(event, Some(true), "arming emits once");
-        let (decision, event) = hold(Action::Nudge(1), &mut armed, reading(now + 3600), now);
-        assert_eq!(decision, Action::Wait);
-        assert_eq!(event, None, "an unchanged hold is silent");
-        let (decision, event) = hold(Action::Nudge(1), &mut armed, None, now);
-        assert_eq!(decision, Action::Nudge(1), "the nudge fires once unblocked");
-        assert_eq!(event, Some(false), "clearing emits once");
-        assert_eq!(armed, None);
-        let (decision, _) = hold(Action::Stop("done"), &mut armed, reading(now + 3600), now);
-        assert_eq!(
-            decision,
-            Action::Stop("done"),
-            "a closed-node stop passes through"
-        );
-    }
-
-    #[test]
-    fn ladder_requires_reads_resets_on_items_and_recovers_unfinished_death() {
-        let mut e = Episode {
-            activity: 100,
-            ..Default::default()
-        };
-        let mut t = Tail {
-            activity: 100,
-            ..Default::default()
-        };
-        assert_eq!(action(&mut e, &t, 1000, true, false), Action::Nudge(1));
-        e.pending = Some(("marker".into(), 1000, 1));
-        t.touched = 950;
-        assert_eq!(
-            action(&mut e, &t, 1001, true, false),
-            Action::Wait,
-            "an unread nudge never recovers a worker still writing its transcript"
-        );
-        t.touched = 0;
-        assert_eq!(action(&mut e, &t, 1001, true, false), Action::Recover);
-        assert_eq!(action(&mut e, &t, 1600, true, false), Action::Recover);
-        t.read = true;
-        assert_eq!(action(&mut e, &t, 1900, true, false), Action::Nudge(2));
-        e.pending = Some(("second".into(), 1900, 2));
-        assert_eq!(action(&mut e, &t, 2800, true, false), Action::Help);
-        e.pending = Some(("unread".into(), 2700, 2));
-        t.read = false;
-        assert_eq!(action(&mut e, &t, 2801, false, true), Action::Recover);
-        e.pending = None;
-        t.activity = 2800;
-        assert_eq!(action(&mut e, &t, 2801, true, false), Action::Wait);
-        assert_eq!(e.read_stage, 0);
-        assert_eq!(
-            action(&mut e, &t, 2801, false, true),
-            Action::Wait,
-            "fresh transcript work outranks a gone pid"
-        );
-        assert_eq!(
-            action(&mut e, &t, 4000, true, true),
-            Action::Nudge(1),
-            "a live own claim outranks a gone pid: the quiet ladder runs, not recovery"
-        );
-        assert_eq!(action(&mut e, &t, 4000, false, true), Action::Recover);
-        t.touched = 3900;
-        e.recovered = false;
-        assert_eq!(
-            action(&mut e, &t, 4000, false, true),
-            Action::Wait,
-            "a transcript file write mid tool call is progress"
-        );
-        assert_eq!(action(&mut e, &t, 5000, false, false), Action::Wait);
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rollout.jsonl");
-        std::fs::write(&path, concat!(
-            "{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\"}}\n",
-            "{\"timestamp\":\"2026-01-01T00:15:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
-            "{\"timestamp\":\"2026-01-01T00:15:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"text\":\"marker\"}}\n",
-            "{\"timestamp\":\"2026-01-01T00:15:02Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"error\":{\"message\":\"routing timeout\"}}}\n",
-            "{\"timestamp\":\"2026-01-01T00:15:03Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"text\":\"retry started\"}}\n"
-        )).unwrap();
-        let evidence = tail(&path, Some("marker")).unwrap();
-        assert_eq!(evidence.activity, 1767226503);
-        assert!(
-            !evidence.failed,
-            "new transcript work clears stale failure state"
-        );
-        assert!(
-            evidence.read,
-            "receipt bytes in the recipient transcript confirm the nudge"
-        );
-
-        std::fs::write(
-            &path,
-            "{\"timestamp\":\"2026-01-01T00:15:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
-        )
-        .unwrap();
-        assert_eq!(tail(&path, None).unwrap().activity, 1767226500);
-    }
-
-    #[test]
-    fn closed_node_stops_an_idle_worker_instead_of_resuming_it() {
-        let superseded = json!({"id": "x-1", "status": "in_progress", "superseded_by": "x-2"});
-        assert_eq!(closed(&superseded), Some("superseded"));
-        assert_eq!(
-            on_closed(Action::Recover, closed(&superseded)),
-            Action::Stop("superseded")
-        );
-        assert_eq!(
-            on_closed(Action::Nudge(1), closed(&json!({"status": "done"}))),
-            Action::Stop("done")
-        );
-        assert_eq!(
-            on_closed(Action::Wait, Some("merged")),
-            Action::Wait,
-            "a worker still writing on a merged node finishes its ritual"
-        );
-        let open = json!({"status": "in_progress", "superseded_by": null});
-        assert_eq!(on_closed(Action::Recover, closed(&open)), Action::Recover);
-    }
-
-    #[test]
-    fn a_stopped_row_records_its_skip_only_on_a_delivered_node() {
-        for why in ["done", "superseded", "merged"] {
-            let reason = stopped_skip_reason(Some(why)).expect("delivered nodes record a skip");
-            assert!(
-                reason.contains(why) && reason.contains("never revived"),
-                "{reason}"
-            );
-        }
-        assert!(
-            stopped_skip_reason(None).is_none(),
-            "an open node's stopped worker keeps the silent grace skip"
-        );
-    }
-
-    #[test]
-    fn the_vendor_stopped_word_stands_in_for_a_missing_stop_record() {
-        let claude_row = |short_id: Option<&str>, sid: Option<&str>| {
-            let mut entry = RegistryEntry::default();
-            entry.name = "t-vendor-stop-opus".into();
-            entry.harness = Some("claude".into());
-            entry.short_id = short_id.unwrap_or_default().into();
-            entry.harness_session_id = sid.map(str::to_string);
-            entry
-        };
-        let listing_with = |state: Option<&str>| {
-            crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
-                crate::claude_roster::ClaudeAgentRow::new("2645b710", state),
-            ])
-        };
-        // The 2026-11-11 specimen ids: the lead stopped the workers at the
-        // claude CLI, so no agent_stopped row exists; the listing carries
-        // the stop instead.
-        let mut stopped = Some(listing_with(Some("stopped")));
-        assert!(vendor_stopped(
-            &claude_row(Some("2645b710"), None),
-            &mut stopped
-        ));
-        let mut prefixed = Some(listing_with(Some("stopped")));
-        assert!(
-            vendor_stopped(
-                &claude_row(None, Some("2645b710-862f-463a-9959-fe3c21690ffc")),
-                &mut prefixed
-            ),
-            "the session-id prefix answers when the row carries no short id"
-        );
-        // Every other word is a word the worker reached on its own, and an
-        // unreadable or absent listing is unknown: none of them holds the
-        // seat.
-        for state in ["done", "failed", "working"] {
-            let mut listing = Some(listing_with(Some(state)));
-            assert!(
-                !vendor_stopped(&claude_row(Some("2645b710"), None), &mut listing),
-                "{state}"
-            );
-        }
-        let mut absent = Some(listing_with(None));
-        assert!(!vendor_stopped(
-            &claude_row(Some("2645b710"), None),
-            &mut absent
-        ));
-        let mut unreadable = Some(crate::claude_roster::ClaudeAgentsSnapshot::unknown("boom"));
-        assert!(!vendor_stopped(
-            &claude_row(Some("2645b710"), None),
-            &mut unreadable
-        ));
-        // A codex row has no claude listing to consult.
-        let mut codex = RegistryEntry::default();
-        codex.name = "t-x-glm".into();
-        codex.harness = Some("codex".into());
-        codex.short_id = "2645b710".into();
-        let mut fresh = None;
-        assert!(!vendor_stopped(&codex, &mut fresh));
-    }
-
-    #[test]
-    fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
-        let base = tempfile::tempdir().unwrap();
-        let home = AgentsHome::at(base.path().to_path_buf());
-        home.ensure_root().unwrap();
-        let sid = "2645b710-862f-463a-9959-fe3c21690ffc";
-        let mut entry = RegistryEntry::default();
-        entry.name = "t-vendor-stop-opus".into();
-        entry.harness = Some("claude".into());
-        entry.short_id = "2645b710".into();
-        entry.harness_session_id = Some(sid.into());
-        entry.status = crate::AgentStatus::Exited;
-        entry.node = Some("x-quiet-stop-guard".into());
-        // The recorded worktree is gone, so even a gate regression cannot
-        // reach a real subprocess: restore refuses before any spawn, and
-        // the handoff refuses at owner resolution.
-        entry.cwd = base
-            .path()
-            .join("worktree-gone")
-            .to_string_lossy()
-            .into_owned();
-        let mut registry = crate::state::Registry::default();
-        registry.entries.push(entry);
-        crate::registry_store::seed_raw(
-            &home.registry_json(),
-            serde_json::to_vec(&registry).unwrap(),
-        );
-        let graph = crate::gc_sweep::graph_path(&home);
-        crate::graph_store::locked_mutate(
-            &graph,
-            crate::graph_store::MutateInput {
-                entries: vec![json!({
-                    "id": "x-quiet-stop-guard",
-                    "status": "in_progress",
-                    "priority": "p2",
-                    "created_at": "2026-11-10T19:00:00+00:00",
-                })],
-                canonical_path: None,
-                base_version: crate::graph_store::base_version(&graph).unwrap(),
-                plan_rungs: None,
-            },
-            crate::graph_store::DEFAULT_LOCK_TIMEOUT,
-        )
-        .unwrap();
-        VENDOR_LISTING.with(|slot| {
-            *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
-                crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("stopped")),
-            ]))
-        });
-        let result = run(&home);
-        VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
-        result.unwrap();
-        let episode = home
-            .root()
-            .join("quiet-recovery")
-            .join(format!("{sid}.json"));
-        assert!(
-            !episode.exists(),
-            "the stopped worker left no recovery episode: {}",
-            episode.display()
-        );
-        let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
-        assert!(
-            !events.contains("quiet_worker_recovery") && !events.contains("quiet_worker_nudge"),
-            "quiet recovery acted on a stopped worker: {events}"
-        );
-    }
-
-    #[test]
-    fn the_newest_live_ruling_parks_and_lifts_a_node_s_seat() {
-        let ruling = |ts: &str, id: &str, text: &str| {
-            json!({
-                "_event_type": "operator_decision",
-                "decision_id": id,
-                "subject": "n-1",
-                "ts": ts,
-                "decision": text,
-            })
-        };
-        let parked = vec![ruling(
-            "2026-10-18T23:37:22Z",
-            "d-1",
-            "Park n-1 under the CI lane hold. Stop the worker.",
-        )];
-        assert!(parked_by_newest_ruling(&parked, "n-1"));
-        assert!(
-            !parked_by_newest_ruling(&parked, "n-2"),
-            "another node's park ruling holds nothing here"
-        );
-        let mut lifted = parked.clone();
-        lifted.push(ruling(
-            "2026-10-19T01:00:00Z",
-            "d-2",
-            "Resume n-1: the lane hold lifted.",
-        ));
-        assert!(
-            !parked_by_newest_ruling(&lifted, "n-1"),
-            "the newest ruling governs, so a later resume lifts the park"
-        );
-        let lowercased = vec![ruling(
-            "2026-10-18T23:37:22Z",
-            "d-1",
-            "park n-1 until the operator answers",
-        )];
-        assert!(parked_by_newest_ruling(&lowercased, "n-1"));
-        assert!(!parked_by_newest_ruling(&[], "n-1"));
-    }
-
-    #[test]
-    fn a_worker_aged_past_the_quiet_window_is_never_resumed_through_the_gates() {
-        // The ladder alone resumes: dead, aged past the quiet window, no
-        // fresh transcript work.
-        let mut episode = Episode {
-            activity: 100,
-            ..Default::default()
-        };
-        let tail = Tail {
-            activity: 100,
-            ..Default::default()
-        };
-        assert_eq!(
-            action(&mut episode, &tail, 4000, false, true),
-            Action::Recover,
-            "the ladder alone resumes a dead worker aged past the quiet window"
-        );
-        // Each gate outranks that ladder verdict. The lead's stop holds its
-        // own worker, stamped per session, so a respawn keeps its own
-        // recovery. A live park ruling holds the node's seat for whichever
-        // worker sits in it.
-        let sid = "11111111-1111-1111-1111-111111111111";
-        let stopped: std::collections::HashSet<_> = [sid.to_string()].into_iter().collect();
-        assert!(stopped.contains(sid));
-        assert!(
-            !stopped.contains("22222222-2222-2222-2222-222222222222"),
-            "the stop evidence is stamped per session"
-        );
-        let park = json!({
-            "_event_type": "operator_decision",
-            "decision_id": "d-1",
-            "subject": "n-1",
-            "ts": "2026-10-18T23:37:22Z",
-            "decision": "Park n-1 under the CI lane hold.",
-        });
-        assert!(parked_by_newest_ruling(&[park], "n-1"));
-    }
-
-    #[test]
-    fn a_fleet_stop_holds_the_whole_arm_and_an_absent_one_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = AgentsHome::at(dir.path().to_path_buf());
-        let path = crate::fleet_incident::fleet_stop_path(&home);
-        assert!(
-            !crate::fleet_incident::read_at(&path).holds("spawns"),
-            "an absent incident file reads clear: the arm runs"
-        );
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "not json").unwrap();
-        assert!(
-            crate::fleet_incident::read_at(&path).holds("spawns"),
-            "an unreadable breaker holds, the way every admission door reads it"
-        );
-    }
-
-    #[test]
-    fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let cwd = dir.path().to_str().unwrap();
-        assert_eq!(command(&["git", "init", "-q"], cwd).0, 0);
-        assert_eq!(
-            command(&["git", "config", "user.name", "Fixture"], cwd).0,
-            0
-        );
-        assert_eq!(
-            command(
-                &["git", "config", "user.email", "fixture@example.test"],
-                cwd
-            )
-            .0,
-            0
-        );
-        std::fs::write(dir.path().join("tracked"), "base").unwrap();
-        assert_eq!(command(&["git", "add", "tracked"], cwd).0, 0);
-        assert_eq!(command(&["git", "commit", "-qm", "base"], cwd).0, 0);
-
-        // A linked worktree off the canonical repo above: this is the
-        // worker's own tree, AC7-HP's "transcript names its node worktree".
-        let worker_dir = dir.path().join("worker-wt");
-        assert_eq!(
-            command(
-                &[
-                    "git",
-                    "worktree",
-                    "add",
-                    "-q",
-                    "-b",
-                    "feature/x",
-                    worker_dir.to_str().unwrap(),
-                ],
-                cwd,
-            )
-            .0,
-            0
-        );
-        let worker = worker_dir.to_str().unwrap();
-        let head = command(&["git", "rev-parse", "HEAD"], worker).1;
-        std::fs::write(worker_dir.join("tracked"), "staged").unwrap();
-        assert_eq!(command(&["git", "add", "tracked"], worker).0, 0);
-        std::fs::write(worker_dir.join("tracked"), "working").unwrap();
-        std::fs::write(worker_dir.join(" new file"), "untracked").unwrap();
-
-        let sid = "00000000-0000-4000-8000-000000000001";
-        let home_root = tempfile::tempdir().unwrap();
-        let claude_home = crate::claude_ask::ClaudeHome::at(home_root.path());
-        let transcript_dir = claude_home
-            .projects_dir()
-            .join(crate::claude_ask::claude_cwd_slug(&worker_dir));
-        std::fs::create_dir_all(&transcript_dir).unwrap();
-        std::fs::write(transcript_dir.join(format!("{sid}.jsonl")), "[]").unwrap();
-
-        // The registry's recorded cwd is still the canonical repo; the
-        // transcript resolves salvage to the worker's own linked worktree.
-        let entry = RegistryEntry {
-            cwd: cwd.into(),
-            ..Default::default()
-        };
-        let receipt = salvage(&entry, sid, 1, &claude_home).unwrap();
-        let branch = format!("refs/heads/recovery/{sid}-1");
-        assert!(receipt.contains(&branch));
-        assert_eq!(
-            command(&["git", "show", &format!("{branch}:tracked")], worker).1,
-            "working"
-        );
-        assert_eq!(
-            command(&["git", "show", &format!("{branch}: new file")], worker).1,
-            "untracked"
-        );
-        assert_eq!(command(&["git", "show", ":tracked"], worker).1, "staged");
-        assert_eq!(command(&["git", "rev-parse", "HEAD"], worker).1, head);
-        assert_eq!(
-            std::fs::read_to_string(worker_dir.join("tracked")).unwrap(),
-            "working"
-        );
-
-        // AC7-EDGE: a second row whose recorded cwd resolves to nothing but
-        // itself (no transcript, no linked worktree it owns) must skip -
-        // never mint a recovery ref from the canonical repo's own files.
-        let canonical_only = RegistryEntry {
-            cwd: cwd.into(),
-            ..Default::default()
-        };
-        let other_sid = "00000000-0000-4000-8000-000000000002";
-        let err = salvage(&canonical_only, other_sid, 1, &claude_home).unwrap_err();
-        assert!(
-            err.contains("salvage skipped") && err.contains("the main worktree"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn watch_shield_covers_the_bound_and_one_quiet_interval_past_it() {
-        let watch = crate::watch_expiry::Watch {
-            event_id: "e1".into(),
-            seq: 1,
-            session_id: "sess-a".into(),
-            pr: Some(258),
-            node: "x-1".into(),
-            blocker: "ci".into(),
-            task_id: None,
-            reason: None,
-            expires_at_ms: 1_000_000,
-            ts_ms: 100_000,
-        };
-        assert!(watch_shielded(&watch, &[], watch.expires_at_ms - 1));
-        assert!(watch_shielded(&watch, &[], watch.expires_at_ms));
-        assert!(watch_shielded(
-            &watch,
-            &[],
-            watch.expires_at_ms + WATCH_LINGER_MS - 1
-        ));
-        assert!(!watch_shielded(
-            &watch,
-            &[],
-            watch.expires_at_ms + WATCH_LINGER_MS
-        ));
-    }
-
-    #[test]
-    fn the_expiry_wake_does_not_unshield_a_parked_session() {
-        // The incident: a session parks on ci, the bound fires, the daemon
-        // emits its wake row (which ends is_current_watch), and the worker's
-        // next transcript write is still minutes out. The shield must hold
-        // through the wake and one quiet interval past the bound.
-        let evidence = vec![
-            crate::watch_expiry::Evidence {
-                event_id: "e1".into(),
-                seq: 1,
-                ts_ms: 100_000,
-                kind: crate::watch_expiry::WATCH_IDLE.into(),
-                session_id: Some("sess-a".into()),
-                data: serde_json::json!({
-                    "harness": "claude",
-                    "expires_at_ms": 1_000_000,
-                    "blocker": "ci",
-                    "node": "x-1",
-                }),
-            },
-            crate::watch_expiry::Evidence {
-                event_id: "e2".into(),
-                seq: 2,
-                ts_ms: 1_000_050,
-                kind: crate::watch_expiry::WAKE_EVENT.into(),
-                session_id: Some("sess-a".into()),
-                data: serde_json::json!({"watch_event_id": "e1"}),
-            },
-        ];
-        let watch = &crate::codex_watch::settle_watches(&evidence)[0].watch;
-        assert!(
-            crate::watch_expiry::is_current_watch(watch, &evidence),
-            "the wake row is not superseding evidence, so the watch stays current"
-        );
-        assert!(watch_shielded(watch, &evidence, 1_000_050));
-        assert!(watch_shielded(
-            watch,
-            &evidence,
-            watch.expires_at_ms + WATCH_LINGER_MS - 1
-        ));
-        assert!(!watch_shielded(
-            watch,
-            &evidence,
-            watch.expires_at_ms + WATCH_LINGER_MS
-        ));
-    }
-
-    #[test]
-    fn a_superseded_watch_never_shields_the_seat() {
-        // A watch a later idle row superseded (the worker re-armed or moved
-        // on) releases the seat at once, however far its own bound still
-        // sits in the future.
-        let evidence = vec![crate::watch_expiry::Evidence {
-            event_id: "e2".into(),
-            seq: 2,
-            ts_ms: 200_000,
-            kind: crate::watch_expiry::WATCH_IDLE.into(),
-            session_id: Some("sess-a".into()),
-            data: serde_json::json!({
-                "harness": "claude",
-                "expires_at_ms": 1_100_000,
-                "blocker": "ci",
-                "node": "x-1",
-            }),
-        }];
-        let superseded = crate::watch_expiry::Watch {
-            event_id: "e1".into(),
-            seq: 1,
-            session_id: "sess-a".into(),
-            pr: Some(258),
-            node: "x-1".into(),
-            blocker: "ci".into(),
-            task_id: None,
-            reason: None,
-            expires_at_ms: 1_000_000,
-            ts_ms: 100_000,
-        };
-        assert!(!crate::watch_expiry::is_current_watch(
-            &superseded,
-            &evidence
-        ));
-        assert!(!watch_shielded(&superseded, &evidence, 150_000));
-    }
-
-    #[test]
-    fn an_early_wake_lights_the_shield_from_the_wake_not_the_bound() {
-        // A ci watch settled ahead of its bound: the worker got its answer
-        // early, so the linger runs from the wake's own stamp, not from the
-        // bound it never reached. A worker that stalls after answering is
-        // read on the same cadence as any other quiet worker.
-        let evidence = vec![
-            crate::watch_expiry::Evidence {
-                event_id: "e1".into(),
-                seq: 1,
-                ts_ms: 100_000,
-                kind: crate::watch_expiry::WATCH_IDLE.into(),
-                session_id: Some("sess-a".into()),
-                data: serde_json::json!({
-                    "harness": "claude",
-                    "expires_at_ms": 1_000_000,
-                    "blocker": "ci",
-                    "node": "x-1",
-                }),
-            },
-            crate::watch_expiry::Evidence {
-                event_id: "e2".into(),
-                seq: 2,
-                ts_ms: 500_000,
-                kind: crate::watch_expiry::WAKE_EVENT.into(),
-                session_id: Some("sess-a".into()),
-                data: serde_json::json!({"watch_event_id": "e1"}),
-            },
-        ];
-        let watch = &crate::codex_watch::settle_watches(&evidence)[0].watch;
-        assert!(watch_shielded(watch, &evidence, 500_000));
-        assert!(watch_shielded(
-            watch,
-            &evidence,
-            500_000 + WATCH_LINGER_MS - 1
-        ));
-        assert!(!watch_shielded(watch, &evidence, 500_000 + WATCH_LINGER_MS));
-    }
-
-    #[test]
-    fn only_wake_owners_other_than_the_ladder_park_the_seat() {
-        assert!(route_parks_the_seat("timer"));
-        assert!(route_parks_the_seat("off-session"));
-        assert!(route_parks_the_seat("climbed"));
-        assert!(route_parks_the_seat("question-page"));
-        assert!(!route_parks_the_seat("ruled"));
-        assert!(!route_parks_the_seat("in-session"));
-        assert!(!route_parks_the_seat(""));
-        assert!(
-            !route_parks_the_seat("some-future-kind"),
-            "an unknown route kind holds nothing"
-        );
-    }
-
-    #[test]
-    fn a_newest_help_wait_park_holds_the_ladder_until_activity_or_death() {
-        let park = Some((2_000, "timer".to_string()));
-        assert!(
-            help_parked(park.as_ref(), 1_000, false),
-            "a live route newer than the last work parks the seat"
-        );
-        assert!(
-            help_parked(park.as_ref(), 2_000, false),
-            "the help emission routes in the same second its transcript line lands"
-        );
-        assert!(
-            !help_parked(park.as_ref(), 2_001, false),
-            "activity past the row is the worker back, or the owner's wake landing"
-        );
-        assert!(
-            !help_parked(park.as_ref(), 1_000, true),
-            "a dead worker never parks: recovery stays the ladder's"
-        );
-        let ruled = Some((2_000, "ruled".to_string()));
-        assert!(
-            !help_parked(ruled.as_ref(), 1_000, false),
-            "a settled escalation leaves the ordinary ladder"
-        );
-        assert!(!help_parked(None, 0, false), "no route row, no park");
-    }
-
-    /// One `help_route` row as the journal carries it.
-    fn route_row(ts: &str, run: &str, route: &str) -> String {
-        json!({"ts": ts, "type": "help_route", "run": run,
-               "data": {"route": route}})
-        .to_string()
-    }
-
-    #[test]
-    fn the_newest_route_row_per_session_wins_over_journal_order() {
-        let lines = [
-            route_row("2026-01-01T00:05:00Z", "s1", "ruled"),
-            route_row("2026-01-01T00:04:00Z", "s1", "off-session"),
-            route_row("2026-01-01T00:04:00Z", "s2", "timer"),
-            "not json at all".to_string(),
-            route_row("2026-01-01T00:06:00Z", "s3", "ruled"),
-        ];
-        let stamp = |iso: &str| {
-            chrono::DateTime::parse_from_rfc3339(iso)
-                .unwrap()
-                .timestamp()
-        };
-        let newest = fold_newest_help_routes(lines.iter().map(String::as_str));
-        let s1 = "s1".to_string();
-        assert_eq!(
-            newest.get(&s1).expect("s1 joins the fold"),
-            &(stamp("2026-01-01T00:05:00Z"), "ruled".to_string()),
-            "the newest row wins over journal order"
-        );
-        let s2 = "s2".to_string();
-        assert_eq!(
-            newest.get(&s2).expect("s2 joins the fold"),
-            &(stamp("2026-01-01T00:04:00Z"), "timer".to_string())
-        );
-        let s3 = "s3".to_string();
-        assert_eq!(
-            newest.get(&s3).expect("s3 joins the fold"),
-            &(stamp("2026-01-01T00:06:00Z"), "ruled".to_string())
-        );
-        assert_eq!(
-            newest.len(),
-            3,
-            "an unparsable line joins nothing, a session joins once"
-        );
-    }
-}
+#[cfg(test)]
+#[path = "quiet_handoff_tests.rs"]
+mod handoff_tests;

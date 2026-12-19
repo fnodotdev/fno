@@ -5,6 +5,7 @@
 //! (vote, receipt, dedup, birth hook, readback) is non-fatal except the
 //! readback guard.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::Harness;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -270,6 +271,24 @@ fn refused(message: impl Into<String>, exit: i32) -> Refusal {
     }
 }
 
+/// Shortest `why` a node may carry. Placeholders such as `s`, `tbd` and
+/// `todo` fall under it; the PR gate later quotes the stored text back as the
+/// goal the body must answer, so a stub there is unanswerable.
+const MIN_WHY_CHARS: usize = 8;
+
+/// The refusal message for a `why` that names no goal, or `None` when it
+/// passes. Shared by the create and update doors, which each wrap it in their
+/// own refusal type.
+pub(crate) fn why_text_refusal(label: &str, why: &str) -> Option<String> {
+    let n = why.trim().chars().count();
+    (n < MIN_WHY_CHARS).then(|| {
+        format!(
+            "Error: {label} `{}` is too short ({n} chars, minimum {MIN_WHY_CHARS}): write the goal behind the ask in a phrase, not a placeholder.",
+            why.trim()
+        )
+    })
+}
+
 /// The canonical (main) checkout: `git worktree list --porcelain`'s main
 /// worktree, else the cwd. A backlog node outlives the worktree it was
 /// filed from.
@@ -277,7 +296,7 @@ pub(crate) fn repo_root(cwd: &Path) -> String {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -343,6 +362,65 @@ pub(crate) fn work_pairs(doc: &Value) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The work-map `type` of a project, over the same config candidates
+/// `detect_project` walks. None when the project is unmapped or carries no
+/// type. A `docs`-type project is a markdown checkout: it cannot build code.
+/// The work map is parsed at the boundary into typed structs (R1), so no
+/// string-key read walks past the parse.
+pub(crate) fn project_type(project: &str) -> Option<String> {
+    if project.is_empty() {
+        return None;
+    }
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: Option<String>,
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Row>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        #[serde(rename = "type")]
+        ty: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Work {
+        #[serde(default)]
+        workspaces: std::collections::BTreeMap<String, Workspace>,
+        #[serde(default)]
+        projects: std::collections::BTreeMap<String, Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Doc {
+        work: Option<Work>,
+    }
+    for doc in super::settings::config_candidates() {
+        let Ok(parsed) = serde_json::from_value::<Doc>(doc) else {
+            continue;
+        };
+        let Some(work) = parsed.work else {
+            continue;
+        };
+        // Multi-workspace shape first, then the flat shape, in declaration
+        // order: the first row or entry naming the project wins.
+        for ws in work.workspaces.values() {
+            for row in &ws.projects {
+                if row.name.as_deref() == Some(project) {
+                    return row.ty.clone();
+                }
+            }
+        }
+        if let Some(entry) = work.projects.get(project) {
+            return entry.ty.clone();
+        }
+    }
+    None
 }
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
@@ -626,23 +704,29 @@ pub(crate) fn alias_pool_at(graph: &std::path::Path) -> std::collections::BTreeS
 }
 
 /// Mint a fresh, collision-free node id against the snapshot's ids, the
-/// legacy archive pool, the mint tombstones, every id a plan
+/// legacy archive pool, the mint tombstones (this machine's file only: the
+/// numbered-node rows carry the ids a peer minted), every id a plan
 /// frontmatter names, and every retired alias. The tail never reads as a
 /// node number: a replica's unsynced all-digit hash and the primary's next
 /// number can collide inside the sync window. Must run inside the locked write.
 pub(crate) fn mint_node_id(
     existing: &std::collections::BTreeSet<String>,
 ) -> Result<String, String> {
-    let prefix = super::settings::node_id_prefix();
+    let prefix = super::settings::resolved_node_id_prefix()
+        .map_err(|e| format!("node id mint refused: {e}"))?;
     if super::settings::node_id_sequential() {
-        return mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string());
+        // Sequential ids also join the pool, so the pool holds every id this
+        // binary minted whichever mode minted it.
+        let minted = mint_sequential_node_id(existing, &prefix).map_err(|e| e.to_string())?;
+        record_id_tombstone(&minted);
+        return Ok(minted);
     }
     let width = super::settings::node_id_hex_width();
     let archive_ids = archived_id_pool();
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -735,7 +819,7 @@ pub(crate) fn mint_node_id_prefixed(
 ) -> Result<String, String> {
     if !node_ref::valid_prefix_word(prefix) {
         return Err(format!(
-            "invalid prefix {prefix:?}: a lowercase word of up to 8 letters or digits"
+            "invalid prefix {prefix:?}: a lowercase word of up to 7 letters or digits"
         ));
     }
     let width = super::settings::node_id_hex_width();
@@ -743,7 +827,7 @@ pub(crate) fn mint_node_id_prefixed(
     let tombstones = load_id_tombstones();
     let plan_ids = plan_frontmatter_ids();
     let aliases = alias_pool();
-    let numbers = crate::numbers::node_number_texts();
+    let numbers = crate::numbers::numbered_node_pool();
     let minted = mint_node_id_with_prefix(
         existing,
         &[&archive_ids, &tombstones, &plan_ids, &aliases, &numbers],
@@ -790,7 +874,7 @@ fn mint_node_id_with_prefix(
         let candidate = format!("{prefix}{}", &hex_lower(&bytes)[..width]);
         // An all-digit tail reads as a node number (`x-1111`), so a fresh
         // hash with one could collide with a number the primary mints for a
-        // different node before the sync lands. `numbers::node_number_texts`
+        // different node before the sync lands. `numbers::numbered_node_pool`
         // only knows the local cache; the guard removes the class outright.
         let reads_as_number = candidate[prefix.len()..]
             .bytes()
@@ -961,6 +1045,33 @@ fn record_id_tombstone(id: &str) {
 
 fn record_id_tombstone_in(dir: &Path, id: &str) {
     let (home, _legacy) = id_tombstone_paths(dir);
+    let Some(parent) = home.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        eprintln!("fno-agent: id-tombstone dir missing for {id}");
+        return;
+    }
+    // The read-modify-write holds the pool's lock. Without it, two mints that
+    // each read the pool before either wrote drop one id on the second rename.
+    let _lock = match crate::graph_store::BoundedLock::acquire(
+        &home,
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    ) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("fno-agent: id-tombstone lock failed for {id}: {e}");
+            return;
+        }
+    };
+    // An unparsable pool loads as empty, and writing that back would replace
+    // every recorded id with this one. Set the damaged bytes aside instead.
+    let unreadable = std::fs::read(&home)
+        .is_ok_and(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).is_err());
+    if unreadable {
+        eprintln!("fno-agent: id-tombstone pool unreadable; kept as .corrupt");
+        std::fs::rename(&home, home.with_extension("json.corrupt")).ok();
+    }
     let mut ids = load_id_tombstones_in(dir);
     let inserted = ids.insert(id.to_string());
     if !inserted {
@@ -970,19 +1081,15 @@ fn record_id_tombstone_in(dir: &Path, id: &str) {
         eprintln!("fno-agent: id-tombstone serialize failed for {id}");
         return;
     };
-    let Some(parent) = home.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        eprintln!("fno-agent: id-tombstone dir missing for {id}");
-        return;
-    }
-    // Write-then-rename so a crash mid-write never truncates the pool.
-    let tmp = PathBuf::from(format!("{}.tmp", home.display()));
+    // Write-then-rename so a crash mid-write never truncates the pool. The
+    // temp name carries the pid: a shared name lets two writers interleave
+    // bytes into one file before the rename.
+    let tmp = home.with_extension(format!("json.tmp.{}", std::process::id()));
     if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &home).is_ok() {
         return;
     }
-    let _ = std::fs::write(&home, &body);
+    std::fs::remove_file(&tmp).ok();
+    std::fs::write(&home, &body).ok();
 }
 
 /// Every id a plan frontmatter names in the configured plans dir:
@@ -1298,24 +1405,22 @@ fn prompt_missing_record_fields(args: &mut AddArgs) {
     }
 }
 
-pub(crate) fn create_node(
-    args: &AddArgs,
-    reuse: &dyn Fn(&[Value]) -> Option<Value>,
-) -> Result<Born, Refusal> {
-    refuse_tracker_owned("add")?;
-    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+/// The graph-free flag checks every filing runs, in the order the refusals
+/// have always fired. `idea` runs it before the prior-work read so a refused
+/// filing prints no foreign node id ahead of its error.
+fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal> {
     validate_priority(&args.priority, args.blocks_everything)?;
     if let Some(word) = &args.prefix {
         if !node_ref::valid_prefix_word(word) {
             return Err(refused(
                 format!(
-                    "Error: invalid --prefix '{word}': use a lowercase word of up to 8 letters or digits"
+                    "Error: invalid --prefix '{word}': use a lowercase word of up to 7 letters or digits"
                 ),
                 2,
             ));
         }
     }
-    let (difficulty, difficulty_source) = match &args.difficulty {
+    let difficulty_pair = match &args.difficulty {
         None => ("medium".to_string(), "defaulted"),
         Some(d) => (normalize_difficulty(d)?, "filed"),
     };
@@ -1351,6 +1456,32 @@ pub(crate) fn create_node(
             1,
         ));
     }
+    if let Some(m) = why_text_refusal("--why", args.why.as_deref().unwrap_or_default()) {
+        return Err(refused(m, 1));
+    }
+    Ok(difficulty_pair)
+}
+
+/// An explicit `--audience` word that needs no graph or persona file to
+/// refuse: `customer:<persona>` and `ask` defer to the mint.
+fn check_audience_word(args: &AddArgs) -> Result<(), Refusal> {
+    match args.audience.as_deref().map(str::trim) {
+        Some(w) if !w.is_empty() && w != "ask" && !w.starts_with("customer:") => {
+            crate::backlog::audience::parse_audience(Some(w), "fno")
+                .map(|_| ())
+                .map_err(|e| refused(format!("Error: {}", e.0), 1))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn create_node(
+    args: &AddArgs,
+    reuse: &dyn Fn(&[Value]) -> Option<Value>,
+) -> Result<Born, Refusal> {
+    refuse_tracker_owned("add")?;
+    refuse_unrunbooked_user_node(&args.title, args.details.as_deref(), &args.tag)?;
+    let (difficulty, difficulty_source) = check_filing_flags(args)?;
     // The `new` word's domain suggestion (the wheel's suggest_domain): a
     // unique case-insensitive prefix match over the filed domains proposes
     // the full name and refuses until --domain spells it out or
@@ -1455,6 +1586,25 @@ pub(crate) fn create_node(
                 Some(cwd),
             )
         };
+
+    // A docs-type project is a markdown checkout: it cannot build code. When
+    // the door auto-detects one (no --project, no --cwd), a code bug filed
+    // from a docs session would land under the docs project and surface to
+    // its lead's pick, which cannot build the code. Mint unscoped and ask
+    // which project owns the node instead, mirroring the --audience ask hold.
+    let docs_auto_project = if args.project.is_none() && args.cwd.is_none() {
+        resolved_project
+            .as_deref()
+            .filter(|p| project_type(p).as_deref() == Some("docs"))
+            .map(String::from)
+    } else {
+        None
+    };
+    let resolved_project = if docs_auto_project.is_some() {
+        None
+    } else {
+        resolved_project
+    };
 
     // One snapshot read feeds the fail-closed assertions, the mint, and the
     // mutation: an unresolvable assertion must leave the graph untouched. The
@@ -1835,6 +1985,62 @@ pub(crate) fn create_node(
             }
         }
     }
+    // A docs-type auto-detection mints the node unscoped and asks which
+    // project owns it, mirroring the --audience ask hold. The unscoped node
+    // is invisible to a project pick until the answer names a project.
+    if let Some(docs_project) = &docs_auto_project {
+        let ask_file = crate::outstanding_cmds::question_file_text(
+            crate::outstanding_cmds::QuestionFile {
+                question: "Which project does this node belong to?",
+                options: &[
+                    (docs_project.as_str(), "the node is about the docs site in this checkout"),
+                    ("fno", "the node is a bug or feature in the fno code"),
+                ],
+                blocked_because: "the node mints unscoped and no project lead picks it until the owner is named",
+                rationale: "a docs-type checkout cannot build code; a code bug filed from a docs session must not land under the docs project",
+                downside: "the question waits on the operator and the node stays unscoped meanwhile",
+                recommend: 1,
+                recommend_why: "fno when the node is a bug in the fno code; the docs project when it is about the docs site",
+                not_thought_through: "which other configured projects exist; the answer names one",
+                tried: "the create door cannot tell a docs-site idea from a code bug at filing time",
+                evidence: "the auto-detected project is a docs-type checkout and the node was filed from it",
+                reversible: "yes",
+                meanwhile: "the node stays unscoped; everything but project routing keeps moving",
+            },
+        );
+        match crate::outstanding_cmds::file_ask(
+            crate::outstanding_cmds::AskFiling {
+                text: ask_file,
+                template: false,
+                ask: Some(format!("fno backlog update {minted} project=<name>")),
+                options: Vec::new(),
+                blocks: vec![minted.clone()],
+                node: Some(minted.clone()),
+                subject: Some(format!("project ask for {minted}")),
+                // The ask itself serves this project's own operation.
+                audience: Some("internal".to_string()),
+                why: args.why.clone(),
+                job: Vec::new(),
+                images: Vec::new(),
+            },
+            &cwd_root,
+        ) {
+            (0, Some(qid)) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!(
+                        "project: docs-type auto-detection '{docs_project}'; ask filed {qid}; the node mints unscoped until the owner is named"
+                    ),
+                );
+            }
+            (code, _) => {
+                super::receipt::emit_line_to(
+                    std::io::stderr(),
+                    &format!("project: ask filing exited {code}; the node still mints unscoped"),
+                );
+            }
+        }
+    }
     // Name a captured origin on stderr. Silent when no signal existed at
     // all, never silent when one was found and rejected.
     if let Some(dropped) = &dropped {
@@ -1988,6 +2194,7 @@ fn append_filing_think_row(graph: &Path, node_id: &str, harness: &str, sid: &str
         None,
         Some(&started),
         Some(&ended),
+        None,
         None,
         None,
     ) {
@@ -2144,253 +2351,8 @@ fn parse_blocker_list_args(values: &[String]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_demo_seed_mints_the_same_tail_on_every_call_and_differs_across_seeds() {
-        let _lock = crate::claims::test_env_lock();
-        let _guard = crate::claims::EnvVarGuard::set("FNO_DEMO_ID_SEED", "demo-seed-a");
-        let a1 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        let a2 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_eq!(a1, a2, "one seed, one tail: the frames compare reads it");
-        assert!(a1.starts_with("ab-"));
-        let _guard_b = crate::claims::EnvVarGuard::set("FNO_DEMO_ID_SEED", "demo-seed-b");
-        let b = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_ne!(a1, b, "a distinct seed mints a distinct tail");
-        // Unset: the mint returns to OS entropy, so two calls differ (a 64-bit
-        // collision is not a thing a test waits on).
-        let _unset = crate::claims::EnvVarGuard::unset("FNO_DEMO_ID_SEED");
-        let r1 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        let r2 = mint_node_id_with_prefix(&Default::default(), &[], "ab", 8).unwrap();
-        assert_ne!(r1, r2, "no seed, real entropy");
-    }
-
-    #[test]
-    fn the_receipt_carries_the_number_only_when_minted() {
-        let hash_only = Born {
-            id: "x-aaaa".into(),
-            reused: None,
-            number: None,
-        };
-        assert!(receipt_json(&hash_only, "t").get("number").is_none());
-        let minted = Born {
-            id: "x-aaaa".into(),
-            reused: None,
-            number: Some("x-5555".into()),
-        };
-        assert_eq!(receipt_json(&minted, "t")["number"], "x-5555");
-    }
-
-    /// The intake stamp's both arms: a caller whose canonical repo
-    /// root matches a work-map entry's repo stamps the CONFIGURED checkout;
-    /// no match keeps the caller root.
-    #[test]
-    fn the_default_arm_stamps_the_configured_checkout_on_a_repo_match() {
-        let pairs = vec![
-            ("footnote".to_string(), "/repo/footnote".to_string()),
-            ("web".to_string(), "/other/web".to_string()),
-        ];
-        let repo_of = |p: &Path| {
-            if p.starts_with("/repo") {
-                Some(PathBuf::from("/repo"))
-            } else {
-                p.starts_with("/other").then(|| PathBuf::from("/other"))
-            }
-        };
-        // The filer stood in a retired clone of the same repo.
-        let got = configured_checkout_for_in(Some(PathBuf::from("/repo")), &pairs, &repo_of);
-        assert_eq!(
-            got,
-            Some(("footnote".to_string(), "/repo/footnote".to_string())),
-            "a repo match stamps the configured checkout"
-        );
-        // A caller inside the configured checkout itself: unchanged.
-        let got = configured_checkout_for_in(Some(PathBuf::from("/repo")), &pairs, &repo_of);
-        assert_eq!(
-            got,
-            Some(("footnote".to_string(), "/repo/footnote".to_string()))
-        );
-        // No repo identity at all (missing checkout, bare dir): the caller
-        // root stays.
-        let got = configured_checkout_for_in(None, &pairs, &repo_of);
-        assert_eq!(got, None);
-    }
-
-    #[test]
-    fn a_per_create_prefix_parses_and_the_mint_gate_refuses_a_bad_word() {
-        let tail: Vec<String> = ["fix the gate", "--prefix", "Go"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let parsed = match parse(&tail) {
-            ParsedAdd::Args(args) => args,
-            ParsedAdd::Refusal { message, .. } => panic!("parse refused: {message}"),
-            ParsedAdd::Help => panic!("help"),
-        };
-        assert_eq!(parsed.prefix.as_deref(), Some("go"));
-        assert!(
-            !node_ref::valid_prefix_word("Bad-Prefix"),
-            "the word gate holds the id shape"
-        );
-        let mint = mint_node_id_prefixed(&Default::default(), "Bad-Prefix").unwrap_err();
-        assert!(mint.contains("invalid prefix"), "{mint}");
-    }
-
-    #[test]
-    fn sequential_mode_names_every_other_project_on_its_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("graph.db");
-        rusqlite::Connection::open(&db)
-            .unwrap()
-            .execute_batch(
-                "CREATE TABLE nodes (id TEXT, project TEXT);
-                 INSERT INTO nodes VALUES ('t-aaaa','mine'),('t-bbbb','etl'),
-                 ('t-cccc','web'),('tx-dddd','other'),('t-eeee',NULL);",
-            )
-            .unwrap();
-        assert_eq!(sequential_prefix_owners(&db, "t-", "mine"), ["etl", "web"]);
-        assert!(sequential_prefix_owners(&db, "tx", "other").is_empty());
-    }
-
-    #[test]
-    fn tombstone_round_trip_and_mint_exclusion() {
-        let dir = tempfile::tempdir().unwrap();
-        record_id_tombstone_in(dir.path(), "x-6666");
-        record_id_tombstone_in(dir.path(), "x-6666");
-        record_id_tombstone_in(dir.path(), "x-7777");
-        let loaded = load_id_tombstones_in(dir.path());
-        assert_eq!(
-            loaded,
-            std::collections::BTreeSet::from(["x-6666".to_string(), "x-7777".to_string()])
-        );
-        // The pool lives under db/ now: the legacy top-level spelling stays
-        // untouched and the db/ copy holds the pool.
-        assert!(dir.path().join("db/id-tombstones.json").exists());
-        assert!(!dir.path().join("id-tombstones.json").exists());
-        // A legacy file a not-yet-migrated root still holds reads as a
-        // fallback, and a record writes only the db/ copy.
-        std::fs::write(dir.path().join("id-tombstones.json"), b"[\"x-8888\"]").unwrap();
-        let loaded = load_id_tombstones_in(dir.path());
-        assert_eq!(
-            loaded,
-            std::collections::BTreeSet::from([
-                "x-6666".to_string(),
-                "x-7777".to_string(),
-                "x-8888".to_string()
-            ])
-        );
-        record_id_tombstone_in(dir.path(), "x-9999");
-        let db_copy = std::fs::read_to_string(dir.path().join("db/id-tombstones.json")).unwrap();
-        for id in ["x-6666", "x-7777", "x-8888", "x-9999"] {
-            assert!(db_copy.contains(id), "the db/ copy holds {id}");
-        }
-        let legacy_bytes = std::fs::read(dir.path().join("id-tombstones.json")).unwrap();
-        assert_eq!(
-            legacy_bytes, b"[\"x-8888\"]",
-            "the legacy bytes are unchanged"
-        );
-        // The exclusion gate is deterministic only at saturation: with every
-        // id of the width excluded, the mint must refuse rather than emit a
-        // colliding id.
-        let all: std::collections::BTreeSet<String> =
-            (0..=0xffff).map(|i| format!("x-{i:04x}")).collect();
-        let err = mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[&all], "x", 4)
-            .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn mint_refuses_when_the_legacy_archive_db_holds_every_id() {
-        // The exclusion gate is deterministic only at saturation: with every
-        // id of the width held only in the archive db, the mint must refuse
-        // rather than emit an id a dead node already carries.
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("db")).unwrap();
-        let conn = rusqlite::Connection::open(dir.path().join("db/graph-archive.db")).unwrap();
-        let mut batch = String::from(
-            "CREATE TABLE entries (\
-                 id TEXT PRIMARY KEY, ordinal INTEGER NOT NULL, row TEXT NOT NULL);\nBEGIN;\n",
-        );
-        for i in 0..=0xffff {
-            batch.push_str(&format!(
-                "INSERT INTO entries VALUES ('x-{i:04x}', {i}, '{{}}');\n"
-            ));
-        }
-        batch.push_str("COMMIT;");
-        conn.execute_batch(&batch).unwrap();
-        drop(conn);
-        let pool = archived_id_pool_in(dir.path());
-        assert_eq!(pool.len(), 0x1_0000);
-        let err = mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[&pool], "x", 4)
-            .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn a_minted_tail_never_reads_as_a_node_number() {
-        // At width 4 about 15% of the space is all-digit tails, so 10,000
-        // draws meet the guard many times; every returned id keeps a letter.
-        for _ in 0..10_000 {
-            let id =
-                mint_node_id_with_prefix(&std::collections::BTreeSet::new(), &[], "x", 4).unwrap();
-            assert!(
-                id[2..].bytes().any(|b| matches!(b, b'a'..=b'f')),
-                "minted an all-digit tail: {id}"
-            );
-        }
-        // Every letter-bearing id excluded, only all-digit tails remain:
-        // the mint must refuse rather than return one.
-        let letter_bearing: std::collections::BTreeSet<String> = (0..=0xffff)
-            .map(|i| format!("x-{i:04x}"))
-            .filter(|id| id[2..].bytes().any(|b| matches!(b, b'a'..=b'f')))
-            .collect();
-        let err = mint_node_id_with_prefix(
-            &std::collections::BTreeSet::new(),
-            &[&letter_bearing],
-            "x",
-            4,
-        )
-        .unwrap_err();
-        assert!(err.contains("exhaustion"), "mint refused: {err}");
-    }
-
-    #[test]
-    fn a_user_action_node_without_a_runbook_path_refuses() {
-        let tmp = tempfile::tempdir().unwrap();
-        let runbook = tmp.path().join("docs/runbook.md");
-        std::fs::create_dir_all(runbook.parent().unwrap()).unwrap();
-        std::fs::write(&runbook, "steps").unwrap();
-        let _guard = crate::claims::EnvVarGuard::set("FNO_REPO_ROOT", tmp.path().to_str().unwrap());
-        // A #jc node citing no path: refused.
-        let none: &[String] = &[];
-        assert!(
-            refuse_unrunbooked_user_node("record the demo #jc", Some("do the thing"), none)
-                .is_err()
-        );
-        // Assigned to the user by tag, no #jc and no path: refused.
-        let user_only = ["user-only".to_string()];
-        assert!(
-            refuse_unrunbooked_user_node("record the demo", Some("do it"), &user_only).is_err()
-        );
-        // A #jc node citing the existing runbook: passes.
-        assert!(refuse_unrunbooked_user_node(
-            "record the demo #jc",
-            Some("steps live in docs/runbook.md"),
-            none,
-        )
-        .is_ok());
-        // A #jc node citing a path that does not exist: refused.
-        assert!(refuse_unrunbooked_user_node(
-            "record the demo #jc",
-            Some("steps live in docs/missing.md"),
-            none,
-        )
-        .is_err());
-        // A plain node without the marker: never gated.
-        assert!(refuse_unrunbooked_user_node("internal refactor", Some("no marker"), none).is_ok());
-    }
-}
+#[path = "create_cli_tests.rs"]
+mod tests;
 
 fn parse_blocker_list(value: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
@@ -2426,6 +2388,9 @@ pub struct IdeaArgs {
     pub add: AddArgs,
     pub wave_of: Option<String>,
     pub separate: bool,
+    /// `--peer <id>`: file anyway and join the new node to an existing one
+    /// filed for the same outcome (the symmetric `related` edge).
+    pub peer: Vec<String>,
     pub json_out: bool,
     pub details_file: Option<String>,
 }
@@ -2456,6 +2421,16 @@ pub fn parse_idea(tail: &[String]) -> ParsedIdea {
             "--separate" => {
                 idea.separate = true;
                 i += 1;
+            }
+            "--peer" => {
+                let Some(v) = tail.get(i + 1) else {
+                    return ParsedIdea::Refusal {
+                        message: "Error: Option '--peer' requires an argument".into(),
+                        exit: 2,
+                    };
+                };
+                idea.peer.extend(parse_blocker_list(Some(v.as_str())));
+                i += 2;
             }
             "--json" | "-J" => {
                 idea.json_out = true;
@@ -3143,6 +3118,81 @@ fn emit_prior_work(idea: &IdeaArgs) {
     }
 }
 
+/// The fields the duplicate refusal prints for one match.
+#[derive(serde::Deserialize, Default)]
+struct DupRow {
+    status: Option<String>,
+    title: Option<String>,
+    completed_at: Option<String>,
+}
+
+/// The pre-mint duplicate check. A filing that scores at the refusal floor
+/// against a live node, or one done in the last 30 days, mints nothing: the
+/// refusal names the match and the two doors out. `--peer <id>` files the
+/// node and joins it to the existing one; `--separate` files it alone.
+fn refuse_duplicate_filing(idea: &IdeaArgs, mint: &mut AddArgs) -> Result<(), Refusal> {
+    let graph = super::settings::graph_path();
+    let Ok(entries) = crate::graph_store::read_rows(&graph) else {
+        // Filing stays primary: an unreadable graph is create_node's error.
+        return Ok(());
+    };
+    if !idea.peer.is_empty() {
+        for token in &idea.peer {
+            let id = node_ref::resolve_asserted_id(token, &entries, "--peer", None)
+                .map_err(|(message, exit)| refused(message, exit))?;
+            mint.related.push(id);
+        }
+        return Ok(());
+    }
+    if idea.separate {
+        return Ok(());
+    }
+    let entry = json!({
+        "title": mint.title,
+        "details": mint.details.clone().or_else(|| mint.description.clone()),
+        "domain": mint.domain,
+    });
+    let now_s = chrono::Utc::now().timestamp();
+    let found = relatedness::duplicate_candidates(&entry, &entries, 3, now_s);
+    let Some(top) = found.first().map(|f| f.0.clone()) else {
+        return Ok(());
+    };
+    let mut lines = vec![format!(
+        "Error: filing refused, no id minted. {} existing node(s) read as the same outcome:",
+        found.len()
+    )];
+    for (cid, score, _reason) in &found {
+        let cand: DupRow = entries
+            .iter()
+            .find(|e| super::workflows::text_at(e, "id") == Some(cid.as_str()))
+            .and_then(|e| serde_json::from_value(e.clone()).ok())
+            .unwrap_or_default();
+        let status = if cand.completed_at.is_some() {
+            "done"
+        } else {
+            cand.status.as_deref().unwrap_or("?")
+        };
+        let title: String = cand
+            .title
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(60)
+            .collect();
+        lines.push(format!("  {cid}  {status:<10}{score:.2}  \"{title}\""));
+    }
+    lines.push(format!(
+        "Same outcome, file it joined: fno backlog idea {} --peer {top}",
+        shlex_quote(&mint.title)
+    ));
+    lines.push(format!(
+        "Different outcome: fno backlog idea {} --separate",
+        shlex_quote(&mint.title)
+    ));
+    Err(refused(lines.join("\n"), 2))
+}
+
 /// `fno backlog idea` — the plan-less capture command with the pre-mint fold
 /// gate and wave filing. Share add's create path once the gate passes.
 pub fn run_idea(tail: &[String]) -> i32 {
@@ -3158,6 +3208,11 @@ pub fn run_idea(tail: &[String]) -> i32 {
         ParsedIdea::Args(mut a) => {
             prompt_missing_record_fields(&mut a.add);
             if a.wave_of.is_none() {
+                if let Err(r) = check_filing_flags(&a.add).and_then(|_| check_audience_word(&a.add))
+                {
+                    eprintln!("{}", r.message);
+                    return r.exit;
+                }
                 emit_prior_work(&a);
             }
             a
@@ -3221,6 +3276,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
         push_flag(add.size.is_some(), "--size");
         push_flag(add.batch.is_some(), "--batch");
         push_flag(!add.related.is_empty(), "--related");
+        push_flag(!idea.peer.is_empty(), "--peer");
         push_flag(add.type_ != "feature", "--type");
         push_flag(add.priority != "p2", "--priority");
         if !topology_flags.is_empty() {
@@ -3348,6 +3404,7 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
 
     let mut mint = add.clone();
     mint.details = details;
+    refuse_duplicate_filing(idea, &mut mint)?;
     let born = create_node(&mint, &|_| None)?;
     println!(
         "{}",

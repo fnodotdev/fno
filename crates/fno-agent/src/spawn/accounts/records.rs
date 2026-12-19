@@ -13,6 +13,7 @@
 //! Python headline exactly (`invalid provider record 'x': auth_strategy_mismatch`)
 //! and a one-line reason in place of pydantic's multi-line report.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::py_repr as py_repr_str;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -760,7 +761,7 @@ pub(crate) fn resolve_repo_root(cwd: &Path) -> PathBuf {
     let Ok(out) = std::process::Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
     else {
         return cwd.to_path_buf();
     };

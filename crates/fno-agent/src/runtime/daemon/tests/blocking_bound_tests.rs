@@ -41,7 +41,7 @@ async fn rm_blocking_subprocess_work_does_not_stall_the_runtime() {
         pane_id: 41,
     });
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = std::sync::Arc::new(test_ctx(home.clone(), PathBuf::from("fno-agent-worker")));
+    let ctx = std::sync::Arc::new(test_ctx(home.clone(), PathBuf::from("fno")));
     let request = Request::new(1, "agent.rm", json!({"name": "pane-worker"}));
     let snapshots = claude_row_then_absent("aaadd033", "stopped");
 

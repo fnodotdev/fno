@@ -4,6 +4,8 @@
 //! sample and its journal readout.  Pure parsers live here so Linux and macOS
 //! can share the same tests.
 
+#[allow(unused_imports)]
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -264,6 +266,15 @@ pub struct MachineSample {
     pub live_rows: Option<u64>,
     pub leads: Option<u64>,
     pub workers: Option<u64>,
+    /// Live mux pane count: the newest `mux_pane_counters` event per session,
+    /// summed. None when the journal holds no such event, because an idle mux
+    /// emits nothing and "no event" is not "zero panes".
+    #[serde(default)]
+    pub pane_count: Option<u64>,
+    /// Bytes of the largest open (live-session) transcript, so a TUI crash
+    /// leaves a transcript-load trace. None when no live row is statable.
+    #[serde(default)]
+    pub largest_transcript_bytes: Option<u64>,
     pub verdict: Option<String>,
     pub busy_band: Option<f64>,
     pub load_band_per_core: Option<f64>,
@@ -330,7 +341,7 @@ pub fn read(
             procs
                 .iter()
                 .filter(|row| {
-                    crate::orphan_reap::is_deps_test_binary(&row.command)
+                    crate::orphan_reap::is_cargo_test_binary(&row.command)
                         || row
                             .command
                             .split_whitespace()
@@ -349,6 +360,8 @@ pub fn read(
         live_rows: None,
         leads: None,
         workers: None,
+        pane_count: None,
+        largest_transcript_bytes: None,
         verdict: None,
         busy_band: None,
         load_band_per_core: None,
@@ -386,9 +399,12 @@ pub fn read(
     sample.workers = Some(working_count(&worker_rows, &|row| {
         session_age_s(&live, row)
     }));
+    sample.pane_count = pane_count_from_journal(&crate::daemon::global_events_path(home));
+    let transcript_rows: Vec<&crate::state::RegistryEntry> = live.iter().collect();
+    sample.largest_transcript_bytes = largest_transcript_bytes(&transcript_rows);
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = std::process::Command::new("vm_stat").output() {
+        if let Ok(out) = std::process::Command::new("vm_stat").output_bounded(LOCAL_SECS) {
             if let Some((occupied, stored, used)) =
                 parse_vm_stat_memory(&String::from_utf8_lossy(&out.stdout))
             {
@@ -399,7 +415,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "vm.swapusage"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Some((total, used)) =
                 crate::spawn_gate::parse_swapusage_mb(&String::from_utf8_lossy(&out.stdout))
@@ -410,7 +426,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "hw.memsize"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(bytes) = String::from_utf8_lossy(&out.stdout).trim().parse::<f64>() {
                 sample.total_mem_gb = Some(bytes / 1024.0 / 1024.0 / 1024.0);
@@ -418,7 +434,7 @@ pub fn read(
         }
         if let Ok(out) = std::process::Command::new("sysctl")
             .args(["-n", "kern.memorystatus_vm_pressure_level"])
-            .output()
+            .output_bounded(LOCAL_SECS)
         {
             if let Ok(level) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
                 sample.memory_pressure_level = Some(level);
@@ -574,6 +590,68 @@ fn newest_tail_text(journal: &Path) -> Option<String> {
     }
 }
 
+/// The live pane count the newest `mux_pane_counters` event per session
+/// reports, summed across sessions. The mux server emits one every 30 s
+/// (`PANE_STATS_CADENCE` in the server); `None` when the journal holds no
+/// such event, because an idle mux emits nothing and "no event" is not "zero
+/// panes".
+pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
+    if let Some(text) = newest_tail_text(journal) {
+        if let Some(count) = pane_count_from_text(&text) {
+            return Some(count);
+        }
+    }
+    pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
+}
+
+/// One `mux_pane_counters` journal row, parsed at the boundary (R1): the
+/// reader takes typed fields, never a string-key read on a `Value`.
+#[derive(Deserialize)]
+struct PaneCountersEvent {
+    #[serde(rename = "type")]
+    kind: String,
+    data: PaneCountersData,
+}
+
+#[derive(Deserialize)]
+struct PaneCountersData {
+    session: String,
+    panes: Vec<Value>,
+}
+
+fn pane_count_from_text(text: &str) -> Option<u64> {
+    let mut per_session: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for line in text.lines().rev() {
+        let Ok(event) = serde_json::from_str::<PaneCountersEvent>(line) else {
+            continue;
+        };
+        if event.kind != "mux_pane_counters" {
+            continue;
+        }
+        // Reverse scan: the first hit per session is its newest event, so an
+        // older event for the same session must not overwrite it.
+        per_session
+            .entry(event.data.session)
+            .or_insert(event.data.panes.len() as u64);
+    }
+    (!per_session.is_empty()).then(|| per_session.values().sum())
+}
+
+/// Bytes of the largest open transcript among the live rows: the session
+/// transcript the harness reported at SessionStart, else its sandbox copy.
+/// `None` when no live row names a statable transcript.
+pub(crate) fn largest_transcript_bytes(rows: &[&crate::state::RegistryEntry]) -> Option<u64> {
+    rows.iter()
+        .filter_map(|row| {
+            let path = row
+                .transcript_path
+                .as_deref()
+                .or(row.sandbox_transcript.as_deref())?;
+            std::fs::metadata(path).ok().map(|meta| meta.len())
+        })
+        .max()
+}
+
 fn display(value: Option<&Value>, digits: usize) -> String {
     match value {
         Some(Value::Number(number)) => number
@@ -640,7 +718,7 @@ pub fn no_row_footer() -> String {
     #[cfg(target_os = "macos")]
     let mem = std::process::Command::new("sysctl")
         .args(["-n", "hw.memsize"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()
         .and_then(|out| {
             String::from_utf8_lossy(&out.stdout)
@@ -887,142 +965,5 @@ pub(crate) fn working_count(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn busy_between_rejects_counter_regression_and_zero_window() {
-        let a = HostTicks {
-            busy: 3,
-            system: 1,
-            idle: 7,
-        };
-        assert!(busy_between(
-            a,
-            HostTicks {
-                busy: 2,
-                system: 1,
-                idle: 8
-            }
-        )
-        .is_none());
-        assert!(busy_between(a, a).is_none());
-    }
-
-    #[test]
-    fn process_pressure_snapshot_is_bounded_once_per_episode_and_names_top_parents() {
-        let row =
-            |pid: u32, ppid: u32, command: &str| crate::census::test_proc_row(pid, ppid, command);
-        let procs = vec![
-            row(1, 100, "git status"),
-            row(2, 100, "git diff"),
-            row(3, 200, "git log"),
-            row(4, 100, "ssh host"),
-            row(5, 1, "/usr/bin/rustc main.rs"),
-            row(6, 1, ""),
-        ];
-        let binding = top_name_rows(&procs);
-        let rows = binding.as_array().unwrap();
-        assert_eq!(rows[0]["name"], "git");
-        assert_eq!(rows[0]["count"], 3);
-        assert_eq!(rows[0]["ppid"], 100, "largest parent sub-group wins");
-        assert_eq!(rows[1]["name"], "rustc", "count ties sort by name");
-        assert_eq!(rows[2]["name"], "ssh");
-        assert_eq!(rows.len(), 3, "an empty command names no group");
-
-        let pressure_procs: Vec<_> = std::iter::once(row(1, 0, "/sbin/launchd"))
-            .chain(
-                (2..=ABSOLUTE_PROCESS_SNAPSHOT_THRESHOLD as u32).map(|pid| row(pid, 1, "worker")),
-            )
-            .collect();
-        let parents = top_parent_rows(&pressure_procs);
-        assert_eq!(parents[0]["pid"], 1);
-        assert_eq!(parents[0]["children"], 1999);
-        assert_eq!(parents[0]["command"], "/sbin/launchd");
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = crate::paths::AgentsHome::at(dir.path());
-        let mut captured = 0;
-        let snapshot = maybe_capture_process_snapshot(&home, pressure_procs.len(), None, || {
-            captured += 1;
-            let mut ps_output = b"PID PPID RSS ELAPSED COMMAND\n".to_vec();
-            ps_output.extend(vec![b'x'; MAX_MACHINE_SNAPSHOT_BYTES * 2]);
-            Ok(ps_output)
-        })
-        .unwrap();
-        assert!(snapshot);
-        assert_eq!(captured, 1);
-        assert!(
-            !maybe_capture_process_snapshot(&home, pressure_procs.len(), None, || {
-                captured += 1;
-                Ok(Vec::new())
-            })
-            .unwrap()
-        );
-        assert_eq!(captured, 1, "one snapshot per pressure episode");
-        let contents = std::fs::read(dir.path().join(MACHINE_SNAPSHOT_NAME)).unwrap();
-        assert!(contents.starts_with(b"captured_at: "));
-        let ps_header = b"PID PPID RSS ELAPSED COMMAND";
-        assert!(contents
-            .windows(ps_header.len())
-            .any(|window| window == ps_header));
-        assert!(contents.len() <= MAX_MACHINE_SNAPSHOT_BYTES);
-        assert!(dir.path().join(MACHINE_SNAPSHOT_ACTIVE_NAME).exists());
-        assert!(!maybe_capture_process_snapshot(&home, 199, Some(100), || {
-            captured += 1;
-            Ok(Vec::new())
-        })
-        .unwrap());
-        assert!(dir.path().join(MACHINE_SNAPSHOT_NAME).exists());
-        assert!(!dir.path().join(MACHINE_SNAPSHOT_ACTIVE_NAME).exists());
-        assert!(maybe_capture_process_snapshot(&home, 201, Some(100), || {
-            captured += 1;
-            Ok(b"baseline threshold crossed\n".to_vec())
-        })
-        .unwrap());
-        assert_eq!(
-            captured, 2,
-            "a later pressure episode gets one new snapshot"
-        );
-        // The no-row footer carries the band clause - asserted beside the
-        // sampling contracts it describes.
-        expect_band_clause_in_footer();
-    }
-
-    /// The no-row footer names the band: the parseable `budget max_live`
-    /// clause, the band floor, and the band default suffix.
-    fn expect_band_clause_in_footer() {
-        let line = no_row_footer();
-        assert!(line.starts_with("no machine_sample row yet"));
-        let i = line.find("budget max_live ").unwrap();
-        let rest = &line[i + "budget max_live ".len()..];
-        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let max_live: u32 = digits.parse().unwrap();
-        assert!(max_live >= 1, "the band floor is 1, got {max_live}");
-        assert!(line.ends_with("band default)"));
-    }
-
-    #[test]
-    fn working_counts_each_session_once_inside_the_window() {
-        let row = |harness: &str, session: &str| crate::state::RegistryEntry {
-            name: session.into(),
-            harness: Some(harness.into()),
-            harness_session_id: Some(session.into()),
-            ..Default::default()
-        };
-        let rows = [
-            row("claude", "fresh"),
-            row("claude", "fresh"),
-            row("claude", "quiet"),
-            row("codex", "c-fresh"),
-            row("opencode", "o-none"),
-        ];
-        let refs: Vec<_> = rows.iter().collect();
-        let age = |row: &crate::state::RegistryEntry| match row.name.as_str() {
-            "fresh" | "c-fresh" => Some(30),
-            "quiet" => Some(WORKING_WINDOW_S),
-            _ => None,
-        };
-        assert_eq!(working_count(&refs, &age), 2);
-    }
-}
+#[path = "machine_sample_tests.rs"]
+mod tests;

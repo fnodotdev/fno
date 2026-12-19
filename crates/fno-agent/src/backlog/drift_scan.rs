@@ -2,8 +2,10 @@
 //! plus the reverse map that closes ref-less nodes by merged branch name.
 //! Ported from graph/_reconcile.py.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,7 +19,7 @@ use crate::org_board::queues::NODE_ID_BODY;
 
 /// The reverse map and open-binding scans fire one gh call per distinct
 /// repo in their scope; a wall-clock budget bounds the fan-out.
-const REVERSE_MAP_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const REVERSE_MAP_BUDGET: Duration = Duration::from_secs(60);
 
 /// One open node carrying a PR whose GitHub state we resolved. `closeable`
 /// records hold a MERGED PR and are safe to close. Records with a non-None
@@ -58,16 +60,58 @@ pub(crate) fn gh_executable() -> Option<PathBuf> {
     which_binary("gh")
 }
 
-fn map_pr_state(row: &Value) -> Result<String, String> {
-    if row.get("merged").and_then(Value::as_bool).unwrap_or(false) {
+/// One REST pulls row, typed once at the gh subprocess boundary (R1):
+/// no code past this struct reads `.get` on the raw row. Fields the scans
+/// read are named; everything else deserializes straight past.
+#[derive(Deserialize)]
+struct RestPullRow {
+    #[serde(default)]
+    number: Option<i64>,
+    #[serde(default)]
+    merged: Option<bool>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    head: Option<RestPullHead>,
+    #[serde(default)]
+    base: Option<RestPullBase>,
+}
+
+#[derive(Deserialize)]
+struct RestPullHead {
+    #[serde(default)]
+    r#ref: Option<String>,
+    #[serde(default)]
+    repo: Option<RestPullRepo>,
+}
+
+#[derive(Deserialize)]
+struct RestPullBase {
+    #[serde(default)]
+    repo: Option<RestPullRepo>,
+}
+
+#[derive(Deserialize)]
+struct RestPullRepo {
+    #[serde(default)]
+    full_name: Option<String>,
+}
+
+fn map_pr_state(row: &RestPullRow) -> Result<String, String> {
+    if row.merged.unwrap_or(false) {
         return Ok("MERGED".into());
     }
-    match row
-        .get("state")
-        .and_then(Value::as_str)
-        .map(|s| s.to_ascii_uppercase())
-        .as_deref()
-    {
+    match row.state.as_deref().map(str::to_ascii_uppercase).as_deref() {
         Some("OPEN") => Ok("OPEN".into()),
         Some("CLOSED") => Ok("CLOSED".into()),
         Some(other) => Err(format!("malformed PR state {other:?}")),
@@ -75,11 +119,91 @@ fn map_pr_state(row: &Value) -> Result<String, String> {
     }
 }
 
+/// Fold a failed listing page: page one has read nothing, so the typed
+/// refusal stands; past page one the rows already read survive as a partial
+/// listing, because they can still match nodes and an empty-handed Err
+/// strands exactly those.
+fn keep_partial_rows(
+    state: &str,
+    page: usize,
+    rows: Vec<Value>,
+    message: String,
+) -> Result<Vec<Value>, PrReadError> {
+    if rows.is_empty() {
+        return Err(PrReadError::new(
+            format!("gh api pulls ({state}) failed: {message}"),
+            "",
+        ));
+    }
+    eprintln!(
+        "reconcile: gh api pulls ({state}) failed at page {page} after {} rows; \
+         keeping the rows read so far (partial listing)",
+        rows.len(),
+    );
+    Ok(rows)
+}
+
+/// Map one typed REST row into the detail row the scans read. A row with no
+/// number skips, like the untyped walk did; a malformed head/title/url
+/// fails the whole page loudly.
+fn pull_detail_row(row: RestPullRow, page: usize) -> Result<Option<Value>, PrReadError> {
+    let Some(number) = row.number else {
+        return Ok(None);
+    };
+    let Some(head_ref) = row.head.as_ref().and_then(|h| h.r#ref.clone()) else {
+        return Err(PrReadError::new(
+            format!("gh api pulls list page {page} carried malformed head ref"),
+            "malformed",
+        ));
+    };
+    if row.title.is_none() || row.html_url.is_none() {
+        return Err(PrReadError::new(
+            format!("gh api pulls list page {page} carried malformed title/url"),
+            "malformed",
+        ));
+    }
+    let state_word = map_pr_state(&row).map_err(|e| PrReadError::new(e, "malformed"))?;
+    // The binding verdicts skip a positive true, so a fork PR raises no
+    // advisory; a null head repo (deleted fork) reads true.
+    let head_repo = row
+        .head
+        .as_ref()
+        .and_then(|h| h.repo.as_ref())
+        .and_then(|r| r.full_name.as_deref());
+    let base_repo = row
+        .base
+        .as_ref()
+        .and_then(|b| b.repo.as_ref())
+        .and_then(|r| r.full_name.as_deref());
+    let cross = match (head_repo, base_repo) {
+        (Some(h), Some(b)) => h != b,
+        _ => true,
+    };
+    Ok(Some(json!({
+        "number": number,
+        "state": state_word,
+        "title": row.title,
+        "headRefName": head_ref,
+        "isCrossRepository": cross,
+        "url": row.html_url,
+        "mergedAt": row.merged_at,
+        "createdAt": row.created_at,
+        "body": row.body.unwrap_or_default(),
+    })))
+}
+
 /// One REST pulls listing with the detail rows the scans read:
 /// `{number, state, title, headRefName, isCrossRepository, url, mergedAt,
-/// body}`. A malformed
-/// head/title/url fails the whole page loudly, never an absent answer.
-fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>, PrReadError> {
+/// body}`. Rows deserialize once into `RestPullRow` at the gh boundary
+/// (R1); a malformed head/title/url fails the whole page loudly, never an
+/// absent answer.
+fn rest_pr_rows(
+    cwd: &Path,
+    state: &str,
+    max_pages: usize,
+    deadline: Option<Instant>,
+    stop: &mut dyn FnMut(&[Value]) -> bool,
+) -> Result<Vec<Value>, PrReadError> {
     let Some(gh) = gh_executable() else {
         return Ok(Vec::new());
     };
@@ -87,7 +211,24 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
         .ok_or_else(|| PrReadError::new("could not resolve owner/repo from the checkout", ""))?;
     let mut rows: Vec<Value> = Vec::new();
     for page in 1..=max_pages {
-        let path = format!("repos/{slug}/pulls?state={state}&per_page=100&page={page}");
+        // Page one is already owed: the caller admitted the group under its
+        // deadline. A deeper page past it keeps the rows read so far, like a
+        // failed page does.
+        if page > 1 && deadline.is_some_and(|d| Instant::now() >= d) {
+            eprintln!(
+                "reconcile: gh api pulls ({state}) listing stopped at page {page} after {} rows: the scan budget ran out; keeping the rows read so far (partial listing)",
+                rows.len(),
+            );
+            return Ok(rows);
+        }
+        // The stop predicate leans on newest-created-first order, so the
+        // closed listing pins the sort the API already defaults to.
+        let order = if state == "closed" {
+            "&sort=created&direction=desc"
+        } else {
+            ""
+        };
+        let path = format!("repos/{slug}/pulls?state={state}&per_page=100&page={page}{order}");
         // Page 1 repeats every reconcile pass, so it rides the ETag door
         // (`eligible` bars page 2+: each page carries its own generation,
         // so a 304 on one page proves nothing about the next). A write
@@ -117,66 +258,26 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
         };
         if !ok {
             let message = if err.trim().is_empty() { out } else { err };
-            return Err(PrReadError::new(
-                format!("gh api pulls ({state}) failed: {message}"),
-                "",
-            ));
+            return keep_partial_rows(state, page, rows, message);
         }
-        let payload: Value = serde_json::from_str(out.trim()).map_err(|e| {
+        let rows_page: Vec<RestPullRow> = serde_json::from_str(out.trim()).map_err(|e| {
             PrReadError::new(
-                format!("gh api pulls list page {page} returned output that is not JSON: {e}"),
+                format!("gh api pulls list page {page} is not a JSON array of pull rows: {e}"),
                 "malformed",
             )
         })?;
-        let Some(rows_page) = payload.as_array() else {
-            return Err(PrReadError::new(
-                format!("gh api pulls list page {page} was not a JSON array"),
-                "malformed",
-            ));
-        };
+        let page_rows = rows_page.len();
         for row in rows_page {
-            let Some(number) = row.get("number").and_then(Value::as_i64) else {
-                continue;
-            };
-            let head_ref = row
-                .get("head")
-                .and_then(|h| h.get("ref"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    PrReadError::new(
-                        format!("gh api pulls list page {page} carried malformed head ref"),
-                        "malformed",
-                    )
-                })?;
-            if !row.get("title").map(Value::is_string).unwrap_or(false)
-                || !row.get("html_url").map(Value::is_string).unwrap_or(false)
-            {
-                return Err(PrReadError::new(
-                    format!("gh api pulls list page {page} carried malformed title/url"),
-                    "malformed",
-                ));
+            if let Some(detail) = pull_detail_row(row, page)? {
+                rows.push(detail);
             }
-            let state_word = map_pr_state(row).map_err(|e| PrReadError::new(e, "malformed"))?;
-            // The binding verdicts skip a positive true, so a fork PR raises
-            // no advisory; a null head repo (deleted fork) reads true.
-            let head_repo = row.pointer("/head/repo/full_name").and_then(Value::as_str);
-            let base_repo = row.pointer("/base/repo/full_name").and_then(Value::as_str);
-            let cross = match (head_repo, base_repo) {
-                (Some(h), Some(b)) => h != b,
-                _ => true,
-            };
-            rows.push(json!({
-                "number": number,
-                "state": state_word,
-                "title": row.get("title"),
-                "headRefName": head_ref,
-                "isCrossRepository": cross,
-                "url": row.get("html_url"),
-                "mergedAt": row.get("merged_at"),
-                "body": row.get("body").and_then(Value::as_str).unwrap_or(""),
-            }));
         }
-        if rows_page.len() < 100 {
+        if page_rows < 100 {
+            return Ok(rows);
+        }
+        // A satisfied stop predicate is a complete answer, not a truncation:
+        // return without the ceiling warning.
+        if stop(&rows) {
             return Ok(rows);
         }
     }
@@ -189,15 +290,70 @@ fn rest_pr_rows(cwd: &Path, state: &str, max_pages: usize) -> Result<Vec<Value>,
     Ok(rows)
 }
 
+/// Deep-pagination budget for the drift-scan merged listing: 30 pages of 100
+/// rows reaches 3000 closed PRs, past the first page that stranded older
+/// merges. Exhaustion stays loud via the ceiling warning in rest_pr_rows;
+/// a satisfied stop predicate returns early instead.
+pub(crate) const MERGED_LISTING_MAX_PAGES: usize = 30;
+
+/// The merged-listing stop predicate: rows arrive newest-created first
+/// (rest_pr_rows pins the sort for the closed listing), so once the oldest
+/// row fetched was created before the oldest candidate node existed, no
+/// deeper page can carry a closing line written at its creation. One
+/// accepted exception: a PR created below the cutoff can still name a
+/// younger node through a body edit after the fact, and strands there
+/// until a later full read; the ceiling walk this predicate exists to cut
+/// is the trade. Strict and conservative: a missing or malformed
+/// `createdAt`, or no cutoff at all, keeps the walk alive. `+00:00` and
+/// `Z` suffixes compare safely: an equal-second edge reads not-less and
+/// walks.
+fn merged_listing_stop(rows: &[Value], cutoff: Option<&str>) -> bool {
+    let Some(cutoff) = cutoff else {
+        return false;
+    };
+    match rows
+        .last()
+        .and_then(|r| r.get("createdAt"))
+        .and_then(Value::as_str)
+    {
+        Some(created_at) => created_at < cutoff,
+        None => false,
+    }
+}
+
 /// Merged PRs (number/url/headRefName/mergedAt) for reverse-mapping, run in
 /// `cwd` so gh resolves the repo from that dir's origin remote. Empty when
 /// gh is absent; a real gh failure is a typed refusal so the caller degrades
-/// with one advisory per repo.
-pub(crate) fn list_merged_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value>, PrReadError> {
+/// with one advisory per repo. `max_pages` bounds the REST pagination (the
+/// ceiling warning fires when a full last page hits it) and `limit` caps the
+/// returned rows; `usize::MAX` takes every row the pages yielded.
+pub(crate) fn list_merged_pr_branches(
+    cwd: &str,
+    limit: usize,
+    max_pages: usize,
+) -> Result<Vec<Value>, PrReadError> {
+    list_merged_pr_branches_until(cwd, limit, max_pages, None, None)
+}
+
+/// [`list_merged_pr_branches`] with a stop cutoff: `cutoff` is the oldest
+/// candidate node's `created_at` for the repo (see
+/// [`ListingCache::note_merged_candidates`]), and the walk stops once
+/// nothing deeper can carry a candidate's closing PR. `None` walks the full
+/// page budget.
+pub(crate) fn list_merged_pr_branches_until(
+    cwd: &str,
+    limit: usize,
+    max_pages: usize,
+    cutoff: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<Vec<Value>, PrReadError> {
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Value> = rest_pr_rows(Path::new(cwd), "closed", 1)?
+    let rows: Vec<Value> =
+        rest_pr_rows(Path::new(cwd), "closed", max_pages, deadline, &mut |rows| {
+            merged_listing_stop(rows, cutoff)
+        })?
         .into_iter()
         .filter(|r| r.get("state").and_then(Value::as_str) == Some("MERGED"))
         .take(limit)
@@ -212,7 +368,7 @@ pub(crate) fn list_open_pr_branches(cwd: &str, limit: usize) -> Result<Vec<Value
     if gh_executable().is_none() {
         return Ok(Vec::new());
     }
-    let rows = rest_pr_rows(Path::new(cwd), "open", 2)?;
+    let rows = rest_pr_rows(Path::new(cwd), "open", 2, None, &mut |_| false)?;
     if rows.len() > limit {
         return Err(PrReadError::new(
             format!("open PR listing hit its {limit}-row limit; refusing a unique binding"),
@@ -232,7 +388,7 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
     let probe = std::process::Command::new("git")
         .args(["rev-parse", "--git-common-dir"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     let hit = match probe {
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
             let rel = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -247,12 +403,19 @@ pub(crate) fn repo_group_key(cwd: &str, memo: &mut HashMap<String, String>) -> S
 }
 
 /// One gh listing per repo per run, shared by the scans. A failed fetch
-/// caches the error so later asks re-raise, not re-hit gh.
+/// caches the error so later asks re-raise, not re-hit gh. The merged
+/// listing walks deep pages under one stop cutoff per repo: the oldest
+/// `created_at` over every open candidate the run scoped, noted before the
+/// first fetch. `None` for a repo means walk the full page budget.
 #[derive(Default)]
 pub(crate) struct ListingCache {
     repo_keys: RefCell<HashMap<String, String>>,
     store: RefCell<HashMap<(String, String), Vec<Value>>>,
     errors: RefCell<HashMap<(String, String), String>>,
+    merged_cutoffs: RefCell<HashMap<String, Option<String>>>,
+    /// The running scan's wall-clock deadline; a listing walk stops paging
+    /// past it. `None` outside a budgeted scan.
+    deadline: Cell<Option<Instant>>,
 }
 
 impl ListingCache {
@@ -260,11 +423,87 @@ impl ListingCache {
         Self::default()
     }
 
+    /// Record the merged-listing stop cutoff per repo from the open
+    /// candidate nodes this run scoped: the minimum `created_at`, keyed by
+    /// repo group. The set is a superset of what both consumers
+    /// (scan_merge_drift and reverse_map_unstamped) fetch against, so an
+    /// early stop can never strand a node the other consumer would have
+    /// matched; a node with no usable `created_at` disables the cutoff for
+    /// its repo entirely. Idempotent: scan_merge_drift runs twice
+    /// (before and after binds) over the same entries, and the second note
+    /// recomputes the same map.
+    pub(crate) fn note_merged_candidates(
+        &self,
+        entries: &[Value],
+        scope: Option<&BTreeSet<String>>,
+    ) {
+        let mut memo = self.repo_keys.borrow_mut();
+        let mut fold: HashMap<String, (Option<String>, bool)> = HashMap::new();
+        for node in entries {
+            let Some(nid) = node.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(scope) = scope {
+                if !scope.contains(nid) {
+                    continue;
+                }
+            }
+            if !node_is_open(node) {
+                continue;
+            }
+            let raw_cwd = node.get("cwd").and_then(Value::as_str).unwrap_or("");
+            if raw_cwd.is_empty() {
+                continue;
+            }
+            let resolved =
+                effective_reconcile_cwd(raw_cwd, node.get("project").and_then(Value::as_str));
+            if !Path::new(&resolved).is_dir() {
+                continue;
+            }
+            let key = repo_group_key(&resolved, &mut memo);
+            let entry = fold.entry(key).or_insert((None, false));
+            match node
+                .get("created_at")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(created) => match &mut entry.0 {
+                    Some(held) if created < held.as_str() => *held = created.to_string(),
+                    Some(_) => {}
+                    None => entry.0 = Some(created.to_string()),
+                },
+                None => entry.1 = true,
+            }
+        }
+        *self.merged_cutoffs.borrow_mut() = fold
+            .into_iter()
+            .map(|(k, (min, poisoned))| (k, if poisoned { None } else { min }))
+            .collect();
+    }
+
+    pub(crate) fn set_deadline(&self, deadline: Option<Instant>) {
+        self.deadline.set(deadline);
+    }
+
     /// Cached rows for `kind` ("open" | "merged") of `cwd`'s repo.
     pub(crate) fn rows_for(&self, kind: &str, cwd: &str) -> Result<Vec<Value>, PrReadError> {
+        let cutoff = if kind == "merged" {
+            let mut keys = self.repo_keys.borrow_mut();
+            let key = repo_group_key(cwd, &mut keys);
+            self.merged_cutoffs.borrow().get(&key).cloned().flatten()
+        } else {
+            None
+        };
+        let deadline = self.deadline.get();
         self.rows_for_with(kind, cwd, |cwd| match kind {
             "open" => list_open_pr_branches(cwd, 100),
-            _ => list_merged_pr_branches(cwd, 100),
+            _ => list_merged_pr_branches_until(
+                cwd,
+                usize::MAX,
+                MERGED_LISTING_MAX_PAGES,
+                cutoff.as_deref(),
+                deadline,
+            ),
         })
     }
 
@@ -494,6 +733,9 @@ pub(crate) fn reverse_map_unstamped(
 
     let mut records: Vec<MergeDriftRecord> = Vec::new();
     let deadline = Instant::now() + REVERSE_MAP_BUDGET;
+    if let Some(cache) = listings {
+        cache.set_deadline(Some(deadline));
+    }
     for (_key, nodes) in &groups {
         if Instant::now() >= deadline {
             let deferred: Vec<String> = groups
@@ -522,7 +764,13 @@ pub(crate) fn reverse_map_unstamped(
             .unwrap_or_default();
         let merged_rows = match listings {
             Some(cache) => cache.rows_for("merged", gh_cwd),
-            None => list_merged_pr_branches(gh_cwd, 100),
+            None => list_merged_pr_branches_until(
+                gh_cwd,
+                usize::MAX,
+                MERGED_LISTING_MAX_PAGES,
+                None,
+                Some(deadline),
+            ),
         };
         let merged_rows = match merged_rows {
             Ok(rows) => rows,
@@ -624,6 +872,9 @@ pub(crate) fn reverse_map_unstamped(
             });
         }
     }
+    if let Some(cache) = listings {
+        cache.set_deadline(None);
+    }
     records
 }
 
@@ -707,6 +958,73 @@ pub(crate) fn detect_reverted_nodes(merged_prs: &[Value], entries: &[Value]) -> 
     out
 }
 
+/// [`scan_merge_drift`] with its owed per-PR reads run in parallel.
+pub(crate) fn scan_merge_drift_prefetched(
+    entries: &[Value],
+    scope: Option<&BTreeSet<String>>,
+    listings: Option<&ListingCache>,
+    query: impl Fn(i64, Option<&str>, Option<&str>, bool) -> Result<PrMergeState, PrReadError> + Sync,
+) -> Vec<MergeDriftRecord> {
+    // A dry pass with a recording query learns which per-PR reads the scan
+    // owes, so the real pass reads them in parallel instead of one gh round
+    // trip per node (the 600 s groom bound).
+    let owed: RefCell<Vec<QueryKey>> = RefCell::new(Vec::new());
+    scan_merge_drift(entries, scope, listings, |pr, repo, cwd, files| {
+        let key = query_key(pr, repo, cwd, files);
+        let mut owed = owed.borrow_mut();
+        if !owed.contains(&key) {
+            owed.push(key);
+        }
+        Err(PrReadError::new("prefetch pass", "availability"))
+    });
+    let owed = owed.into_inner();
+    if owed.len() < 2 {
+        return scan_merge_drift(entries, scope, listings, query);
+    }
+    let answers = prefetch_queries(&owed, &query);
+    scan_merge_drift(
+        entries,
+        scope,
+        listings,
+        |pr, repo, cwd, files| match answers.get(&query_key(pr, repo, cwd, files)) {
+            Some(answer) => answer.clone(),
+            None => query(pr, repo, cwd, files),
+        },
+    )
+}
+
+type QueryKey = (i64, Option<String>, Option<String>, bool);
+
+fn query_key(pr: i64, repo: Option<&str>, cwd: Option<&str>, files: bool) -> QueryKey {
+    (pr, repo.map(str::to_string), cwd.map(str::to_string), files)
+}
+
+/// Upper bound on concurrent per-PR gh reads: enough to hide the round-trip
+/// latency, few enough to stay clear of GitHub's secondary rate limit.
+const PREFETCH_WORKERS: usize = 6;
+
+/// Runs each owed read once, `PREFETCH_WORKERS` at a time.
+fn prefetch_queries(
+    owed: &[QueryKey],
+    query: &(impl Fn(i64, Option<&str>, Option<&str>, bool) -> Result<PrMergeState, PrReadError> + Sync),
+) -> HashMap<QueryKey, Result<PrMergeState, PrReadError>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PREFETCH_WORKERS.min(owed.len()) {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(key) = owed.get(index) else { break };
+                let answer = query(key.0, key.1.as_deref(), key.2.as_deref(), key.3);
+                if let Ok(mut done) = done.lock() {
+                    done.insert(key.clone(), answer);
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_default()
+}
+
 /// Find open nodes whose PR has merged outside the ship gate and whose
 /// closure line names them (see [`closure_names`]). With
 /// `listings`, a ref resolves against the repo's listings first; the
@@ -731,6 +1049,13 @@ pub(crate) fn scan_merge_drift(
         })
         .filter_map(|e| e.get("superseded_by").and_then(Value::as_str))
         .collect();
+
+    // Note the merged-listing stop cutoffs before the first rows_for ask:
+    // the walk then stops once nothing deeper can carry a candidate's
+    // closing PR. Idempotent across the pre/post-bind double run.
+    if let Some(cache) = listings {
+        cache.note_merged_candidates(entries, scope);
+    }
 
     let mut records: Vec<MergeDriftRecord> = Vec::new();
 
@@ -941,298 +1266,8 @@ fn str_field(v: Option<&Value>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn open_node(extra: Value) -> Value {
-        let mut base = json!({"id": "x-aaaa"});
-        if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
-            for (k, v) in e {
-                b.insert(k.clone(), v.clone());
-            }
-        }
-        base
-    }
-
-    fn pr_row(number: i64, head: &str, state: &str) -> Value {
-        json!({
-            "number": number,
-            "state": state,
-            "title": format!("work {number}"),
-            "headRefName": head,
-            "url": format!("https://github.com/o/r/pull/{number}"),
-            "mergedAt": "2026-10-01T00:00:00Z",
-            "body": "Fixes x-aaaa",
-        })
-    }
-
-    #[test]
-    fn a_node_surfaces_as_closed_only_when_every_ref_closed_unmerged() {
-        let state_of = |pr: i64| PrMergeState {
-            number: pr,
-            state: if pr == 7 { "CLOSED" } else { "OPEN" }.into(),
-            url: None,
-            merged_at: None,
-            merge_sha: None,
-            changed_files: Vec::new(),
-            files_truncated: false,
-            body: None,
-        };
-        let node = |extra: Value| {
-            let mut row = json!({
-                "status": "in_review", "pr_number": 7,
-                "pr_url": "https://github.com/o/r/pull/7", "cwd": ".",
-            });
-            if let (Some(r), Some(e)) = (row.as_object_mut(), extra.as_object()) {
-                r.extend(e.clone());
-            }
-            vec![open_node(row)]
-        };
-        let scan = |entries: &[Value]| {
-            scan_merge_drift(entries, None, None, |pr, _, _, _| Ok(state_of(pr)))
-        };
-        let records = scan(&node(json!({})));
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert_eq!(records[0].pr_state, "CLOSED");
-        assert!(!records[0].closeable());
-        // A replacement PR still open keeps the node in_review.
-        let open_extra = json!({"additional_prs": [{"number": 8, "url": null}]});
-        assert!(scan(&node(open_extra)).is_empty());
-        // A deferred node is already off the board's in-flight read.
-        assert!(scan(&node(json!({"status": "deferred"}))).is_empty());
-    }
-
-    #[test]
-    fn a_merged_pr_closes_only_a_node_its_closing_line_names() {
-        // The recorded shape: wave 1 of a multi-wave node merges with no
-        // closing line, and the node must stay open for its later waves.
-        let entries = vec![open_node(json!({
-            "pr_number": 7,
-            "pr_url": "https://github.com/o/r/pull/7",
-            "cwd": ".",
-        }))];
-        let scan_listing = |body: &str| {
-            let mut row = pr_row(7, "feature/x-aaaa", "MERGED");
-            row["body"] = json!(body);
-            let cache = ListingCache::new();
-            cache
-                .rows_for_with("merged", ".", |_| Ok(vec![row.clone()]))
-                .expect("seed merged");
-            cache
-                .rows_for_with("open", ".", |_| Ok(Vec::new()))
-                .expect("seed open");
-            scan_merge_drift(&entries, None, Some(&cache), |_, _, _, _| {
-                panic!("query owed nothing: the listing answered")
-            })
-        };
-        assert!(scan_listing("wave 1 of 2").is_empty());
-        // An approved Retarget hand-off names the new node, not this one.
-        assert!(scan_listing("Fixes x-bbbb\n\nRetarget x-aaaa x-bbbb msg-123456").is_empty());
-        let records = scan_listing("Fixes x-bbbb x-aaaa");
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert!(records[0].closeable());
-
-        let scan_query = |body: &str| {
-            scan_merge_drift(&entries, None, None, |pr, _, _, _| {
-                Ok(PrMergeState {
-                    number: pr,
-                    state: "MERGED".into(),
-                    url: None,
-                    merged_at: None,
-                    merge_sha: None,
-                    changed_files: Vec::new(),
-                    files_truncated: false,
-                    body: Some(body.to_string()),
-                })
-            })
-        };
-        assert!(scan_query("").is_empty());
-        assert_eq!(scan_query("Fixes: x-aaaa").len(), 1);
-
-        // A ref-less node matched by branch name holds to the same rule.
-        let refless = vec![open_node(json!({"cwd": "."}))];
-        let mut row = pr_row(11, "feature/x-aaaa", "MERGED");
-        row["body"] = json!("part 1 of 4");
-        let cache = ListingCache::new();
-        cache
-            .rows_for_with("merged", ".", |_| Ok(vec![row.clone()]))
-            .expect("seed merged");
-        assert!(reverse_map_unstamped(&refless, None, Some(&cache)).is_empty());
-    }
-
-    #[test]
-    fn scan_surfacing_refuses_a_repoless_query() {
-        let entries = vec![open_node(json!({"pr_number": 7}))];
-        let records = scan_merge_drift(&entries, None, None, |_, _, _, _| {
-            Err(PrReadError::new("gh down", "availability"))
-        });
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].pr_state, "UNKNOWN");
-        let error = records[0].error.as_deref().unwrap_or_default();
-        assert!(error.contains("no repo context"), "{error}");
-        assert_eq!(records[0].error_kind.as_deref(), Some("repository_context"));
-        assert!(!records[0].closeable());
-    }
-
-    #[test]
-    fn an_aliased_recorded_url_closes_through_a_resolving_reader() {
-        // The done-when probe: the close path hands an aliased record
-        // (fnodotdev/fno-web) to the reader unchanged and closes on its
-        // answer, instead of refusing a dead repo name. The resolution
-        // itself lives in merge_state (query_pr_merge_state,
-        // repo_slug_or_err) and is pinned there.
-        let node = open_node(json!({
-            "pr_number": 273,
-            "pr_url": "https://github.com/fnodotdev/fno-web/pull/273",
-            "cwd": ".",
-        }));
-        let asked = std::sync::Mutex::new(None);
-        let records = scan_merge_drift(&[node], None, None, |pr, repo, _, _| {
-            *asked.lock().unwrap() = repo.map(str::to_string);
-            Ok(PrMergeState {
-                number: pr,
-                state: "MERGED".into(),
-                url: None,
-                merged_at: Some("2026-11-21T00:00:00Z".into()),
-                merge_sha: None,
-                changed_files: Vec::new(),
-                files_truncated: false,
-                body: Some("Fixes x-aaaa".into()),
-            })
-        });
-        assert_eq!(
-            asked.lock().unwrap().as_deref(),
-            Some("fnodotdev/fno-web"),
-            "the record's repo reaches the reader, which resolves the alias"
-        );
-        assert_eq!(records.len(), 1, "{records:?}");
-        let record = records.first().expect("one record");
-        assert_eq!(record.pr_state, "MERGED");
-        assert!(record.closeable(), "the node closes on the reader's answer");
-    }
-
-    #[test]
-    fn the_missing_verdict_heal_decision_table() {
-        let no_query = |_: i64, _: Option<&str>, _: Option<&str>, _: bool| {
-            panic!("query owed nothing: no primary-closed read was owed")
-        };
-        // A finished node records the branch-named open PR as a follow-up.
-        let done = json!({
-            "id": "x-aaaa",
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-            "merge_status": "merged",
-        });
-        let heal = heal_for_missing_verdict(&done, 1813, None, ".", &no_query, &mut Vec::new())
-            .expect("done node earns a heal");
-        assert!(heal.followup);
-        assert!(!heal.rebind);
-        assert_eq!(heal.pr_number, 1813);
-        // An open node with no refs fills its primary.
-        let refless = open_node(json!({}));
-        let heal = heal_for_missing_verdict(&refless, 5, None, ".", &no_query, &mut Vec::new())
-            .expect("refless open node earns a fill");
-        assert!(!heal.followup && !heal.rebind);
-        // An open node whose primary closed rebinds.
-        let closed_primary = open_node(json!({
-            "pr_number": 7,
-            "pr_url": "https://github.com/o/r/pull/7",
-        }));
-        let closed_query = |pr: i64,
-                            _: Option<&str>,
-                            _: Option<&str>,
-                            _: bool|
-         -> Result<PrMergeState, PrReadError> {
-            Ok(PrMergeState {
-                number: pr,
-                state: "CLOSED".into(),
-                url: None,
-                merged_at: None,
-                merge_sha: None,
-                changed_files: Vec::new(),
-                files_truncated: false,
-                body: None,
-            })
-        };
-        let heal = heal_for_missing_verdict(
-            &closed_primary,
-            9,
-            None,
-            ".",
-            &closed_query,
-            &mut Vec::new(),
-        )
-        .expect("closed primary earns a rebind");
-        assert!(heal.rebind && !heal.followup);
-        // An open node whose primary is still open earns nothing.
-        let open_query = |pr: i64,
-                          _: Option<&str>,
-                          _: Option<&str>,
-                          _: bool|
-         -> Result<PrMergeState, PrReadError> {
-            Ok(PrMergeState {
-                number: pr,
-                state: "OPEN".into(),
-                url: None,
-                merged_at: None,
-                merge_sha: None,
-                changed_files: Vec::new(),
-                files_truncated: false,
-                body: None,
-            })
-        };
-        assert!(heal_for_missing_verdict(
-            &closed_primary,
-            9,
-            None,
-            ".",
-            &open_query,
-            &mut Vec::new()
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn a_done_node_heals_its_branch_named_open_pr_as_a_followup() {
-        let done = open_node(json!({
-            "completed_at": "2026-09-12T00:00:00Z",
-            "pr_number": 1720,
-            "pr_url": "https://github.com/o/r/pull/1720",
-            "cwd": ".",
-        }));
-        let entries = vec![
-            done,
-            open_node(json!({
-                "id": "x-bbbb",
-                "completed_at": "2026-09-12T00:00:00Z",
-                "cwd": "/nonexistent-dead-cwd",
-            })),
-        ];
-        let mut row = pr_row(1813, "shrink/x-aaaa-cli-net", "");
-        row["body"] = json!("");
-        let cache = ListingCache::new();
-        cache
-            .rows_for_with("open", ".", |_| Ok(vec![row.clone()]))
-            .expect("seed open");
-        let (heals, advisories) =
-            collect_open_binding_heals(&entries, None, Some(&cache), |_, _, _, _| {
-                panic!("query owed nothing: no primary-closed read was owed")
-            });
-        // The dead-cwd candidate is skipped, and the skip is loud.
-        assert!(
-            advisories
-                .iter()
-                .any(|a| a.contains("x-bbbb") && a.contains("cwd")),
-            "{advisories:?}"
-        );
-        assert_eq!(heals.len(), 1, "{heals:?}");
-        assert_eq!(heals[0].node_id, "x-aaaa");
-        assert_eq!(heals[0].pr_number, 1813);
-        assert!(heals[0].followup);
-        assert!(!heals[0].rebind);
-    }
-}
+#[path = "drift_scan_tests.rs"]
+mod tests;
 
 /// One open-PR binding heal: a missing verdict on a node the PR resolves to.
 /// The exact repair a human did by hand with `update pr_number=<n>`, plus

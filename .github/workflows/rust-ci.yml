@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '41 8 * * *'
   workflow_dispatch:
@@ -33,6 +35,11 @@ on:
       - scripts/tests/stress-rust-e2e-concurrency.sh
       - tests/no-python-qualification.sh
       - .github/workflows/rust-ci.yml
+      # The release-version-math job's tests read these.
+      - scripts/release/**
+      - tests/ci/test_release_*.sh
+      - tests/ci/test_draft_release_notes.sh
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
@@ -264,7 +271,7 @@ jobs:
         run: bash scripts/ci/clippy-check.sh crates/fno-mail
 
       - name: clippy gate (fno-proto)
-        run: bash scripts/ci/clippy-check.sh crates/fno-proto
+        run: bash scripts/ci/clippy-check.sh --features feed crates/fno-proto
 
   bell-shots:
     name: bell panel snapshot shots
@@ -313,7 +320,7 @@ jobs:
         run: |
           files="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')"
           case "$files" in
-            *src/client.rs*|*client/sideline.rs*|*client/card_line.rs*|*client/bell.rs*|*client/backlog_panes.rs*|*client/messages_view.rs*|*client/snapshot.rs*|*client/mods.rs*|*client/settings_modal.rs*|*client/keys_modal.rs*|*modal_select.rs*|*client/feed_detail.rs*|*client/questions.rs*|*client/pane_paint.rs*|*client/terminal_cursor.rs*|*client/org_*|*client/pr_review.rs*|*client/file_viewer.rs*|*client/node_detail.rs*|*pr_diff.rs*|*fleet_beacon.rs*|*server/window_size.rs*|*mux-demo-snapshot.sh*)
+            *src/client.rs*|*client/sideline.rs*|*client/card_line.rs*|*client/bell.rs*|*client/backlog_panes.rs*|*client/messages_view.rs*|*client/messages_reply.rs*|*client/snapshot.rs*|*client/mods.rs*|*client/settings_modal.rs*|*client/keys_modal.rs*|*modal_select.rs*|*client/feed_detail.rs*|*client/questions.rs*|*client/pane_paint.rs*|*client/terminal_cursor.rs*|*client/org_*|*client/pr_review.rs*|*client/file_viewer.rs*|*client/node_detail.rs*|*pr_diff.rs*|*fleet_beacon.rs*|*server/window_size.rs*|*mux-demo-snapshot.sh*)
               echo "shoot=1" >> "$GITHUB_ENV"
               echo "the bell surface changed: shooting"
               ;;
@@ -368,7 +375,7 @@ jobs:
           # demo script points at its fleet shim; PATH backs any bare call.
           export PATH="$PWD/crates/fno-agent/target/debug:$PATH"
           mkdir -p shots
-          for view in bell bell-wide bell-full messages-tree messages-chats messages-thread messages-system messages-archive backlog-list backlog-kanban review-diff review-panel review-panel-drag navigator-pr navigator-model navigator-menu feed-detail question-detail org-table org-recent org-overview org-graph org-health org-seat org-feed org-system needs-input needs-input-pulse-on needs-input-pulse-off org-remote org-peek org-spawn org-keys decisions bell-audit bell-decisions bell-audit-tab keys keys-tags; do
+          for view in bell bell-wide bell-full messages-tree messages-chats messages-thread messages-side messages-reply messages-system messages-archive backlog-list backlog-kanban review-diff review-panel review-panel-drag navigator-pr navigator-model navigator-menu feed-detail question-detail org-table org-recent org-overview org-graph org-health org-seat org-feed org-system needs-input needs-input-pulse-on needs-input-pulse-off org-remote org-peek org-spawn org-keys decisions bell-audit bell-decisions bell-audit-tab keys keys-tags; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}.png" --format png --view "$view" --size 200x56 --fit
           done
           # The selection paints with the theme's sel surface: shoot it light too.
@@ -434,8 +441,9 @@ jobs:
     # The desktop app builds on macOS only, so no Linux job compiles it. A
     # macOS runner costs ten Linux minutes per minute, so the job checks only
     # when the app's own crate, the fno manifest or a file behind
-    # `fno::app_api` changes.
-    if: github.event_name == 'pull_request'
+    # `fno::app_api` changed, on the PR and again on the main push, so a
+    # cross-PR break turns red on main instead of passing silently.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: macos-15
     timeout-minutes: 40
     permissions:
@@ -449,7 +457,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            files="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')"
+          else
+            # A push to main walks the pushed range through the compare API,
+            # because the checkout above is shallow and git cannot diff it.
+            # compare caps its file list at 300, and a zero `before` (branch
+            # creation or rewind) names no range: both check everything.
+            if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+              files="crates/fno-app/"
+            else
+              files="$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --paginate --jq '.files[].filename')"
+              if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
+                files="crates/fno-app/"
+              fi
+            fi
+          fi
           if printf '%s\n' "$files" | grep -qE '^crates/fno-app/|^crates/fno/Cargo\.(toml|lock)$|^crates/fno/src/(ui/(client|lattice|plugins_feed|digest_overlay|transcript_tail|text_style|needs_overlay|backlog_view|tree|theme|link)|serve/(app_api|web_hq|chat_events)|backlog/backlog_model|mux/mux_cli/pane_submit)(\.rs|/)|^crates/fno/src/mux/proto/|^crates/fno-proto/'; then
             echo "check=1" >> "$GITHUB_ENV"
             echo "the desktop surface changed: checking"
@@ -486,6 +509,88 @@ jobs:
         if: env.check == '1'
         run: bash scripts/ci/clippy-check.sh crates/fno-app
 
+  macos-cfg:
+    name: cargo check the macOS cfg path (fno-agent + fno)
+    # Every ubuntu job cfgs the macos blocks out, so a cfg(macos)-only type
+    # error passes PR CI and reds main-binaries after the merge (2026-12-01:
+    # E0308/E0277 at src/runtime/pid.rs:430 and :517). A Linux cross-check
+    # cannot close that hole: ring is a direct dependency compiled for its
+    # target and rusqlite rides `bundled`, so both need an Apple C toolchain
+    # no Linux runner has. A macos-15 runner's host triple is
+    # aarch64-apple-darwin, so a plain check compiles the code the release
+    # build ships; the u32/i32 error class is target-independent, so
+    # x86_64-apple-darwin adds nothing. The gate mirrors the desktop job:
+    # macOS minutes ride only PRs and pushes that touch the runtime crates,
+    # and an app-only change skips (the desktop job owns that surface).
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Check only when a runtime crate changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            files="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')"
+          else
+            # Same shallow-checkout constraint as the desktop job: a push
+            # walks the pushed range through the compare API; compare caps
+            # its file list at 300, and a zero `before` names no range, so
+            # both cases check everything.
+            if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+              files="crates/"
+            else
+              files="$(gh api "repos/${{ github.repository }}/compare/${{ github.event.before }}...${{ github.sha }}" --paginate --jq '.files[].filename')"
+              if [ "$(printf '%s\n' "$files" | grep -c .)" -ge 300 ]; then
+                files="crates/"
+              fi
+            fi
+          fi
+          if printf '%s\n' "$files" | grep -vE '^crates/fno-app/' | grep -qE '^crates/'; then
+            echo "check=1" >> "$GITHUB_ENV"
+            echo "a runtime crate changed: checking"
+          else
+            echo "check=" >> "$GITHUB_ENV"
+            echo "no runtime crate changed: no macOS check this run"
+          fi
+
+      - name: Install stable Rust toolchain
+        if: env.check == '1'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry + build artifacts
+        if: env.check == '1'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/build
+            crates/fno-agent/target
+            crates/fno/target
+          # Key prefix of its own: no macOS job saves a cargo- prefix today,
+          # and a save key must never be a restore target of a bigger job
+          # (the asymmetry rule the stress job's comment records).
+          key: ${{ runner.os }}-moscfg-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-moscfg-
+
+      - name: cargo check (fno-agent)
+        if: env.check == '1'
+        working-directory: crates/fno-agent
+        run: cargo check --locked
+
+      - name: cargo check (fno)
+        if: env.check == '1'
+        working-directory: crates/fno
+        run: cargo check --locked
+
   release-version-math:
     name: release version math (sync-version + release-version)
     # The nightly stamps a .devN version through these scripts; a PEP 440
@@ -505,6 +610,12 @@ jobs:
 
       - name: Run the release notes drafter table test
         run: bash tests/ci/test_draft_release_notes.sh
+
+      - name: Run the crates.io publish order and pin test
+        run: bash tests/ci/test_release_publish_order.sh
+
+      - name: Run the leaf-publish door test
+        run: bash tests/ci/test_release_leaf_door.sh
 
   no-python:
     name: no Python on the user path (strace)
@@ -538,7 +649,7 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
-          sudo apt-get update && sudo apt-get install -y strace
+          bash scripts/ci/apt-install.sh strace
 
       - name: Build fno and fno-agent
         # The classic target layout, so the script's default paths resolve.
@@ -702,8 +813,8 @@ jobs:
     # green. Known expected warning: `serial` 0.4.0 (RUSTSEC-2017-0008) via
     # portable-pty 0.8 -- clears when the dep-refresh node ab-e784d8ff bumps
     # portable-pty to 0.9 (which swaps serial for the maintained serial2).
-    # The fno-agent leg carries one --ignore, named beside its invocation
-    # below. The nightly schedule added above runs audit too, so advisories
+    # Each --ignore on either leg is named with its reason beside the
+    # invocation below. The nightly schedule added above runs audit too, so advisories
     # on untouched deps surface daily instead of waiting for the next
     # crates/** push. Runs locally as `cargo audit` from crates/fno-agent
     # (cargo install cargo-audit).
@@ -738,10 +849,32 @@ jobs:
         # for the relay transfer substrate. The advisory names no
         # vulnerability and no fixed upgrade exists. Drop the ignore when the
         # wormhole stack drops async-std.
-        run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441
+        # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 scalar-mult bug):
+        # 4.1.3 rides in through spake2 0.4.0 and x25519-dalek 2.0.1. On
+        # 4.x the bad backend runs only on nightly with runtime AVX-512,
+        # and every release build uses the stable toolchain. snow 0.10.3
+        # takes dalek 5.1.0 beside the 4.1.3 those two still pin, so 4.x
+        # stays in the tree. Drop the ignore when spake2 and x25519-dalek
+        # reach dalek >=5.1.0 too.
+        run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441 --ignore RUSTSEC-2026-0620
 
       - name: cargo audit (fno)
         working-directory: crates/fno
         # Same ignores: the fno lockfile carries the same serde_yaml_ng and
-        # async-std trees.
-        run: cargo audit --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441
+        # async-std trees, and curve25519-dalek 4.1.3 through magic-wormhole's
+        # spake2 and x25519-dalek.
+        run: cargo audit --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0441 --ignore RUSTSEC-2026-0620
+
+      - name: cargo audit (fno-app)
+        working-directory: crates/fno-app
+        # Same RUSTSEC-2024-0449 ignore as the fno leg: fno-app's lock carries
+        # unsafe-libyaml through serde_yaml_ng.
+        run: cargo audit --ignore RUSTSEC-2024-0449
+
+      - name: cargo audit (fno-mail)
+        working-directory: crates/fno-mail
+        run: cargo audit
+
+      - name: cargo audit (fno-proto)
+        working-directory: crates/fno-proto
+        run: cargo audit

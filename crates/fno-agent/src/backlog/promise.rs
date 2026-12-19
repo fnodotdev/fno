@@ -10,6 +10,7 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,7 @@ fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
     let out = std::process::Command::new("git")
         .args(["worktree", "list", "--porcelain"])
         .current_dir(cwd)
-        .output();
+        .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         let text = String::from_utf8_lossy(&out.stdout);
         for block in text.split("\n\n") {
@@ -658,6 +659,8 @@ where
     Q: Fn(i64, Option<&str>, Option<&str>) -> Result<(String, Option<String>), PrReadError>,
 {
     let mut unmerged: Vec<i64> = Vec::new();
+    let mut closed: Vec<i64> = Vec::new();
+    let mut any_merged = false;
     let mut failure: Option<PrReadError> = None;
     let mut repo: Option<String> = None;
     for (pr_number, pr_url) in refs {
@@ -685,12 +688,19 @@ where
                     "malformed",
                 ));
             }
-            Ok((state, _url)) => {
-                if state != "MERGED" {
-                    unmerged.push(*pr_number);
-                }
-            }
+            Ok((state, _url)) => match state.as_str() {
+                "MERGED" => any_merged = true,
+                "CLOSED" => closed.push(*pr_number),
+                _ => unmerged.push(*pr_number),
+            },
         }
+    }
+    // A PR closed unmerged is superseded once a sibling merged (a stack
+    // collapsed into one PR closes the rest). With nothing merged it still
+    // holds: the split is not delivered.
+    if !any_merged {
+        unmerged.extend(closed);
+        unmerged.sort_unstable();
     }
     (unmerged, failure)
 }
@@ -807,165 +817,5 @@ pub(crate) fn merged_delivery_settled(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn plan_promise_gate_reads_or_fails_closed() {
-        // No plan_path: nothing promised, the gate passes without gh io.
-        let node = serde_json::json!({"id": "ab-1234abcd", "status": "in_progress"});
-        let v = resolve_promise_evidence(&node, None, &[], None);
-        assert!(v.satisfied());
-        assert!(v.warning.is_none());
-
-        // Unreadable plan: Unmet, naming the path and the force remedy.
-        let node = serde_json::json!({
-            "id": "ab-1234abcd",
-            "status": "in_progress",
-            "plan_path": "/nonexistent/plan-promise-test/plan.md",
-        });
-        let v = resolve_promise_evidence(&node, None, &[], None);
-        assert!(!v.satisfied());
-        assert_eq!(v.exit_code(), 6);
-        let reason = v.reason.as_deref().unwrap_or_default();
-        assert!(reason.contains("cannot read plan"), "{reason}");
-        assert!(reason.contains("--force --reason"), "{reason}");
-
-        // Malformed frontmatter: Unmet, naming the parse error.
-        let dir = std::env::temp_dir().join(format!(
-            "promise-gate-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let plan = dir.join("bad-plan.md");
-        std::fs::write(
-            &plan,
-            "---\ntitle: t\n  orphan: continuation without a parent key\n---\nbody\n",
-        )
-        .expect("write test plan");
-        let node = serde_json::json!({
-            "id": "ab-1234abcd",
-            "status": "in_progress",
-            "plan_path": plan.to_string_lossy().into_owned(),
-        });
-        let v = resolve_promise_evidence(&node, None, &[], None);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(!v.satisfied());
-        assert_eq!(v.exit_code(), 6);
-        let reason = v.reason.as_deref().unwrap_or_default();
-        assert!(reason.contains("cannot parse plan"), "{reason}");
-        assert!(reason.contains("Malformed frontmatter"), "{reason}");
-    }
-
-    fn verdict(outcome: PromiseOutcome) -> PromiseVerdict {
-        PromiseVerdict {
-            outcome,
-            reason: (outcome != PromiseOutcome::Ok).then(|| "promised N; only M merged".into()),
-            warning: None,
-        }
-    }
-
-    #[test]
-    fn the_rollup_hold_gates_only_plan_having_candidates() {
-        let candidates = vec![
-            serde_json::json!({"id": "ab-planless", "pr_number": 1}),
-            serde_json::json!({"id": "ab-planned", "plan_path": "plans/multi.md", "pr_number": 3606}),
-        ];
-        let mut asked: Vec<String> = Vec::new();
-        let held = rollup_hold_set(&candidates, &mut |node| {
-            asked.push(node["id"].as_str().unwrap_or("").to_string());
-            verdict(PromiseOutcome::Unmet)
-        });
-        // The plan-less candidate never reaches the gate: has_own_plan_work
-        // keeps holding plan-less-PR parents, so gating it would double-hold.
-        assert_eq!(asked, vec!["ab-planned".to_string()]);
-        assert!(held.contains_key("ab-planned"));
-        assert!(!held.contains_key("ab-planless"));
-    }
-
-    #[test]
-    fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
-        // The recorded incident shape: the primary merged while an
-        // additional_prs entry was still open. The first merge closes
-        // nothing.
-        let node = serde_json::json!({
-            "id": "ab-1234abcd",
-            "status": "in_progress",
-            "pr_number": 3658,
-            "pr_url": "https://github.com/owner/repo/pull/3658",
-            "additional_prs": [{"number": 3708}],
-        });
-        let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
-            if pr == 3658 {
-                Ok(("MERGED".into(), None))
-            } else {
-                Ok(("OPEN".into(), None))
-            }
-        });
-        assert!(!v.satisfied());
-        assert_eq!(v.exit_code(), 6);
-        let reason = v.reason.as_deref().unwrap_or_default();
-        assert!(reason.contains("split across 2 PRs"), "{reason}");
-        assert!(reason.contains("#3708"), "{reason}");
-        assert!(reason.contains("--force --reason"), "{reason}");
-
-        // CLOSED unmerged waits too: the split is not delivered.
-        let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
-            if pr == 3658 {
-                Ok(("MERGED".into(), None))
-            } else {
-                Ok(("CLOSED".into(), None))
-            }
-        });
-        assert!(!v.satisfied());
-        assert!(v.reason.as_deref().unwrap_or_default().contains("#3708"));
-
-        // Every listed PR merged: the hold lifts, and the plan-less node
-        // closes with no other condition firing.
-        let v = resolve_promise_evidence_with(&node, None, &[], None, &|_, _, _| {
-            Ok(("MERGED".into(), None))
-        });
-        assert!(v.satisfied(), "{:?}", v.reason);
-    }
-
-    #[test]
-    fn child_prs_count_toward_an_umbrellas_promised_ships() {
-        let entries = vec![
-            serde_json::json!({"id": "ab-1", "pr_number": 37}),
-            serde_json::json!({"id": "ab-2", "parent": "ab-0", "pr_number": 50,
-                "pr_url": "https://github.com/o/r/pull/50"}),
-            serde_json::json!({"id": "ab-3", "parent": "ab-0", "pr_number": 76,
-                "additional_prs": [{"number": 37}]}),
-            serde_json::json!({"id": "ab-4", "parent": "ab-9", "pr_number": 99}),
-        ];
-        let own = vec![(37, None)];
-        let kids = child_refs_in(&entries, "ab-0", &own);
-        let nums: Vec<i64> = kids.iter().map(|(n, _)| *n).collect();
-        assert_eq!(nums, vec![50, 76]);
-    }
-
-    #[test]
-    fn named_repo_fills_a_urlless_split_before_the_hold_reads() {
-        // A split recorded by number alone (no urls) plus a named repo: the
-        // hold reads both refs in that repo. Without the fill the reads
-        // fall back to the checkout's repo and the split can never verify.
-        let node = serde_json::json!({
-            "id": "ab-1234abcd",
-            "status": "in_progress",
-            "pr_number": 3658,
-            "additional_prs": [{"number": 3708}],
-        });
-        let v = resolve_promise_evidence_with(
-            &node,
-            None,
-            &[],
-            Some("fork/widget"),
-            &|_pr, repo, _cwd| match repo {
-                Some("fork/widget") => Ok(("MERGED".into(), None)),
-                _ => Err(PrReadError::new("PR not found in that repo", "not_found")),
-            },
-        );
-        assert!(v.satisfied(), "{:?}", v.reason);
-    }
-}
+#[path = "promise_tests.rs"]
+mod tests;

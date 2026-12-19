@@ -76,7 +76,7 @@ Pick by the question being asked. A human coming back to a session wants `codex 
 
 Codex's features row claims `spawn = native`: fno's own launch arm for the thread lane is wired and journey-proven. The claim is evidence of a working driver, never an aspiration, and the seat derives from it rather than from a stored boolean.
 
-The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of `fno-agent-daemon`, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
+The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of the daemon, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
 
 That is now a promise the implementation keeps rather than one it overstates.
 
@@ -102,7 +102,7 @@ The transcript half and the resume half are both on disk. What is missing is an 
 
 A private `codex app-server` child speaks newline-delimited JSON on stdin and stdout. The shared `codex app-server daemon` listens at `$CODEX_HOME/app-server-control/app-server-control.sock` and carries the same frames as WebSocket text, using the standard HTTP Upgrade handshake at `ws://localhost/rpc`. A bare NDJSON write to that socket, with no upgrade, closes the connection: transport, not protocol, is the whole difference between the two lanes.
 
-**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of `fno-agent-daemon`. On 2026-08-28 that left eight `codex app-server` processes parented to `fno-agent-daemon` beside one shared daemon holding the socket.
+**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of the daemon. On 2026-08-28 that left eight `codex app-server` processes parented to the daemon beside the one shared daemon holding the socket.
 
 A private app-server owns no control socket. `codex agents`, `codex resume`, `codex fork`, `codex queue`, `codex archive` and Remote Control are all scoped to the shared one. `codex agents --help` says so in its own words: "Browse all agent sessions on the shared local app-server daemon." So a private child forfeits every vendor command at once, including every command the vendor ships next. The only symptom is that a thing the operator expects to work does not.
 
@@ -116,7 +116,7 @@ sh -c 'codex app-server daemon start; exec codex resume <session-id> --remote un
 
 The frames the driver reads drive turns. They never paint a screen. Read that as a hard boundary rather than a preference. A screenshot cannot tell an exec from a proxy, and the process tree can:
 
-- No `codex app-server` has `fno-agent-daemon` as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
+- No `codex app-server` has the daemon lane (`fno agent internal runtime daemon`) as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
 - No `fno` process READS OR WRITES the bytes between a viewer terminal and `codex`. In the mux viewport the pane's own process is `codex`, with no children. The composed `exec` is load-bearing. It replaces the shell, so the pane's child is `codex` itself with no fno process in between. Using a semicolon matters too. `&&` skips the attach after a failed pre-exec. On failure, the attach still runs and shows its error in the pane.
 
 A change that reads frames here to draw something has rebuilt the rendering layer this lane deleted, merely relocated into a pane. Both doors read ONE declaration now: the contract's `interactive_attach` row, overridable per harness. `fno` never links `fno-agent`. The test `attach_argv_matches_the_mux_renderer` links both crates and pins the two doors byte-identical for every harness the contract declares.
@@ -180,7 +180,7 @@ Every duty a thread driver owes has a named RPC:
 | file-change approval | `item/fileChange/requestApproval` | server-to-client request for a file change started by `turn/start` |
 | permission approval | `item/permissions/requestApproval` | response carries a granted `permissions` profile and `scope` |
 
-Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, `hooks/list`, `model/list`.
+Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, hooks/list, `model/list`.
 
 `turn/steer`'s `expectedTurnId` is worth dwelling on. A keystroke into a pane cannot assert which turn it steers. A driver can.
 
@@ -237,7 +237,7 @@ The grant is per THREAD, never per daemon. One shared app-server owns every thre
 
 The registry row records two separate facts. `sandbox_posture` says which sandbox mode the worker launched with. `git_grant` is the resolved absolute Git common-directory path that the policy carried, so a reader can identify the repository covered by the grant. `None` means the grant did not resolve. It is not an empty-string success and it is distinct from a row written before the field existed.
 
-The spawn seam runs after defaults resolve and before either the Python dispatch or Rust client can mint a worker. When three conditions hold, the grant resolution runs. The harness is Codex, the payload is a bounded code workflow (`/target`, `/execute`, `/tdd`, `/fix`, or `/pr`), and the launch is not full-access. The seam then resolves `git rev-parse --path-format=absolute --git-common-dir` for the launch cwd. An empty result exits 2 with the cwd and query named, and no registry row is created. A resolved path launches normally. Full-access launches do not need this bounded-grant assertion. The predicate is the effective grant, not a required posture flag.
+The spawn seam runs after defaults resolve and before either the Python dispatch or Rust client can mint a worker. When three conditions hold, the grant resolution runs. The harness is Codex, the payload is a bounded code workflow (`/target`, `/execute`, `/tdd`, `/fix`, or `/pr`), and the launch is not full-access. The seam then resolves the git common dir of the launch cwd through the shared git_paths reader. It never trusts `--path-format=absolute` alone: git under 2.31 echoes the flag back as stdout's first line. An empty result exits 2 with the cwd and query named, and no registry row is created. A resolved path launches normally. Full-access launches do not need this bounded-grant assertion. The predicate is the effective grant, not a required posture flag.
 
 The watchdog consumes the distress that target initialization already writes. The trigger is a last message naming a path under `.git` with `Operation not permitted`. When the node claim reads free and `origin/main..HEAD` holds zero commits, the verdict is `sandbox-blocked`. Its action is `reap`, which frees the parked worker slot. An unreadable claim or branch, a held claim, or any branch commit holds the row. The report names that guard instead of reaping on a stray string.
 
@@ -278,12 +278,12 @@ Stopping a worker interrupts its in-flight turn and closes its connection. It do
 
 ## The alternative lane, and why it is a fallback
 
-`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `cli/src/fno/agents/harnesses/codex.py` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
+`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `crates/fno-agent/src/spawn/codex_ask.rs` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
 
 Its ceiling is structural, not a matter of polish.
 
 - **No turn id.** Its `turn.started` event carries no identifier. So `turn/steer`'s precondition cannot be formed, and `turn/interrupt` has nothing to name. Steering and interruption are inexpressible, not merely unimplemented.
-- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `cli/src/fno/agents/writable_dirs.py` builds this argv in both runtimes.
+- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `crates/fno-agent/src/spawn/pane_spawn/codex.rs` builds this argv.
 - **One process per turn.** A held connection pays boot once. This pays it every turn. Measured on one thread with matched prompts, per-turn overhead was roughly 10 to 11 seconds against 0.20 seconds.
 - **No timestamps and no duration.** A driver cannot attribute latency. Items surface only on completion, so partial output is unobservable.
 
@@ -295,7 +295,7 @@ The journey shape `opencode_serve.rs` established, kept here as the standing bar
 
 1. Spawn a codex worker with `--as thread`. Assert the registry row carries `harness=codex`, a full `harness_session_id`, and `substrate=thread`. When either identity field is missing, refuse by name.
 2. Drive one real turn that writes a file in the worker's own worktree, not the canonical checkout. Assert the file lands on the correct branch.
-3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing `fno-agent-daemon`.
+3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing the daemon lane.
 4. Resume from a cold process. Assert a second turn quotes a fact introduced in the first. A recalled token is the positive marker. A non-empty reply is not.
 5. Assert `review/start` on that thread returns a `reviewThreadId`. The worker is then reviewable and cannot fall through to self-attestation.
 6. Assert that selection materialises a viewport inside a stated budget.

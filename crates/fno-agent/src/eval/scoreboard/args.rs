@@ -11,6 +11,7 @@ pub(crate) struct ScoreboardArgs {
     pub by_skill: ArgFlag,
     pub efficiency: ArgFlag,
     pub plan_fidelity: ArgFlag,
+    pub plan_report: ArgFlag,
     pub by_provider: ArgFlag,
     pub lanes: ArgFlag,
     pub project: Option<String>,
@@ -30,7 +31,7 @@ pub(crate) enum ArgError {
 }
 
 /// The usage line `--help` prints (the typer help's own command line).
-pub(crate) const USAGE: &str = "usage: fno-agent scoreboard [--since <days>] [--json] [--project <slug>]\n       or one view: --calibration | --by-skill | --efficiency | --plan-fidelity | --by-provider | --lanes";
+pub(crate) const USAGE: &str = "usage: fno-agent scoreboard [--since <days>] [--json] [--project <slug>]\n       or one view: --calibration | --by-skill | --efficiency | --plan-report | --plan-fidelity | --by-provider | --lanes";
 
 pub(crate) fn parse(args: &[String]) -> Result<ScoreboardArgs, ArgError> {
     let mut out = ScoreboardArgs {
@@ -40,6 +41,7 @@ pub(crate) fn parse(args: &[String]) -> Result<ScoreboardArgs, ArgError> {
         by_skill: false,
         efficiency: false,
         plan_fidelity: false,
+        plan_report: false,
         by_provider: false,
         lanes: false,
         project: None,
@@ -64,6 +66,7 @@ pub(crate) fn parse(args: &[String]) -> Result<ScoreboardArgs, ArgError> {
             "--by-skill" => out.by_skill = true,
             "--efficiency" => out.efficiency = true,
             "--plan-fidelity" => out.plan_fidelity = true,
+            "--plan-report" => out.plan_report = true,
             "--by-provider" => out.by_provider = true,
             "--lanes" => out.lanes = true,
             "--project" => {
@@ -86,6 +89,7 @@ pub(crate) fn parse(args: &[String]) -> Result<ScoreboardArgs, ArgError> {
         ("--by-skill", out.by_skill),
         ("--efficiency", out.efficiency),
         ("--plan-fidelity", out.plan_fidelity),
+        ("--plan-report", out.plan_report),
         ("--by-provider", out.by_provider),
         ("--lanes", out.lanes),
     ]

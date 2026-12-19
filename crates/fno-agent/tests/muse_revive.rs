@@ -2,7 +2,7 @@
 //!
 //! The keeper file proves the same shape for keeper lanes. These tests prove
 //! the muse lane: the resume door routes an exited muse thread row into a
-//! fresh `fno-agent-worker --muse-host` on the SAME session id, the probe
+//! fresh worker lane (`--muse-host`) on the SAME session id, the probe
 //! refuses while a live host holds the socket (-32021 guard), and the
 //! persisted spec survives so the revival relaunches the same conversation.
 
@@ -12,6 +12,23 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 const SID: &str = "33333333-4444-5555-6666-777788889999";
 
@@ -83,7 +100,9 @@ impl Fixture {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bins.display()))
             .env(
                 "FNO_AGENT_WORKER_BIN",
-                env!("CARGO_BIN_EXE_fno-agent-worker"),
+                // The bins are gone: the pin hands the resolver the lane
+                // shim, which re-execs this test binary's dispatch gate.
+                common::write_lane_shim(&self.bins, "worker"),
             )
             .env("FNO_SPAWN_GATE", "0")
             .env("FNO_MUSE_BIN", self.bins.join("muse"))

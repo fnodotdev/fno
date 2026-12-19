@@ -556,12 +556,14 @@ dual_owner_kinds = {
     "lead_spawned_successor",
     "lead_wake_refused",
     "lead_woken",
-    # backlog_refused_trimmed + page_relief_done: the daemon's share-repair
-    # and freed-page arms are the one writers; schema.yaml carries them for
-    # the validator and `doctor event find`, the way session_registered
+    # backlog_refused_trimmed + daemon_memory_step: the daemon's share-repair
+    # and memory-step arms are the one writers; page_relief_done has no
+    # writer left and stays so stored rows parse. schema.yaml carries them
+    # for the validator and `doctor event find`, the way session_registered
     # above does.
     "backlog_refused_trimmed",
     "page_relief_done",
+    "daemon_memory_step",
     # consult_call + first_check_notice: the worker consult command and the
     # first-check sweep are the one emitters; schema.yaml carries them for
     # the validator and `doctor event find`, the way session_registered
@@ -584,6 +586,14 @@ dual_owner_kinds = {
     # declared kind before an emitter existed, and the scoreboard plus the
     # lead check-in read it.
     "provider_rate_limited",
+    # The context-nudge rows: the Stop front's context-nudge leg
+    # (runtime/hook/front/stop.rs) is the one emitter since its shell script
+    # became a shim; schema.yaml carries them for the event audit.
+    "session_context_nudge",
+    "lead_context_nudge",
+    "lead_orphan_block",
+    "context_flush_nudge",
+    "context_flush_refused",
 }
 collisions -= dual_owner_kinds
 if collisions:

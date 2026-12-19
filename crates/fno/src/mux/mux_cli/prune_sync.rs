@@ -196,6 +196,7 @@ pub(super) fn render_prune_json(
     unreachable: &[tab_prune::UnreachableSession],
     notice: Option<&str>,
     reload: &ReloadOutcome,
+    stops: &[super::orphan_app::OrphanStop],
 ) {
     let pruned: Vec<_> = removed
         .iter()
@@ -250,17 +251,47 @@ pub(super) fn render_prune_json(
     });
     // (v71) The reload keys exist only on a run that sent SquadReload - a
     // dry-run or tabs-only pass sends nothing, so its receipt carries no key
-    // rather than an empty list that reads as "zero sessions refreshed".
-    if reload.ran {
-        payload["refreshed"] = serde_json::json!(reload
-            .refreshed
-            .iter()
-            .map(|(session, members)| serde_json::json!({
-                "session": session,
-                "members": members,
-            }))
-            .collect::<Vec<_>>());
-        payload["reload_failed"] = serde_json::json!(reload.failed);
+    // rather than an empty list that reads as "zero sessions refreshed". The
+    // orphan rows ride the same rule. Insert through as_object_mut: the
+    // clippy ratchet holds indexing_slicing.
+    if reload.ran || !stops.is_empty() {
+        let Some(map) = payload.as_object_mut() else {
+            return;
+        };
+        if reload.ran {
+            map.insert(
+                "refreshed".to_string(),
+                serde_json::json!(reload
+                    .refreshed
+                    .iter()
+                    .map(|(session, members)| serde_json::json!({
+                        "session": session,
+                        "members": members,
+                    }))
+                    .collect::<Vec<_>>()),
+            );
+            map.insert(
+                "reload_failed".to_string(),
+                serde_json::json!(reload.failed),
+            );
+        }
+        if !stops.is_empty() {
+            map.insert(
+                "orphan_apps".to_string(),
+                serde_json::json!(stops
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "session": s.orphan.session,
+                            "pid": s.orphan.pid,
+                            "age_secs": s.orphan.age_secs,
+                            "stopped": s.how.stopped(),
+                            "how": s.how.word(),
+                        })
+                    })
+                    .collect::<Vec<_>>()),
+            );
+        }
     }
     println!("{payload}");
 }

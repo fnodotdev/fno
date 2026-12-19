@@ -217,6 +217,23 @@ fn a_fenced_permission_mode_rides_the_launch_spec() {
     assert!(bare_spec["permission_mode"].is_null());
 }
 
+/// The thread door resolves its mode through the same helper as the headless
+/// door, so a fenced `--permission-mode` is honored and an explicit param wins.
+#[test]
+fn a_fenced_permission_mode_resolves_for_both_doors() {
+    let fenced = serde_json::json!({"harness_args": ["--permission-mode=plan"]});
+    let both = serde_json::json!({
+        "permission_mode": "acceptEdits",
+        "harness_args": ["--permission-mode", "plan"],
+    });
+    assert_eq!(requested_permission_mode(&fenced).as_deref(), Some("plan"));
+    assert_eq!(
+        requested_permission_mode(&both).as_deref(),
+        Some("acceptEdits")
+    );
+    assert_eq!(requested_permission_mode(&serde_json::json!({})), None);
+}
+
 /// The pane spec is the launch spec in a file only its owner reads, because
 /// it carries the endpoint key. A missing model refuses before any write. A
 /// caller-assigned id names the TUI's first session, so the spec carries it and
@@ -523,4 +540,53 @@ fn restore_env(saved: Vec<(&'static str, Option<std::ffi::OsString>)>) {
             None => std::env::remove_var(k),
         }
     }
+}
+
+/// fnh ends a run a hook stopped with `continue: false` in the `stopped`
+/// state. The ledger files it under `Interrupted`, a clean external stop,
+/// never the `Aborted` catch-all a failure reads as.
+#[test]
+fn a_hook_stopped_terminal_files_under_interrupted() {
+    let spec: LaunchSpec = serde_json::from_value(serde_json::json!({
+        "v": LAUNCH_SPEC_V,
+        "mode": "create",
+        "fno_id": "test-id",
+        "session_dir": "/tmp/s",
+        "cwd": "/tmp",
+        "model": "test-model",
+        "message": "hi",
+        "timeout_secs": null,
+        "node": null,
+        "plan_path": null,
+        "cost_cap_usd": null,
+        "wall_cap_minutes": null,
+        "plugin_root": null,
+        "parent_session_id": null,
+        "permission_mode": null,
+        "fork_from": null,
+        "fork_seq": null,
+        "price_cache": "/tmp/p",
+        "context_window": 200000,
+        "endpoint": {
+            "base_url": "http://127.0.0.1:1",
+            "key": "k",
+            "bearer": true,
+            "wire": "anthropic",
+            "provider_id": null,
+            "route": "config"
+        }
+    }))
+    .unwrap();
+    let records = vec![
+        serde_json::json!({"type": "header", "ts": "t0", "data": {}}),
+        serde_json::json!({"type": "terminal", "ts": "t1", "data": {
+            "state": "stopped",
+            "reason": "a hook asked to stop: done for today"
+        }}),
+    ];
+    let row = execution_row(&records, &spec, None).expect("a stopped run writes a row");
+    assert_eq!(
+        row.pointer("/termination_reason"),
+        Some(&serde_json::json!("Interrupted"))
+    );
 }

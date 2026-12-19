@@ -4,12 +4,16 @@ use super::*;
 use crate::pid::{Pid, SignalResult};
 use crate::proto::TemplateName;
 use crate::pty::ChildGuard;
-use crate::restore_gate::{set_restore_registry_rows, RestoreRegistryRowsGuard};
 use crate::server::mouse_route::{bounded_scroll_target, MOUSE_WHEEL_LINES};
-use crate::server::pane_scroll::{wheel_gate, WHEEL_GATE_BUDGET, WHEEL_GATE_WINDOW};
 
 #[path = "server_tests/pane_scroll_tests.rs"]
 mod pane_scroll_tests;
+
+// (v135, x-e942) The guest display-ref family.
+#[path = "server_tests/guest_tests.rs"]
+mod guest_tests;
+#[path = "server_tests/tab_close_tests.rs"]
+mod tab_close_tests;
 
 #[path = "server/server_thread_viewer_tests.rs"]
 mod thread_viewer_tests;
@@ -356,10 +360,9 @@ fn pane_label_rows() {
         "proj"
     );
 
-    // x-ed59: an attached/driven pane reads its registered name from the live
-    // catalog (the sidepane's source) so its tab/pane title matches the row,
-    // not the `claude` command basename. Falls through unchanged for an ad-hoc
-    // attach with no matching worker.
+    // x-ed59: an attached/driven pane reads its registered name from the
+    // live catalog, so its tab title matches the row; an ad-hoc attach with
+    // no matching worker falls through unchanged.
     let (mut core, _client, p1, _p2, _rx) = seen_test_core();
     assert_eq!(
         core.panes.get(&p1).unwrap().name,
@@ -425,8 +428,7 @@ fn agent(pane: u64, badge: Option<AgentBadge>, exited: bool) -> RegistryAgent {
 }
 #[test]
 fn new_squad_rejects_a_blank_name_and_creates_nothing() {
-    // Change #2 / AC1-ERR: a whitespace-only name is refused fail-closed -
-    // no squad, no pane. PTY-free: the reject returns before any spawn.
+    // A whitespace-only name is refused fail-closed, before any spawn.
     let mut core = empty_core();
     core.session.add_squad(
         1,
@@ -445,6 +447,7 @@ fn new_squad_rejects_a_blank_name_and_creates_nothing() {
         Command::NewSquad {
             name: "   ".into(),
             origin: None,
+            project: None,
         },
     );
     assert!(matches!(flow, Flow::Continue));
@@ -559,7 +562,7 @@ pub(super) fn leaf_tab(id: TabId, pane: u64) -> Tab {
 }
 // ---- v41 (x-d865) layout script API server ops ----------------------
 
-/// squad 1: tab 10 = panes [1,2] (H-split); tab 20 "bee" = pane [3].
+/// Squad 1: tab 10 = panes [1,2]; tab 20 "bee" = pane [3].
 fn two_tab_core() -> Core {
     let mut core = empty_core();
     core.session.add_squad(
@@ -2934,11 +2937,9 @@ fn scratch_dir(tag: &str) -> std::path::PathBuf {
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git runs");
+    let mut c = std::process::Command::new("git");
+    c.args(args).current_dir(dir);
+    let out = crate::process_admission::output_bounded(&mut c, 30).expect("git runs");
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
@@ -2958,12 +2959,9 @@ fn scratch_repo(tag: &str) -> std::path::PathBuf {
 /// shipped script's own behavior is what gets asserted (a pager would block
 /// on a pipe and hide it).
 fn run_diff_script(dir: &std::path::Path) -> String {
-    let out = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(diff_script("cat"))
-        .current_dir(dir)
-        .output()
-        .expect("script runs");
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c").arg(diff_script("cat")).current_dir(dir);
+    let out = crate::process_admission::output_bounded(&mut c, 30).expect("script runs");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 #[test]
@@ -3570,8 +3568,7 @@ mod agent_launcher_tests;
 fn idle_shell_takeover_verdicts() {
     // Take-over: the tab's only pane is a plain, pristine idle shell (the reported bug).
     assert!(idle_shell_takeover(1, None, true));
-    // Refuse: the shell has run or started something (foreground program, exec, or a
-    // background/stopped job) - not pristine, so `.` must not reap it.
+    // Refuse: the shell has run or started something - not pristine.
     assert!(!idle_shell_takeover(1, None, false));
     // Refuse: more than one leaf - `.` is scoped to the "only pane" case; splits use h/j/k/l.
     assert!(!idle_shell_takeover(2, None, true));
@@ -3579,8 +3576,8 @@ fn idle_shell_takeover_verdicts() {
     assert!(!idle_shell_takeover(1, Some("claude attach ab12"), true));
 }
 
-/// A scratch store dir for write-through tests, installed via the per-thread
-/// path override so no test mutates the shared environment (no env race).
+/// A scratch store dir for write-through tests, via the per-thread path
+/// override so no test races the shared environment.
 struct StoreScratch {
     dir: std::path::PathBuf,
 }
@@ -4324,10 +4321,8 @@ fn churn_tombstones_and_user_close_de_recruits() {
 
 #[test]
 fn cross_squad_member_move_de_recruits_from_the_source() {
-    // (x-d6a8, codex P1) Moving a persisted member's pane into another
-    // squad's tab de-recruits it from the source workspace - its
-    // squad_members entry must not linger under a squad it no longer lives
-    // in. Regression for the codex re-review finding on move_pane_cross_tab.
+    // (x-d6a8, codex P1) A persisted member moved into another squad's tab
+    // de-recruits from the source; regression for the codex re-review.
     let _s = StoreScratch::new("cross-squad-member-move");
     let mut core = empty_core();
     // Source workspace "harden" (squad 7): member pane 100 in tab 7, plus a
@@ -4582,7 +4577,7 @@ fn bye_flushes_the_final_dirty_frame_first() {
                 cursor_col: 0,
                 cursor_visible: true,
                 scroll_offset: 0,
-                history_lines: 0,
+                ..Default::default()
             };
             dirty.lock().unwrap().insert(7, frame.clone());
             let stats: PaneStats = Arc::default();

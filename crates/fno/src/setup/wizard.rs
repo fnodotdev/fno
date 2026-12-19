@@ -124,7 +124,7 @@ pub struct Screen {
 
 /// The fixed screen order. The wizard never reorders; a false `when`
 /// records a skip and moves on.
-pub const SCREENS: [Screen; 19] = [
+pub const SCREENS: [Screen; 20] = [
     Screen {
         id: "preflight",
         when: When::Always,
@@ -158,6 +158,11 @@ pub const SCREENS: [Screen; 19] = [
     Screen {
         id: "keys",
         when: When::NeedsKey,
+        stops: [false, true, true],
+    },
+    Screen {
+        id: "github-app",
+        when: When::Always,
         stops: [false, true, true],
     },
     Screen {
@@ -337,6 +342,10 @@ pub enum Probe {
 /// script and the report can key on it.
 pub trait Prompter {
     fn confirm(&mut self, screen: &'static str, prompt: &str, default: bool) -> Conf;
+    /// A confirm with no Enter default, for doors that must never turn on
+    /// from a bare Enter: telemetry rides a literal y or n, and Enter
+    /// answers nothing until one arrives.
+    fn confirm_explicit(&mut self, screen: &'static str, prompt: &str) -> Conf;
     fn select(
         &mut self,
         screen: &'static str,
@@ -387,6 +396,29 @@ fn confirm_flow(
 ) -> Flow<bool> {
     loop {
         match pr.confirm(screen, prompt, default) {
+            Conf::Yes => return Flow::Answered(true),
+            Conf::No => return Flow::Answered(false),
+            Conf::Cancel => return Flow::Cancel,
+            Conf::Back => {
+                if state.back_allowed() {
+                    return Flow::Back;
+                }
+                pr.note(screen, "Setup already wrote changes. You cannot go back.");
+            }
+        }
+    }
+}
+
+/// The shared confirm loop for explicit doors: no Enter default exists, so
+/// the only way through is the answer itself.
+fn explicit_flow(
+    state: &State,
+    pr: &mut dyn Prompter,
+    screen: &'static str,
+    prompt: &str,
+) -> Flow<bool> {
+    loop {
+        match pr.confirm_explicit(screen, prompt) {
             Conf::Yes => return Flow::Answered(true),
             Conf::No => return Flow::Answered(false),
             Conf::Cancel => return Flow::Cancel,
@@ -506,6 +538,7 @@ pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Ne
         "harnesses" => screen_harnesses(state, pr, pb, stops),
         "models" => screen_models(state, pr, pb, stops),
         "keys" => screen_keys(state, pr, stops),
+        "github-app" => screen_github_app(state, pr, stops),
         "budget" => screen_budget(state, pr, stops),
         "review-merge" => screen_review_merge(state, pr, stops),
         "interview" => screen_interview(state, pr, stops),
@@ -674,15 +707,13 @@ fn harness_options(detect: &Detect) -> Vec<Opt> {
     HARNESS_LIST
         .iter()
         .map(|h| {
-            let by = detect
-                .harnesses
-                .iter()
-                .find(|f| f.name == h.name)
-                .map(|f| f.by)
-                .unwrap_or("not looked for");
+            let label = match detect.harnesses.iter().find(|f| f.name == h.name) {
+                Some(f) => format!("{} (found {})", h.label, f.by),
+                None => format!("{} (not found)", h.label),
+            };
             Opt {
                 name: h.name,
-                label: format!("{} (found {})", h.label, by),
+                label,
             }
         })
         .collect()
@@ -721,11 +752,15 @@ fn screen_harnesses(
     pb: &mut dyn Probes,
     stops: bool,
 ) -> Outcome {
+    let mut rejected: Vec<&'static str> = Vec::new();
+    let mut force_ask = false;
     loop {
         let options = harness_options(&state.detect);
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-        let defaults = harness_defaults(state, &options);
-        let idxs = if !stops {
+        let mut defaults = harness_defaults(state, &options);
+        defaults.retain(|i| options.get(*i).is_some_and(|o| !rejected.contains(&o.name)));
+        let ask = stops || force_ask;
+        let idxs = if !ask {
             defaults
         } else {
             match ticks_flow(
@@ -768,6 +803,26 @@ fn screen_harnesses(
                     queue.pop_front();
                 }
                 Probe::Fail(reason) => {
+                    let installed = state.detect.harnesses.iter().any(|f| f.name == h);
+                    // An installed harness can fail its check
+                    // without being missing: a login prompt or a slow first
+                    // launch. Dropping it here would remove a working
+                    // harness. Keep it with a note when the failure class is
+                    // one the install status vouches for.
+                    if installed && (reason.starts_with("auth") || reason.starts_with("timeout")) {
+                        state
+                            .checks
+                            .push((h, format!("pass-with-note:{reason}"), 0));
+                        passing.push(h);
+                        queue.pop_front();
+                        pr.note(
+                            "harnesses",
+                            &format!(
+                                "{h} is installed; its check could not run ({reason}). Setup keeps it and goes on."
+                            ),
+                        );
+                        continue;
+                    }
                     state.checks.push((h, format!("fail:{reason}"), 0));
                     let mut opts: Vec<&str> = vec!["Retry", "Pick another", "Skip this one"];
                     if passing.is_empty() {
@@ -790,6 +845,7 @@ fn screen_harnesses(
                     match pick {
                         0 => {} // probe the same harness again
                         1 => {
+                            rejected.push(h);
                             picked_another = true;
                             break;
                         }
@@ -808,9 +864,13 @@ fn screen_harnesses(
             "harnesses",
             Answer::Picked(passing.iter().map(|h| h.to_string()).collect()),
         );
-        if !picked_another {
-            return Outcome::Forward;
+        if picked_another {
+            // Never commit the pre-rejection picks; re-ask without the rejected names.
+            state.answers.remove("harnesses");
+            force_ask = true;
+            continue;
         }
+        return Outcome::Forward;
     }
 }
 
@@ -917,6 +977,168 @@ fn screen_keys(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome
     }
     state.answers.insert("keys", Answer::Picked(stored));
     Outcome::Forward
+}
+
+/// The fleet's own GitHub App through GitHub's manifest flow. The screen
+/// only records the intent: the redirect code is a credential and the pure
+/// flow never reads one, so the terminal host runs the round-trip after
+/// the walk and lands the public App id as the answer the proposal reads.
+/// Default off.
+fn screen_github_app(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome {
+    use crate::setup::github_app_flow;
+    if !stops {
+        return Outcome::Forward;
+    }
+    if github_app_flow::configured_app_id().is_some() {
+        pr.note(
+            "github-app",
+            "A fleet GitHub App is already configured (github.app_id). Leaving it as it is.",
+        );
+        return Outcome::Forward;
+    }
+    let wants = match confirm_flow(
+        state,
+        pr,
+        "github-app",
+        "Give the fleet its own GitHub quota? Creates a GitHub App in your account through GitHub's manifest flow; without it fno keeps using your user token.",
+        false,
+    ) {
+        Flow::Answered(true) => true,
+        Flow::Answered(false) => false,
+        Flow::Back => return Outcome::Back,
+        Flow::Cancel => return Outcome::Cancel,
+    };
+    state
+        .answers
+        .insert("github-app", if wants { Answer::Yes } else { Answer::No });
+    if wants {
+        pr.note(
+            "github-app",
+            "Good. After the last screen, setup opens GitHub's App creation page and asks for one paste.",
+        );
+    }
+    Outcome::Forward
+}
+
+/// How the launcher round-trip ended. `Created` carries the public App id
+/// and, when the person pasted one, the installation id to pin; the pem
+/// never leaves the flow module and the paste code never enters state.
+pub(crate) enum RoundTrip {
+    Created {
+        app_id: String,
+        installation_pin: Option<String>,
+    },
+    Back,
+    Cancel,
+    Refused,
+}
+
+/// One launcher round-trip, run by the terminal host after the walk:
+/// write the launcher, open it, collect the paste, exchange the code, and
+/// store the key. Every refusal notes itself and names what was written;
+/// Back and Cancel mean the person stepped away from the paste.
+pub(crate) fn github_app_round_trip(pr: &mut dyn Prompter) -> RoundTrip {
+    use crate::setup::github_app_flow as flow;
+    let nonce = flow::state_nonce();
+    let name = flow::app_name();
+    let launcher = std::env::temp_dir().join("fno-fleet-app.html");
+    if let Err(fault) = flow::write_launcher(&launcher, &nonce, &name) {
+        pr.note(
+            "github-app",
+            &format!("Setup could not write the launcher page, so nothing was written: {fault}"),
+        );
+        return RoundTrip::Refused;
+    }
+    pr.note(
+        "github-app",
+        "GitHub's App creation page opens, prefilled for the fleet. Click Create; GitHub bounces to a page whose address bar carries ?code=... and your launcher's state.",
+    );
+    if !flow::open_in_browser(&launcher) {
+        pr.note(
+            "github-app",
+            &format!(
+                "No browser opened. Open {} in a browser on any machine, then click Create.",
+                launcher.display()
+            ),
+        );
+    }
+    let code = match pr.secret(
+        "github-app",
+        "Paste the code= value from the redirected address bar",
+    ) {
+        Hidden::Value(code) => code,
+        Hidden::Back => return RoundTrip::Back,
+        Hidden::Cancel => return RoundTrip::Cancel,
+        Hidden::Skipped => {
+            pr.note(
+                "github-app",
+                "Skipped. Nothing was written; your user token stays the default.",
+            );
+            return RoundTrip::Refused;
+        }
+    };
+    pr.progress("github-app", "Exchanging the code with GitHub");
+    let conversion = match flow::exchange(code.trim()) {
+        Ok(conversion) => conversion,
+        Err(fault) => {
+            pr.note(
+                "github-app",
+                &format!(
+                    "The exchange failed, so nothing was written: {fault}. The App may exist on GitHub; delete it there or rerun setup later."
+                ),
+            );
+            return RoundTrip::Refused;
+        }
+    };
+    let key_path = match flow::default_key_path() {
+        Ok(path) => path,
+        Err(fault) => {
+            pr.note(
+                "github-app",
+                &format!(
+                    "Setup could not resolve the key path, so nothing was written: {fault}. The App exists on GitHub; download its key from the App settings page or rerun setup."
+                ),
+            );
+            return RoundTrip::Refused;
+        }
+    };
+    if let Err(fault) = flow::write_key(&key_path, &conversion.pem) {
+        pr.note(
+            "github-app",
+            &format!(
+                "Setup could not write the key, so config is untouched: {fault}. The App exists on GitHub; download its key from the App settings page or rerun setup."
+            ),
+        );
+        return RoundTrip::Refused;
+    }
+    pr.note(
+        "github-app",
+        &format!(
+            "The App {} is created and its key is stored. Install it on your repos: https://github.com/apps/{}/installations/new - the installation resolves by owner match; a github.app_installation_id pin is optional.",
+            conversion.slug, conversion.slug
+        ),
+    );
+    // The optional pin: after installing, the completion URL ends in the
+    // installation id. Owner match already works, so a Back, Cancel or
+    // empty answer here keeps the created App and skips only the pin.
+    let installation_pin = match pr.secret(
+        "github-app",
+        "Optional: after installing, paste the installation id the install page ends in (Enter skips)",
+    ) {
+        Hidden::Value(paste) => {
+            let paste = paste.trim().to_string();
+            if paste.is_empty() {
+                None
+            } else {
+                Some(paste)
+            }
+        }
+        _ => None,
+    };
+    RoundTrip::Created {
+        app_id: conversion.app_id,
+        installation_pin,
+    }
 }
 
 fn screen_budget(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome {
@@ -1030,7 +1252,7 @@ const REVIEW_BOT_LOGIN: &str = "chatgpt-codex-connector";
 
 /// The skills the target loop can reach mid-run; mirrors the toolbag table
 /// in skills/target/references/toolbag.md.
-const LOOP_SKILL_OPTIONS: [&str; 19] = [
+const LOOP_SKILL_OPTIONS: [&str; 16] = [
     "fix",
     "tdd",
     "test-audit",
@@ -1042,10 +1264,7 @@ const LOOP_SKILL_OPTIONS: [&str; 19] = [
     "review",
     "ship",
     "ship-docs",
-    "speculate",
     "triage",
-    "audit",
-    "intel",
     "law",
     "harness-commands",
     "setup",
@@ -1053,14 +1272,10 @@ const LOOP_SKILL_OPTIONS: [&str; 19] = [
 ];
 
 /// The shipped skills a person can name as favorites; mirrors the `skills/`
-/// directory of the plugin this binary ships in. One shipped skill is left
-/// out: its name is the one string the tree's wording guard refuses outside
-/// its own allowlist.
-const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
+/// directory of the plugin this binary ships in.
+const FAVORITE_SKILL_OPTIONS: [&str; 25] = [
     "agent",
-    "audit",
     "blueprint",
-    "cache-keepalive",
     "design-critic",
     "dnd",
     "execute",
@@ -1069,7 +1284,6 @@ const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
     "groom",
     "growth-launch",
     "harness-commands",
-    "intel",
     "law",
     "lead",
     "mail",
@@ -1078,7 +1292,6 @@ const FAVORITE_SKILL_OPTIONS: [&str; 29] = [
     "setup",
     "ship",
     "ship-docs",
-    "speculate",
     "target",
     "tdd",
     "test-audit",
@@ -1294,14 +1507,15 @@ fn screen_claude_auto_mode(state: &mut State, pr: &mut dyn Prompter) -> Outcome 
 
 /// The opt-in daily usage report. Every preset answers no; a yes here only
 /// names `fno doctor telemetry on` as the next step, which shows the report
-/// and asks at the terminal before anything is recorded.
+/// and asks at the terminal before anything is recorded. The ask rides the
+/// explicit door: a bare Enter answers nothing, so telemetry never turns on
+/// without a literal y.
 fn screen_usage_report(state: &mut State, pr: &mut dyn Prompter) -> Outcome {
-    match confirm_flow(
+    match explicit_flow(
         state,
         pr,
         "usage-report",
         "Send fno a daily usage report? Counts and identifiers only; you see the exact report before you say yes.",
-        false,
     ) {
         Flow::Answered(true) => {
             state.answers.insert("usage-report", Answer::Yes);
@@ -1610,6 +1824,26 @@ pub fn pending(state: &State) -> Vec<Proposal> {
         }
         _ => {}
     }
+    if let Some(Answer::Text(app_id)) = state.answers.get("github-app") {
+        rows.push(Proposal {
+            id: "github-app",
+            key: "github.app_id".into(),
+            value: app_id.clone(),
+            scope: "global",
+            reason: "the fleet App this run created".into(),
+            source: "wizard",
+        });
+    }
+    if let Some(Answer::Text(pin)) = state.answers.get("github-app-pin") {
+        rows.push(Proposal {
+            id: "github-app",
+            key: "github.app_installation_id".into(),
+            value: pin.clone(),
+            scope: "global",
+            reason: "the installation id this run pinned".into(),
+            source: "wizard",
+        });
+    }
     // The interview's keyed rows; one nested constructor keeps the
     // struct-literal noise down across the four shapes.
     fn interview_row(key: &str, value: String, reason: &str) -> Proposal {
@@ -1723,7 +1957,7 @@ pub fn row_line(row: &Proposal) -> String {
         "groom-agent" => "Run the backlog groom in the background".to_string(),
         "messaging" => format!("Set up messaging: {}", row.value),
         "projects" => "Register this checkout as a project".to_string(),
-        "usage-report" => "Send the daily usage report".to_string(),
+        "usage-report" => "Ask about the daily usage report at the terminal".to_string(),
         other => format!("Run the {other} step"),
     }
 }

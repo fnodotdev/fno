@@ -250,18 +250,21 @@ fn compare_agent_rows(
         }
         AgentSortColumn::Created => cmp_optional(a.started_at, b.started_at, sort.direction),
         AgentSortColumn::Modified => cmp_optional(a.updated_at, b.updated_at, sort.direction),
-        AgentSortColumn::Manual => {
-            order_rank(&a.name, order.manual).cmp(&order_rank(&b.name, order.manual))
-        }
+        AgentSortColumn::Manual => order_rank(a, order.manual).cmp(&order_rank(b, order.manual)),
     };
     pin.then(order)
 }
 
-/// A name's seat in a persisted order list, `usize::MAX` when absent - so
-/// listed names sort before unlisted ones and the unlisted keep name order
-/// stability behind them.
-fn order_rank(name: &str, list: &[String]) -> usize {
-    list.iter().position(|n| n == name).unwrap_or(usize::MAX)
+/// A row's seat in a persisted order list, `usize::MAX` when absent - so
+/// listed rows sort before unlisted ones and the unlisted keep their order
+/// behind them. The list holds row ids; an entry saved as a bare name before
+/// ids existed still seats the row until the next reorder rewrites the list.
+fn order_rank(a: &AgentRow, list: &[String]) -> usize {
+    let id = a.row_id();
+    list.iter()
+        .position(|n| *n == id)
+        .or_else(|| list.iter().position(|n| *n == a.name))
+        .unwrap_or(usize::MAX)
 }
 
 fn cmp_optional<T: Ord>(a: Option<T>, b: Option<T>, direction: SortDirection) -> Ordering {
@@ -382,4 +385,66 @@ pub fn sideline_order(rows: &[AgentRow], now_secs: u64) -> Vec<&AgentRow> {
         compare_agent_rows(a, b, AgentSort::default(), None, None, now_secs, &order)
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::RemoteRow;
+
+    fn remote_row(pinned: bool) -> AgentRow {
+        AgentRow {
+            remote: Some(RemoteRow {
+                host: "u".into(),
+                key: "133a419b".into(),
+                name: "muriel@u".into(),
+            }),
+            pinned,
+            ..AgentRow::default()
+        }
+    }
+
+    // The pin argv spelling the far side parses (keep_mark.rs `locate`
+    // splits `<key>@<host>` and relays): a remote row names the machine it
+    // crosses, both flag directions spell the same address, and a local row
+    // names its session id. A row with no session refuses with the reason
+    // the notice paints.
+    #[test]
+    fn pin_argv_names_the_machine_a_remote_pin_crosses() {
+        assert_eq!(
+            pin_argv(&remote_row(false)).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--keep".to_string(),
+                "133a419b@u".to_string(),
+            ]
+        );
+        assert_eq!(
+            pin_argv(&remote_row(true)).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--unkeep".to_string(),
+                "133a419b@u".to_string(),
+            ]
+        );
+        let local = AgentRow {
+            harness_session_id: Some("aaaa1111-2222-3333".into()),
+            ..AgentRow::default()
+        };
+        assert_eq!(
+            pin_argv(&local).unwrap(),
+            vec![
+                "reap".to_string(),
+                "--keep".to_string(),
+                "aaaa1111-2222-3333".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn pin_argv_refuses_a_row_with_no_session_and_names_it() {
+        let bare = AgentRow::default();
+        let why = pin_argv(&bare).unwrap_err();
+        assert!(why.contains("no session id to pin yet"), "{why}");
+    }
 }

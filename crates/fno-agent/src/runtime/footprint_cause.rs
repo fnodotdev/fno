@@ -15,6 +15,7 @@
 //! interval (the gate reads the upper bound, never headroom), and an
 //! unreadable instrument refuses with `cpu_instrument`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,12 +43,9 @@ pub(crate) const EXIT_SPAWN_RATE_ALARM: i32 = 7;
 /// argv[0] basenames that are a test runner on their own.
 const TEST_RUNNER_NAMES: &[&str] = &["pytest", "py.test"];
 /// fno binaries whose own process is fleet-attributable.
-const FNO_BINARIES: &[&str] = &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+pub(crate) const FNO_BINARIES: &[&str] = &["fno", "fno-agent"];
 /// argv[1] tokens the Claude Code background daemon gives its pre-warm pool.
 const CLAUDE_SPARE_POOL_ARGS: &[&str] = &["bg-spare", "bg-pty-host", "--bg-spare", "--bg-pty-host"];
-
-/// Registry statuses that can hold a live process (`spawn_gate.LIVE_STATUSES`).
-const LIVE_STATUSES: &[&str] = &["spawning", "ready", "idle", "busy", "live", "restarting"];
 
 // ---------------------------------------------------------------------------
 // Capacity and threshold
@@ -84,7 +82,7 @@ pub fn sustained_cpu_threshold(capacity_cores: f64, cwd: &Path) -> f64 {
 // Row classification (footprint.py, decision for decision)
 // ---------------------------------------------------------------------------
 
-fn basename(token: &str) -> &str {
+pub(crate) fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
 }
 
@@ -358,6 +356,29 @@ pub(crate) struct UnparsedSample {
     pub masked: String,
 }
 
+/// A direct fno process no live roster row owns: what the unexplained count
+/// is made of. Named so a leak verdict says which pids to look at.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct DirectRow {
+    pub pid: u32,
+    pub ppid: u32,
+    pub elapsed_s: u64,
+    pub cpu_pct: f64,
+    pub command: String,
+}
+
+impl DirectRow {
+    fn of(row: &ProcRow) -> Self {
+        DirectRow {
+            pid: row.pid,
+            ppid: row.ppid,
+            elapsed_s: row.elapsed_s,
+            cpu_pct: row.cpu_pct,
+            command: row.command.clone(),
+        }
+    }
+}
+
 /// One snapshot split into sustained and startup-cost buckets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Footprint {
@@ -366,6 +387,8 @@ pub(crate) struct Footprint {
     pub fleet_cpu_cores: f64,
     pub descendant_process_count: u64,
     pub direct_process_count: u64,
+    /// Counted direct rows outside the roster's roots, oldest first.
+    pub non_roster_direct: Vec<DirectRow>,
     pub transient_call_count: u64,
     pub process_count: u64,
     pub measured_cpu_cores: f64,
@@ -521,12 +544,16 @@ pub(crate) fn parse_footprint(
         } else if row.elapsed_s < sustained_floor_seconds {
             out.direct_process_count += 1;
             out.transient_call_count += 1;
+            out.non_roster_direct.push(DirectRow::of(row));
         } else {
             out.direct_process_count += 1;
             out.sustained_cpu_cores += row.cpu_pct / 100.0;
             sustained.push((row.cpu_pct, row.command.clone()));
+            out.non_roster_direct.push(DirectRow::of(row));
         }
     }
+    out.non_roster_direct
+        .sort_by(|a, b| b.elapsed_s.cmp(&a.elapsed_s).then(a.pid.cmp(&b.pid)));
     sustained.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -733,7 +760,7 @@ impl Row {
     }
 
     fn is_live(&self) -> bool {
-        LIVE_STATUSES.contains(&self.status.as_str())
+        crate::AgentStatus::LIVE_STATUSES.contains(&self.status.as_str())
     }
 }
 
@@ -847,7 +874,10 @@ pub(crate) fn bg_socket_pid_map(deadline: Option<Instant>) -> BTreeMap<String, u
     socks.sort();
     let mut argv: Vec<String> = vec!["-F".into(), "pfn".into(), "--".into()];
     argv.extend(socks.iter().map(|p| p.display().to_string()));
-    let Ok(out) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(out) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return BTreeMap::new();
     };
     pid_map_from_lsof(&String::from_utf8_lossy(&out.stdout))
@@ -930,7 +960,10 @@ fn codex_rollout_pid_map(
         argv.push("-p".into());
         argv.push(pid.clone());
     }
-    let Ok(run) = std::process::Command::new("lsof").args(&argv).output() else {
+    let Ok(run) = std::process::Command::new("lsof")
+        .args(&argv)
+        .output_bounded(LOCAL_SECS)
+    else {
         return out;
     };
     let mut pid: Option<u32> = None;
@@ -999,7 +1032,7 @@ fn mux_pane_alive(session: &str, pane_id: u64) -> Option<bool> {
     }
     let out = std::process::Command::new(&fno)
         .args(["mux", "pane", "ls", "--session", session, "--json"])
-        .output()
+        .output_bounded(LOCAL_SECS)
         .ok()?;
     let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
     let present = rows
@@ -1721,6 +1754,12 @@ pub(crate) fn cause_payload(
         "direct_process_count".into(),
         json!(footprint.direct_process_count),
     );
+    if !cause_only {
+        p.insert(
+            "non_roster_direct_processes".into(),
+            json!(footprint.non_roster_direct),
+        );
+    }
     p.insert(
         "memory".into(),
         footprint.memory.clone().unwrap_or(Value::Null),
@@ -1912,8 +1951,6 @@ fn is_fleet_binary(command: &str) -> bool {
         name,
         "fno"
             | "fno-agent"
-            | "fno-agent-daemon"
-            | "fno-agent-worker"
             | "codex"
             | "claude"
             | "opencode"
@@ -1925,6 +1962,63 @@ fn is_fleet_binary(command: &str) -> bool {
             | "dsh"
             | "codegraph"
     )
+}
+
+/// One fseventsd reading: the daemon's pid and rss, from one bounded `ps`
+/// exec. The fleet instrument names it because nothing else on the machine
+/// did: on 2026-11-29 it reached 28.9 GB rss and exhausted the machine's
+/// 94 GB of swap before any reading named it. A naming row, never a gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FseventsdRow {
+    pub pid: u32,
+    pub rss_kb: u64,
+}
+
+/// The alarm floor, 1 GB. Healthy on this machine reads 24-29 MB (2026-11-30
+/// samples); the flood era crossed 1.2 GB mid-burst on the way to 28.9 GB
+/// (the 2026-11-26 cpu_resource.diag), so 1 GB names the flood while it is
+/// young.
+pub(crate) const FSEVENTSD_RSS_ALARM_KB: u64 = 1_000_000;
+
+/// Split one `ps -axo <a>=,<b>=,comm=` row into its two numeric columns and
+/// the command path. `ps` right-aligns each column, so a narrow value sits
+/// after a run of spaces (`  121  23260 /System/...`), and a single-space
+/// split reads an empty field.
+pub(crate) fn ps_columns(line: &str) -> Option<(&str, &str, &str)> {
+    let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let (second, comm) = rest.trim_start().split_once(char::is_whitespace)?;
+    let comm = comm.trim();
+    (!comm.is_empty()).then_some((first, second, comm))
+}
+
+/// Parse `ps -axo pid=,rss=,comm=` text into the fseventsd row, matched on
+/// the command path's basename so an unrelated row never takes it. `None`
+/// when no row names it (no daemon, or not macOS).
+pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
+    for line in text.lines() {
+        let Some((pid, rss_kb, comm)) = ps_columns(line) else {
+            continue;
+        };
+        let (Ok(pid), Ok(rss_kb)) = (pid.parse::<u32>(), rss_kb.parse::<u64>()) else {
+            continue;
+        };
+        if basename(comm) == "fseventsd" {
+            return Some(FseventsdRow { pid, rss_kb });
+        }
+    }
+    None
+}
+
+/// The live fseventsd read. The census table cannot serve this row: on
+/// macOS its libproc walk drops other-uid pids and fseventsd runs as root,
+/// while `ps` reads other-uid rss through sysctl with no root. Paid by the
+/// doctor readout only; the spawn gate's cause-only probe never asks.
+pub(crate) fn fseventsd_via_ps() -> Option<FseventsdRow> {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,rss=,comm="])
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
+    fseventsd_row_from_ps(&String::from_utf8_lossy(&out.stdout))
 }
 
 pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
@@ -1959,6 +2053,29 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     let mut payload = cause_payload(&reading, cause_only, threshold, degraded, &cwd);
     payload["ppid1_fleet_processes"] =
         serde_json::Value::Array(ppid1_fleet_processes(&crate::census::process_table().0));
+    let fseventsd = if cause_only { None } else { fseventsd_via_ps() };
+    let launch_cost = if cause_only {
+        None
+    } else {
+        Some(super::launch_cost::measure())
+    };
+    if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "launch_cost".to_string(),
+            launch_cost.as_ref().map_or(Value::Null, |lc| lc.to_json()),
+        );
+        map.insert(
+            "fseventsd".to_string(),
+            match fseventsd {
+                Some(row) => json!({
+                    "pid": row.pid,
+                    "rss_mb": (row.rss_kb as f64 / 1024.0 * 10.0).round() / 10.0,
+                    "alarm": row.rss_kb > FSEVENTSD_RSS_ALARM_KB,
+                }),
+                None => Value::Null,
+            },
+        );
+    }
     if json_output {
         println!("{}", sorted_json(&payload));
         return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
@@ -2024,6 +2141,18 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
             fp.direct_process_count
         ),
     }
+    if threshold.is_some_and(|t| fp.direct_process_count > t) {
+        println!(
+            "direct processes outside the roster's roots ({}; the unexplained count is drawn from these):",
+            fp.non_roster_direct.len()
+        );
+        for row in &fp.non_roster_direct {
+            println!(
+                "  pid {} ppid {} elapsed {}s cpu {:.1}%: {}",
+                row.pid, row.ppid, row.elapsed_s, row.cpu_pct, row.command
+            );
+        }
+    }
     println!(
         "transient calls: {}",
         payload["transient_call_count"].as_u64().unwrap_or(0)
@@ -2055,6 +2184,23 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
                 .unwrap_or_else(|| "unknown".into())
         ),
         None => println!("sccache server: none running"),
+    }
+    if let Some(fs) = fseventsd {
+        let mb = fs.rss_kb as f64 / 1024.0;
+        if fs.rss_kb > FSEVENTSD_RSS_ALARM_KB {
+            println!(
+                "fseventsd: pid {}, rss {:.0} MB (OVER ALARM at {:.0} MB); a restart frees the swap it holds (launchd relaunches it: sudo kill {})",
+                fs.pid,
+                mb,
+                FSEVENTSD_RSS_ALARM_KB as f64 / 1024.0,
+                fs.pid,
+            );
+        } else {
+            println!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb);
+        }
+    }
+    for line in launch_cost.iter().flat_map(|lc| lc.lines()) {
+        println!("{line}");
     }
     if fp.spare_pool_process_count > 0 {
         println!(
@@ -2339,295 +2485,5 @@ pub fn spawn_rate_command(json_output: bool, secs: Option<u64>, alarm: Option<f6
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(pid: u32, ppid: u32, elapsed_s: u64, cpu: f64, command: &str) -> ProcRow {
-        ProcRow {
-            pid,
-            ppid,
-            state: 'S',
-            elapsed_s,
-            cpu_pct: cpu,
-            rss_kb: 1024,
-            command: command.to_string(),
-        }
-    }
-
-    /// ppid-1 fleet rows are named; zombies and non-fleet argv0 are not.
-    #[test]
-    fn ppid1_fleet_listing_names_fleet_binaries_at_parent_pid_1() {
-        let table = vec![
-            row(300, 1, 7200, 91.0, "/tmp/fn-47ea-rig/bin/footnote"),
-            row(301, 1, 700, 91.0, "fno-agent-daemon --serve"),
-            row(302, 1, 700, 0.0, "claude --bg"),
-            row(303, 1, 700, 0.0, "/bin/sh -c yes"),
-        ];
-        let listed = ppid1_fleet_processes(&table);
-        let pids: Vec<u32> = listed
-            .iter()
-            .map(|r| r["pid"].as_u64().unwrap() as u32)
-            .collect();
-        assert_eq!(
-            pids,
-            vec![301, 302],
-            "fleet rows only; non-fleet argv0 excluded"
-        );
-        assert_eq!(
-            ppid1_fleet_processes(&[row(310, 1, 700, 0.0, "/bin/ls")]).len(),
-            0
-        );
-        assert_eq!(
-            ppid1_fleet_processes(&[row(311, 4321, 700, 0.0, "claude --bg")]).len(),
-            0
-        );
-    }
-
-    /// The naming rows the leak investigation asked for: MCP-server children
-    /// group by parent, and a parentless fno binary under /tmp names as an
-    /// orphan rig binary. Neither row ever gates; both ride the payload.
-    #[test]
-    fn mcp_servers_group_by_parent_and_rig_binaries_name() {
-        let rows = vec![
-            row(
-                300,
-                1,
-                10800,
-                78.0,
-                "/codex/packages/app-server-daemon/bin/codex app-server --remote",
-            ),
-            row(400, 300, 7200, 0.0, "npm exec rea-agents@6.4.0 mcp"),
-            row(401, 300, 7200, 0.0, "npm exec rea-agents@6.4.0 mcp"),
-            row(402, 300, 3600, 0.0, "npx -y rea-agents@6.4.0 mcp"),
-            row(500, 299, 7200, 0.0, "npm exec rea-agents@6.4.0 mcp"),
-            row(
-                600,
-                1,
-                43600,
-                91.0,
-                "/tmp/fn-47ea-rig/b2/footnote doctor test",
-            ),
-            row(
-                601,
-                1,
-                43600,
-                0.0,
-                "/Applications/Claude.app/Contents/MacOS/Claude",
-            ),
-            row(602, 1, 60, 0.0, "cargo build"),
-        ];
-        let fp = parse_footprint(
-            &rows,
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
-            30,
-        );
-        let groups = &fp.mcp_servers;
-        assert_eq!(groups.len(), 2, "two parents hold mcp children: {groups:?}");
-        assert_eq!(groups[0].parent_pid, 300);
-        assert_eq!(groups[0].servers, 3);
-        assert_eq!(groups[0].parent, "codex");
-        assert_eq!(groups[1].parent_pid, 299);
-        assert_eq!(groups[1].servers, 1);
-        assert_eq!(groups[1].parent, "gone");
-        let rigs = &fp.orphan_rig_binaries;
-        assert_eq!(rigs.len(), 1, "one parentless /tmp fno binary: {rigs:?}");
-        assert_eq!(rigs[0].pid, 600);
-        assert_eq!(rigs[0].elapsed_seconds, 43600);
-        // A hyphenated argv0 or a flag never reads as an mcp server.
-        assert!(!is_mcp_server("node mcp-server-rea.js --port 9"));
-        assert!(!is_mcp_server("fno doctor --mcp list"));
-        assert!(is_mcp_server("npx -y rea-agents@6.4.0 mcp"));
-        // A path-shape name match outside /tmp is not a rig binary.
-        assert!(!is_orphan_rig_binary(&row(
-            700,
-            1,
-            10,
-            0.0,
-            "/home/u/code/footnote/footnote/target/debug/footnote serve"
-        )));
-    }
-
-    #[test]
-
-    fn ac1_attributes_transitive_build_descendants() {
-        let rows = vec![
-            row(100, 1, 3600, 20.0, "fno-agent-worker --run"),
-            row(101, 100, 3600, 0.0, "/bin/sh -c cargo test"),
-            row(102, 101, 5, 80.0, "cargo test -p fno"),
-            row(103, 101, 5, 60.0, "rustc --crate-name fno"),
-            row(200, 1, 3600, 0.0, "/bin/sh -c cargo test elsewhere"),
-            row(201, 200, 3600, 90.0, "cargo test -p unrelated"),
-            row(202, 200, 3600, 70.0, "rustc --crate-name unrelated"),
-        ];
-        let out = parse_footprint(
-            &rows,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            30,
-        );
-        assert!((out.descendant_cpu_cores - 1.4).abs() < 1e-9);
-        assert!((out.fleet_cpu_cores - 1.6).abs() < 1e-9);
-        assert_eq!(out.descendant_process_count, 3);
-        assert_eq!(out.direct_process_count, 1);
-        assert_eq!(out.process_count, 4);
-        let tops: Vec<&str> = out.top.iter().map(|(_, c)| c.as_str()).collect();
-        assert_eq!(
-            tops,
-            vec![
-                "cargo test -p fno",
-                "rustc --crate-name fno",
-                "fno-agent-worker --run"
-            ]
-        );
-    }
-
-    #[test]
-    fn ac3_the_classifier_counts_only_the_real_runners() {
-        let rows = vec![
-            row(100, 1, 3600, 10.0, "cargo test -p fno"),
-            row(101, 1, 3600, 10.0, "/usr/bin/python3 -m pytest cli/tests"),
-            row(102, 1, 3600, 10.0, "/bin/zsh /x/pytest-of-user/junk.sh"),
-            row(103, 1, 3600, 10.0, "zsh -c echo pytest-of-user"),
-        ];
-        let out = parse_footprint(
-            &rows,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            30,
-        );
-        assert_eq!(out.test_process_count, 2);
-    }
-
-    #[test]
-    fn a_spare_with_a_live_socket_is_still_the_pool() {
-        let dir =
-            std::env::temp_dir().join(format!("fno-spare-{}-{}", std::process::id(), line!()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("claim.claim.sock");
-        std::fs::write(&sock, b"").unwrap();
-        let cmd = format!("claude bg-spare {}", sock.display());
-        let rows = vec![row(60, 1, 3600, 5.0, &cmd)];
-        let out = parse_footprint(
-            &rows,
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            &BTreeSet::new(),
-            30,
-        );
-        // The claim socket on disk is the idle pool's mark: Claude Code
-        // removes it when a session takes the spare (the 2026-10-22
-        // measurement behind memory_groups::spare_claimed), so a present
-        // socket keeps the pool reading.
-        assert_eq!(out.spare_pool_process_count, 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn admission_answer_admit_hold_undecidable_by_the_interval() {
-        // 1.2 fleet cores of 4 capacity = 30% share; ceiling 50% admits.
-        let mut fp = Footprint::default();
-        fp.fleet_cpu_cores = 1.2;
-        fp.measured_cpu_cores = 3.0;
-        let a = cpu_admission(&fp, 4.0, 0.5);
-        assert_eq!(a.verdict, "admit");
-        assert_eq!(a.bound, "exact");
-        // Attributed 30% but measured 75%: the ceiling falls inside the band.
-        fp.attribution_gap =
-            Some("2 pidless row(s) with no identity route (claude; rows: a (node=unknown))".into());
-        let a = cpu_admission(&fp, 4.0, 0.5);
-        assert_eq!(a.verdict, "undecidable");
-        assert_eq!(a.bound, "upper");
-        assert!(a.reason.contains("cannot be decided"));
-        // Attributed share alone over the ceiling holds.
-        fp.attribution_gap = None;
-        fp.fleet_cpu_cores = 3.0;
-        let a = cpu_admission(&fp, 4.0, 0.5);
-        assert_eq!(a.verdict, "hold");
-        assert!(a.reason.contains("spawn held"));
-    }
-
-    #[test]
-    fn pid_alive_guard_rejects_the_broadcast_range() {
-        assert_eq!(pid_alive(0, None), Some(false));
-        assert_eq!(pid_alive(1, None), Some(false));
-        assert_eq!(pid_alive(0x8000_0000, None), Some(false));
-    }
-
-    #[test]
-    fn is_test_runner_matches_own_program_only() {
-        assert!(is_test_runner("cargo test -p fno"));
-        assert!(is_test_runner("cargo nextest run"));
-        assert!(is_test_runner("fno doctor test cli"));
-        assert!(is_test_runner("/usr/bin/python3 -m pytest x"));
-        assert!(!is_test_runner("tail -f /tmp/pytest-of-user/out"));
-        assert!(!is_test_runner("git log --grep pytest"));
-    }
-
-    #[test]
-    fn spawn_rate_attributes_new_pids_to_their_parent_rows() {
-        let before = vec![
-            row(100, 1, 60, 0.0, "claude --bg"),
-            row(200, 1, 60, 0.0, "bash"),
-        ];
-        let after = vec![
-            row(100, 1, 63, 0.0, "claude --bg"),
-            row(101, 100, 0, 0.0, "(bash)"),
-            row(102, 100, 0, 0.0, "ps -A -o pid= -o ppid="),
-            row(200, 1, 63, 0.0, "bash"),
-            row(201, 200, 0, 0.0, "(Python)"),
-            row(202, 999, 0, 0.0, "(bash)"),
-        ];
-        let (reading, code) = spawn_rate_reading(&before, &after, Duration::from_secs(3), 20.0);
-        assert_eq!(code, 0);
-        assert_eq!(reading.new_processes, 4);
-        assert_eq!(reading.unattributed_gone, 1);
-        assert!((reading.machine_per_second - 4.0 / 3.0).abs() < 1e-9);
-        let tops: Vec<(u32, u64)> = reading
-            .parents
-            .iter()
-            .map(|p| (p.parent_pid, p.new_children))
-            .collect();
-        assert_eq!(tops, vec![(100, 2), (200, 1)]);
-        let families: Vec<&str> = reading.parents.iter().map(|p| p.family.as_str()).collect();
-        assert_eq!(families, vec!["claude_session", "other"]);
-    }
-
-    #[test]
-    fn spawn_rate_family_splits_the_spare_pool_on_the_claim() {
-        let pool = "claude bg-spare --bg-spare /tmp/cc-daemon-501/x/spare/deadbeef.claim.sock";
-        assert_eq!(spawn_rate_family(pool, false), "claude_spare_pool");
-        assert_eq!(spawn_rate_family(pool, true), "claude_session");
-        assert_eq!(spawn_rate_family("claude --bg", true), "claude_session");
-        assert_eq!(
-            spawn_rate_family("fno-agent-daemon --serve", true),
-            "fno_binary"
-        );
-        assert_eq!(spawn_rate_family("bash /tmp/x.sh", false), "other");
-    }
-
-    #[test]
-    fn spawn_rate_alarm_fires_only_over_the_threshold() {
-        let before: Vec<ProcRow> = (0..30).map(|i| row(i, 1, 60, 0.0, "init")).collect();
-        let mut after: Vec<ProcRow> = (0..30).map(|i| row(i, 1, 63, 0.0, "init")).collect();
-        for i in 0..30u32 {
-            after.push(row(1000 + i, 7, 0, 0.0, "(bash)"));
-        }
-        let (_, code1) = spawn_rate_reading(&before, &after, Duration::from_secs(3), 20.0);
-        assert_eq!(code1, 0);
-        let (_, code2) = spawn_rate_reading(&before, &after, Duration::from_secs(1), 20.0);
-        assert_eq!(code2, EXIT_SPAWN_RATE_ALARM);
-    }
-
-    #[test]
-    fn spawn_rate_drops_the_table_readers_own_children() {
-        let me = std::process::id();
-        let after = vec![row(900_000, me, 0, 0.0, "ps -A -o pid=,ppid=")];
-        let (reading, code) = spawn_rate_reading(&[], &after, Duration::from_secs(3), 20.0);
-        assert_eq!(code, 0);
-        assert_eq!(reading.new_processes, 0);
-    }
-}
+#[path = "footprint_cause_tests.rs"]
+mod tests;

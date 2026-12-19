@@ -15,7 +15,9 @@
 //!
 //! Gates: on Linux the tests require an idle runner (`/proc/stat` admission,
 //! three consecutive 2-second readings under 10% CPU busy within 120s) and
-//! capture real execs through `strace -f -qq -e trace=execve`. On macOS the
+//! capture real execs through `strace -f --seccomp-bpf -qq -e trace=execve`
+//! (seccomp filtering keeps the tracer off every non-exec syscall, so the
+//! timed hook is not taxed per syscall). On macOS the
 //! same fixtures run WITHOUT idle admission, exec capture goes through a PATH
 //! shim directory (partial: it only sees PATH-mediated calls), and the
 //! budgets are reported but not enforced: `not gated: macOS run is advisory`.
@@ -25,6 +27,8 @@
 //! `--ignored --test-threads=1`. `FNO_HOOK_LATENCY_SAMPLES` overrides the
 //! recorded-sample count (10 warmups always excluded) for local runs.
 
+// Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -247,13 +251,12 @@ fn build_bench() -> Bench {
     executable(
         &shim,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"loop-check\" ]; then\n  exec {:?} \"$@\" --events {:?} --global-events {:?} --settings {:?} --global-settings {:?} --ledger {:?} --gh-budget-ledger {:?}\nfi\nif [ \"$1\" = \"manifest-for-session\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path target-state\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path events\" ] && [ -n \"$FNO_EVENTS_PATH\" ]; then\n  echo \"$FNO_EVENTS_PATH\"\n  exit 0\nfi\nexec {:?} \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = \"loop-check\" ]; then\n  exec {:?} \"$@\" --events {:?} --global-events {:?} --settings {:?} --global-settings {:?} --gh-budget-ledger {:?}\nfi\nif [ \"$1\" = \"manifest-for-session\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path target-state\" ] && [ -n \"$FNO_FIXTURE_STATE\" ]; then\n  echo \"$FNO_FIXTURE_STATE\"\n  exit 0\nfi\nif [ \"$1 $2 $3\" = \"state path events\" ] && [ -n \"$FNO_EVENTS_PATH\" ]; then\n  echo \"$FNO_EVENTS_PATH\"\n  exit 0\nfi\nexec {:?} \"$@\"\n",
             real,
             events,
             global,
             config,
             config,
-            space.join("ledger.json"),
             space.join("gh-budget.json"),
             real
         ),
@@ -481,8 +484,13 @@ fn sample_once(
 ) -> (f64, i32, String, String) {
     let start = Instant::now();
     let mut command = if let Some(trace) = trace {
+        // `--seccomp-bpf` makes the kernel filter every syscall but execve
+        // before strace sees it. Without it each syscall of the timed hook
+        // is ptrace-stopped twice, so a payload that makes thousands of
+        // stat calls (the 294-target large script) pays tracer time that
+        // grows with runner contention, which no spawn control prices.
         let mut c = Command::new("strace");
-        c.args(["-f", "-qq", "-e", "trace=execve", "-o"]);
+        c.args(["-f", "--seccomp-bpf", "-qq", "-e", "trace=execve", "-o"]);
         c.arg(trace);
         c.args(args);
         c
@@ -620,6 +628,11 @@ struct FixtureSpec<'a> {
     /// a hook that itself grows still grows the adjusted tail, so the gate
     /// keeps catching real regressions.
     normalize_runner: bool,
+    /// Replace the `fno-agent --version` control with the same hook script run
+    /// on this payload. The hook's own exec shape (bash, fno-agent, git) then
+    /// prices spawn noise on every exec it pays, so the adjusted tail is the
+    /// marginal cost of the fixture payload over the control payload.
+    control_payload: Option<Value>,
 }
 
 /// Stop payload for a session with a transcript in the fixture base.
@@ -738,7 +751,10 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
         None
     };
     let control_script = b.base.join("lead-guard-control.sh");
-    let control_args = if normalize_runner {
+    let control_payload = spec.control_payload.as_ref().unwrap_or(&spec.payload);
+    let control_args = if normalize_runner && spec.control_payload.is_some() {
+        Some(args.clone())
+    } else if normalize_runner {
         write(
             &control_script,
             "#!/usr/bin/env bash\nstdin=$(cat)\nerrfile=$(mktemp -t kgd-stderr.XXXXXX) || errfile=/dev/null\ntrap 'rm -f \"$errfile\"' EXIT\nout=\"$(\"$FNO_AGENT_BIN\" --version 2>\"$errfile\")\" || { cat \"$errfile\" >&2; exit 1; }\ncat \"$errfile\" >&2\nprintf '%s\\n' \"$out\"\n",
@@ -772,7 +788,7 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
                 control_args.as_ref().map(|args| {
                     let (ms, code, _stdout, stderr) = sample_once(
                         args,
-                        Some(&spec.payload),
+                        Some(control_payload),
                         &env,
                         &b.repo,
                         control_trace_path.as_deref(),
@@ -797,7 +813,7 @@ fn run_fixture(name: &str, script: &str, spec: &FixtureSpec<'_>, verify: impl Fn
             let control_after = control_args.as_ref().map(|args| {
                 let (ms, code, _stdout, stderr) = sample_once(
                     args,
-                    Some(&spec.payload),
+                    Some(control_payload),
                     &env,
                     &b.repo,
                     control_trace_path.as_deref(),
@@ -995,6 +1011,7 @@ fn latency_stop_visitor_claude() {
             // (delivery-pending scan) + 1x final worktree list.
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "visitor exit: {stderr}");
@@ -1025,6 +1042,7 @@ fn latency_stop_visitor_no_message() {
             // Same inventory as the with-message visitor above.
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "visitor exit: {stderr}");
@@ -1058,6 +1076,7 @@ fn latency_stop_target_working() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |_code, stdout, stderr| {
             let v: Value = serde_json::from_str(stdout)
@@ -1065,6 +1084,95 @@ fn latency_stop_target_working() {
             assert_eq!(
                 v["decision"], "block",
                 "no-intent fire must block: {stdout} {stderr}"
+            );
+        },
+    );
+}
+
+/// The stop fire against an accumulated state store: 50k foreign-session
+/// loop_check rows in the store and a 2-segment bus of foreign rows on the
+/// bus, and the working fire still answers inside the working budget. This
+/// is the bound the 2026-11-30 cut exists to pin (fixture-date-ok: provenance date, not sample data): the loop-check fire
+/// history went session-scoped and the announce bus read went two-phase
+/// because materializing the whole store and bus per fire was most of the
+/// stop hook's wall time (measured 2026-11-30 from the hook latency log; fixture-date-ok: provenance date, not sample data).
+#[test]
+#[ignore]
+fn latency_stop_target_working_large_state() {
+    let manifest = format!(
+        "---\nfno_id: 20260915T190000Z-tg1-abcdef\nharness_session_id: {TARGET_SID}\nharness: claude\ncreated_at: 2026-09-15T19:00:00Z\nattended: true\nno_external: true\n---\n"
+    );
+    let b = bench();
+    let seed_path = b.events.parent().unwrap().join("events.jsonl.900001");
+    let now_iso = "2026-09-15T19:00:00.000Z";
+    let mut body = String::with_capacity(50_000 * 260);
+    for i in 0..50_000 {
+        let row = serde_json::json!({
+            "ts": now_iso,
+            "type": "loop_check",
+            "source": "hook",
+            "data": {
+                "session_id": "foreign-sess",
+                "fingerprint": format!("fp-{i}|none|none|none"),
+                "fires": 1,
+                "consecutive_unchanged": 1,
+                "decision": "allow",
+                "intent": "none",
+                "pr_state": "none",
+                "ci": "none",
+                "reviewed": false,
+            },
+        });
+        body.push_str(&row.to_string());
+        body.push('\n');
+    }
+    write(&seed_path, &body);
+    let bus_dir = PathBuf::from(b.env.get("FNO_BUS_DIR").expect("bench pins FNO_BUS_DIR"));
+    let bus_row = |kind: &str, i: usize| {
+        serde_json::json!({
+            "v": 1, "id": format!("{kind}-{i}"), "ts": now_iso,
+            "thread": "t", "from": "op", "to": "all",
+            "kind": kind, "to_kind": "session",
+            "from_session": "foreign-sess",
+            "meta": {"subject": "note",
+                     "expires_at": "2027-09-15T19:00:00.000Z",
+                     "audience": ["someone-else"]},
+            "body": "b"
+        })
+    };
+    for (name, kind) in [("messages.jsonl", "mail"), ("messages.jsonl.1", "mail")] {
+        let mut bus_body = String::with_capacity(3_000 * 260);
+        for i in 0..3_000 {
+            bus_body.push_str(&bus_row(kind, i).to_string());
+            bus_body.push('\n');
+        }
+        write(&bus_dir.join(name), &bus_body);
+    }
+    run_fixture(
+        "stop_target_working_large_state",
+        "hooks/target-stop-hook.sh",
+        &FixtureSpec {
+            payload: stop_payload(TARGET_SID, Some("Work continues.")),
+            manifest: &manifest,
+            claims: &[],
+            extra_env: &[],
+            // Same budget as the plain working fire: the large state must be
+            // nearly free after the session-scoped reads and the two-phase
+            // bus parse. Pre-cut this materializes 50k rows twice per fire
+            // plus the full bus, which reads red.
+            budget_p90_ms: 600.0,
+            ceiling_ms: 1200.0,
+            allowed_execs: &["bash", "fno-agent", "git"],
+            max_git: None,
+            normalize_runner: false,
+            control_payload: None,
+        },
+        |_code, stdout, stderr| {
+            let v: Value = serde_json::from_str(stdout)
+                .unwrap_or_else(|e| panic!("{stdout:?} not JSON: {e} ({stderr})"));
+            assert_eq!(
+                v["decision"], "block",
+                "the large-state fire still blocks the loop boundary: {stdout} {stderr}"
             );
         },
     );
@@ -1103,6 +1211,7 @@ fn latency_stop_target_watching() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |_code, stdout, stderr| {
             // Lease-only idle: the wrapper allows with an empty payload and
@@ -1162,6 +1271,7 @@ fn latency_stop_target_promise_green() {
             ],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, _stdout, stderr| {
             assert_eq!(code, 0, "terminal allow exits 0: {stderr}");
@@ -1231,6 +1341,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "cat", "fno-agent", "git", "mktemp", "rm"],
             max_git: None,
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1266,6 +1377,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             ],
             max_git: Some(5),
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1298,6 +1410,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1322,6 +1435,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1350,6 +1464,7 @@ fn hook_budget_bash_pretooluse_dispatch() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: Some(5),
             normalize_runner: true,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1393,6 +1508,7 @@ fn hook_budget_claude_pretool_gate() {
                 allowed_execs: &["bash", "fno-agent", "git"],
                 max_git: Some(5),
                 normalize_runner: true,
+                control_payload: None,
             },
             |code, stdout, stderr| {
                 assert_eq!(code, 0, "{stderr}");
@@ -1416,6 +1532,79 @@ fn hook_budget_claude_pretool_gate() {
             },
         );
     }
+}
+
+/// A Bash command that invokes a large repo script through an interpreter:
+/// the contents join the scanned surface, so this case pins the per-call
+/// work that scan adds (one bounded read per script, target dedupe) against
+/// the same budget as a plain allow. The fixture repo is its own directory:
+/// the shared bench repo stays untouched.
+#[test]
+#[ignore]
+fn hook_budget_pretool_gate_large_script() {
+    let base = std::env::temp_dir().join(format!("fno-hook-latency-gwg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("tools")).unwrap();
+    write(
+        &base.join("generated-artifacts.tsv"),
+        "docs/gen.md\tdocs/gen.src\tmake gen\n",
+    );
+    write(&base.join("tools/big.py"), &{
+        // Many write calls toward non-manifest paths: extraction and dedupe
+        // run at full width while every target resolves no manifest row.
+        let mut body = String::from("import sys\n");
+        for i in 0..294 {
+            body.push_str(&format!("open('out/file_{i}.txt', 'w').write('x')\n"));
+        }
+        body.push_str(&"# padding\n".repeat(4000));
+        body
+    });
+    let git = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&base)
+        .output()
+        .expect("git init");
+    assert!(git.status.success(), "fixture git init failed");
+    let payload = json!({
+        "session_id": VISITOR_SID,
+        "cwd": base.display().to_string(),
+        "transcript_path": "",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "python3 tools/big.py" }
+    });
+    run_fixture(
+        "hook_budget_pretool_gate_large_script",
+        "hooks/pretool-gate.sh",
+        &FixtureSpec {
+            payload,
+            manifest: "",
+            claims: &[],
+            extra_env: &[],
+            budget_p90_ms: 150.0,
+            ceiling_ms: 300.0,
+            allowed_execs: &["bash", "fno-agent", "git"],
+            max_git: Some(5),
+            normalize_runner: true,
+            control_payload: Some(json!({
+                "session_id": VISITOR_SID,
+                "cwd": base.display().to_string(),
+                "transcript_path": "",
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": { "command": "true" }
+            })),
+        },
+        |code, stdout, stderr| {
+            assert_eq!(code, 0, "{stderr}");
+            assert_eq!(
+                stdout.trim(),
+                "{}",
+                "a large script over non-manifest paths must allow: {stdout} {stderr}"
+            );
+        },
+    );
+    let _ = fs::remove_dir_all(&base);
 }
 
 fn assert_bash_pretooluse_dispatch_order() {
@@ -1503,6 +1692,7 @@ fn assert_bash_pretooluse_dispatch_order() {
         "bin-install-guard",
         "broad-kill-guard",
         "effect-guard",
+        "git-identity-guard",
         "git-protection",
         "recursive-grep-guard",
         "refusal-streak",
@@ -1549,6 +1739,7 @@ fn latency_guard_unpromoted_edit() {
             allowed_execs: &["bash", "fno-agent", "git"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1581,6 +1772,7 @@ fn latency_guard_org_edit_deny() {
             allowed_execs: &["bash", "fno-agent", "git", "fno", "python3", "python", "jq"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1624,6 +1816,7 @@ fn latency_guard_org_plan_allow() {
             allowed_execs: &["bash", "fno-agent", "git", "fno", "python3", "python", "jq"],
             max_git: None,
             normalize_runner: false,
+            control_payload: None,
         },
         |code, stdout, stderr| {
             assert_eq!(code, 0, "{stderr}");
@@ -1634,6 +1827,142 @@ fn latency_guard_org_plan_allow() {
             );
         },
     );
+}
+
+/// The whole claude chain one tool call or turn meets, per event, replayed
+/// from hooks/hooks.json itself: once one front per event replaces a chain,
+/// this same fixture measures the front. Claude runs an event's matching
+/// hooks in parallel, so each sample reports the summed leg time (the
+/// process cost) and the slowest leg (the wait). Advisory: no budget is
+/// asserted until the user sets one, and a leg's exit code is recorded,
+/// never judged.
+#[test]
+#[ignore]
+fn hook_chain_baseline_per_event() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let b = bench();
+    let hooks = fs::read_to_string(b.root.join("hooks/hooks.json")).unwrap();
+    let manifest: HooksFile = serde_json::from_str(&hooks).unwrap();
+    let file = b.repo.join("notes.md");
+    write(&file, "a\n");
+    let path = file.display().to_string();
+    let inputs = [
+        ("Read", json!({"file_path": path})),
+        ("Bash", json!({"command": "ls"})),
+        (
+            "Edit",
+            json!({"file_path": path, "old_string": "a", "new_string": "b"}),
+        ),
+        ("Write", json!({"file_path": path, "content": "b\n"})),
+    ];
+    let mut chains: Vec<(String, &str, &str, Value)> = Vec::new();
+    for (tool, input) in &inputs {
+        for event in ["PreToolUse", "PostToolUse"] {
+            let mut payload = guard_payload(VISITOR_SID, tool, input.clone());
+            if let Some(fields) = payload.as_object_mut() {
+                fields.insert("hook_event_name".into(), json!(event));
+                if event == "PostToolUse" {
+                    fields.insert("tool_response".into(), json!({}));
+                }
+            }
+            chains.push((format!("{event}_{tool}"), event, *tool, payload));
+        }
+    }
+    let mut prompt = stop_payload(VISITOR_SID, None);
+    if let Some(fields) = prompt.as_object_mut() {
+        fields.insert("hook_event_name".into(), json!("UserPromptSubmit"));
+        fields.insert("prompt".into(), json!("hello"));
+    }
+    chains.push(("UserPromptSubmit".into(), "UserPromptSubmit", "", prompt));
+    let stop = stop_payload(VISITOR_SID, Some("Work continues."));
+    chains.push(("Stop".into(), "Stop", "", stop));
+    let mut start = stop_payload(VISITOR_SID, None);
+    if let Some(fields) = start.as_object_mut() {
+        fields.insert("hook_event_name".into(), json!("SessionStart"));
+        fields.insert("source".into(), json!("startup"));
+    }
+    chains.push(("SessionStart".into(), "SessionStart", "", start));
+
+    let n = sample_count().min(20);
+    for (name, event, tool, payload) in &chains {
+        let legs = chain_commands(&manifest, event, tool);
+        assert!(
+            !legs.is_empty(),
+            "{name}: hooks.json registers no {event} hook"
+        );
+        let mut sums: Vec<f64> = Vec::new();
+        let mut slowest: Vec<f64> = Vec::new();
+        for i in 0..(n + 3) {
+            let (mut sum, mut max) = (0.0_f64, 0.0_f64);
+            for leg in &legs {
+                let args = vec!["sh".to_string(), "-c".to_string(), leg.clone()];
+                let (ms, code, _, _) = sample_once(&args, Some(payload), &b.env, &b.repo, None);
+                sum += ms;
+                max = max.max(ms);
+                if i < 3 {
+                    continue; // warmup, recorded nowhere
+                }
+                let row = json!({"fixture": format!("chain_{name}"), "iteration": i - 3,
+                    "leg": leg, "ms": ms, "exit": code});
+                writeln!(
+                    fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(b.out.join(format!("chain_{name}.jsonl")))
+                        .unwrap(),
+                    "{row}"
+                )
+                .unwrap();
+            }
+            if i >= 3 {
+                sums.push(sum);
+                slowest.push(max);
+            }
+        }
+        let (sum_p50, sum_p90) = (percentile(&mut sums, 50), p90(&mut sums));
+        let (max_p50, max_p90) = (percentile(&mut slowest, 50), p90(&mut slowest));
+        println!(
+            "hook chain {name}: {} legs, summed p50 {sum_p50:.1}ms p90 {sum_p90:.1}ms, slowest leg p50 {max_p50:.1}ms p90 {max_p90:.1}ms (advisory, no budget)",
+            legs.len()
+        );
+    }
+}
+
+/// Every command the event's matching hooks.json groups register, in order.
+/// A matcher there is an alternation of exact tool names; an empty or absent
+/// one matches every call.
+fn chain_commands(manifest: &HooksFile, event: &str, tool: &str) -> Vec<String> {
+    let Some(groups) = manifest.hooks.get(event) else {
+        return Vec::new();
+    };
+    groups
+        .iter()
+        .filter(|g| {
+            let m = g.matcher.as_str();
+            m.is_empty() || m == "*" || m.split('|').any(|t| t == tool)
+        })
+        .flat_map(|g| g.hooks.iter().map(|h| h.command.clone()))
+        .filter(|command| !command.is_empty())
+        .collect()
+}
+
+/// The slice of hooks/hooks.json the chain fixture reads.
+#[derive(serde::Deserialize)]
+struct HooksFile {
+    hooks: BTreeMap<String, Vec<HookGroup>>,
+}
+
+#[derive(serde::Deserialize)]
+struct HookGroup {
+    #[serde(default)]
+    matcher: String,
+    hooks: Vec<HookCommand>,
+}
+
+#[derive(serde::Deserialize)]
+struct HookCommand {
+    #[serde(default)]
+    command: String,
 }
 
 /// AC12-HP: the per-turn hot path stays small. Ceilings freeze this branch's

@@ -5,7 +5,10 @@
 //!    state change, and only a fresh read tells the two apart (a lead once
 //!    re-sent "the rc waits for your approval" hours after the user approved
 //!    it and the run published).
-//! 2. A node the lead filed from a user request goes back when it
+//! 2. A waiting-on-you line that two earlier replies already carried goes
+//!    back to be filed on the question board once. The board renders the
+//!    footer; a typed one repeats the ask until the user stops reading it.
+//! 3. A node the lead filed from a user request goes back when it
 //!    leaves the turn as a bare idea: neither dispatched (a claim on it, or a
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
@@ -20,7 +23,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::repeated_asks::waiting_asks_in;
+use crate::repeated_asks::{same_ask, waiting_asks_in};
 
 /// The transcript tail the gate reads. A lead transcript grows for days; the
 /// current turn sits at the end.
@@ -40,6 +43,14 @@ const LIVE_READS: &[&str] = &[
     "fno do pr ",
     "fno backlog get ",
 ];
+/// How many earlier replies must already carry an ask before the same line
+/// in this reply counts as a repeat to file: the third statement, so an ask
+/// said twice never reaches a fourth.
+const REPEAT_PRIOR: usize = 2;
+/// How many earlier end-of-turn replies the repeat check reads.
+const PRIOR_WINDOW: usize = 20;
+/// The door that files an ask on the question board.
+const FILING_DOOR: &str = "fno inbox outstanding ask";
 /// The statuses a bare filing holds: nothing has picked the node up.
 const UNDISPATCHED: &[&str] = &["idea", "intake", "triage", "design"];
 
@@ -49,6 +60,8 @@ pub(super) struct Turn {
     started_at: Option<String>,
     /// Every shell command the lead ran in this turn.
     commands: Vec<String>,
+    /// The text of the last end-of-turn replies before this turn, oldest first.
+    prior_replies: Vec<String>,
 }
 
 /// Some block reason when the ending lead turn fails either check.
@@ -57,10 +70,30 @@ pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Op
     if let Some(reason) = unread_ask(message, &turn) {
         return Some(reason);
     }
+    if let Some(reason) = repeated_ask(message, &turn) {
+        return Some(reason);
+    }
     let since = turn.started_at.as_deref()?;
     let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
     let nodes = undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK);
-    (!nodes.is_empty()).then(|| undispatched_reason(&nodes))
+    (!nodes.is_empty()).then(|| undispatched_reason(&nodes, lead_level(session_ids)))
+}
+
+/// The role level the registry holds for the first of these sessions that
+/// carries one. An unreadable registry or an unpromoted session reads as
+/// none, which keeps the dispatch wording.
+fn lead_level(session_ids: &[&str]) -> Option<i64> {
+    let registry =
+        crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json()).ok()?;
+    registry
+        .entries
+        .iter()
+        .filter(|row| {
+            row.harness_session_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && session_ids.contains(&id))
+        })
+        .find_map(|row| row.role_level.map(i64::from))
 }
 
 fn read_tail(transcript: &Path) -> Option<String> {
@@ -191,9 +224,18 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
                 .and_then(|i| i.command.as_ref()?.as_str().map(str::to_string))
         })
         .collect();
+    let mut prior_replies: Vec<String> = rows
+        .iter()
+        .take(boundary.map_or(0, |i| i + 1))
+        .filter(|row| row.is_end_turn_reply())
+        .map(Row::text)
+        .collect();
+    let excess = prior_replies.len().saturating_sub(PRIOR_WINDOW);
+    prior_replies.drain(..excess);
     Some(Turn {
         started_at: current.iter().find_map(|row| row.timestamp.clone()),
         commands,
+        prior_replies,
     })
 }
 
@@ -211,6 +253,39 @@ fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
 behind it. Re-read that state now (gh run view, gh pr view, fno do pr status, fno inbox \
 outstanding). If it has not changed since you last said it, drop the line: an ask is said once \
 and re-raised only when its state changes. If it changed, say what changed."
+    ))
+}
+
+/// Some block reason when `message` states a waiting-on-you ask that at least
+/// [`REPEAT_PRIOR`] earlier replies already stated, and this turn filed
+/// nothing. The board holds one copy of a decision with what each option
+/// does; the reply footer is read from it, never typed again.
+fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
+    if turn
+        .commands
+        .iter()
+        .any(|command| command.contains(FILING_DOOR))
+    {
+        return None;
+    }
+    let prior: Vec<Vec<String>> = turn
+        .prior_replies
+        .iter()
+        .map(|reply| waiting_asks_in(reply))
+        .collect();
+    let ask = waiting_asks_in(message).into_iter().find(|ask| {
+        prior
+            .iter()
+            .filter(|asks| asks.iter().any(|seen| same_ask(ask, seen)))
+            .count()
+            >= REPEAT_PRIOR
+    })?;
+    Some(format!(
+        "This report repeats an ask that {REPEAT_PRIOR} earlier replies already carried \
+(\"{ask}\"). A decision lives on the question board once. File it now with what each option \
+does: {FILING_DOOR} --question-file q.md --node <node>. Then drop the line from this reply: \
+`fno inbox outstanding` renders the open asks, so paste its output and never retype it. If the \
+decision is reversible and you hold a recommendation, decide it and tell the user it is reversible."
     ))
 }
 
@@ -263,13 +338,25 @@ fn undispatched_operator_nodes(
     nodes
 }
 
-fn undispatched_reason(nodes: &[(String, String)]) -> String {
+/// A level 0 or 1 lead's org is its direct reports (project or epic leads), so
+/// it never dispatches a node itself: it routes the node to the lead that owns
+/// its epic, or seats one. Any other lead, or an unresolved level, dispatches.
+fn undispatched_reason(nodes: &[(String, String)], level: Option<i64>) -> String {
     let list = nodes
         .iter()
         .map(|(id, title)| format!("{id} ({title})"))
         .collect::<Vec<_>>()
         .join(", ");
     let first = nodes.first().map_or("<id>", |(id, _)| id.as_str());
+    if level.is_some_and(|l| l <= 1) {
+        return format!(
+            "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
+Your org is lead reports, so route it to the lead that owns its epic: fno agent mail send \
+<epic-lead> \"{first} is yours to dispatch\". If the epic has no live lead, seat one: \
+fno agent spawn --as thread --promote <epic> \"/fno:lead\". Or park it: fno backlog defer {first} \
+-K later -R \"<why it waits>\", or name its blocker: fno backlog update {first} blocked_by+=<id>."
+        );
+    }
     format!(
         "This lead filed {list} from a user request (`operator_request`) and left it a bare idea. \
 A node filed from a user request leaves the turn dispatched or parked with a named reason. \
@@ -279,119 +366,5 @@ Dispatch it: fno agent spawn \"/fno:target {first}\". Or park it: fno backlog de
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn prompt(ts: &str, text: &str) -> String {
-        json!({"type": "user", "timestamp": ts, "isMeta": true,
-            "message": {"role": "user", "content": text}})
-        .to_string()
-    }
-
-    fn reply(text: &str) -> String {
-        json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
-            "content": [{"type": "text", "text": text}]}})
-        .to_string()
-    }
-
-    fn bash(command: &str) -> String {
-        json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",
-            "content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
-        .to_string()
-    }
-
-    const ASK: &str = "The v0.0.17 rc still waits for your approval.";
-
-    #[test]
-    fn lead_turn_rows() {
-        // A waiting-on-you ask needs a live read in its own turn.
-        // Beat 150 read the run; beat 189 (a meta-flagged wake) read nothing.
-        let old_read = [
-            prompt("2026-11-19T18:00:00Z", "beat"),
-            bash("gh run view 123 --json status"),
-            reply("Run green."),
-        ]
-        .join("\n");
-        let blind = [
-            old_read.clone(),
-            prompt("2026-11-19T19:45:00Z", "beat"),
-            bash("ls"),
-        ];
-        let turn = parse_turn(&blind.join("\n"), ASK).expect("claude turn");
-        assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
-        assert_eq!(turn.commands, vec!["ls".to_string()]);
-        let reason = unread_ask(ASK, &turn).expect("an unread ask blocks");
-        assert!(reason.contains("waits for your approval"), "{reason}");
-        assert!(
-            reason.contains("re-raised only when its state changes"),
-            "{reason}"
-        );
-
-        // The harness already wrote the message: the boundary is the reply before it.
-        let written = [
-            old_read,
-            prompt("2026-11-19T19:45:00Z", "beat"),
-            bash("gh pr view 9"),
-            reply(ASK),
-        ];
-        let turn = parse_turn(&written.join("\n"), ASK).expect("claude turn");
-        assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
-        assert!(
-            unread_ask(ASK, &turn).is_none(),
-            "a same-turn live read clears it"
-        );
-
-        // A report with no waiting ask, or a codex rollout, never blocks.
-        let codex = json!({"type": "response_item",
-            "payload": {"type": "message", "role": "assistant", "content": ASK}});
-        assert!(parse_turn(&codex.to_string(), ASK).is_none());
-        let turn = parse_turn(
-            &[prompt("2026-11-19T19:45:00Z", "b"), bash("ls")].join("\n"),
-            "x",
-        )
-        .expect("claude turn");
-        assert!(unread_ask("Merged PR 371; CI green on 372.", &turn).is_none());
-        assert!(unread_ask("You already ruled on the rc: your approval landed.", &turn).is_none());
-
-        // A user-request node filed this turn leaves dispatched or parked.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let graph = dir.path().join("graph.db");
-        let db = rusqlite::Connection::open(&graph).expect("open");
-        db.execute_batch(
-            "CREATE TABLE nodes (id TEXT PRIMARY KEY, title TEXT, status TEXT, created_at TEXT, archived_at TEXT);
-             CREATE TABLE node_provenance (node_id TEXT PRIMARY KEY, source_kind TEXT, request_origin TEXT, source_session_id TEXT);
-             CREATE TABLE claims (key TEXT PRIMARY KEY);
-             CREATE TABLE relations (node_id TEXT, related_node_id TEXT, type TEXT);
-             INSERT INTO nodes VALUES
-               ('x-bare', 'bare idea', 'idea', '2026-11-19T19:47:57.167132+00:00', NULL),
-               ('x-spawned', 'spawned', 'idea', '2026-11-19T19:48:00Z', NULL),
-               ('x-parked', 'parked', 'deferred', '2026-11-19T19:48:01Z', NULL),
-               ('x-blocked', 'blocked', 'idea', '2026-11-19T19:48:02Z', NULL),
-               ('x-older', 'older turn', 'idea', '2026-11-19T18:00:00Z', NULL),
-               ('x-organic', 'organic', 'idea', '2026-11-19T19:48:03Z', NULL);
-             INSERT INTO node_provenance VALUES
-               ('x-bare', 'operator_request', 'operator_request', 'lead-1'),
-               ('x-spawned', 'operator_request', 'operator_request', 'lead-1'),
-               ('x-parked', 'operator_request', 'operator_request', 'lead-1'),
-               ('x-blocked', 'operator_request', 'operator_request', 'lead-1'),
-               ('x-older', 'operator_request', 'operator_request', 'lead-1'),
-               ('x-organic', 'organic', 'organic', 'lead-1');
-             INSERT INTO claims VALUES ('node:x-spawned');
-             INSERT INTO relations VALUES ('x-other', 'x-blocked', 'blocks');",
-        )
-        .expect("seed");
-        drop(db);
-        // A zero lookback reads the turn alone; x-older sits before it.
-        let since = "2026-11-19T19:45:00.000Z";
-        let nodes = undispatched_operator_nodes(&graph, &["lead-1"], since, "+0 hours");
-        assert_eq!(nodes, vec![("x-bare".to_string(), "bare idea".to_string())]);
-        let reason = undispatched_reason(&nodes);
-        assert!(
-            reason.contains("fno agent spawn \"/fno:target x-bare\""),
-            "{reason}"
-        );
-        assert!(reason.contains("fno backlog defer x-bare"), "{reason}");
-        assert!(undispatched_operator_nodes(&graph, &["other"], since, "+0 hours").is_empty());
-    }
-}
+#[path = "lead_turn_tests.rs"]
+mod tests;

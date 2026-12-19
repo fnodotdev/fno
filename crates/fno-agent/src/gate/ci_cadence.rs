@@ -9,7 +9,13 @@
 //! test). A red whose every failing check names an outside hold
 //! (`outside_holds::CHECKS`) is a hold: nothing is cancelled, nobody is
 //! woken, and the later offsets keep reading - the deploy that clears it
-//! turns the same read green. Any other red is real: the head's in-flight
+//! turns the same read green. A red whose every failing check names a
+//! PR-body hold (`body_holds::CHECKS`) is a body fix: nothing is
+//! cancelled and the pushing session is woken with the closure remedy
+//! (`fno do pr closure-trailer`), while the head's code runs keep
+//! testing the code that a body edit would merge. Only a refused wake
+//! is not final, so the later offsets keep trying it. Any other red is
+//! real: the head's in-flight
 //! runs are cancelled to free the shared runners, and the pushing session
 //! is woken with the failing checks and the `fno do pr logs` line that
 //! prints the log. A green,
@@ -104,6 +110,10 @@ pub(crate) enum Verdict {
     /// wake, and the later offsets keep reading - the deploy that clears it
     /// turns the same read green.
     OutsideHold,
+    /// A red whose every failing check names a PR-body hold
+    /// (`body_holds::CHECKS`): the fix is a body edit, so no run is
+    /// cancelled and the pusher is woken with the body remedy.
+    BodyHold,
     Real,
 }
 
@@ -146,6 +156,18 @@ pub(crate) fn decide(
     {
         return Verdict::OutsideHold;
     }
+    // A body hold: every failing check is a PR-body guard whose fix is a
+    // body edit. The head's code runs are already testing the code a
+    // body edit would merge, so cancelling them throws away green
+    // evidence. Wake the pusher with the body remedy instead: nothing
+    // is cancelled, and a refused wake is not final, so the later
+    // offsets keep trying it.
+    if failing
+        .iter()
+        .all(|(name, _)| crate::body_holds::is_body_hold(name))
+    {
+        return Verdict::BodyHold;
+    }
     if rerun_before || !failing.iter().all(|(name, _)| flakes.contains(name)) {
         return Verdict::Real;
     }
@@ -162,16 +184,8 @@ pub(crate) fn decide(
     }
 }
 
-/// One line in short sentences: mail send refuses a newline and style-checks
-/// the body, so the log stays behind `fno do pr logs` instead of riding here.
-pub(crate) fn wake_text(
-    pr: u64,
-    sha: &str,
-    offset_s: i64,
-    failing: &[&str],
-    cancel_enabled: bool,
-) -> String {
-    let short: String = sha.chars().take(8).collect();
+/// The failing names for a wake line: at most three, then a count.
+fn named_failing(failing: &[&str]) -> String {
     let mut named = failing
         .iter()
         .take(3)
@@ -181,14 +195,49 @@ pub(crate) fn wake_text(
     if failing.len() > 3 {
         named.push_str(&format!(" and {} more", failing.len() - 3));
     }
+    named
+}
+
+/// One line in short sentences: mail send refuses a newline and style-checks
+/// the body, so the log stays behind `fno do pr logs` instead of riding here.
+pub(crate) fn wake_text(
+    pr: u64,
+    sha: &str,
+    offset_s: i64,
+    failing: &[&str],
+    cancel_enabled: bool,
+) -> String {
     let cancel_note = if cancel_enabled {
         "The daemon cancelled the runs still in flight."
     } else {
         "The runs still in flight were left running (pr.cancel_red_run=false)."
     };
     format!(
-        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}. {cancel_note} Read the log with `fno do pr logs {pr}`. Then fix it, commit, and run `fno do pr push --force-ci-cancel`.",
+        "{} {cancel_note} Read the log with `fno do pr logs {pr}`. Then fix it, commit, and run `fno do pr push --force-ci-cancel`.",
+        wake_frame(pr, sha, offset_s, failing)
+    )
+}
+
+/// The frame every daemon CI wake line shares: the PR, the short head,
+/// the elapsed minutes, and the failing names.
+fn wake_frame(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
+    let short: String = sha.chars().take(8).collect();
+    let named = named_failing(failing);
+    format!(
+        "Automatic CI notice from the fno daemon. PR {pr} is red at {short}, {} minutes after your push. Failing: {named}.",
         offset_s / 60
+    )
+}
+
+/// The body-fix variant of `wake_text`: a red whose every failing check
+/// names a PR-body hold. Nothing was cancelled (the head's code runs keep
+/// testing the code the edit merges), so the line names the body remedy:
+/// `fno do pr closure-trailer` prints the exact `Fixes` line, and appending
+/// it re-runs the guards with no new commit.
+pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
+    format!(
+        "{} Nothing was cancelled: the fix is a PR body edit, so the runs still testing the head keep running. Run `fno do pr closure-trailer` and append the printed Fixes line to the PR body.",
+        wake_frame(pr, sha, offset_s, failing)
     )
 }
 
@@ -384,6 +433,25 @@ fn check_one(
         Verdict::Superseded => ("superseded", fields),
         Verdict::FlakeWait => ("flake_wait", fields),
         Verdict::OutsideHold => ("outside_hold", fields),
+        Verdict::BodyHold => {
+            // No cancel: the head's code runs are already testing the
+            // code a body edit would merge. Wake the pusher with the
+            // body remedy only.
+            let Some(sid) = push.session_id.as_deref() else {
+                return ("red_no_session", fields);
+            };
+            let text = body_hold_wake_text(pr, &push.sha, offset_s, &names);
+            let (delivered, via) =
+                crate::burn_watch::wake_with_text(sid, false, &text, "ci-cadence", runner);
+            fields.insert("session_id".into(), json!(sid));
+            fields.insert("delivered".into(), json!(delivered));
+            fields.insert("via".into(), json!(via));
+            if delivered || via == "durable" {
+                ("woke", fields)
+            } else {
+                ("wake_failed", fields)
+            }
+        }
         Verdict::FlakeRerun(runs) => {
             fields.insert("runs".into(), json!(runs));
             for run in &runs {
@@ -484,125 +552,5 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SHA: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-
-    fn push(ts_ms: i64, sha: &str) -> Push {
-        Push {
-            ts_ms,
-            branch: "feature/x".into(),
-            sha: sha.into(),
-            cwd: "/w".into(),
-            session_id: Some("s1".into()),
-        }
-    }
-
-    fn check(sha: &str, offset_s: i64, outcome: &str) -> Check {
-        Check {
-            branch: "feature/x".into(),
-            sha: sha.into(),
-            offset_s,
-            outcome: outcome.into(),
-        }
-    }
-
-    #[test]
-    fn a_push_reads_once_at_the_largest_elapsed_offset_and_a_final_outcome_ends_it() {
-        let now = 16 * 60 * 1000;
-        let p = push(0, SHA);
-        assert_eq!(due(&[p.clone()], &[], now), vec![(p.clone(), 900)]);
-        // Read at 15m: nothing more until 30m.
-        let read = [check(SHA, 900, "pending")];
-        assert!(due(&[p.clone()], &read, now).is_empty());
-        assert_eq!(
-            due(&[p.clone()], &read, 31 * 60 * 1000),
-            vec![(p.clone(), 1800)]
-        );
-        // A wake, a green or a newer head ends the series.
-        for outcome in ["woke", "green", "superseded", "red_no_session"] {
-            assert!(due(&[p.clone()], &[check(SHA, 60, outcome)], 31 * 60 * 1000).is_empty());
-        }
-        // Under a minute nothing is due.
-        assert!(due(&[p], &[], 59_000).is_empty());
-    }
-
-    fn red() -> Value {
-        json!({"head": SHA, "pr_state": "OPEN", "verdict": "red", "green": false})
-    }
-
-    #[test]
-    fn a_red_on_known_flakes_waits_or_reruns_once_and_any_other_red_is_real() {
-        // The real-red wake must pass mail send: one line, house style.
-        let names = ["a", "b", "c", "d"];
-        let text = wake_text(42, SHA, 900, &names, true);
-        assert!(!text.contains('\n') && text.contains("c and 1 more"));
-        assert!(crate::backlog::style_check::check(&text, "mail", None).is_empty());
-        // The no-cancel variant names the key so the reader knows why the
-        // runs survived, and passes mail send too.
-        let held = wake_text(42, SHA, 900, &names, false);
-        assert!(held.contains("pr.cancel_red_run=false"));
-        assert!(held.contains("left running"));
-        assert!(crate::backlog::style_check::check(&held, "mail", None).is_empty());
-        let flakes: HashSet<String> = ["stress".to_string()].into();
-        let flaky = vec![("stress".to_string(), Some(7))];
-        assert_eq!(
-            decide(SHA, &red(), &flaky, true, &flakes, false),
-            Verdict::FlakeWait
-        );
-        assert_eq!(
-            decide(SHA, &red(), &flaky, false, &flakes, false),
-            Verdict::FlakeRerun(vec![7])
-        );
-        // The rerun was spent on this head: the same red is now real.
-        assert_eq!(
-            decide(SHA, &red(), &flaky, false, &flakes, true),
-            Verdict::Real
-        );
-        // One failing check off the ledger makes the whole red real, in flight or not.
-        let mixed = vec![flaky[0].clone(), ("cargo-test".to_string(), Some(8))];
-        assert_eq!(
-            decide(SHA, &red(), &mixed, true, &flakes, false),
-            Verdict::Real
-        );
-    }
-
-    #[test]
-    fn a_new_head_a_closed_pr_or_a_degraded_serve_never_cancels() {
-        let failing = vec![("cargo-test".to_string(), Some(8))];
-        let none = HashSet::new();
-        let moved = json!({"head": "ffff", "pr_state": "OPEN", "verdict": "red"});
-        assert_eq!(
-            decide(SHA, &moved, &failing, true, &none, false),
-            Verdict::Superseded
-        );
-        let merged = json!({"head": SHA, "pr_state": "MERGED", "verdict": "green"});
-        assert_eq!(
-            decide(SHA, &merged, &[], false, &none, false),
-            Verdict::Superseded
-        );
-        let mut stale = red();
-        stale["stale_reason"] = json!("backoff");
-        assert_eq!(
-            decide(SHA, &stale, &failing, true, &none, false),
-            Verdict::Pending
-        );
-        // A degraded row for the previous head does not end the series either.
-        stale["head"] = json!("ffff");
-        assert_eq!(
-            decide(SHA, &stale, &failing, true, &none, false),
-            Verdict::Pending
-        );
-        // A red the live rows no longer show is not acted on.
-        assert_eq!(
-            decide(SHA, &red(), &[], true, &none, false),
-            Verdict::Pending
-        );
-        let green = json!({"head": SHA, "pr_state": "OPEN", "verdict": "green", "green": true});
-        assert_eq!(
-            decide(SHA, &green, &[], false, &none, false),
-            Verdict::Green
-        );
-    }
-}
+#[path = "ci_cadence_tests.rs"]
+mod tests;

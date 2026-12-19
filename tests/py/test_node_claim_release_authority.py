@@ -156,6 +156,7 @@ def _skip(rel: str) -> bool:
         or "/test/" in rel
         or Path(rel).name.startswith("test_")
         or Path(rel).name.startswith("test-")
+        or rel.endswith("_tests.rs")  # test sibling: cfg(test) via its parent's #[path] decl
         or "/__pycache__/" in rel
         or "/internal/" in rel
         or "/.claude/" in rel

@@ -275,7 +275,7 @@ impl SettingList {
         let mut events = Vec::new();
         let flush = bytes.is_empty();
         for key in self.page_esc.fold_carry(bytes, flush) {
-            match key {
+            match key.plain() {
                 LKey::Esc if flush => {
                     // The page closes and the value stays whatever it was.
                     self.page = None;
@@ -597,10 +597,10 @@ mod tests {
             mode: RowMode::Group {
                 rows: vec![
                     SettingRow {
-                        id: "paths.ledger_json".into(),
-                        label: "Ledger Json".into(),
+                        id: "paths.postmortems_dir".into(),
+                        label: "Postmortems".into(),
                         value: String::new(),
-                        display: "<state>/db/history/ledger.json".into(),
+                        display: "<state>/db/postmortems/pm.json".into(),
                         detail: "run history and cost".into(),
                         mode: RowMode::Editor,
                     },
@@ -892,7 +892,7 @@ mod tests {
             labels(&list).get(1..).map(<[_]>::to_vec),
             Some(vec![
                 ("▾".to_string(), "Paths".to_string()),
-                (" ".to_string(), "  Ledger Json".to_string()),
+                (" ".to_string(), "  Postmortems".to_string()),
                 (" ".to_string(), "  Briefs Dir".to_string()),
             ]),
             "expanded: the children paint indented under the group"
@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(
             list.feed(b"\r", Some(2)),
             vec![ListEvent::Edit {
-                id: "paths.ledger_json".into(),
+                id: "paths.postmortems_dir".into(),
                 seed: "".into(),
             }],
             "a child edits through its own mode"
@@ -921,16 +921,16 @@ mod tests {
         let mut list = SettingList::new(vec![paths_group()]);
         list.feed(b"\r", Some(0));
         list.set_note(
-            "paths.ledger_json",
-            "fno config set paths.ledger_json 'a*b' failed".into(),
+            "paths.postmortems_dir",
+            "fno config set paths.postmortems_dir 'a*b' failed".into(),
         );
         let rows = list.popup_rows();
-        // Layout: filter, group, ledger Entry, blank, its Error note,
+        // Layout: filter, group, postmortems Entry, blank, its Error note,
         // briefs Entry.
         assert_eq!(
             rows.get(4),
             Some(&PopupRow::Error(
-                "fno config set paths.ledger_json 'a*b' failed".into()
+                "fno config set paths.postmortems_dir 'a*b' failed".into()
             )),
             "the refusal paints under the folded child"
         );
@@ -942,13 +942,13 @@ mod tests {
     #[test]
     fn filter_naming_a_child_keeps_the_group_row() {
         let mut list = SettingList::new(vec![toggle(false), paths_group()]);
-        list.feed(b"ledger", None);
+        list.feed(b"postmo", None);
         let kept: Vec<&str> = list.filtered().iter().map(|r| r.id.as_str()).collect();
         assert_eq!(kept, vec!["paths"], "the group answers for its child");
         let shown: Vec<String> = list.visible().into_iter().map(|r| r.id).collect();
         assert_eq!(
             shown,
-            ["paths", "paths.ledger_json"],
+            ["paths", "paths.postmortems_dir"],
             "only the matching child paints under the group"
         );
         // And a query matching nothing stays empty.

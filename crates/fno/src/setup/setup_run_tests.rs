@@ -117,6 +117,28 @@ fn claude_auto_mode_setup_requires_explicit_approval() {
 }
 
 #[test]
+fn backlog_prefix_proposes_the_global_default_and_never_overrides() {
+    // A machine default: global layer, the built-in `x` (never `fn`, the
+    // footnote harness's prefix). Writing into the repo around the cwd once
+    // overrode a user's prefix and landed in ~/.claude, which is a git repo.
+    let step = STEPS.iter().find(|s| s.id == "backlog-prefix").unwrap();
+    assert_eq!(step.layer, Layer::Global);
+    let dir = tempfile::tempdir().unwrap();
+    let global = dir.path().join("global.toml");
+    let project = dir.path().join("project.toml");
+    let mut skips = Vec::new();
+    let p = propose_backlog_prefix(&global, &project, &mut skips).unwrap();
+    assert_eq!((p.value.as_str(), p.scope), ("x", "global"));
+    // A prefix in either file is the user's choice: no proposal.
+    for (path, other) in [(&global, &project), (&project, &global)] {
+        std::fs::write(path, "[backlog]\nid_prefix = \"x-\"\n").unwrap();
+        let _ = std::fs::remove_file(other);
+        assert!(propose_backlog_prefix(&global, &project, &mut skips).is_none());
+    }
+    assert!(skips.iter().all(|s| s.contains("never overwrites")));
+}
+
+#[test]
 fn step_selection_offers_both_layers_and_filters() {
     // The table is askable: unique ids, real question text, both layers
     // always offered (the plan forbids a choose-one).
@@ -228,7 +250,9 @@ fn the_report_shape_and_wire_fold_hold() {
     // restart ask, already-installed is done without one, and a manual
     // finish or failure blocks on a human.
     let mut rep = Report::default();
-    fold_wire_line("wired the fno plugin into your agent CLIs:", &mut rep);
+    fold_wire_line("found: Claude Code, Codex CLI, pi, agy", &mut rep);
+    fold_wire_line("  Claude Code: wiring...", &mut rep);
+    fold_wire_line("  full failure output: /x/auto-wire-failures.log", &mut rep);
     fold_wire_line("  Claude Code: installed", &mut rep);
     fold_wire_line("  Codex CLI: already installed", &mut rep);
     fold_wire_line(
@@ -375,6 +399,12 @@ fn the_check_side_helpers_parse_and_refuse() {
         Some(toml::Value::String("standard".into()))
     );
     assert_eq!(proposal_token("a\u{7}b"), None);
+    // The board is rewritten on every backlog change, so setup proposes the
+    // state root, never the synced vault.
+    assert_eq!(
+        render_path_proposal().value,
+        "~/.fno/render/{project}/backlog.html"
+    );
     // The workspace-list reader passes a missing key and a real array
     // through and refuses every other hand-set shape, so setup never
     // overwrites a hand-set value with its own array.
@@ -410,5 +440,267 @@ fn the_check_side_helpers_parse_and_refuse() {
     assert_eq!(
         verify_reason("fno-agent daemon serving", "daemon is not serving"),
         "daemon is not serving"
+    );
+}
+/// The prereqs checks hold both arms without a machine: the cargo PATH scan
+/// passes a real bin dir and refuses a PATH without one, a probe folds pass
+/// to a skipped line and fail to a coded needs_human row whose fix and
+/// next_action name the one command, the step table carries prereqs as a
+/// Global report with the contributor-only cargo leg gone, and the three
+/// codes read back from CODES (row refuses an unregistered code).
+#[test]
+fn the_prereqs_checks_report_pass_and_fail() {
+    // cargo-bin-on-path: a PATH carrying cargo's bin dir passes; one
+    // without it, and an empty PATH, fail.
+    assert!(cargo_bin_on_path(std::ffi::OsStr::new(
+        "/usr/local/bin:/Users/me/.cargo/bin"
+    )));
+    assert!(!cargo_bin_on_path(std::ffi::OsStr::new(
+        "/usr/local/bin:/usr/bin"
+    )));
+    assert!(!cargo_bin_on_path(std::ffi::OsStr::new("")));
+    // The step table row: a Global report, and the contributor-only cargo
+    // leg moved into it (one home).
+    let step = STEPS
+        .iter()
+        .find(|s| s.id == "prereqs")
+        .expect("prereqs step");
+    assert_eq!(step.layer, Layer::Global);
+    assert_eq!(step.kind, Kind::Report);
+    assert!(
+        !STEPS.iter().any(|s| s.id == "cargo-bin-on-path"),
+        "the contributor-only cargo leg must not survive beside prereqs"
+    );
+    // The three codes are reportable; row refuses an unregistered code, so
+    // the failing fold below doubles as their admit arm. Each code's fix
+    // names its own one command, so the report's fix line stays per-check.
+    for (code, needle) in [
+        ("cargo_bin_off_path", ".cargo/bin"),
+        ("uv_missing", "astral.sh"),
+        ("skills_channel_missing", "npx skills add"),
+    ] {
+        let fix = CODES
+            .iter()
+            .find(|(c, _)| *c == code)
+            .expect("code in CODES")
+            .1;
+        assert!(
+            fix.contains(needle),
+            "{code}'s fix must name {needle}: {fix}"
+        );
+    }
+    // A passing probe rides skipped and lands no row or needs_human line.
+    let mut rep = Report::default();
+    fold_prereq(
+        &mut rep,
+        "uv",
+        PrereqProbe::Pass("uv 0.9.5".into()),
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    );
+    assert_eq!(rep.skipped, vec!["uv: uv 0.9.5".to_string()]);
+    assert!(rep.rows.is_empty() && rep.needs_human.is_empty());
+    // A failing probe lands a coded needs_human row carrying the fix, the
+    // needs_human line, and next_action naming the one command.
+    fold_prereq(
+        &mut rep,
+        "uv",
+        PrereqProbe::Fail("uv: command not found".into()),
+        "uv_missing",
+        "curl -LsSf https://astral.sh/uv/install.sh | sh",
+    );
+    assert_eq!(rep.skipped.len(), 1, "a fail changed no pass line");
+    let fail_row = rep.rows.first().expect("the failing probe lands one row");
+    assert_eq!(fail_row.code, "uv_missing");
+    assert_eq!(fail_row.list, "needs_human");
+    assert!(
+        fail_row.fix.contains("astral.sh"),
+        "the row's fix names the uv installer: {}",
+        fail_row.fix
+    );
+    assert_eq!(rep.needs_human.len(), 1);
+    assert_eq!(
+        next_action(&rep.rows, "fallback"),
+        "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    );
+}
+
+#[test]
+fn the_wiring_timeout_row_builds_with_its_rerun_fix() {
+    // The stopped-child row resolves like its wiring_failed sibling: read
+    // what folded in, then rerun once the wedged call is gone. This pins
+    // the code in CODES; row() panics on a code the table does not carry.
+    let r = row(
+        "needs_human",
+        "wiring_timeout",
+        "harness-wiring: auto-wire ran past 40m and was stopped".into(),
+    );
+    assert_eq!(r.list, "needs_human");
+    assert_eq!(r.code, "wiring_timeout");
+    assert!(
+        r.fix.contains("rerun `fno config setup run`"),
+        "the wiring_timeout fix names the rerun: {}",
+        r.fix
+    );
+}
+
+#[test]
+fn the_permission_rules_step_reports_each_outcome_and_only_writes_what_it_is_given() {
+    use crate::must_enable::{shipped, Harness};
+    let list = shipped();
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("settings.json");
+    let codex = dir.path().join("rules/fno.rules");
+    let targets = vec![
+        (Harness::Claude, claude.clone()),
+        (Harness::Codex, codex.clone()),
+    ];
+
+    // First run writes both and asks for the codex restart.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.paths.len(), 2);
+    assert!(rep.restart_needed);
+    assert!(rep.done.iter().any(|d| d.contains("restart codex")));
+    assert!(rep.needs_human.is_empty());
+
+    // A second run changes no byte and reports both present.
+    let before = (
+        std::fs::read(&claude).unwrap(),
+        std::fs::read(&codex).unwrap(),
+    );
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert_eq!(rep.skipped.len(), 2);
+    assert!(rep.skipped.iter().all(|s| s.contains("already present")));
+    assert!(!rep.restart_needed && rep.paths.is_empty());
+    assert_eq!(
+        before,
+        (
+            std::fs::read(&claude).unwrap(),
+            std::fs::read(&codex).unwrap()
+        )
+    );
+
+    // An edited rule file stays; a malformed Claude file is a needs_human row.
+    std::fs::write(&codex, "# mine\n").unwrap();
+    std::fs::write(&claude, r#"{"permissions":1}"#).unwrap();
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &targets);
+    assert!(rep.skipped.iter().any(|s| s.contains("your edit stays")));
+    assert_eq!(rep.needs_human.len(), 1);
+    assert!(rep.rows.iter().all(|r| r.code == "config_set_refused"));
+    assert_eq!(std::fs::read_to_string(&codex).unwrap(), "# mine\n");
+
+    // No harness home found: nothing written, one skip line.
+    let mut rep = Report::default();
+    apply_permission_rules(&mut rep, &list, &[]);
+    assert!(rep
+        .skipped
+        .iter()
+        .any(|s| s.contains("no Claude Code, codex or opencode config home")));
+}
+
+/// x-216a bug 4: every code the run step emits must sit in [`CODES`]. On
+/// main the usage-report row code was missing and the wizard's apply path
+/// panicked with exit 101 in the person's terminal. The scan reads the
+/// literal `row(` sites out of the source and holds the table as its own
+/// denominator; the five variable-code sites (`fold_wire_line`'s two
+/// branches and `fold_prereq`'s three callers) are pinned by hand, because
+/// a source scan cannot see through their parameters.
+#[test]
+fn every_emitted_row_code_is_in_codes() {
+    // The scan can match its own target: the anchor code is in the table,
+    // and the scan below must find the literal site that emits it.
+    assert!(CODES.iter().any(|(c, _)| *c == "config_set_refused"));
+    assert!(
+        CODES.iter().any(|(c, _)| *c == "usage_report_consent"),
+        "the usage-report row code joins the table (x-216a bug 4)"
+    );
+    for (code, fix) in CODES {
+        assert!(!fix.trim().is_empty(), "code {code} carries no fix");
+    }
+
+    let src = include_str!("setup_run.rs");
+    let bytes = src.as_bytes();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut at = 0usize;
+    while let Some(found) = src[at..].find("row(") {
+        let mut cursor = at + found + 4;
+        at = cursor;
+        // Skip whitespace (multi-line calls), then require a quote: the
+        // `fn row(` definition and the variable-text call sites open with
+        // something else and are skipped; the variable-code sites (a
+        // literal text, then an identifier) stop at the guard below.
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'"' {
+            continue;
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        while parts.len() < 2 {
+            // A variable-code site (`row("needs_human", code, ...)`) breaks
+            // here: the next byte is an identifier, and searching on would
+            // steal a quote from a later line and pin a code the call
+            // never emits. Those codes are pinned explicitly below.
+            if cursor >= bytes.len() || bytes[cursor] != b'"' {
+                break;
+            }
+            let Some(open) = src[cursor..].find('"') else {
+                break;
+            };
+            let open = cursor + open + 1;
+            let Some(close) = src[open..].find('"') else {
+                break;
+            };
+            parts.push(&src[open..open + close]);
+            cursor = open + close + 1;
+            while cursor < bytes.len()
+                && (bytes[cursor].is_ascii_whitespace() || bytes[cursor] == b',')
+            {
+                cursor += 1;
+            }
+        }
+        if parts.len() == 2 {
+            seen.push(parts[1]);
+        }
+    }
+    assert!(
+        seen.iter().any(|c| *c == "config_set_refused"),
+        "the scan must find the anchor's literal site"
+    );
+    assert!(
+        seen.iter().any(|c| *c == "usage_report_consent"),
+        "the scan must find the site that panicked on main (x-216a bug 4)"
+    );
+    for code in &seen {
+        assert!(
+            CODES.iter().any(|(c, _)| c == code),
+            "row code {code:?} is emitted but has no CODES entry; the apply path would panic"
+        );
+    }
+
+    for code in [
+        "wiring_failed",
+        "wiring_manual",
+        "cargo_bin_off_path",
+        "uv_missing",
+        "skills_channel_missing",
+    ] {
+        assert!(
+            CODES.iter().any(|(c, _)| *c == code),
+            "variable-code site emits {code} with no CODES entry"
+        );
+    }
+
+    // Both arms of the row() guard: a known code carries its table fix; an
+    // unknown code builds a row whose fix names the miss, never a panic.
+    let known = row("needs_human", "usage_report_consent", "m".into());
+    assert!(known.fix.contains("fno doctor telemetry on"));
+    let unknown = row("needs_human", "not_a_real_code", "m".into());
+    assert!(
+        unknown.fix.contains("no fix entry"),
+        "an unknown code must fall back, not panic"
     );
 }

@@ -17,7 +17,37 @@ You must run the loop only against plans you have read or trust the author of. S
 - **Plans from the footnote repository's `examples/` folder:** reviewed and safe.
 - **Plans from random contributors, bug reports, gists, or untrusted sources:** read them carefully before running. The loop will execute them with your credentials.
 
-The devcontainer sandbox is shared-state protection, not a security boundary. It keeps a headless worker from writing shared state, and it does not contain a malicious plan. Multi-tenant isolation remains out of scope.
+## What a sandboxed worker cannot do
+
+`[sandbox] provider` runs each headless worker in a container with no mount and no network ([sandbox host](architecture/sandbox-host.md)). The attacker in that model is the sandboxed process: it controls its container and forges every byte it sends. The host user, the daemon, the fno binary and the engine are trusted.
+
+- It cannot see the host login, keychain, home, engine socket or another spawn's route key. Nothing is mounted, and keys cross exec stdin to this sandbox only.
+- It cannot spawn, ask, stop, remove, rename or list other workers. The guest passes status, report, session report and the typed loop ops only. The host stamps who sent them.
+- In the target loop it cannot merge, attest its own review, decide or update the backlog. It cannot name another node, branch, repo or recipient: the host binds them at spawn. Mail goes to its spawner only, labelled sandbox origin.
+- It cannot push to a default branch, rewrite the bound branch or push a workflow or action edit. The push is fast-forward only, with hooks off.
+- Its PR text cannot act as authority. Before the host posts, it breaks markers, mentions, closing words and other node ids. The host writes the owners line and the closure trailer itself.
+- Its Stop cannot end on a forged fact. The host runs the one Stop decision from GitHub and the export. A sandbox run is no-merge and ends `DoneUnreviewed` at best, so a person or an outside reviewer reviews and merges.
+- It cannot write the host worktree or `.git`. Its commits land under `refs/sandbox/<id>/head`, fetched with hooks off. No host branch moves, and the host never applies its dirty work.
+- It cannot reach host loopback, the LAN, a tailnet, cloud metadata or a host-owned address. The proxy refuses every private range and every port but 80 and 443.
+- It cannot turn the sandbox off from a project file. A project layer can only raise the sandbox.
+- Its transcript cannot become a user turn, a law witness, operator capture or an account cap. Only display readers read it, labelled as sandbox origin.
+
+What remains:
+
+- A person who checks out a sandbox ref runs untrusted code. Read it first.
+- The sandbox can send its own key and the source out through a public host.
+- Transcript prose, notes, mail and PR text can still mislead a person who reads them.
+- Host-side gates act with your GitHub scope, on the bound branch and PR only. Branch code that CI runs still runs under your repository's CI policy.
+- With `sandbox.host`, the VM's owner is trusted. The VM holds no GitHub token and no route back to the fno host.
+- Engine and kernel escapes, multi-tenant isolation and resource quotas are out of scope.
+
+## Agent messages are not consent
+
+Claude Code treats a message from another agent as data. A script prompt in a workflow is not a user request for the auto-mode classifier. A teammate's message is never consent. Only the person answers a permission prompt.
+
+footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
+
+The review lane's workflow path adds no new consent door. If the settings already grant `Workflow(fno:panel)`, it launches `/fno:panel`. Otherwise it runs inline. It never writes a settings file.
 
 ## What the loop WILL do, given a plan
 
@@ -46,7 +76,7 @@ If you are evaluating an footnote plan from an untrusted source, treat it as cod
 
 ## The effect guard for hooked tool calls
 
-For Claude-hosted workers whose PreToolUse hooks run footnote's plugin, there is a second layer between the tool list and the destination. The effect guard (`fno-agent hook effect-guard` and the Bash chain's last guard) classifies each hooked tool call into an effect class. Reads, searches, and local edits map to no effect and are never blocked by it. GitHub PR and issue comments also map to no effect: they are review traffic in the repo, like `gh pr create`. Sends and posts map to `external.communication`, publishes and deploys to `external.publication`, remote deletes to `infrastructure.destructive` (denied outright), and payments to `financial.payment` (denied outright). An approval-requiring class is refused unless an approved, unexpired decision by a principal named in `config.approvals.authorized_principals` matches it. The refusal names the request digest and the `fno inbox approvals decide <digest> --as <principal> --approve` line, and the worker can retry the call unchanged once approved.
+For Claude-hosted workers whose PreToolUse hooks run footnote's plugin, there is a second layer between the tool list and the destination. The effect guard (`fno agent internal harness hook effect-guard` and the Bash chain's last guard) classifies each hooked tool call into an effect class. Reads, searches, and local edits map to no effect and are never blocked by it. GitHub PR and issue comments also map to no effect: they are review traffic in the repo, like `gh pr create`. Sends and posts map to `external.communication`, publishes and deploys to `external.publication`, remote deletes to `infrastructure.destructive` (denied outright), and payments to `financial.payment` (denied outright). An approval-requiring class is refused unless an approved, unexpired decision by a principal named in `config.approvals.authorized_principals` matches it. The refusal names the request digest and the `fno inbox approvals decide <digest> --as <principal> --approve` line, and the worker can retry the call unchanged once approved.
 
 What the guard does not cover: an effect hidden inside a script or a raw `curl` (the Bash rows match leading command tokens). It also does not cover a harness whose PreToolUse hooks footnote does not wire (codex, opencode, pi, agy). The merge effect stays with `authorized-merge` and git-protection. The tool list remains the outer boundary. The effect guard narrows what a hooked tool call can do inside it.
 
@@ -63,11 +93,15 @@ The assets here are node data, pane frames, transcripts, answer authority, board
 - **A revoke is live.** The next request refuses. An answer or a look reads again before it writes.
 - **An open feed follows a revoke.** It closes in about a second.
 - **A click needs your consent.** Only your own direct local request writes a row.
+- **A board act is owner-local.** Rank, upvote and launch need a loopback bind and a loopback Host. A forwarding header refuses the act. So do a tailnet login and an Origin that is not the page itself. An invite of any role cannot act.
+- **A launch needs a confirm.** The confirm shows what runs and on which machine. A framed page cannot hide the confirm, because every served page refuses framing.
+- **A link starts nothing.** `fno://` and board links navigate or prefill. The parser is closed to keys beyond `launch` and `machine`. No link carries a token, cwd, prompt or argv. A pane link routes inside the mux, never to the OS opener. Another app that claims `fno://` learns no secret from a link.
 
 These limits remain:
 
 - A tool such as direnv can set `FNO_CONFIG` for a folder. Read an `.envrc` before you allow it.
-- A raw TCP or SSH forward looks like this machine. Whoever holds it and the token counts as you.
+- A raw TCP or SSH forward looks like this machine. Whoever holds it and the token counts as you, and can launch after the confirm.
+- The board token rides in the fragment of the printed URL. The page moves it into tab storage and out of the address bar. A copied address bar or link carries no token. The first URL that a browser opens can stay in its history.
 - A read that is already in flight can finish after a revoke.
 - An open chat socket outlives the removal of its sink.
 - A cloned folder can hold invite rows that force the bridge closed at start. It cannot open it.
@@ -84,7 +118,7 @@ CodeQL runs through advanced setup (`.github/workflows/codeql.yml` with `.github
 - **`js/polynomial-redos` (1 alert) and `py/redos` (1 alert), fixed in code.** The lazy regexes went quadratic on nested-unclosed input. Both promise readers and the graphql inventory gate now use a linear scan or first-character-disjoint value tokens.
 - **`actions/missing-workflow-permissions` (25 alerts), fixed in code.** The five workflows the alerts name carry top-level `permissions:` blocks now.
 - **`rust/hard-coded-cryptographic-value` (8 alerts, 447-454).** False positive. The query reads the parameter name `nonce` in `verify_child_promise` as key material. The value is a session promise token that the code compares by equality with a stored journal string. No cipher, key or MAC consumes it. All eight hits are test literals (`crates/fno-agent/tests/verify_evidence_parity.rs`, and the `#[cfg(test)]` module in `crates/fno-agent/src/gate/verify_evidence.rs`). Dismissal reason: `used in tests`.
-- **`rust/command-line-injection` (1 alert, 446).** False positive. The attention API clears an item with an argv vector, never a shell. The `id` must match an open item from `fno-agent needs --items --json`. The `--answer` value is taken verbatim by the clear command. The route needs a bearer sink token and binds to 127.0.0.1. Dismissal reason: `false positive`.
+- **`rust/command-line-injection` (1 alert, 446).** False positive. The attention API clears an item with an argv vector, never a shell. The `id` must match an open item from `fno agent fleet needs --items --json`. The `--answer` value is taken verbatim by the clear command. The route needs a bearer sink token and binds to 127.0.0.1. Dismissal reason: `false positive`.
 
 Critical-severity alerts are held for the maintainer's decision and stay out of these dispositions.
 

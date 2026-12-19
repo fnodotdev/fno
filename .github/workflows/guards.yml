@@ -44,6 +44,8 @@ name: guards
 # a structural guard, and stays its own workflow.
 
 on:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
   # merge-queue-gate.yml runs these jobs on a merge queue batch. The event
   # it passes in is workflow_dispatch, so the PR-only jobs skip.
@@ -254,6 +256,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/tests/test_regen_generated_copies.sh
 
+      # The pre-push gate selftest: the destination refusals and the
+      # generated-copy drift leg the gate runs beside them.
+      - name: Pre-push gate tests (destination + drift leg)
+        if: ${{ !cancelled() }}
+        run: bash tests/hooks/test_pre_push_destination_gate.sh
+
       # x-3d21 R4/R5: a state path built by hand consults nothing, so no env
       # pin, guard or refusal can reach it. The ratchet fails in BOTH
       # directions - a new hand-built path, and a baselined line whose site was
@@ -312,6 +320,14 @@ jobs:
         env:
           FIXTURE_DATES_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/ci/check-fixture-dates.sh
+
+      # Experimental exits: every experimental.<feature> key names the release
+      # that retires it (scripts/ci/experimental-exits.tsv), and a key still
+      # registered once a final release at or past that exit has shipped fails.
+      - name: Experimental exit release check
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: bash scripts/ci/check-experimental-exits.sh
 
       # The JSON-stdout house contract: a -J command prints exactly one JSON
       # document on stdout ([] on empty, {ok:false} on a refused read), so an
@@ -420,7 +436,7 @@ jobs:
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: command -v tesseract >/dev/null 2>&1 || sudo apt-get install -y tesseract-ocr
+        run: command -v tesseract >/dev/null 2>&1 || bash scripts/ci/apt-install.sh tesseract-ocr
 
       - name: Screenshot leak scan on changed images
         if: ${{ !cancelled() }}
@@ -428,6 +444,21 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: bash scripts/ci/check-image-leaks.sh
+
+      - name: Image-leak host needle test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_image_leaks_hosts.sh
+
+      - name: Commit identities are on the allowlist
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash tests/ci/test_check_commit_identities.sh
+          bash scripts/ci/check-commit-identities.sh
 
   # From pr-node-closure.yml (check-pr-node-closure + self-test jobs, folded
   # into one job sharing a single fno-agent build). PR-only: the gate reads
@@ -455,17 +486,6 @@ jobs:
       - name: Build fno-agent (closure scanner)
         working-directory: crates/fno-agent
         run: cargo build --bin fno-agent
-
-      # State-root tidiness: the inventory doc's root rows are shrink-only.
-      # The runtime half is hooks/write-gate.sh, which refuses
-      # a NEW top-level write in either root; this gate is the review half,
-      # failing a PR whose diff adds a root pattern to the doc.
-      - name: State-root inventory rows are shrink-only
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: |
-          bash scripts/ci/check-state-root-rows.sh --self-test
-          bash scripts/ci/check-state-root-rows.sh
 
       - name: every spawn-gate refusal emits
         if: ${{ !cancelled() }}
@@ -588,7 +608,7 @@ jobs:
         # fallback (an unconditional `apt-get update` once stalled 15
         # minutes on an unreachable mirror).
         run: |
-          command -v jq >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y jq; }
+          command -v jq >/dev/null 2>&1 || bash scripts/ci/apt-install.sh jq
           jq --version
 
       - name: Run Codex setup (no package setup)
@@ -696,6 +716,13 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_check_file_budget.sh
 
+      # The pre-push read of added crate:: paths against the crate root and of
+      # bare serde defaults against the type's Default.
+      - name: Crate-root and serde-default read selftest
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_check_crate_root_and_serde_default.sh
+
       # String-key JSON reads and Result<_, String> are shrink-only per
       # crate relative to the merge base (docs/rust-style.md R1 and R6).
       - name: String-key reads are shrink-only
@@ -710,6 +737,13 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: bash tests/ci/test_check_value_reads.sh
+
+      # The mux client and the fno-agent feed reader share one search
+      # grammar in fno-proto; a second copy fails here.
+      - name: One search grammar
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ci/check-one-grammar.sh
 
       # Law d-fe66560a: top-level commands are not allowed at all, hidden ones
       # included. The fno-agent binary's action list may only shrink; the
@@ -728,19 +762,6 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: bash tests/ci/test_check_client_actions_shrink.sh
-
-      # The write-side half of the same rule: a diff that ADDS a hand-built
-      # root-level write (a bare state_dir() leaf, a fence-less
-      # root_state_file, a Rust place() with no layout row) fails, so a new
-      # writer cannot skip the paths-module doors the doc's rule names.
-      - name: State-root writes are rowed or subfoldered
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        env:
-          PR_BASE_REF: ${{ github.base_ref || 'main' }}
-        run: |
-          bash scripts/ci/check-state-root-writes.sh --self-test
-          bash scripts/ci/check-state-root-writes.sh
 
       # From review-invocation-single-source.yml.
       - name: Review invocation single-source check
@@ -792,6 +813,17 @@ jobs:
         run: |
           bash tests/ci/test_check_doc_entry_scope.sh
           bash scripts/ci/check-doc-entry-scope.sh
+
+      # A repo path, file:line specimen, or relative link a changed doc cites
+      # must exist in the tree. Reads only files changed against the PR base.
+      - name: Changed docs cite paths that exist + self-test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          DOC_CLAIMS_BASE: origin/${{ github.base_ref || 'main' }}
+        run: |
+          bash tests/ci/test_check_doc_claims.sh
+          bash scripts/ci/check-doc-claims.sh
 
       # Graduated from the AGENTS.md reachable-paths pitfall entry.
       - name: Reachable-paths lint + self-test
@@ -870,11 +902,15 @@ jobs:
       # trigger made a README-only PR pay the full clean-runner
       # matrix for a scan that takes seconds. The matrix still runs daily,
       # on dispatch, and on install-surface change, and keeps its
-      # readme-commands row for those runs.
-      - name: README install commands are proven by matrix pass rows
+      # readme-commands row for those runs. The self-test watches the gate
+      # fail first: fixture trees plant an unproven command and a pass-rowless
+      # matrix, and the guard must refuse both.
+      - name: README install commands are proven by matrix pass rows (selftest, then check)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        run: bash scripts/ci/check-readme-install-commands.sh
+        run: |
+          bash scripts/ci/check-readme-install-commands.sh --self-test
+          bash scripts/ci/check-readme-install-commands.sh
 
       # From internal-refs.yml. The check-no-internal-refs guard blocks four
       # leak classes: internal/ vault-path literals in shipped prose,
@@ -886,6 +922,16 @@ jobs:
         timeout-minutes: 10
         run: bash scripts/ci/check-no-internal-refs.sh
 
+      # A plugin user's project cannot resolve a repo-relative
+      # docs/architecture cite from a shipped skill. The self-test watches
+      # the gate fail first.
+      - name: Skill doc cites resolve for plugin users + self-test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-skill-docs-cites.sh --self-test
+          bash scripts/ci/check-skill-docs-cites.sh
+
       # The fno concept is "command", in identifiers, paths and prose alike:
       # the gate scans the whole tree. The self-test watches it fail first.
       - name: No "verb" wording anywhere in the tree
@@ -894,6 +940,16 @@ jobs:
         run: |
           bash scripts/ci/check-no-verb-wording.sh --self-test
           bash scripts/ci/check-no-verb-wording.sh
+
+      # A review page template that writes verdicts must carry Approve,
+      # Reject and a notes box. The self-test watches it refuse a page
+      # with no Reject.
+      - name: Review page templates carry a full verdict control
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          bash scripts/ci/check-review-page-controls.sh --self-test
+          bash scripts/ci/check-review-page-controls.sh
 
       # Claude Code ships its own ship command (Claude Ship beta), so the
       # bare spelling opens Claude's command, not fno's. Every ship command

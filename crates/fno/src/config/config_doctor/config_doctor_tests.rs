@@ -2,6 +2,19 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn a_real_internal_folder_warns_only_when_a_vault_is_named() {
+    let named = json!({"obsidian": {"vault": "c3po"}});
+    let problems = checks::vault_internal_problems(&named, true);
+    assert_eq!(problems.len(), 1);
+    assert!(problems.iter().any(|p| p.contains("c3po")));
+    // A symlink (or no folder) is the healthy shape: silent.
+    assert!(checks::vault_internal_problems(&named, false).is_empty());
+    // No vault named: nothing to miss, so silent.
+    assert!(checks::vault_internal_problems(&json!({}), true).is_empty());
+    assert!(checks::vault_internal_problems(&json!({"obsidian": {"vault": ""}}), true).is_empty());
+}
+
+#[test]
 fn malformed_caps_and_policy_name_the_value_in_python_spelling() {
     let caps = json!({"kanban": {"wip_caps": {"now": 0, "next": true, "later": "five", "ok": 3}}});
     assert_eq!(
@@ -46,7 +59,29 @@ fn the_unknown_key_walk_reads_map_keys_as_data_and_names_near_misses() {
     // A legacy spelling the loader lifts is honored, never unknown.
     let honored = json!({"recovery": {"retire_grace_s": 60}});
     assert!(schema_walk::unknown_key_problems(schema, &leaves, &layer(honored)).is_empty());
+    // The flat work.projects map the project readers honor is never unknown.
+    let flat =
+        json!({"work": {"projects": {"fno": {"path": "/r/fno"}, "web": {"path": "/r/web"}}}});
+    assert!(schema_walk::unknown_key_problems(schema, &leaves, &layer(flat)).is_empty());
 }
+
+/// `build.sccache` is read by the rustc wrapper straight from the TOML. The
+/// schema models it, so the walk names no unknown key for it.
+#[test]
+fn the_unknown_key_walk_knows_the_sccache_key() {
+    let table = crate::config_schema::schema_table();
+    let schema = &table["json_schema"];
+    let leaves: Vec<String> = table["leaves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap().to_string())
+        .collect();
+    let layer = |body: Value| vec![("/cfg/config.toml".to_string(), body)];
+    let opted = json!({"build": {"sccache": true}});
+    assert!(schema_walk::unknown_key_problems(schema, &leaves, &layer(opted)).is_empty());
+}
+
 #[test]
 fn the_post_merge_verdict_reads_the_repo_file_only() {
     let root = tempfile::TempDir::new().unwrap();

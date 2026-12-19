@@ -1,6 +1,6 @@
 # The pane keeper: every pane outlives the mux server
 
-A pane's pty master does not live in the mux server. It lives in a keeper process: `fno-agent-worker --pane`, spawned per pane by the server. When the server dies, the keeper and its child keep running. The next server on the same session re-adopts the same child instead of spawning a replacement. Every pane takes this road now: worker panes, resumed panes, portal viewers, ad-hoc `pane run`, and plain shells. A plain shell carries its shell integration into the keeper as an env prefix in its argv. When the keeper cannot start, the inline pty survives as the named fallback. The pane still opens, and the server marks it `unkept`. A later `kill-server` refuses while it is live unless `--end-unkept` is passed.
+A pane's pty master does not live in the mux server. It lives in a keeper process: `fno agent internal runtime worker --pane`, spawned per pane by the server. When the server dies, the keeper and its child keep running. The next server on the same session re-adopts the same child instead of spawning a replacement. Every pane takes this road now: worker panes, resumed panes, portal viewers, ad-hoc `pane run`, and plain shells. A plain shell carries its shell integration into the keeper as an env prefix in its argv. When the keeper cannot start, the inline pty survives as the named fallback. The pane still opens, and the server marks it `unkept`. A later `kill-server` refuses while it is live unless `--end-unkept` is passed.
 
 ## Ownership rule
 
@@ -14,13 +14,13 @@ A pane's pty master does not live in the mux server. It lives in a keeper proces
 
 **The tier split is not ours.** Claude Code ships the same shape. A daemon holds the roster and hosts no ptys, plus one PTY host process per background session. While background sessions run, look for `claude bg-pty-host` processes, one per session. fno's keeper is that middle tier. The roster lives in one place. Every live pty lives in its own small process beside it.
 
-**`attach` is a vendor feature, not a capability grade.** Only claude and codex declare an `interactive_attach` resume form in `cli/src/fno/agents/harness_capabilities.toml`. They are the two vendors that built a session multiplexer into their binary. The other four rows (pi, agy, opencode, and the retired gemini) declare `unsupported`. That is not weakness. One binary means one terminal means one session. A row reading `unsupported` records the absence of a vendor multiplexer, and the keeper is fno being that multiplexer for everyone else.
+**`attach` is a vendor feature, not a capability grade.** Only claude and codex declare an `interactive_attach` resume form in `crates/fno-agent/src/harness_capabilities.toml`. They are the two vendors that built a session multiplexer into their binary. The other four rows (pi, agy, opencode, and the retired gemini) declare `unsupported`. That is not weakness. One binary means one terminal means one session. A row reading `unsupported` records the absence of a vendor multiplexer, and the keeper is fno being that multiplexer for everyone else.
 
 **A bare pty is not enough to drive a TUI.** Measured 2026-09-01 on pi. A python openpty plus Popen left termios at ICANON with ECHO on, so pi never entered raw mode and never answered. Baseline, TERM, 24x80, setsid, ctty and tcsetpgrp changed nothing. The same pi answered over tmux, which submits with bracketed paste plus a separate 0x0d. Hosting the pty is one problem. Getting keystrokes into the TUI is a second one, and the vendors that ship a multiplexer already solved it.
 
 **Why not the daemon.** One process holding N ptys is one failure domain for N sessions. A pty master fd belongs to the process that opened it, so a restarted daemon cannot recover the dead one's masters without `SCM_RIGHTS` fd passing. With a keeper the new server just reconnects to a socket, which is what the re-adoption scan does today.
 
-**It is not a cache argument.** The provider prompt cache is server side, keyed on the prompt-prefix bytes, with a TTL. An idle keeper makes no requests, so its cache expires on the same clock as a dead session's. Holding a process changes no prompt bytes. Keeping a cache warm means resuming the conversation and sending traffic on a schedule, which is what the cache-keepalive skill does. The keeper buys a live session, not a warm cache.
+**It is not a cache argument.** The provider prompt cache is server side, keyed on the prompt-prefix bytes, with a TTL. An idle keeper makes no requests, so its cache expires on the same clock as a dead session's. Holding a process changes no prompt bytes. Keeping a cache warm means resuming the conversation and sending traffic on a schedule. The keeper buys a live session, not a warm cache.
 
 **The cost, honestly.** One pid per live session. A keeper is a pty pair, a socket and a bounded ring. The daemon is the roster, the registry and the HTTP surface. A keeper therefore costs far less memory than the daemon it outlives. Process count binds long before memory does, and [the reaper contract](#the-reaper-contract) is what keeps that count honest.
 
@@ -42,6 +42,8 @@ At startup, before serving, the server scans `<state-root>/mux/panes/*.sock`. Se
 - Worker-name and session-target joins rebind the adopted pane to its workspace member. A restore then focuses it instead of spawning a second one.
 - A socket with no live listener is unlinked and named in the server log. That is the stale-socket contract.
 - `fno mux pane keeper list` also reports leftover sockets whose child is gone (`stale: true`). It answers with the server dead, so a done-probe can grep `keeper_pid` from its JSON.
+
+The host-wide pane truth read is `fno mux pane ls --all`. It asks every session's server for its pane table, and a session whose server did not answer falls back to its keeper sockets. A pane whose server answered wins over its keeper row, so one pane is one row. Its `state` word reads `live`, `keeper` (server dead, keeper holds the child), `stale` (keeper socket, child gone), or `unqueryable` (no answer, no keeper row).
 
 Re-adoption is not respawn. The proof below pins the SAME child pid across the server's death.
 

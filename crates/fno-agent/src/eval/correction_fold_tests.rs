@@ -283,3 +283,92 @@ fn ac4_ac9_a_held_lock_skips_the_cap_defers_and_each_corrector_names_itself() {
         by("user", "correct");
     }
 }
+
+#[test]
+fn a_delivered_header_names_its_fmail_id_and_a_nameless_sender_reads_unmeasured() {
+    assert_eq!(
+        header_fmail_id("`@Rebecca · fmail-6c9c61a5af49`\nno, wrong"),
+        Some("fmail-6c9c61a5af49".to_string())
+    );
+    assert_eq!(header_fmail_id("`@Rebecca · fmail-12`\nbody"), None);
+    let facts = corrector_facts("no, wrong", None, "2026-12-09T00:00:00Z");
+    assert_eq!(facts["corrected_by_model"]["basis"], "unmeasured");
+    assert_eq!(facts["corrected_by_session"], Value::Null);
+}
+
+fn sidechain(line: String) -> String {
+    let mut v: Value = serde_json::from_str(&line).unwrap();
+    v["isSidechain"] = json!(true);
+    v.to_string()
+}
+
+#[test]
+fn a_subagent_transcript_reads_seat_subagent_and_its_cursor_drops_once_unlisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    let subdir = projects.join("p").join("sess").join("subagents");
+    std::fs::create_dir_all(&subdir).unwrap();
+    let lines = [
+        user("u0", NOW, "Review the diff."),
+        assistant("a1", NOW + 1, "Reviewing."),
+        user("u1", NOW + 2, "[Request interrupted by user]"),
+    ]
+    .map(sidechain);
+    let file = subdir.join("agent-a1.jsonl");
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let fx = Fx {
+        journal: dir.path().join("events.jsonl"),
+        cache: dir.path().join("cache").join("cursors.json"),
+        projects: projects.clone(),
+        _dir: dir,
+    };
+    let run = |max_age_days: u64, now: u64| {
+        fold_once(FoldInputs {
+            cache: fx.cache.clone(),
+            journal: fx.journal.clone(),
+            sources: vec![Box::new(crate::provenance::ClaudeSubagentSource {
+                projects_dir: projects.clone(),
+                max_age_days,
+            })],
+            bus: BusIndex::empty(),
+            witness: SubmitIndex::load(&fx.journal),
+            detect: DetectFacts::default(),
+            now_epoch: now,
+            budget: TICK_READ_BUDGET,
+            row_cap: MAX_ROWS_PER_TICK,
+        })
+    };
+    let cache = |fx: &Fx| -> CacheFile {
+        serde_json::from_str(&std::fs::read_to_string(&fx.cache).unwrap()).unwrap()
+    };
+    let receipt = run(2, NOW);
+    assert_eq!(receipt.rows_appended, 1, "{receipt:?}");
+    let got = rows(&fx);
+    assert_eq!(got[0]["seat"]["value"], "subagent");
+    assert_eq!(got[0]["seat"]["basis"], "path");
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    assert_eq!(
+        cache(&fx).typed_turns.values().sum::<u64>(),
+        0,
+        "nobody typed to a subagent"
+    );
+    // The listing reads the real clock, so the later passes run on it too.
+    let real_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+    let age = |path: &Path| {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+    };
+    // A quiet directory is skipped, yet a file still growing keeps its cursor.
+    age(&subdir);
+    run(2, real_now);
+    assert_eq!(cache(&fx).cursors.len(), 1);
+    age(&file);
+    run(2, real_now);
+    assert_eq!(cache(&fx).cursors.len(), 0);
+}

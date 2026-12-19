@@ -5,7 +5,8 @@
 //! `--mcp-exec` lanes), so the command keeps its spelling through the front
 //! door: `fno agent mcp send` (and the menu spelling `fno agent mail
 //! admin mcp send`, which the menu already rewrites here) claims and execs
-//! `fno-agent-worker --mcp-exec send` with the tail byte-verbatim. The
+//! the worker lane (`fno agent internal runtime worker --mcp-exec send`)
+//! with the tail byte-verbatim. The
 //! deprecated root spelling `fno mcp send` claims here too, printing its
 //! move notice and running the same door; nothing routes through the
 //! deleted Python fold. One command per PR (d-450caaeb).
@@ -36,14 +37,15 @@ pub fn run(root_alias: bool, args: &[OsString]) -> i32 {
     if root_alias {
         eprintln!("fno mcp is now fno agent mcp");
     }
-    let Some(binary) = crate::store_client::worker_binary() else {
+    let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
-            "fno agent mcp: refused: the fno-agent-worker binary is unavailable \
-             (set FNO_AGENT_WORKER, or install the worker beside fno)."
+            "fno agent mcp: refused: {}.",
+            crate::store_client::WORKER_LANE_REFUSAL
         );
         return 3;
     };
-    match Command::new(&binary)
+    match Command::new(&launch.image)
+        .args(launch.lane_argv)
         .arg("--mcp-exec")
         .arg("send")
         .args(args)

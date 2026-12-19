@@ -278,7 +278,7 @@ get_config_or_default() {
 
 # ── Auto-merge config getters ────────────────────────────────────
 # Read auto_merge settings from config.auto_merge.* section.
-# The shipping skills (target, megawalk) read from this
+# The shipping skills (target) read from this
 # shared top-level section - not scoped per-skill.
 
 # Usage: get_auto_merge_enabled  → "true" or "false"

@@ -13,7 +13,9 @@ check() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: want '
 
 REPO="$TMP/repo"
 git init -q -b main "$REPO"
-git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+git -C "$REPO" config user.name t
+git -C "$REPO" config user.email t@t
+git -C "$REPO" commit -q --allow-empty -m init
 git -C "$REPO" worktree add -q -b feature/x "$TMP/wt"
 LOCK="$REPO/.git/worktrees/wt/locked"
 

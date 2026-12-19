@@ -276,6 +276,24 @@ fn an_unobserved_event_driven_arm_pages_nothing() {
     std::fs::remove_file(&store).ok();
 }
 
+/// An unobserved arm whose interval outruns the 7-day arms window lost its
+/// receipt to retention while still not due: it pages nothing and needs no
+/// attention, while a 600s arm with no receipt still pages.
+#[test]
+fn an_unobserved_arm_with_an_interval_past_the_window_pages_nothing() {
+    let mut long = row("heal");
+    long.producer_evidence = fno_agent::tick_ledger::ProducerEvidence::Unobserved;
+    long.interval_s = 8 * 24 * 3600;
+    let mut short = row("heal");
+    short.producer_evidence = fno_agent::tick_ledger::ProducerEvidence::Unobserved;
+    assert!(!fno_agent::tick_ledger::needs_attention(&long));
+    assert!(fno_agent::tick_ledger::needs_attention(&short));
+    let rows = vec![long];
+    assert!(fno_agent::arm_watch::overdue_arms(&rows, 1800).is_empty());
+    let rows = vec![short];
+    assert_eq!(fno_agent::arm_watch::overdue_arms(&rows, 1800).len(), 1);
+}
+
 /// AC5-HP: a stuck-work finding alone pages, dedupes on the same finding,
 /// and folds its key into the token.
 #[test]

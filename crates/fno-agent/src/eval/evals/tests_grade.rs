@@ -4,6 +4,7 @@
 //! only when every fail-to-pass (f2p) and pass-to-pass (p2p) id reads ok. An
 //! id with no result line is a failure, never a pass. No model is involved.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ use super::bank::{GradeCheck, TestsSpec};
 use super::grading::{spawn_wait_timeout, CheckResult, WaitOutcome};
 
 /// One shared target dir, so a cold sealed tree reuses compiled dependencies.
-fn target_dir() -> PathBuf {
+pub(super) fn target_dir() -> PathBuf {
     std::env::temp_dir().join("fno-evals-cargo-target")
 }
 
@@ -32,7 +33,7 @@ pub fn grade(check: &GradeCheck, workdir: &Path, timeout_s: i64) -> CheckResult 
     let has_ref = std::process::Command::new("git")
         .args(["cat-file", "-e", &format!("{}^{{commit}}", spec.tests_ref)])
         .current_dir(&repo)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .is_ok_and(|o| o.status.success());
     if !has_ref {
         return fail("repo for tests_ref unavailable".into());
@@ -127,30 +128,5 @@ fn verdict(spec: &TestsSpec, output: &str) -> CheckResult {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_missing_failed_or_ignored_id_fails_and_is_named() {
-        let spec = TestsSpec {
-            tests_ref: "abc1234".into(),
-            test_files: vec!["a/tests.rs".into()],
-            package: "p".into(),
-            f2p: vec!["m::new_one".into(), "m::lost".into()],
-            p2p: vec!["m::kept".into(), "m::skipped".into()],
-        };
-        let out = "running 3 tests\ntest m::new_one ... FAILED\ntest m::kept ... ok\ntest m::skipped ... ignored\n";
-        let r = verdict(&spec, out);
-        assert!(!r.passed);
-        for want in [
-            "m::new_one (FAILED)",
-            "m::lost (missing",
-            "m::skipped (ignored)",
-        ] {
-            assert!(r.detail.contains(want), "{}", r.detail);
-        }
-        assert!(!r.detail.contains("m::kept"), "{}", r.detail);
-        let all_ok = "test m::new_one ... ok\ntest m::lost ... ok\ntest m::kept ... ok\ntest m::skipped ... ok\n";
-        assert!(verdict(&spec, all_ok).passed);
-    }
-}
+#[path = "tests_grade_tests.rs"]
+mod tests;

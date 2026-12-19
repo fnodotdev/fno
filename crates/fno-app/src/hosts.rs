@@ -5,9 +5,11 @@
 
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, FontWeight, SharedString, Stateful};
 
+use super::app_state::GroupBy;
+use super::keys::Key;
 use super::palette::Palette;
 use super::ui::{self, Role};
-use super::window::Root;
+use super::window::{Root, ShowHosts};
 
 /// The step's state while it shows: the line under the join command.
 pub(super) struct HostsState {
@@ -197,6 +199,69 @@ fn join_row(line: &str, p: &Palette, cx: &mut Context<Root>) -> Div {
             )
             .on_click(cx.listener(move |root, _, _, cx| root.copy_join(copied.clone(), cx))),
         )
+}
+
+impl Root {
+    /// The footer's host button: open the connect-a-host step, or close
+    /// it. The connect work itself runs in the mux; this step picks a
+    /// known host or names the join line a new machine runs.
+    pub(super) fn show_hosts(
+        &mut self,
+        _: &ShowHosts,
+        _: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hosts.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.open_hosts(cx);
+    }
+
+    /// The open half, shared with the shot path: every other overlay
+    /// closes, one step shows.
+    pub(super) fn open_hosts(&mut self, cx: &mut Context<Self>) {
+        fno::ui_usage::click("app", "hosts_open");
+        self.sheet = false;
+        self.goto = None;
+        self.settings = None;
+        self.hosts = Some(HostsState { note: None });
+        cx.notify();
+    }
+
+    pub(super) fn close_hosts(&mut self, cx: &mut Context<Self>) {
+        self.hosts = None;
+        cx.notify();
+    }
+
+    /// The connect-a-host step's keys: esc closes it; anything else falls
+    /// through to the shortcuts. True consumes the key.
+    pub(super) fn hosts_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
+        if self.hosts.is_none() || key.key != "escape" {
+            return false;
+        }
+        self.hosts = None;
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
+    /// A picked fleet host: its seats lead the list, grouped by machine.
+    pub(super) fn pick_host(&mut self, name: String, cx: &mut Context<Self>) {
+        self.hosts = None;
+        self.group_by = GroupBy::Machine;
+        self.say(format!("Picked {name}; the list groups by machine"), cx);
+        cx.notify();
+    }
+
+    /// Copy the join line a new machine runs into the clipboard.
+    pub(super) fn copy_join(&mut self, line: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line));
+        if let Some(st) = self.hosts.as_mut() {
+            st.note = Some("Copied".into());
+        }
+        cx.notify();
+    }
 }
 
 #[cfg(test)]

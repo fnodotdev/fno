@@ -5,8 +5,9 @@
 //! Two jobs live here: routing reconcile warnings (promise gate,
 //! canonical sync, orphan plans) to the owning lead as one deduped mail,
 //! and folding repeated failure events and repeated banners into one
-//! owned node. The shared sent store is `~/.fno/state/notice-route/sent.json`:
-//! fingerprint -> {scope, ts}, pruned on every write.
+//! owned node. Sent notices live in the signal store as the `notice-route`
+//! condition (`crate::signal`): fingerprint -> scope and send time, open for
+//! the row's receipt window.
 
 use crate::backlog::row_facts::RowFacts;
 use serde_json::Value;
@@ -42,75 +43,63 @@ fn state_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "notice_route: no agents home parent".to_string())
 }
 
-fn sent_path() -> Result<PathBuf, String> {
-    Ok(notice_route_dir()?.join("sent.json"))
+/// The notice-route row of the signal table. Its config overlay reads from
+/// the state root, the daemon's own config scope.
+fn notice_condition() -> crate::signal::Condition {
+    let root = state_root().unwrap_or_default();
+    crate::signal::condition(crate::signal::NOTICE_ROUTE, &root)
 }
 
-/// The sent store as `{fingerprint: {scope, ts}}`. A malformed file reads as
-/// empty: the store is dedupe memory, never truth.
-fn read_sent() -> BTreeMap<String, Value> {
-    let Ok(path) = sent_path() else {
-        return BTreeMap::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return BTreeMap::new();
-    };
-    serde_json::from_str::<BTreeMap<String, Value>>(&raw).unwrap_or_default()
-}
-
-fn write_sent(map: &BTreeMap<String, Value>) {
-    let Ok(path) = sent_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if serde_json::to_string(map)
-        .map(|body| std::fs::write(&tmp, body))
-        .is_ok()
+/// The signal store this router speaks through. The first call after the
+/// move imports the router's old `sent.json` with each entry's send time,
+/// then deletes it, so an upgrade never re-mails a notice still open.
+fn sent_store() -> Option<crate::signal::Store> {
+    let store = crate::signal::Store::from_env()?;
+    let legacy = notice_route_dir().map(|dir| dir.join("sent.json"));
+    if let Some(raw) = legacy
+        .as_ref()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
     {
-        let _ = std::fs::rename(&tmp, path);
+        let cond = notice_condition();
+        let rows: BTreeMap<String, Value> = serde_json::from_str(&raw).unwrap_or_default();
+        for (fingerprint, v) in rows {
+            let scope = v.get("scope").and_then(Value::as_str).unwrap_or("");
+            let ts = v.get("ts").and_then(Value::as_i64).unwrap_or(0);
+            store.record(&cond, &[fingerprint], "", scope, ts);
+        }
+        if let Ok(path) = legacy {
+            std::fs::remove_file(path).ok();
+        }
     }
+    Some(store)
+}
+
+/// One read of the sent notices. No store reads empty: every notice sends.
+fn read_sent() -> crate::signal::Snapshot {
+    sent_store().map(|s| s.read()).unwrap_or_default()
 }
 
 /// Record one sent notice: the fingerprint and the owner scope it went to.
-/// Older-than-open entries are pruned on the same write.
 pub(crate) fn record_sent(fingerprint: &str, scope: &str, now: i64) {
     record_sent_many(&[fingerprint.to_string()], scope, now);
 }
 
-/// Record a batch of sent notices in one read-modify-write: one entry per
-/// warning key, so a delivered group's members dedupe independently from
-/// here on no matter how a later pass re-partitions them.
+/// Record a batch of sent notices in one write: one key per warning, so a
+/// delivered group's members dedupe independently from here on no matter
+/// how a later pass re-partitions them.
 pub(crate) fn record_sent_many(fingerprints: &[String], scope: &str, now: i64) {
-    let mut map = read_sent();
-    map.retain(|_, v| NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0));
-    for fingerprint in fingerprints {
-        map.insert(
-            fingerprint.clone(),
-            serde_json::json!({"scope": scope, "ts": now}),
-        );
+    if let Some(store) = sent_store() {
+        store.record(&notice_condition(), fingerprints, "", scope, now);
     }
-    write_sent(&map);
 }
 
-/// Open notices per scope, from ONE read of the sent store: the second
-/// load term the owner ladder's least-loaded rung reads. A repeat within
-/// the open window counts again on purpose: a scope piling identical
-/// warnings IS the loaded one.
+/// Open notices per scope, from ONE read of the store: the second load term
+/// the owner ladder's least-loaded rung reads. A repeat within the open
+/// window counts again on purpose: a scope piling identical warnings IS the
+/// loaded one.
 pub(crate) fn open_notice_counts() -> BTreeMap<String, u32> {
-    let now = now_epoch();
-    let mut out: BTreeMap<String, u32> = BTreeMap::new();
-    for v in read_sent().into_values() {
-        let Some(scope) = v.get("scope").and_then(Value::as_str) else {
-            continue;
-        };
-        if NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0) {
-            *out.entry(scope.to_string()).or_insert(0) += 1;
-        }
-    }
-    out
+    read_sent().open_counts(crate::signal::NOTICE_ROUTE, now_epoch())
 }
 
 fn now_epoch() -> i64 {
@@ -389,7 +378,8 @@ fn route_groups(
     groups: BTreeMap<String, OwnerGroup>,
     now: i64,
     detail: &mut Vec<String>,
-    sent: &BTreeMap<String, Value>,
+    sent: &crate::signal::Snapshot,
+    runner: crate::burn_watch::Runner,
 ) -> (u64, std::collections::BTreeSet<String>) {
     let mut acted = 0u64;
     let mut terminal = std::collections::BTreeSet::new();
@@ -400,8 +390,8 @@ fn route_groups(
             continue;
         }
         let delivered = match group.owner.session.as_deref() {
-            Some(sid) if !sid.trim().is_empty() => mail_owner(sid, &group, &unsent, now),
-            _ => file_question_page(&group, now),
+            Some(sid) if !sid.trim().is_empty() => mail_owner(sid, &group, &unsent, now, runner),
+            _ => notify_user_rung(&group, &unsent, now),
         };
         if delivered {
             acted += 1;
@@ -433,7 +423,7 @@ fn route_groups(
 
 /// The warnings of one group whose per-warning key is not inside its open
 /// window in this pass's sent map: the slice a delivery actually carries.
-fn unsent_of(group: &OwnerGroup, sent: &BTreeMap<String, Value>, now: i64) -> Vec<Warning> {
+fn unsent_of(group: &OwnerGroup, sent: &crate::signal::Snapshot, now: i64) -> Vec<Warning> {
     group
         .warnings
         .iter()
@@ -460,11 +450,8 @@ fn fingerprint_of(warnings: &[Warning]) -> String {
 
 /// The same window check against a map the caller already read, so one
 /// pass costs one sent-store read no matter how many warnings it weighs.
-fn sent_recently_in(map: &BTreeMap<String, Value>, fingerprint: &str, now: i64) -> bool {
-    match map.get(fingerprint) {
-        Some(v) => NOTICE_OPEN_SECS > now - v.get("ts").and_then(Value::as_i64).unwrap_or(0),
-        None => false,
-    }
+fn sent_recently_in(sent: &crate::signal::Snapshot, fingerprint: &str, now: i64) -> bool {
+    sent.quiet(fingerprint, "", now)
 }
 
 /// The per-warning dedupe key: the same sha over its one kind:node:cause
@@ -475,44 +462,18 @@ fn warning_fingerprint(warning: &Warning) -> String {
     fingerprint_of(std::slice::from_ref(warning))
 }
 
-/// The question-page dedupe subject: every warning's cause flattened to
-/// one capped line. It carries the nodes, the reasons, and the remedy
-/// commands (the reconcile refusal text), which is what question-intake
-/// stores as the question. It is the dedupe subject: an identical repeat
-/// pass produces the same subject, so the intake's subject+node dedup
-/// holds one open page per warning set; any change to the set or to a
-/// reason mints a new subject and files fresh.
-fn refusal_subject(group: &OwnerGroup) -> String {
-    let joined = group
-        .warnings
-        .iter()
-        .map(|w| w.cause.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ");
-    let mut flat = String::new();
-    for word in joined.split_whitespace() {
-        // The cap clears the first warnings whole-word; the trailing
-        // count suffix keeps sets of different sizes apart even when the
-        // tail beyond the cap is cut.
-        if flat.chars().count() + word.len() + 1 > 400 {
-            break;
-        }
-        if !flat.is_empty() {
-            flat.push(' ');
-        }
-        flat.push_str(word);
-    }
-    let more = group.warnings.len().saturating_sub(1);
-    if more > 0 {
-        flat.push_str(&format!(" (+{more} more warning(s) in the page body)"));
-    }
-    flat
-}
-
 /// One mail per owner through the system-sender lane with the resume
 /// fallback. Lines carry only the unsent warnings; each of their keys is
-/// recorded on a delivered mail.
-fn mail_owner(sid: &str, group: &OwnerGroup, unsent: &[Warning], now: i64) -> bool {
+/// recorded on a delivered mail. A durable queue counts as delivered: the
+/// bytes land at the worker's next turn, so recording them here is what
+/// holds an unchanged set to one notice while the lead stays busy.
+fn mail_owner(
+    sid: &str,
+    group: &OwnerGroup,
+    unsent: &[Warning],
+    now: i64,
+    runner: crate::burn_watch::Runner,
+) -> bool {
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
         "Automatic notice routing from the fno daemon: {} reconcile warning(s) for your territory.",
@@ -522,125 +483,44 @@ fn mail_owner(sid: &str, group: &OwnerGroup, unsent: &[Warning], now: i64) -> bo
         lines.push(format!("- [{}] {}", w.kind, w.cause));
     }
     let text = lines.join("\n");
-    let mut runner: crate::burn_watch::Runner = &mut crate::burn_watch::run_command;
-    let (sent, _lane) = crate::burn_watch::wake_with_text(
+    let (sent, lane) = crate::burn_watch::wake_with_text(
         sid,
         false,
         &text,
         crate::system_sender::system_name("notice-router").as_str(),
-        &mut runner,
+        runner,
     );
-    if sent {
+    let reached = crate::burn_watch::wake_reached(sent, lane);
+    if reached {
         let scope = group.owner.scope.as_deref().unwrap_or("");
         let keys: Vec<String> = unsent.iter().map(warning_fingerprint).collect();
         record_sent_many(&keys, scope, now);
     }
+    reached
+}
+
+/// The user-rung leg: no live lead owns the group, so the warnings reach
+/// the operator as one notice. A warning is a status, not a decision: it
+/// carries no node card, so it never files on the question board. The
+/// delivered keys dedupe the repeat passes, as the owner mail's do.
+fn notify_user_rung(group: &OwnerGroup, unsent: &[Warning], now: i64) -> bool {
+    let mut body = format!(
+        "{} reconcile warning(s) with no live lead to route them to:",
+        unsent.len()
+    );
+    for w in unsent {
+        body.push_str(&format!("\n- [{}] {}", w.kind, w.cause));
+    }
+    let sent = crate::operator_notice::notify_operator_confirmed(
+        "reconcile warnings",
+        &body,
+        Some("fno backlog reconcile"),
+    );
+    if sent {
+        let keys: Vec<String> = unsent.iter().map(warning_fingerprint).collect();
+        record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
+    }
     sent
-}
-
-/// The page body: the refusal subject as the `# ` heading (question-intake
-/// stores a question file's title as the question, so this is what the
-/// lead reads on the board), then the fixed intake sections and the
-/// warnings.
-fn question_page_body(group: &OwnerGroup, subject: &str) -> String {
-    let mut body = String::new();
-    body.push_str("---\nrecommend: 1\n---\n\n");
-    body.push_str("# ");
-    body.push_str(subject);
-    body.push_str("\n\n");
-    body.push_str("Reconcile warnings your territory needs a ruling on.\n\n");
-    body.push_str("## Options\n1. I will resolve the named nodes this beat.\n");
-    body.push_str("    What happens next: the warnings stop re-surfacing\n");
-    body.push_str("2. Route them to another owner.\n");
-    body.push_str("    What happens next: the notice router re-ranks them\n\n");
-    body.push_str("## Blocked because\n");
-    body.push_str("reconcile held nodes open with no session to route them to\n\n");
-    body.push_str("## Why these options\n");
-    body.push_str("the owner ladder reached the user rung: no live lead qualifies\n\n");
-    body.push_str("## Downside\n");
-    body.push_str("the warnings repeat until a lead resolves them\n\n");
-    body.push_str("## Recommendation\n");
-    body.push_str("Option 1: resolve the named nodes.\n\n");
-    body.push_str("## Not thought through\n");
-    body.push_str("none\n\n");
-    body.push_str("## Reversible\ncostly\n\n");
-    body.push_str("## Cost if wrong\n");
-    body.push_str("a held node stays open and its PR unmergable\n\n");
-    body.push_str("## Meanwhile\nstops\n\n");
-    let mut causes = String::new();
-    for w in &group.warnings {
-        causes.push_str("- [");
-        causes.push_str(w.kind);
-        causes.push_str("] ");
-        causes.push_str(&w.cause);
-        causes.push('\n');
-    }
-    body.push_str("## Warnings\n\n");
-    body.push_str(&causes);
-    body
-}
-
-/// The user-rung leg: one question page per warning group, filed through
-/// `fno inbox outstanding ask --question-file`. A repeat pass over the
-/// same warning set produces the same subject, so the intake door's own
-/// subject+node dedup refuses the second ask; that refusal ("already
-/// waits") counts as delivered and the page file is rewritten in place,
-/// so the open page is updated rather than filed anew. The index lives
-/// where the Python intake door resolves it; the router never derives it.
-fn file_question_page(group: &OwnerGroup, now: i64) -> bool {
-    let dir = match notice_route_dir() {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return false;
-    }
-    // The page's identity stays set-level: the filename and the intake's
-    // subject+node dedupe depend on the whole warning set, and any change
-    // to the set mints a new page.
-    let fingerprint = fingerprint_of(&group.warnings);
-    let page_path = dir.join(format!("q-{}.md", &fingerprint[..8]));
-    let subject = refusal_subject(group);
-    let body = question_page_body(group, &subject);
-    if std::fs::write(&page_path, body).is_err() {
-        return false;
-    }
-    let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-    cmd.args(["inbox", "outstanding", "ask", "--question-file"]);
-    cmd.arg(&page_path);
-    cmd.args(["--subject"]);
-    cmd.arg(&subject);
-    if let Some(node) = group.warnings.iter().find_map(|w| w.node.as_deref()) {
-        cmd.arg("--node");
-        cmd.arg(node);
-    }
-    let ran = crate::bounded_cmd::output_with_timeout_result(cmd, 30);
-    let ran = match ran {
-        Ok(o) => o,
-        Err(_) => return false,
-    };
-    if ran.status.success() {
-        record_group_sent(group, now);
-        return true;
-    }
-    // The intake's subject+node dedup refused a repeat ask: the open page
-    // already covers this warning set, and the rewrite above refreshed
-    // its page file, so the pass counts as delivered rather than
-    // retrying forever.
-    let stderr = String::from_utf8_lossy(&ran.stderr);
-    if stderr.contains("already waits") {
-        record_group_sent(group, now);
-        return true;
-    }
-    false
-}
-
-/// Record every member warning's key: the page delivered (or the intake's
-/// dedupe confirmed an open page already covers the set), so the whole
-/// group dedupes independently from here on.
-fn record_group_sent(group: &OwnerGroup, now: i64) {
-    let keys: Vec<String> = group.warnings.iter().map(warning_fingerprint).collect();
-    record_sent_many(&keys, group.owner.scope.as_deref().unwrap_or(""), now);
 }
 
 /// The pass: read the world once, walk the workspace project roots'
@@ -668,6 +548,12 @@ pub(crate) fn run_pass(
     // owner instead of sitting unconsumed.
     let mut roots: Vec<std::path::PathBuf> = paths.values().map(|p| PathBuf::from(p)).collect();
     roots.push(config_cwd.to_path_buf());
+    let roots = with_worktrees(roots, |root| {
+        crate::runtime::worktree::status::list_worktrees(root)
+            .into_iter()
+            .map(|row| PathBuf::from(row.worktree_path))
+            .collect()
+    });
     let mut seen: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
     for root in roots {
         let fno_dir = Path::new(&root).join(".fno");
@@ -697,7 +583,13 @@ pub(crate) fn run_pass(
             consumed.push((path, fed, identity));
         }
     }
-    let (acted, terminal) = route_groups(groups, now, &mut detail, &sent);
+    let (acted, terminal) = route_groups(
+        groups,
+        now,
+        &mut detail,
+        &sent,
+        &mut crate::burn_watch::run_command,
+    );
     // A result file is consumed when every owner group it fed is terminal
     // (nothing unsent left, delivered now, or inside the dedupe window),
     // or when the file is older than one reconcile period: one
@@ -736,6 +628,26 @@ pub(crate) fn run_pass(
         skip_reason: None,
         detail: detail.join("; ").chars().take(160).collect(),
     })
+}
+
+/// Each root followed by its linked worktrees that carry a reconcile or
+/// orphan result file. A sweep that runs inside a worktree writes its
+/// result there, so a pass that walks only project roots never reads it.
+fn with_worktrees(
+    roots: Vec<PathBuf>,
+    worktrees_of: impl Fn(&Path) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let trees = worktrees_of(&root);
+        out.push(root);
+        out.extend(trees.into_iter().filter(|tree| {
+            let fno_dir = tree.join(".fno");
+            fno_dir.join(".reconcile-result.json").exists()
+                || fno_dir.join(".orphan-plans-result.json").exists()
+        }));
+    }
+    out
 }
 
 /// The per-file reader seam, so the two result shapes share one consume
@@ -1565,14 +1477,17 @@ fn mail_node_owner(
         return false;
     };
     let mut runner: crate::burn_watch::Runner = &mut crate::burn_watch::run_command;
-    let (sent, _lane) = crate::burn_watch::wake_with_text(
+    let (sent, lane) = crate::burn_watch::wake_with_text(
         sid,
         false,
         text,
         crate::system_sender::system_name("notice-router").as_str(),
         &mut runner,
     );
-    if sent {
+    // The same durable rule as the reconcile mail leg: a queued copy
+    // lands at the worker's next turn, so it records and reads delivered.
+    let reached = crate::burn_watch::wake_reached(sent, lane);
+    if reached {
         let fingerprint = {
             let digest =
                 sha2::Sha256::digest(format!("fold:{}:{text}", node.unwrap_or("none")).as_bytes());
@@ -1581,7 +1496,7 @@ fn mail_node_owner(
         };
         record_sent(&fingerprint, owner.scope.as_deref().unwrap_or(""), now);
     }
-    sent
+    reached
 }
 
 /// Pull each key's filed node's live status back into the state before the
@@ -1639,423 +1554,5 @@ pub(crate) fn fold_tick(w: &crate::owner_ladder::World) -> (u64, Option<String>)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// AC10-AC17 over the pure pieces: the result-file readers, the
-    /// fingerprint dedupe against the sent store, and the fold's
-    /// decisions. The mail/page/door legs are shelled doors verified by
-    /// composition; the hook leg is bash, checked by `bash -n` in verify.
-    #[test]
-    fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
-        // AC10 shape: each bucket lifts into a Warning with the node and
-        // the cause text the hook printed.
-        let raw = serde_json::json!({
-            "promise_unmet": [{"node_id": "n-1"}],
-            "promise_unknown": [{"node_id": "n-2"}],
-            "sync_catchup": {"outcome": "failed", "detail": "locked", "stale": false}
-        })
-        .to_string();
-        let warnings = read_reconcile(&raw);
-        assert_eq!(warnings.len(), 3);
-        assert_eq!(warnings[0].kind, "promise_unmet");
-        assert_eq!(warnings[0].node.as_deref(), Some("n-1"));
-        assert!(warnings[0].cause.contains("promise gate"));
-        assert_eq!(warnings[1].kind, "promise_unknown");
-        assert!(warnings[1].cause.contains("Do not force"));
-        assert_eq!(warnings[2].kind, "sync_catchup");
-        assert!(warnings[2].cause.contains("canonical-sync"));
-
-        let (orphan_warnings, dir) = read_orphan(
-            serde_json::json!({
-                "plans_dir": "/p",
-                "rows": [
-                    {"node_id": "n-3", "verdict": "bound_now"},
-                    {"node_id": "n-4", "verdict": "bind_failed"}
-                ]
-            })
-            .to_string()
-            .as_str(),
-        );
-        assert_eq!(orphan_warnings.len(), 2);
-        assert_eq!(orphan_warnings[0].kind, "orphan_bound");
-        assert_eq!(orphan_warnings[1].kind, "orphan_held");
-        assert_eq!(dir.as_deref(), Some("/p"));
-
-        // A terminal-rung plan reads history: its verdict must ride the
-        // same silent arm as bound and terminal, or a shipped plan mails
-        // its lead asking for a rebind.
-        let (history_warnings, _) = read_orphan(
-            serde_json::json!({
-                "plans_dir": "/p",
-                "rows": [
-                    {"node_id": "n-9", "verdict": "history"},
-                    {"node_id": "n-8", "verdict": "unfinalized"}
-                ]
-            })
-            .to_string()
-            .as_str(),
-        );
-        assert_eq!(history_warnings.len(), 1);
-        assert_eq!(history_warnings[0].node.as_deref(), Some("n-8"));
-
-        // AC11: the same fingerprint is not resent inside the open window.
-        let _root = crate::paths::DeclaredRoot::declare("notice_sent_dedupe");
-        let fp = fingerprint_of(&warnings);
-        let now = now_epoch();
-        let sent = read_sent();
-        assert!(!sent_recently_in(&sent, &fp, now));
-        record_sent(&fp, "scope-a", now);
-        let sent = read_sent();
-        assert!(sent_recently_in(&sent, &fp, now));
-        let other = fingerprint_of(&orphan_warnings);
-        assert!(!sent_recently_in(&sent, &other, now));
-
-        // The key: digits and hex runs collapse to one token, so a count
-        // or an id inside the error never splits one failure in two.
-        assert_eq!(normalize_error("port 5432 refused"), "port # refused");
-        assert_eq!(
-            fold_key("advance_failed", "substrate pane 2727709ed7"),
-            "advance_failed:substrate pane #"
-        );
-        // AC17 shape: a banner key counts as a failure and names the id.
-        assert!(foldable("banner"));
-        assert!(foldable("advance_failed"));
-        assert!(!foldable("context_snapshot"));
-        assert_eq!(
-            fold_key("banner", "reconcile-session-start"),
-            "banner_repeated:reconcile-session-start"
-        );
-        assert!(steady_noise("transition_rejected"));
-        assert!(!steady_noise("advance_failed"));
-
-        // AC13: three rows of one key in 24h and no filed node -> one
-        // FileNode, and no action for the two-row key below the bar.
-        let now = 1_700_000_000_i64;
-        let day = NOTICE_OPEN_SECS;
-        let row = |age: i64, etype: &str, error: &str| FoldRow {
-            ts: now - age,
-            etype: etype.to_string(),
-            error: error.to_string(),
-            node: None,
-        };
-        let mut state = FoldState::default();
-        let rows = vec![
-            row(day - 100, "advance_failed", "substrate pane 1"),
-            row(day - 200, "advance_failed", "substrate pane 2"),
-            row(day - 300, "advance_failed", "substrate pane 3"),
-            row(day - 100, "session_finalize_failed", "boom 9"),
-            row(day - 150, "session_finalize_failed", "boom 9"),
-        ];
-        let actions = fold_pass(&rows, &mut state, now);
-        let k = fold_key("advance_failed", "substrate pane 1");
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        match &actions[0] {
-            FoldAction::FileNode { key, count, .. } => {
-                assert_eq!(key, &k);
-                assert_eq!(*count, 3);
-            }
-            other => panic!("expected FileNode, got {other:?}"),
-        }
-
-        // AC14: the key now has an open node; two more rows add ONE
-        // Encounter and never a second node. The pass is pure and never
-        // touches state, so the test plays the shell layer: persist the
-        // KeyState the executed FileNode would have written back.
-        state.keys.insert(
-            k.clone(),
-            KeyState {
-                node: Some("fno-abcd".to_string()),
-                created_at: Some(now - day),
-                ..Default::default()
-            },
-        );
-        let rows = vec![
-            row(100, "advance_failed", "substrate pane 4"),
-            row(200, "advance_failed", "substrate pane 5"),
-        ];
-        let actions = fold_pass(&rows, &mut state, now);
-        assert_eq!(actions.len(), 1, "{actions:?}");
-        match &actions[0] {
-            FoldAction::Encounter { node, count, .. } => {
-                assert_eq!(node, "fno-abcd");
-                assert_eq!(*count, 2);
-            }
-            other => panic!("expected Encounter, got {other:?}"),
-        }
-
-        // AC15: a done node whose key recurs after completed_at reopens.
-        state.keys.get_mut(&k).unwrap().completed_at = Some(now - 2 * day);
-        let rows = vec![row(100, "advance_failed", "substrate pane 6")];
-        let actions = fold_pass(&rows, &mut state, now);
-        match &actions[0] {
-            FoldAction::Reopen { node, .. } => assert_eq!(node, "fno-abcd"),
-            other => panic!("expected Reopen, got {other:?}"),
-        }
-
-        // AC16: steady noise stays silent at its average and files past
-        // three times it. week = 70 rows, so the bar is 3 * (70 / 7) = 30.
-        // The spike must out-run a bar that grows with the week: 36 fresh
-        // rows put n24 at 46 against a week of 106, bar 3 * 15 = 45.
-        let mut steady: Vec<FoldRow> = Vec::new();
-        for i in 0..10 {
-            steady.push(row(3_600 + i as i64, "transition_rejected", "stale"));
-        }
-        for i in 0..60 {
-            steady.push(row(day + 3_600 + i * 6_000, "transition_rejected", "stale"));
-        }
-        let mut fresh = FoldState::default();
-        let actions = fold_pass(&steady, &mut fresh, now);
-        assert!(
-            actions.is_empty(),
-            "steady noise at its average: {actions:?}"
-        );
-        let mut spike: Vec<FoldRow> = steady;
-        for i in 0..36 {
-            spike.push(row(100 + i as i64, "transition_rejected", "stale"));
-        }
-        let actions = fold_pass(&spike, &mut fresh, now);
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, FoldAction::FileNode { .. })),
-            "a spike past three times the 7-day average files: {actions:?}"
-        );
-    }
-
-    #[test]
-    fn held_node_refusal_rides_the_page_and_dedupes_by_node_and_reason() {
-        // The result row's reason (node, reason, remedy) verbatim; a row
-        // without one keeps the generic bucket text.
-        let reason = "Refused: ab-d327 promised 11 ships; only 4 merged.\n  plan: internal/fno/p.md\n\n  Two legal exits:\n    ship the rest, then close; or\n    file the remainder (`fno backlog idea`) and close with\n      --force --reason \"remaining ships filed as <id>\"";
-        let raw = serde_json::json!({
-            "promise_unmet": [{"node_id": "ab-d327", "reason": reason}]
-        })
-        .to_string();
-        let warnings = read_reconcile(&raw);
-        assert!(warnings[0]
-            .cause
-            .contains("promised 11 ships; only 4 merged"));
-        assert!(warnings[0].cause.contains("Two legal exits"));
-        assert!(warnings[0].cause.contains("fno backlog idea"));
-
-        let bare = read_reconcile(
-            serde_json::json!({"promise_unmet": [{"node_id": "ab-d327"}]})
-                .to_string()
-                .as_str(),
-        );
-        assert!(bare[0].cause.contains("promise gate"));
-        assert!(bare[0].cause.contains("--force --reason"));
-
-        // The page subject flattens the refusal to one capped line, and
-        // the page body carries it as the title the intake stores. The
-        // subject is deterministic: two passes over the same warning set
-        // produce the same dedupe subject, so the intake door's own
-        // subject+node dedup holds one open question.
-        let group = OwnerGroup {
-            owner: crate::owner_ladder::Owner {
-                rung: crate::owner_ladder::Rung::NodeLead,
-                scope: Some("scope-a".to_string()),
-                holder: None,
-                session: None,
-            },
-            warnings,
-        };
-        let subject = refusal_subject(&group);
-        assert!(!subject.contains('\n'));
-        assert!(subject.contains("ab-d327"));
-        assert!(subject.contains("fno backlog idea"));
-        assert!(subject.chars().count() <= 400);
-        let again = refusal_subject(&group);
-        assert_eq!(subject, again);
-        let body = question_page_body(&group, &subject);
-        let title_line = body
-            .lines()
-            .find(|l| l.starts_with("# "))
-            .expect("page carries a title heading");
-        assert!(title_line.contains("ab-d327"));
-
-        // A set whose size grows mints a new subject even when the added
-        // warning's text is beyond the cap: the trailing count keeps
-        // sets of different sizes apart.
-        let mut grown = group.warnings.clone();
-        grown.push(Warning {
-            kind: "promise_unmet",
-            node: Some("ab-9999".to_string()),
-            cause: "last sweep held ab-9999 open on the promise gate".to_string(),
-        });
-        let grown_group = OwnerGroup {
-            owner: group.owner.clone(),
-            warnings: grown,
-        };
-        let grown_subject = refusal_subject(&grown_group);
-        assert_ne!(subject, grown_subject);
-        assert!(grown_subject.contains("(+1 more warning(s) in the page body)"));
-
-        // The fingerprint folds the cause, so a changed refusal reason is
-        // a new notice, never a swallowed repeat (the reviewer's P2).
-        let reason_b = reason.replace("only 4 merged", "only 5 merged");
-        let raw_b = serde_json::json!({
-            "promise_unmet": [{"node_id": "ab-d327", "reason": reason_b}]
-        })
-        .to_string();
-        let warnings_b = read_reconcile(&raw_b);
-        let fingerprint_a = fingerprint_of(&group.warnings);
-        let fingerprint_b = fingerprint_of(&warnings_b);
-        assert_ne!(fingerprint_a, fingerprint_b);
-        let fingerprint_again = fingerprint_of(&group.warnings);
-        assert_eq!(fingerprint_a, fingerprint_again);
-    }
-
-    /// The mail-discipline fixes: settled-node rows drop at consume, a
-    /// stale file's consume decision, per-warning dedupe against a
-    /// re-partition, and one row per distinct warning in a group.
-    #[test]
-    fn mail_discipline_settled_stale_and_per_warning_dedupe() {
-        let _root = crate::paths::DeclaredRoot::declare("notice_mail_discipline");
-        let now = 1_700_000_000_i64;
-
-        // A world whose entries mark n-1 done; n-2 is open; n-3 rides no
-        // entry at all.
-        let w = crate::owner_ladder::World {
-            teams: Vec::new(),
-            entries: vec![serde_json::json!({"id": "n-1", "status": "done"})],
-            projects: Ok(std::collections::HashMap::new()),
-            beats: BTreeMap::new(),
-            load: BTreeMap::new(),
-            now,
-        };
-
-        // Settled-node drop: n-1's row never survives the filter; the
-        // open and the entry-less rows do.
-        let raw = serde_json::json!({
-            "promise_unmet": [
-                {"node_id": "n-1"},
-                {"node_id": "n-2"},
-                {"node_id": "n-3"}
-            ]
-        })
-        .to_string();
-        let warnings = read_reconcile(&raw);
-        assert_eq!(warnings.len(), 3);
-        let kept: Vec<&Warning> = warnings
-            .iter()
-            .filter(|warn| !warning_settled(warn, &w))
-            .collect();
-        assert_eq!(kept.len(), 2);
-        assert!(kept.iter().all(|warn| warn.node.as_deref() != Some("n-1")));
-
-        // Per-warning keys: the same triple is one key under any
-        // partition; a changed cause mints a new one.
-        let a = Warning {
-            kind: "promise_unmet",
-            node: Some("n-2".to_string()),
-            cause: "cause one".to_string(),
-        };
-        let a_again = a.clone();
-        let a_changed = Warning {
-            kind: "promise_unmet",
-            node: Some("n-2".to_string()),
-            cause: "cause two".to_string(),
-        };
-        assert_eq!(warning_fingerprint(&a), warning_fingerprint(&a_again));
-        assert_ne!(warning_fingerprint(&a), warning_fingerprint(&a_changed));
-
-        // Re-partition immunity: a delivered key in the sent map keeps
-        // the warning out of the unsent slice even inside a group put
-        // together under a different owner resolution.
-        let b = Warning {
-            kind: "promise_unmet",
-            node: Some("n-3".to_string()),
-            cause: "cause three".to_string(),
-        };
-        let mut sent = BTreeMap::new();
-        sent.insert(
-            warning_fingerprint(&a),
-            serde_json::json!({"scope": "s", "ts": now}),
-        );
-        let repartitioned = OwnerGroup {
-            owner: crate::owner_ladder::Owner {
-                rung: crate::owner_ladder::Rung::User,
-                scope: Some("s".to_string()),
-                holder: None,
-                session: None,
-            },
-            warnings: vec![a.clone(), b.clone()],
-        };
-        let unsent = unsent_of(&repartitioned, &sent, now);
-        assert_eq!(unsent.len(), 1);
-        assert_eq!(unsent[0].node.as_deref(), Some("n-3"));
-        // The long quiet window: inside it the warning stays deduped;
-        // past it the unchanged cause re-notifies.
-        assert!(sent_recently_in(
-            &sent,
-            &warning_fingerprint(&a),
-            now + NOTICE_OPEN_SECS - 1
-        ));
-        assert!(!sent_recently_in(
-            &sent,
-            &warning_fingerprint(&a),
-            now + NOTICE_OPEN_SECS + 1
-        ));
-
-        // The stale-file consume decision: terminal consumes at any age;
-        // an unterminated group consumes only past one reconcile period;
-        // an unreadable mtime stays fresh.
-        assert!(consume_decision(true, None));
-        assert!(!consume_decision(false, None));
-        assert!(!consume_decision(false, Some(RECONCILE_PERIOD_S - 1)));
-        assert!(consume_decision(false, Some(RECONCILE_PERIOD_S)));
-
-        // One row per distinct warning in a group: the same triple twice
-        // in one file (or across roots) mails once.
-        let res = _root.path().join("dup-result.json");
-        std::fs::write(
-            &res,
-            serde_json::json!({
-                "promise_unmet": [
-                    {"node_id": "n-9"},
-                    {"node_id": "n-9"}
-                ]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut groups = BTreeMap::new();
-        let (_, fed, dropped, identity) =
-            consume_file(&res, &w, &mut groups, ReconcileReader).expect("readable result file");
-        assert_eq!(dropped, 0);
-        assert_eq!(fed.len(), 1);
-        let group = groups.values().next().expect("one group");
-        assert_eq!(group.warnings.len(), 1);
-        // The identity names the instance that was read: equal to the
-        // path's identity now, unequal after the writer replaces it.
-        assert_eq!(identity, path_identity(&res));
-        std::fs::write(&res, "{\"promise_unmet\": []}").unwrap();
-        assert_ne!(identity, path_identity(&res));
-
-        // A file whose every row is settled reports an empty fed list, so
-        // the caller consumes it with nothing routed.
-        let done_res = _root.path().join("done-result.json");
-        std::fs::write(
-            &done_res,
-            serde_json::json!({"promise_unmet": [{"node_id": "n-1"}]}).to_string(),
-        )
-        .unwrap();
-        let mut done_groups = BTreeMap::new();
-        let (_, fed_done, dropped_done, _) =
-            consume_file(&done_res, &w, &mut done_groups, ReconcileReader)
-                .expect("readable result file");
-        assert_eq!(dropped_done, 1);
-        assert!(fed_done.is_empty());
-        assert!(done_groups.is_empty());
-
-        // A payload this reader cannot route and cannot settle stays on
-        // disk: a future reader may understand the shape.
-        let bad_res = _root.path().join("bad-result.json");
-        std::fs::write(&bad_res, "{not json").unwrap();
-        let mut bad_groups = BTreeMap::new();
-        let bad = consume_file(&bad_res, &w, &mut bad_groups, ReconcileReader);
-        assert!(bad.is_none());
-    }
-}
+#[path = "notice_route_tests.rs"]
+mod tests;

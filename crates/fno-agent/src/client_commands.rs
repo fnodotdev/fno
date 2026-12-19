@@ -19,6 +19,7 @@
 
 use crate::adopt_identity::{AdoptError, AdoptSource};
 pub(crate) use crate::agents_event::append_agents_event;
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::claude_ask::{liveness_probe, ClaudeHome};
 use crate::claude_resume::claude_resume_argv;
 use crate::harness::{AsHarness, Harness};
@@ -353,8 +354,7 @@ pub(crate) fn is_identity_token(v: Option<&str>) -> bool {
 /// registry read until the row was rm'd. This is the full snake_case
 /// AgentStatus vocabulary (mirrors the `status-v1` enum in
 /// `crate::emit_schema_json`); it accepts every valid projected status while
-/// still rejecting genuine garbage. Must stay in lockstep with Python
-/// `registry.py::KNOWN_STATUSES`.
+/// still rejecting genuine garbage.
 const KNOWN_STATUSES: &[&str] = &[
     "spawning",
     "ready",
@@ -1312,6 +1312,75 @@ pub(crate) fn upsert_synthesized_row(
     registry_path: &Path,
     entry: crate::state::RegistryEntry,
 ) -> Result<(), crate::state::StateError> {
+    upsert_synthesized_row_with(registry_path, entry, &crate::daemon::run_mux_pane_probe)
+}
+
+/// The mux ref an adopt must drop: the stored row is a claude session, adopt
+/// just proved it live, and the pane the ref names is gone. A claude daemon
+/// relaunch keeps the `FNO_PANE` it inherited, so the ref outlives its pane.
+/// Only an `Absent` probe answers; `Unknown` keeps the ref. The probe shells
+/// out to the mux, so it runs here, before the registry lock is taken.
+fn dead_mux_ref_to_drop(
+    registry_path: &Path,
+    entry: &crate::state::RegistryEntry,
+    probe: &dyn Fn(&str, u64) -> crate::daemon::PaneProbe,
+) -> Option<crate::state::MuxRef> {
+    dead_mux_ref_for(
+        registry_path,
+        entry.harness.as_deref()?,
+        entry.harness_session_id.as_deref()?,
+        probe,
+    )
+}
+
+/// [`dead_mux_ref_to_drop`] keyed on the harness and session id, for a door
+/// (register) that holds no synthesized entry.
+pub(crate) fn dead_mux_ref_for(
+    registry_path: &Path,
+    harness: &str,
+    sid: &str,
+    probe: &dyn Fn(&str, u64) -> crate::daemon::PaneProbe,
+) -> Option<crate::state::MuxRef> {
+    if crate::harness::Harness::parse(harness) != crate::harness::Harness::Claude {
+        return None;
+    }
+    let registry = crate::state::load_registry(registry_path).ok()?;
+    let mux = registry
+        .entries
+        .iter()
+        .find(|e| e.harness_session_id.as_deref() == Some(sid))?
+        .mux
+        .clone()?;
+    match probe(&mux.session, mux.pane_id) {
+        crate::daemon::PaneProbe::Absent => Some(mux),
+        _ => None,
+    }
+}
+
+pub(crate) fn upsert_synthesized_row_with(
+    registry_path: &Path,
+    mut entry: crate::state::RegistryEntry,
+    probe: &dyn Fn(&str, u64) -> crate::daemon::PaneProbe,
+) -> Result<(), crate::state::StateError> {
+    let dead_mux = dead_mux_ref_to_drop(registry_path, &entry, probe);
+    // A claimed launch record names the spawner; it outranks the ambient
+    // adopter edge and the operator guess the mint made.
+    let root = registry_path.parent().unwrap_or(Path::new("."));
+    if let Some(sid) = entry.harness_session_id.clone() {
+        let ambient = (
+            entry.spawned_by_session.take(),
+            entry.spawned_by_harness.take(),
+            entry.spawned_by_cwd.take(),
+        );
+        crate::claude_adopt::apply_launch_edge(root, &sid, &mut entry);
+        if entry.spawned_by_session.is_none() {
+            (
+                entry.spawned_by_session,
+                entry.spawned_by_harness,
+                entry.spawned_by_cwd,
+            ) = ambient;
+        }
+    }
     crate::state::update_registry(registry_path, |reg| {
         let key = entry.harness_session_id.as_deref();
         let idx = key.and_then(|k| {
@@ -1336,7 +1405,13 @@ pub(crate) fn upsert_synthesized_row(
                 merged.pid_start_time = old.pid_start_time;
                 merged.log_path = old.log_path.clone();
                 merged.host_mode = old.host_mode.clone();
-                merged.mux = old.mux.clone();
+                // A concurrent rebind wins: only the probed ref is ours to drop.
+                if dead_mux.is_some() && old.mux == dead_mux {
+                    merged.mux = None;
+                    merged.substrate = Some("thread".to_string());
+                } else {
+                    merged.mux = old.mux.clone();
+                }
                 merged.exited_at = old.exited_at.clone();
                 merged.predecessor_session_ids = old.predecessor_session_ids.clone();
                 merged.forked_from_session_id = old.forked_from_session_id.clone();
@@ -1349,6 +1424,20 @@ pub(crate) fn upsert_synthesized_row(
                     merged.node_basis = old.node_basis.clone();
                 }
                 crate::adopt_carry::carry_adopted_team(&mut merged, old);
+                // A recorded launcher outranks the adopter's ambient edge and
+                // its operator guess.
+                if old
+                    .spawned_by_session
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    merged.spawned_by_session = old.spawned_by_session.clone();
+                    merged.spawned_by_harness = old.spawned_by_harness.clone();
+                    merged.spawned_by_cwd = old.spawned_by_cwd.clone();
+                    if merged.origin.as_deref() == Some("operator") {
+                        merged.origin = old.origin.clone();
+                    }
+                }
                 reg.entries[i] = merged;
             }
             None => reg.entries.push(entry),
@@ -2915,7 +3004,7 @@ fn run_logs_claude(entry: &Value, args: &LogsArgs) -> i32 {
         let output = std::process::Command::new("claude")
             .arg("logs")
             .arg(short_id)
-            .output();
+            .output_bounded(LOCAL_SECS);
         let output = match output {
             Ok(o) => o,
             Err(exc) if exc.kind() == std::io::ErrorKind::NotFound => {

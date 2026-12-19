@@ -272,7 +272,7 @@ fn mechanical_legs(age: i64) -> Vec<(&'static str, Vec<String>)> {
             "archive",
             argv(&["archive", "--apply", "--older-than-days", &age.to_string()]),
         ),
-        ("reconcile", argv(&["reconcile"])),
+        ("reconcile", argv(&["reconcile", "--trace-phases"])),
         ("maintain", argv(&["maintain", "--apply", "--no-validity"])),
         ("relatedness", argv(&["relatedness", "build"])),
     ]
@@ -319,6 +319,15 @@ fn reconcile_leg_outcome(stdout: &str) -> String {
     format!("ok (re-parented {healed})")
 }
 
+/// The last `reconcile-phase: <name> +<s>s` stamp a killed leg wrote.
+fn last_phase(stderr: &str) -> Option<String> {
+    stderr
+        .lines()
+        .rev()
+        .find_map(|l| l.strip_prefix("reconcile-phase: "))
+        .map(str::to_string)
+}
+
 /// Run one leg through this binary's own backlog door, captured and bounded:
 /// the receipt must stay one JSON document, and one wedged leg must not cost
 /// the night the other three.
@@ -337,7 +346,13 @@ fn run_leg(name: &str, args: &[String]) -> String {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let Some(code) = out.status.code() else {
         if started.elapsed() >= Duration::from_secs(LEG_TIMEOUT_S) {
-            return format!("failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            return match last_phase(&stderr) {
+                Some(phase) => format!(
+                    "failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds in phase {phase}"
+                ),
+                None => format!("failed: TimeoutExpired: timed out after {LEG_TIMEOUT_S} seconds"),
+            };
         }
         return "failed: killed by a signal".to_string();
     };
@@ -348,8 +363,16 @@ fn run_leg(name: &str, args: &[String]) -> String {
             _ => "ok".to_string(),
         };
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let raw = if stderr.is_empty() { stdout } else { stderr };
+    let stderr: String = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| !l.starts_with("reconcile-phase: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let raw = if stderr.is_empty() {
+        stdout.into_owned()
+    } else {
+        stderr
+    };
     let detail = raw.trim().replace('\n', " ");
     let label = if code == PARTIAL_EXIT {
         "partial"
@@ -905,86 +928,5 @@ pub fn run_groom(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_daily_claim_runs_once_and_a_failed_launch_hands_the_day_back() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().display().to_string();
-        let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", &root);
-        let _events = crate::claims::EnvVarGuard::set(
-            "FNO_EVENTS_PATH",
-            &dir.path().join("events.jsonl").display().to_string(),
-        );
-        let _config = crate::claims::EnvVarGuard::set(
-            "FNO_CONFIG",
-            &dir.path().join("absent.toml").display().to_string(),
-        );
-        // The brief reads the store for unproven supersessions.
-        let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &root);
-        let spawned = std::cell::Cell::new(0);
-        let legs = |_: i64| vec![("archive".to_string(), "ok".to_string())];
-        let ok = |_: &str, _: &str, _: &str, _: &str| {
-            spawned.set(spawned.get() + 1);
-            Ok("gr01".to_string())
-        };
-        let launch_fails = |_: &str, _: &str, _: &str, _: &str| {
-            Err(SpawnError::Launch("No such file or directory".into()))
-        };
-        let run = |day: u32, dry_run: bool| GroomRun {
-            cwd: "/tmp",
-            model: MODEL_DEFAULT,
-            day: NaiveDate::from_ymd_opt(2026, 7, day).unwrap(),
-            dry_run,
-            age: AGE_DEFAULT,
-        };
-
-        let dry = groom_pass(&run(19, true), &legs, &ok);
-        assert_eq!(dry["mechanical"]["relatedness"], json!("pending"));
-        assert_eq!(
-            groom_pass(&run(19, false), &legs, &ok)["status"],
-            json!("dispatched")
-        );
-        assert_eq!(
-            groom_pass(&run(19, false), &legs, &ok)["status"],
-            json!("already-ran")
-        );
-        assert_eq!(spawned.get(), 1, "the second run must not spawn");
-
-        let failed = groom_pass(&run(20, false), &legs, &launch_fails);
-        assert_eq!(
-            (failed["status"].clone(), failed["released"].clone()),
-            (json!("failed"), json!(true))
-        );
-        assert_eq!(
-            groom_pass(&run(20, false), &legs, &ok)["status"],
-            json!("dispatched")
-        );
-        assert!(matches!(
-            staleness(Utc::now().timestamp() as f64),
-            Freshness::Ran(_)
-        ));
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let capture = dir.path().join("origin.json");
-        crate::write_exec_stub(&bin, "fno", &format!(
-            "#!/bin/sh\nprintf '%s' \"$FNO_SPAWN_ORIGIN\" > '{}'\nprintf '%s\\n' '{{\"short_id\":\"groom-test\"}}'\n",
-            capture.display()
-        ));
-        let _bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.join("fno").to_str().unwrap());
-        assert_eq!(
-            spawn_worker("daily pass", &root, "sonnet", "2026-07-20").unwrap(),
-            "groom-test"
-        );
-        let origin: Value = serde_json::from_slice(&std::fs::read(capture).unwrap())
-            .expect("groom carries explicit daemon provenance");
-        assert_eq!(
-            origin.pointer("/source/arm").and_then(Value::as_str),
-            Some("backlog-groom")
-        );
-    }
-}
+#[path = "groom_tests.rs"]
+mod tests;

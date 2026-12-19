@@ -31,6 +31,17 @@ if [[ "${1:-} ${2:-}" == "state mint-id" ]]; then
   exit 0
 fi
 
+# `journal-text --journal P --type T`: the typed events reader double. It
+# answers from FNO_TEST_JOURNAL_TEXT (a fixture of committed rows), never from
+# the journal path it is given, so a test can prove init reads the reader and
+# not the raw events.jsonl. Unset means an empty store.
+if [[ "${1:-}" == "journal-text" ]]; then
+  if [[ -n "${FNO_TEST_JOURNAL_TEXT:-}" && -f "$FNO_TEST_JOURNAL_TEXT" ]]; then
+    cat "$FNO_TEST_JOURNAL_TEXT"
+  fi
+  exit 0
+fi
+
 # FNO_TEST_GATES_GREEN=1 answers the target-family gates green without the
 # real binary: a harness whose subject is NOT the gates (claim-wait, say)
 # still needs them quiet, and the real hold gate would read the ambient graph

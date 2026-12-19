@@ -71,10 +71,11 @@ CRATE_MANIFESTS=(
   crates/fno/Cargo.toml
 )
 
-# fno-app versions on its own line (its Cargo.toml is never stamped here), but
-# its lockfile pins fno and fno-agent, so each stamp refreshes that lock.
+# Crates that version on their own line (their Cargo.toml is never stamped
+# here) but pin fno by path, so each stamp refreshes their lock's fno entry.
 LOCK_ONLY_MANIFESTS=(
   crates/fno-app/Cargo.toml
+  crates/fno-agent/Cargo.toml
 )
 
 # --check: fail (exit 1) if any surface disagrees with the anchored version.
@@ -103,6 +104,14 @@ if [[ "$arg" == "--check" ]]; then
     lock="$(dirname "$cf")/Cargo.lock"
     got="$(awk -v pkg="$c" '$0 == "name = \"" pkg "\"" { seen = 1; next } seen && /^version = / { sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' "$lock" 2>/dev/null)"
     [[ "$got" == "$want_semver" ]] || { echo "drift: $lock ($c) = ${got:-missing} (want $want_semver)"; bad=1; }
+  done
+  # A path dependent's lock carries fno too; left stale it fails --locked.
+  for cf in "${LOCK_ONLY_MANIFESTS[@]}"; do
+    lock="$(dirname "$cf")/Cargo.lock"
+    # A crate that dropped its path dependency on fno has no entry to stamp.
+    grep -qx 'name = "fno"' "$lock" 2>/dev/null || continue
+    got="$(awk '$0 == "name = \"fno\"" { seen = 1; next } seen && /^version = / { sub(/^version = "/, ""); sub(/"$/, ""); print; exit }' "$lock" 2>/dev/null)"
+    [[ "$got" == "$want_semver" ]] || { echo "drift: $lock (fno) = ${got:-missing} (want $want_semver)"; bad=1; }
   done
   for j in "${JSON_MANIFESTS[@]}"; do
     matches="$(perl -ne 'print "$1\n" while /"version"\s*:\s*"([^"]*)"/g' "$j")"
@@ -144,9 +153,7 @@ for cf in "${CRATE_MANIFESTS[@]}"; do
   cargo update --manifest-path "$cf" -p "$c" --precise "${semver}" >/dev/null 2>&1 || true
 done
 for cf in "${LOCK_ONLY_MANIFESTS[@]}"; do
-  for dep in fno fno-agent; do
-    cargo update --manifest-path "$cf" -p "$dep" >/dev/null 2>&1 || true
-  done
+  cargo update --manifest-path "$cf" -p fno >/dev/null 2>&1 || true
 done
 
 # 3. JSON plugin / extension manifests. Every `"version"` key in each of these is

@@ -1,15 +1,13 @@
-//! The one spawn door.
-//!
-//! Task 1.1 lands the contract and the owned-caller proof. The door's
-//! transaction (`spawn_transaction`), the backend dispatch table, and
-//! the producer rewiring build on these modules; the public
-//! `spawn()` entry comes with the transaction.
+//! The spawn contract (`spawn_contract`) and the spawn-attempt id
+//! (`spawn_transaction`).
 
 pub mod accounts;
+pub mod agent_skills_warn;
 pub mod agents_config;
 pub mod agy_ask;
 pub mod agy_launch;
 pub mod ask_project;
+pub mod auto_approve;
 pub(crate) mod bounded_spawn;
 pub(crate) mod cap_liveness;
 pub mod capability_leaves;
@@ -20,6 +18,7 @@ pub mod claude_config_tmp;
 pub mod claude_login;
 pub mod claude_workspace_trust;
 pub mod codex_ask;
+pub(crate) mod codex_blank_slate;
 pub mod codex_daemon_readiness;
 pub mod codex_daemon_upgrade;
 pub mod codex_hook_trust;
@@ -38,6 +37,7 @@ pub mod executor_route;
 pub mod fallback_chain;
 pub mod fleet_lanes;
 pub mod gemini_ask;
+pub mod git_identity;
 pub mod grok_ask;
 pub mod harness;
 pub mod harness_capabilities;
@@ -59,6 +59,7 @@ pub mod machine_key;
 pub mod model_env_scrub;
 pub mod model_family;
 pub mod model_price;
+pub mod muse_bundle;
 pub mod name_collision;
 pub mod name_draw;
 pub mod name_ledger;
@@ -70,8 +71,10 @@ pub mod omp;
 pub mod opencode_ask;
 pub mod opencode_config;
 pub mod opencode_install;
+pub mod opencode_local;
 pub(crate) mod opencode_pane_grant;
 pub mod pack_profile;
+pub mod pane_origin;
 pub mod pane_spawn;
 pub mod pi;
 pub mod pi_ask;
@@ -84,6 +87,7 @@ pub mod provider_cap_commands;
 pub mod provider_key;
 pub mod provider_route;
 pub mod reader_route;
+pub mod receipt_model;
 pub(crate) mod resolve_tier;
 pub mod retask;
 pub mod role_cwd;
@@ -96,8 +100,11 @@ pub mod route_node_pin;
 pub mod route_recovery;
 pub mod route_settings;
 pub mod route_slot;
+pub mod runbook;
 pub mod sandbox_launch;
 pub mod sandbox_probe;
+pub mod self_identity;
+pub(crate) mod server_probe;
 pub(crate) mod session_origin;
 pub mod session_role;
 pub mod spawn_admission;
@@ -109,6 +116,7 @@ pub mod spawn_context;
 pub mod spawn_contract;
 pub mod spawn_cwd;
 pub mod spawn_edge;
+pub(crate) mod spawn_floor;
 pub mod spawn_gate;
 pub mod spawn_gate_admission;
 pub mod spawn_gate_command;
@@ -126,6 +134,7 @@ pub mod spawn_overlay;
 pub mod spawn_payload;
 pub mod spawn_phase;
 pub mod spawn_place;
+pub mod spawn_portal;
 pub mod spawn_promote;
 pub mod spawn_remote;
 pub mod spawn_role;

@@ -15,8 +15,8 @@
 //! manifest, no resolvable budget, or an empty branch diff (a commit on the
 //! base branch) all print nothing. Shell shim: `hooks/diff-budget-commit.sh`.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,11 +29,9 @@ pub fn run(_args: &[String]) -> i32 {
     if let Some(line) = budget_line(&payload) {
         let context = serde_json::to_string(&line).unwrap_or_default();
         if !context.is_empty() {
-            let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(
-                stdout,
+            super::emit_line(&format!(
                 "{{\"hookSpecificOutput\":{{\"hookEventName\":\"PostToolUse\",\"additionalContext\":{context}}}}}"
-            );
+            ));
         }
     }
     0
@@ -225,7 +223,7 @@ pub(super) fn git_out(cwd: &Path, args: &[&str]) -> String {
     Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .output()
+        .output_bounded(LOCAL_SECS)
         .map(|o| {
             if o.status.success() {
                 String::from_utf8_lossy(&o.stdout).trim().to_string()
@@ -237,32 +235,5 @@ pub(super) fn git_out(cwd: &Path, args: &[&str]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn seventy_five_of_hundred_prints_the_design_line() {
-        // The named verify: a fixture plan with budget 100 and a 75-line
-        // commit prints the 70 percent line.
-        let line = build_message(75, 10, 100, "feature/x");
-        assert!(line.contains("(75%)"), "{line}");
-        assert!(
-            line.contains("look for a smaller design for the remaining tasks"),
-            "{line}"
-        );
-        // Under the threshold the advice stays silent; at the cap it names
-        // the refactor remedy instead. A payload outside a target session
-        // (no manifest under the cwd) is silent the same way.
-        assert!(!build_message(30, 5, 100, "feature/x").contains("smaller design"));
-        let blown = build_message(120, 0, 100, "feature/x");
-        assert!(blown.contains("ship the node whole"), "{blown}");
-        assert!(blown.contains("State the overrun"), "{blown}");
-        let payload = json!({
-            "cwd": std::env::temp_dir().join("fno-diff-budget-test-missing"),
-            "tool_input": {"command": "git commit -m x"},
-            "tool_response": {"exit_code": 0}
-        });
-        assert_eq!(budget_line(&payload), None);
-    }
-}
+#[path = "diff_budget_tests.rs"]
+mod tests;

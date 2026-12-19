@@ -125,9 +125,9 @@ pub fn tick_with_heal(
     // The team read runs ONCE, before the heal: a release touches claims,
     // not teams, so the re-collect below never repeats the seconds-long
     // org read.
-    let (team_findings, team_note) = match teams() {
-        Ok((found, note)) => (found, note),
-        Err(reason) => (Vec::new(), format!("team unread: {reason}")),
+    let (team_findings, team_note, team_unread) = match teams() {
+        Ok((found, note)) => (found, note, false),
+        Err(reason) => (Vec::new(), format!("team unread: {reason}"), true),
     };
     crate::arm_repair::annotate(
         rows,
@@ -166,6 +166,10 @@ pub fn tick_with_heal(
         }
     }
     outcome.detail = detail;
+    // An arm that could not read its teams never reports a clean tick.
+    if team_unread && outcome.acted == 0 {
+        outcome.skip_reason = Some("error".to_string());
+    }
     outcome
 }
 
@@ -238,8 +242,11 @@ pub fn overdue_arms(rows: &[ArmStatus], threshold_s: u64) -> Vec<&ArmStatus> {
             // Event-driven arms (interval 0) are exempt - quiet is their
             // normal, and paging stop_hook for a machine with no recent
             // session stops would cry wolf.
-            let unobserved_overdue =
-                row.interval_s > 0 && row.producer_evidence == ProducerEvidence::Unobserved;
+            // An interval past the arms window is exempt too: the receipt
+            // aged out of the store while the arm was still not due.
+            let unobserved_overdue = row.interval_s > 0
+                && row.producer_evidence == ProducerEvidence::Unobserved
+                && crate::tick_ledger::unobserved_is_evidence(row);
             failing_overdue || stale_overdue || unobserved_overdue
         })
         .collect()
@@ -356,15 +363,17 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             Ok(payload) => {
                 let outcome = crate::lead_settle::run(payload, &config_cwd, now_unix);
                 let teams = payload
-                    .get("teams")
+                    .get("roles")
                     .and_then(serde_json::Value::as_array)
-                    .map(|list| list.len())
-                    .unwrap_or(0);
+                    .map(|list| list.len());
                 let skip = if outcome.mailed > 0 {
                     None
+                } else if teams.is_none() {
+                    Some("error")
                 } else {
                     Some("clear")
                 };
+                let teams = teams.unwrap_or(0);
                 let extra = if outcome.note.is_empty() {
                     String::new()
                 } else {

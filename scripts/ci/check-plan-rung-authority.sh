@@ -379,7 +379,6 @@ echo "--- Rust: no plan-status reader ---"
 EXPECTED_RUST_PLAN_READERS="crates/fno-agent/src/backlog/create_cli.rs
 crates/fno-agent/src/backlog/decompose.rs
 crates/fno-agent/src/backlog/intake.rs
-crates/fno-agent/src/backlog/plan_carry.rs
 crates/fno-agent/src/backlog/promise.rs
 crates/fno-agent/src/backlog/session_cli.rs
 crates/fno-agent/src/backlog/update_cli.rs
@@ -389,11 +388,11 @@ crates/fno-agent/src/eval/blueprint_judge.rs
 crates/fno-agent/src/eval/delivery_eval.rs
 crates/fno-agent/src/eval/evals_candidates.rs
 crates/fno-agent/src/eval/scoreboard/plan_join.rs
+crates/fno-agent/src/eval/scoreboard/plan_report.rs
 crates/fno-agent/src/gate/delivery_completion.rs
 crates/fno-agent/src/gate/kill_criteria.rs
 crates/fno-agent/src/gate/loopcheck/plan_fidelity.rs
 crates/fno-agent/src/gate/merge_architect.rs
-crates/fno-agent/src/gate/merge_hold.rs
 crates/fno-agent/src/gate/surface_check.rs
 crates/fno-agent/src/gate/verify_advise.rs
 crates/fno-agent/src/runtime/hook/diff_budget.rs
@@ -411,9 +410,15 @@ crates/fno-agent/src/runtime/observer/mod.rs"
 # apply to it.
 # plan_carry.rs reads a plan body only to hash it and copy it across hosts;
 # it never parses frontmatter, so the shelling rule does not apply to it.
+# The plan-reading code of plan_carry.rs and merge_hold.rs now lives in
+# their *_tests.rs siblings (package-size test motion), so the detector
+# finds it there and both parents dropped out of this list.
 # scoreboard/plan_join.rs reads plan frontmatter (ACs, probes, ownership) to
 # score plan fidelity for the scoreboard and the plan-fidelity gate; it never
 # extracts a plan status, so the shelling rule does not apply to it.
+# scoreboard/plan_report.rs reads the plan document only through plan_join's
+# reader (the body text, hashed at close) to score one node's blueprint row;
+# it never extracts a plan status, so the shelling rule does not apply to it.
 # create_cli.rs reads only the plan frontmatter `status` scalar and hands it
 # to the shared rung table (graph_store::supplied_plan_rung) for the wave
 # append's plan-rung map; it classifies nothing itself, so the shelling rule
@@ -479,6 +484,7 @@ actual=$(
         fi
     done <<EOF
 $(git ls-files -- 'crates/**/*.rs' 2>/dev/null | grep -v '/tests/' \
+    | grep -v '_tests\.rs$' \
     | grep -vF "$RUST_PLAN_DOC_WRITER_DIR" | LC_ALL=C sort || true)
 EOF
 )
@@ -495,8 +501,9 @@ fi
 
 # Every registered reader rejects any `"status"` string literal: serde YAML
 # accepts direct lookup, indexing, parsed-key comparisons, and Value::from, so
-# enumerating access syntax would be a decorative guard. The sole subtraction
-# is kill_criteria.rs's exact existing `git status --porcelain` argv line.
+# enumerating access syntax would be a decorative guard. Each subtraction
+# below is one reader's, with its reason beside it. The first is
+# kill_criteria.rs's exact existing `git status --porcelain` argv line.
 # Scan every registered reader so growing the allowlist cannot silently weaken
 # the guard.
 fm_status=""
@@ -649,6 +656,16 @@ while IFS= read -r reader; do
         matches="$(
             printf '%s\n' "$matches" \
                 | grep -vE '!= Some\("status"\)|"claim", "status"|row\.get\("status"\)' \
+                || true
+        )"
+    fi
+    if [ "$reader" = "crates/fno-agent/src/runtime/observer/fold.rs" ]; then
+        # fold's "status" literal is a #[cfg(test)] transcript fixture: the
+        # launch word in a tool result's record (transcript vocabulary, not
+        # plan frontmatter), the merge_hold precedent.
+        matches="$(
+            printf '%s\n' "$matches" \
+                | grep -vE '"status":[[:space:]]*"async_launched"' \
                 || true
         )"
     fi

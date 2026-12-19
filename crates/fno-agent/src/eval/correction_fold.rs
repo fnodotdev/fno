@@ -16,6 +16,7 @@
 //! the question filter reads false. pi keeps a file: its raw rows feed the
 //! readings and the assistant side, then each row renders for the classifier.
 
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::correction_detect::{detect_agent, detect_user, scrub_quote, ScrubCounts, RULE_VERSION};
 use crate::correction_readings::{HarnessReadings, Reading};
 use crate::gh_budget::{lock_path, FileLock};
@@ -38,7 +39,10 @@ use std::time::{Duration, Instant};
 
 pub(crate) const TICK_READ_BUDGET: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_ROWS_PER_TICK: usize = 200;
-pub(crate) const TICK_INTERVAL_S: u64 = 60;
+/// Each tick pays fixed loads (bus and submit indexes, registry, graph) before
+/// it reads a byte of transcript, so a 60s tick spent most of its CPU there.
+/// At 300s the read budget still admits about 768 MB of transcript an hour.
+pub(crate) const TICK_INTERVAL_S: u64 = 300;
 const OUTCOME_INTERVAL_S: u64 = 3_600;
 /// A session's skill, reference and subagent lists stop growing here, so the
 /// one cache file stays small and a row stays under the event size limit.
@@ -217,7 +221,15 @@ fn load_detect_facts(home: &AgentsHome) -> DetectFacts {
             );
         }
     }
-    if let Ok(rows) = crate::graph_store::read_rows(&crate::backlog::settings::graph_path()) {
+    // Only the fields read below: this runs every minute, and a full row read
+    // loads every side table and each node's children.
+    let query = crate::backlog::RowQuery {
+        fields: Some(["id", "pr_number", "sessions"].map(str::to_string).to_vec()),
+        ..Default::default()
+    };
+    if let Ok(rows) =
+        crate::graph_store::read_rows_where(&crate::backlog::settings::graph_path(), &query)
+    {
         for row in rows {
             facts.roster.note_node(&row);
             let id = row.get("id").and_then(Value::as_str);
@@ -248,7 +260,7 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     };
     match std::process::Command::new("git")
         .args(["-C", cwd, "rev-parse", "HEAD"])
-        .output()
+        .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -285,6 +297,14 @@ struct PassCtx<'a> {
     detect: &'a DetectFacts,
     /// A store-backed source's readings, read once per session.
     fixed_readings: Option<&'a HarnessReadings>,
+    /// The transcript sits in a subagent directory: its rows are all sidechain,
+    /// and a user never types to it.
+    subagent: bool,
+}
+
+fn seat_of(st: &SessionState, ctx: &PassCtx, now: &str) -> Reading {
+    let roster = &ctx.detect.roster;
+    crate::correction_seat::seat_reading(ctx.session, &st.skills, roster, now, ctx.subagent)
 }
 
 /// The session's readings at this turn, with the provider derived when no row
@@ -364,8 +384,7 @@ fn build_row(
             pr,
         )
     };
-    let seat =
-        crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, &now);
+    let seat = seat_of(st, ctx, &now);
     let mut data = json!({
         "correction_id": id,
         "corrected_by": det.corrected_by,
@@ -879,8 +898,10 @@ fn scan_tool_results(
 }
 
 /// The corrector's readings on an agent row. A served reading from the
-/// `<fno_mail>` tag when it names them, else from the bus sender's registry
-/// row; otherwise unmeasured. Coverage on current mail is partial by measure.
+/// `<fno_mail>` tag when it names them, else from the sender's session: its
+/// registry row, then its transcript. The sender is the bus join's session,
+/// else the one the delivered header's `fmail-` id names in the chats store.
+/// Otherwise unmeasured.
 fn corrector_facts(text: &str, sender: Option<&str>, ts: &str) -> Value {
     let attr = |name: &str| -> Option<String> {
         let (_, tag) = text.split_once("<fno_mail")?;
@@ -888,16 +909,62 @@ fn corrector_facts(text: &str, sender: Option<&str>, ts: &str) -> Value {
         let (_, tail) = tag.split_once(&format!("{name}=\""))?;
         tail.split_once('"').map(|(v, _)| v.to_string())
     };
-    let reading = |value: Option<String>, what: &str| match value {
-        Some(v) => Reading::with_basis(v, Some(ts.to_string()), "mail_tag"),
-        None => Reading::unmeasured(&format!("the mail tag names no {what}")),
+    let session = sender
+        .map(str::to_string)
+        .or_else(|| header_fmail_id(text).and_then(|id| crate::chats::message_from_session(&id)));
+    let (joined_model, joined_harness) = session.as_deref().map_or((None, None), sender_readings);
+    let reading = |value: Option<String>, joined: Option<(String, &'static str)>, what: &str| match (
+        value, joined,
+    ) {
+        (Some(v), _) => Reading::with_basis(v, Some(ts.to_string()), "mail_tag"),
+        (None, Some((v, basis))) => Reading::with_basis(v, Some(ts.to_string()), basis),
+        (None, None) => Reading::unmeasured(&format!("the mail tag names no {what}")),
     };
     json!({
-        "corrected_by_session": sender,
-        "corrected_by_model": reading(attr("model"), "model").to_json(),
-        "corrected_by_harness": reading(attr("harness"), "harness").to_json(),
+        "corrected_by_session": session,
+        "corrected_by_model": reading(attr("model"), joined_model, "model").to_json(),
+        "corrected_by_harness": reading(attr("harness"), joined_harness, "harness").to_json(),
         "verified": false,
     })
+}
+
+/// The `fmail-` plus 12 hex id in a delivered header: the first line only, so
+/// an id the body quotes never names the sender.
+fn header_fmail_id(text: &str) -> Option<String> {
+    let header = text.trim_start().lines().next()?;
+    let at = header.find("fmail-")?;
+    let hex: String = header[at + 6..].chars().take(12).collect();
+    (hex.len() == 12 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("fmail-{hex}"))
+}
+
+type Joined = Option<(String, &'static str)>;
+
+/// A sender session's model and harness: the registry row's reading, else the
+/// model its own transcript last answered as. Each carries its basis.
+fn sender_readings(session: &str) -> (Joined, Joined) {
+    let row = crate::state::try_load_registry(&crate::paths::AgentsHome::shared_registry_json())
+        .ok()
+        .flatten()
+        .and_then(|reg| {
+            reg.entries.into_iter().find(|e| {
+                e.harness_session_id.as_deref() == Some(session)
+                    || e.session_id.as_deref() == Some(session)
+            })
+        });
+    let harness = row.as_ref().and_then(|e| e.harness.clone());
+    let model = row
+        .as_ref()
+        .and_then(|e| e.model.clone())
+        .map(|m| (m, "registry"))
+        .or_else(|| {
+            let seen = crate::backlog::session_cli::observe_model(harness.as_deref()?, session);
+            if seen.pointer("/kind").and_then(Value::as_str) != Some("observed") {
+                return None;
+            }
+            let model = seen.pointer("/model").and_then(Value::as_str)?;
+            Some((model.to_string(), "transcript"))
+        });
+    (model, harness.map(|h| (h, "registry")))
 }
 
 /// One user-shaped row: classify, then close the assistant turn on a boundary.
@@ -917,6 +984,10 @@ fn scan_user_turn(
         return;
     }
     let mut p = classify_turn(obj, bus, ctx.session);
+    if ctx.subagent && p == Provenance::Unknown {
+        // The dispatch prompt reads as typed; nobody typed it.
+        return;
+    }
     if p == Provenance::Unknown {
         let bound = ts
             .and_then(|t| witness.bind(ctx.session, (t * 1000.0) as i64))
@@ -967,8 +1038,7 @@ fn scan_user_turn(
         if let Some(key) = tally_key(ts, ctx.harness, &readings_now(st, ctx).model) {
             *out.typed.entry(key).or_default() += 1;
         }
-        let seat =
-            crate::correction_seat::seat_reading(ctx.session, &st.skills, &ctx.detect.roster, "");
+        let seat = seat_of(st, ctx, "");
         if let Some(day) = ts.and_then(|t| chrono::DateTime::from_timestamp(t as i64, 0)) {
             let seat = seat.value.as_deref().unwrap_or("unmeasured");
             let key = format!("{}|{seat}", day.format("%Y-%m-%d"));
@@ -1046,7 +1116,7 @@ fn scan_row(
     out: &mut ScanOut,
 ) {
     st.line += 1;
-    if crate::provenance::json_truthy(obj.get("isSidechain")) {
+    if !ctx.subagent && crate::provenance::json_truthy(obj.get("isSidechain")) {
         return;
     }
     st.readings.observe(obj);
@@ -1287,6 +1357,53 @@ fn fold_rendered(
     }
 }
 
+/// A subagent file the listing skipped still holds its cursor while it keeps
+/// growing: an append bumps the file's mtime, never its directory's. Such a
+/// file joins the pass, and a cursor whose file has gone quiet is dropped so
+/// the cache file stays small. True when a cursor was dropped.
+fn settle_subagent_cursors(
+    cache: &mut CacheFile,
+    sources: &[Box<dyn TranscriptSource>],
+    listed: &mut Vec<(usize, SessionFile)>,
+    now: u64,
+) -> bool {
+    let seen: std::collections::HashSet<String> = listed
+        .iter()
+        .map(|(_, f)| f.path.display().to_string())
+        .collect();
+    let claude = sources.iter().position(|s| s.harness() == "claude");
+    let mut quiet = Vec::new();
+    for key in cache.cursors.keys() {
+        if !crate::provenance::is_subagent_path(key) || seen.contains(key) {
+            continue;
+        }
+        let file = (|| {
+            let meta = std::fs::metadata(key).ok()?;
+            let mtime = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            let stem = Path::new(key).file_stem()?.to_str()?;
+            (now.saturating_sub(mtime) <= QUIET_STATE_DROP_S).then(|| SessionFile {
+                session_id: stem.to_string(),
+                path: PathBuf::from(key),
+                mtime,
+                size: meta.len(),
+            })
+        })();
+        match (file, claude) {
+            (Some(file), Some(i)) => listed.push((i, file)),
+            _ => quiet.push(key.clone()),
+        }
+    }
+    for key in &quiet {
+        cache.cursors.remove(key);
+    }
+    !quiet.is_empty()
+}
+
 /// One pass. Holds the cursor lock for the whole read-modify-write: a held
 /// lock skips the tick at once and writes nothing.
 pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
@@ -1304,9 +1421,11 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
     for (i, source) in inputs.sources.iter().enumerate() {
         listed.extend(source.sessions(0).into_iter().map(|f| (i, f)));
     }
+    let pruned =
+        settle_subagent_cursors(&mut cache, &inputs.sources, &mut listed, inputs.now_epoch);
     listed.sort_by(|a, b| b.1.mtime.cmp(&a.1.mtime));
     receipt.listed_files = listed.len() as u64;
-    let mut changed = receipt.cache_reset.is_some();
+    let mut changed = receipt.cache_reset.is_some() || pruned;
     let mut bytes = 0u64;
     for (i, file) in &listed {
         let source = inputs.sources[*i].as_ref();
@@ -1388,6 +1507,7 @@ pub(crate) fn fold_once(mut inputs: FoldInputs) -> FoldReceipt {
             now_epoch: inputs.now_epoch,
             detect: &inputs.detect,
             fixed_readings: fixed.as_ref(),
+            subagent: crate::provenance::is_subagent_path(&key),
         };
         let mut state = cur
             .state
@@ -1472,6 +1592,10 @@ fn all_sources() -> Vec<Box<dyn TranscriptSource>> {
         Box::new(ClaudeSource {
             projects_dir: crate::claude_drive::claude_projects_dir(),
             roots: None,
+        }),
+        Box::new(crate::provenance::ClaudeSubagentSource {
+            projects_dir: crate::claude_drive::claude_projects_dir(),
+            max_age_days: QUIET_STATE_DROP_S / 86_400,
         }),
         Box::new(CodexSource {
             sessions_dir: None,

@@ -46,6 +46,15 @@ pub(crate) struct Panel {
     /// The channel the loop reads, kept so the decisions board can load off
     /// the input thread and answer on it.
     pub(super) tx: Option<Tx>,
+    /// Busy gate: busy seen last frame, the gate's own open, and
+    /// the operator's dismissal for the current busy window.
+    pub(super) busy_seen: bool,
+    pub(super) busy_forced: bool,
+    pub(super) busy_latch: bool,
+    /// The gate's open is passive until the operator touches it: keys do
+    /// not route to the panel and a click outside neither closes nor
+    /// swallows, so a mid-typing reveal never steals input.
+    pub(super) busy_revealed: bool,
 }
 
 /// The generation a decisions-board load answers with; the panel's own
@@ -146,6 +155,10 @@ impl Panel {
             marks: std::collections::BTreeSet::new(),
             audit_only: false,
             tx: None,
+            busy_seen: false,
+            busy_forced: false,
+            busy_latch: false,
+            busy_revealed: false,
         }
     }
 }
@@ -165,7 +178,9 @@ pub(crate) fn open(view: &mut View) -> u64 {
         mark_seen(projection);
         view.bell.unread = false;
     }
-    view.feed = None;
+    if let Some(feed) = view.feed.take() {
+        view.feed_parked = Some(super::feed_view::park(feed));
+    }
     view.region_owner = super::region_focus::RegionOwner::Pane;
     generation
 }
@@ -173,6 +188,12 @@ pub(crate) fn open(view: &mut View) -> u64 {
 /// Open the panel on its Decisions tab.
 pub(super) fn open_decisions(view: &mut View) {
     open(view);
+    // An explicit open during a busy window takes the panel from the gate,
+    // same as the toggle: busy-clear leaves it alone.
+    if layout_busy(view) {
+        view.bell.busy_forced = false;
+        view.bell.busy_revealed = false;
+    }
     show_decisions(view, false);
 }
 
@@ -184,6 +205,11 @@ fn show_decisions(view: &mut View, audit_only: bool) {
 
 pub(crate) fn close(view: &mut View) {
     if view.bell.open {
+        // Every close while a row is busy is an operator's (the toggle, Esc
+        // or a click outside): it dismisses the busy gate for this window.
+        if layout_busy(view) {
+            view.bell.busy_latch = true;
+        }
         view.bell.open = false;
         view.bell.generation = view.bell.generation.wrapping_add(1);
         view.bell.drag_from = None;
@@ -196,6 +222,96 @@ pub(crate) fn toggle(view: &mut View) {
         close(view);
     } else {
         open(view);
+        // An open by hand during a busy window takes the panel from the
+        // gate: busy-clear leaves it where the operator put it.
+        if layout_busy(view) {
+            view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
+        }
+    }
+}
+
+/// A revealed panel is passive: it paints and its rows answer clicks, but
+/// it owns neither the keyboard nor the click-outside dismissal until the
+/// operator touches it, so a mid-typing reveal never steals input.
+pub(crate) fn revealed(view: &View) -> bool {
+    view.bell.busy_revealed
+}
+
+/// The operator touched a revealed panel (a click on it or its border):
+/// it becomes a real open and the normal panel semantics resume.
+pub(crate) fn adopt(view: &mut View) {
+    view.bell.busy_revealed = false;
+}
+
+/// Busy mode's predicate: any agent row carrying busy state, the same
+/// fields the badges paint - a dnd hold (`[DND]` or `[HELD]`) or held mail
+/// (`[N queued]`). `held_conversation` adds nothing: the hold-store
+/// projection stamps it only beside `dnd` (hold_marks.rs), so every
+/// machine-armed hold already reads through `dnd`.
+fn layout_busy(view: &View) -> bool {
+    view.layout
+        .agents
+        .iter()
+        .any(|a| a.dnd || a.mail_held.unwrap_or(0) > 0)
+}
+
+/// Busy mode shows the decisions side panel: while a row is busy,
+/// a closed panel opens on its Questions tab when open questions exist.
+/// An operator close during the busy window latches the force-open off
+/// until busy clears, and a panel the gate opened closes again when busy
+/// clears; a panel the operator opened by hand never moves. Runs from the
+/// tick every frame, beside the bell's kick, reading in-memory state only.
+pub(crate) fn apply_busy_gate(view: &mut View) {
+    let busy = layout_busy(view);
+    let was_busy = view.bell.busy_seen;
+    view.bell.busy_seen = busy;
+    if busy {
+        if !was_busy {
+            // A fresh busy window clears the last one's dismissal and
+            // ownership.
+            view.bell.busy_latch = false;
+            view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
+        }
+        if view.bell.open || view.bell.busy_latch {
+            // Open by the gate (an earlier frame), open by the operator's
+            // hand, or dismissed for this window: the gate moves nothing.
+            return;
+        }
+        open(view);
+        view.bell.busy_forced = true;
+        view.bell.busy_revealed = true;
+        pick_busy_tab(view);
+    } else if was_busy {
+        // The busy window ended: the dismissal lapses with it, and only
+        // the gate's own open unwinds.
+        view.bell.busy_latch = false;
+        if view.bell.busy_forced {
+            view.bell.busy_forced = false;
+            view.bell.busy_revealed = false;
+            if view.bell.open {
+                close(view);
+            }
+        }
+    }
+}
+
+/// The tab a busy force-open lands on: Questions when open questions
+/// exist (the missed asks are what busy mode reveals), the operator's
+/// tab otherwise.
+fn pick_busy_tab(view: &mut View) {
+    let has_open = view
+        .questions_merged()
+        .as_ref()
+        .into_iter()
+        .flat_map(|fold| fold.items.iter())
+        .any(|q| q.state == "open" && !q.settled);
+    if has_open && view.bell.tab != Tab::Questions {
+        view.bell.tab = Tab::Questions;
+        view.bell.selected = 0;
+        // The field's own rule: any tab switch clears it.
+        view.bell.audit_only = false;
     }
 }
 
@@ -278,15 +394,19 @@ pub(crate) fn button_label(view: &View) -> String {
     label
 }
 
-/// The bell's seat: the far right of the mux top bar (terminal row 0), one
-/// column in from the edge, so its last cell sits beside the pane border's
-/// top-right corner instead of on it. Shows whether or not the sideline is
-/// open. Full-terminal columns; a transient notice paints under it, never
-/// over.
+/// Columns kept clear right of the bell: a host terminal (an iPad app's `...`
+/// button, rounded corner chrome) can cover the last few cells of row 0 and
+/// clip the count.
+const BELL_RIGHT_INSET: usize = 5;
+
+/// The bell's seat: the far right of the mux top bar (terminal row 0), inset
+/// [`BELL_RIGHT_INSET`] columns from the edge so host corner chrome never
+/// covers it. Shows whether or not the sideline is open. Full-terminal
+/// columns; a transient notice paints under it, never over.
 pub(crate) fn button_range(view: &View) -> std::ops::Range<usize> {
     let width = unicode_width::UnicodeWidthStr::width(button_label(view).as_str());
     let cols = view.term.1 as usize;
-    cols.saturating_sub(width + 1)..cols.saturating_sub(1)
+    cols.saturating_sub(width + BELL_RIGHT_INSET)..cols.saturating_sub(BELL_RIGHT_INSET)
 }
 
 pub(super) fn button_at(view: &View, row: u16, col: u16) -> bool {
@@ -325,7 +445,17 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &Tx) {
     let generation = panel.generation;
     let tx = tx.clone();
     tokio::spawn(async move {
-        let mut result = crate::messages_model::gather().await;
+        // The Messages board's read, when it landed within the bell's own
+        // 30s window, answers: the bell wants only the announcements.
+        let mut result =
+            match crate::messages_model::cached_within(std::time::Duration::from_secs(30)) {
+                Some(shared) => Ok(serde_json::json!({
+                    "announcements": shared.pointer("/announcements").cloned().unwrap_or_default(),
+                })),
+                None => crate::messages_model::gather().await.inspect(|v| {
+                    crate::messages_model::remember(&std::sync::Arc::new(v.clone()));
+                }),
+            };
         if let Ok(Value::Object(map)) = &mut result {
             let facts = tokio::task::spawn_blocking(crate::decisions_overlay::bell_facts)
                 .await
@@ -1125,13 +1255,24 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 } else {
                     (crate::theme::dim_fg(&view.theme), false)
                 };
+                let room = (cols - GUTTER).saturating_sub(span.start);
+                if room == 0 {
+                    continue;
+                }
                 paint(
                     cells,
                     cols,
                     r,
                     span.start,
-                    span.len(),
-                    &format!("{} {}", tab.label(), counts[i]),
+                    room.min(span.len()),
+                    &crate::chrome::fit_ellipsis(
+                        &format!(
+                            "{} {}",
+                            tab.label(),
+                            counts.get(i).map_or("", String::as_str)
+                        ),
+                        room,
+                    ),
                     fg,
                     bold,
                 );
@@ -1141,7 +1282,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
             // here: the hint's place, until the next key clears it (the
             // question page's rule).
             let footer = match view.notice.as_ref() {
-                Some((text, _)) => crate::chrome::fit_ellipsis(text, width.saturating_sub(4)),
+                Some((text, _)) => text.clone(),
                 None if view.bell.tab == Tab::Questions && !view.bell.marks.is_empty() => format!(
                     "{} marked · c clear marked · space mark · Esc close",
                     view.bell.marks.len()
@@ -1153,8 +1294,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &footer,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&footer, width),
                 Color::Default,
                 false,
             );
@@ -1193,8 +1334,8 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 cols,
                 r,
                 x0 + 2,
-                width.saturating_sub(2),
-                &label,
+                width.saturating_sub(2 + GUTTER),
+                &fit(&label, width),
                 color,
                 bold,
             );
@@ -1292,8 +1433,8 @@ pub(crate) fn paint_column(
             cols,
             r,
             x0 + 2,
-            w.saturating_sub(2),
-            &label,
+            w.saturating_sub(2 + GUTTER),
+            &fit(&label, w),
             color,
             bold,
         );
@@ -1309,6 +1450,16 @@ pub(crate) fn paint_column(
         }
     }
 }
+/// Columns kept clear on the panel's right edge: text ends in an ellipsis
+/// before it touches the border.
+const GUTTER: usize = 2;
+
+/// `text` fitted to the panel's text columns (`width` less the left
+/// inset and the right gutter), ending in an ellipsis when it overflows.
+fn fit(text: &str, width: usize) -> String {
+    crate::chrome::fit_ellipsis(text, width.saturating_sub(2 + GUTTER))
+}
+
 fn paint(
     cells: &mut [Cell],
     cols: usize,
@@ -1406,6 +1557,32 @@ mod tests {
             "expires": expires,
             "system": system,
         })
+    }
+
+    #[test]
+    fn long_rows_and_the_strip_end_in_an_ellipsis_before_the_right_gutter() {
+        let mut v = view_with_announcements(vec![ann(
+            "2026-01-01T00:00:00Z",
+            &"overflowing announcement text ".repeat(8),
+            false,
+            "",
+        )]);
+        v.bell.open = true;
+        v.bell.tab = Tab::Announcements;
+        let (rows_n, cols) = (24usize, 100usize);
+        let mut cells = vec![Cell::default(); rows_n * cols];
+        draw(&v, &mut cells, rows_n, cols);
+        let at = |r: usize, c: usize| cells.get(r * cols + c).map_or('?', |cell| cell.c);
+        for r in 0..rows_n - 1 {
+            for c in cols - GUTTER..cols {
+                assert_eq!(at(r, c), ' ', "row {r} col {c} touches the edge");
+            }
+        }
+        let row: String = (0..cols).map(|c| at(1, c)).collect();
+        assert!(
+            row.trim_end().ends_with('\u{2026}'),
+            "row ends in an ellipsis: {row:?}"
+        );
     }
 
     fn announcement_texts(view: &View) -> Vec<String> {

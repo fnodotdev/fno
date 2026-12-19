@@ -8,6 +8,8 @@ mod app_state;
 mod boxdraw;
 mod chat;
 mod control;
+mod diff_view;
+mod feedback;
 mod find;
 mod first_run;
 mod goto;
@@ -25,16 +27,20 @@ mod mouse;
 mod mux_modes;
 mod orchestration;
 pub mod palette;
+mod pane_seam;
+mod pr_sheet;
 mod right_pane;
 mod settings;
 mod sheet;
 mod shot;
 mod skills;
 mod start;
+mod statusbar;
 mod tabs;
 mod ui;
 mod update;
 mod window;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -74,8 +80,13 @@ pub struct ShotOptions {
     /// Hold the composited window up for a foreign capturer instead of
     /// capturing. Diagnostic; the shot door never sets it.
     pub hold: bool,
-    /// The mux session to attach (the demo world names its own).
+    /// The mux session to attach. Required: the demo world names its own,
+    /// and a shot never falls back to the user's default session.
     pub session: Option<String>,
+    /// The caller built the world the session runs in and tears it down
+    /// after, so the shot may drive it. Any other shot attaches as an
+    /// observer and adds no workspace and no row.
+    pub own_world: bool,
     /// A claude session id, or `newest`: what --shot-mode chat renders.
     pub chat: Option<String>,
     /// The terminal font family.
@@ -112,10 +123,15 @@ pub struct ShotOptions {
     pub harness: Option<String>,
     /// The first-run state the frame paints.
     pub first_run: Option<FirstRunShot>,
+    /// Seat the diff view's demo state before the frame. Shot-only.
+    pub diff: bool,
     /// The Settings panel state the frame paints.
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
     pub update: Option<UpdateShot>,
+    /// Keys typed into the focused pane before the capture, a script
+    /// where `\n` is Enter. Needs `own_world`.
+    pub keys: Option<String>,
 }
 
 /// The --shot-update values.
@@ -134,6 +150,8 @@ pub enum UiShot {
     RowMenuNode,
     TabRename,
     Scrolled,
+    /// The demo row's read-only PR sheet, as an alt-click opens it.
+    PrSheet,
 }
 
 /// The --shot-first-run values.
@@ -154,6 +172,14 @@ pub enum SettingsShot {
     Filter,
     /// The panel with the Theme choice page open through real Enter.
     Page,
+    /// The panel on its Machines section, each configured host answered.
+    Machines,
+    /// The Machines Add field open and empty: its placeholder and keys.
+    Add,
+    /// The Add field submitted with a host already listed: the inline refusal.
+    AddRefused,
+    /// The panel on its Updates section: the version row and its reason.
+    Updates,
 }
 
 /// The find-bar states `--shot-find` paints.
@@ -302,6 +328,7 @@ pub fn run(opts: Options) -> i32 {
             mode,
             find: shot.find,
             session: opts.session,
+            own_world: shot.own_world,
             chat: opts.chat,
             // A shot pins its own face: the shot path reads no config,
             // so the flag (or the default) decides and a run is repeatable.
@@ -315,9 +342,11 @@ pub fn run(opts: Options) -> i32 {
             draft: shot.draft,
             harness: shot.harness,
             first_run: shot.first_run,
+            diff: shot.diff,
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,
+            keys: shot.keys,
         });
     }
     if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {

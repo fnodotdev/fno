@@ -170,15 +170,16 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
     }
 }
 
+/// The label before the first dot (`studio-a.lan` reads `studio-a`):
+/// a router's DNS suffix tells the reader nothing; the stored host stays whole.
+fn short_host(host: &str) -> &str {
+    host.split_once('.').map_or(host, |(head, _)| head)
+}
+
 /// The question page as markdown, the shape the backlog board's renderer
 /// turns into the detail pane's lines: title and meta, the context sections,
 /// the numbered options (the recommended one marked), and the answer line.
-fn question_page(
-    item: &crate::needs_overlay::QuestionItem,
-    d: &Detail,
-    now: u64,
-    w: usize,
-) -> String {
+fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64) -> String {
     let mut s = String::new();
     let title = if item.title.is_empty() {
         "(no title)"
@@ -221,7 +222,7 @@ fn question_page(
         None => who,
     };
     if let Some(host) = origin.and_then(|o| o.host.as_deref()) {
-        head.push_str(&format!(" on {host}"));
+        head.push_str(&format!(" on {}", short_host(host)));
     }
     if let Some(class) = item.class.as_deref() {
         head.push_str(&format!(" \u{b7} class {class}"));
@@ -285,21 +286,14 @@ fn question_page(
             s.push_str(&format!("{body}\n\n"));
         }
     }
-    // The notes input lives in the page: directly under
-    // the question body, above `## why asked`, pre-wrapped so every line
-    // keeps the blockquote bar, with the cursor block riding the text.
+    // The notes input lives in the page: directly under the question body,
+    // above `## why asked`, as one body-text line. The user's own words are
+    // not secondary content, so they ride the Item token: the blockquote
+    // path paints Meta, the dim slot a dark ground renders under 3:1. The
+    // painter wraps the paragraph; the cursor block rides the text.
     if let Some(text) = d.free.as_deref() {
         s.push_str("## notes\n\n");
-        let mut wrapped = Vec::new();
-        node_detail::wrap_line(
-            &format!("\u{276f} {text}\u{258f}"),
-            w.saturating_sub(2).max(8),
-            &mut wrapped,
-        );
-        for line in &wrapped {
-            s.push_str(&format!("> {line}\n"));
-        }
-        s.push('\n');
+        s.push_str(&format!("\u{276f} {text}\u{258f}\n\n"));
     }
     section(&mut s, "why asked", item.blocked_because.as_deref());
     section(
@@ -382,7 +376,7 @@ fn question_page(
 
 /// The question page's rendered lines at the detail pane's width.
 fn page_lines(d: &Detail, w: usize, now: u64) -> Vec<crate::text_style::TLine> {
-    super::node_detail::backlog_md::md_lines(&question_page(d.item(), d, now, w), w)
+    super::node_detail::backlog_md::md_lines(&question_page(d.item(), d, now), w)
 }
 
 /// The page's wrapped width: the framed pane's text width at any terminal.
@@ -809,6 +803,19 @@ static INDEX_KICKED_AT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// without waiting on the projection subprocess. Best-effort - any failure
 /// reads as None and the projection stays the only source.
 pub(super) async fn questions_index_now() -> Option<crate::needs_overlay::QuestionsFold> {
+    let dir = questions_dir().await?;
+    let text = std::fs::read_to_string(dir.join("questions.md")).ok()?;
+    parse_questions_index(&text)
+}
+
+/// The questions dir, asked of `fno-agent` once per process: the space does
+/// not move under a running client, and every launch waits on syspolicyd.
+/// A failed or empty ask is not cached, so the next kick asks again.
+async fn questions_dir() -> Option<std::path::PathBuf> {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    if let Some(dir) = DIR.get() {
+        return Some(dir.clone());
+    }
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin())
@@ -824,9 +831,11 @@ pub(super) async fn questions_index_now() -> Option<crate::needs_overlay::Questi
     if !output.status.success() {
         return None;
     }
-    let dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-    let text = std::fs::read_to_string(dir.join("questions.md")).ok()?;
-    parse_questions_index(&text)
+    let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if answer.is_empty() {
+        return None;
+    }
+    Some(DIR.get_or_init(|| answer.into()).clone())
 }
 
 /// Parse the attention arm's generated index (`## Open (n)` then `## Done`,
@@ -1379,16 +1388,8 @@ fn submit(d: &mut Detail) -> Submit {
         } else {
             format!("none of these - {notes}")
         })
-    } else if notes.is_empty() {
-        crate::needs_overlay::AnswerPick::Option(n)
     } else {
-        let text = item
-            .options
-            .iter()
-            .find(|o| o.n == n)
-            .map(|o| o.text.clone())
-            .unwrap_or_default();
-        crate::needs_overlay::AnswerPick::Words(format!("{n}. {text} - notes: {notes}"))
+        crate::needs_overlay::AnswerPick::Option(n, (!notes.is_empty()).then_some(notes))
     };
     Submit::Queued((item.id, pick))
 }
@@ -1405,6 +1406,24 @@ impl View {
         if let Some(d) = &mut self.question_detail {
             d.degraded = self.questions_degraded_reason.clone();
             d.decision = decision;
+        }
+    }
+
+    /// Open the full questions view with the answer field already up: the
+    /// queue's Enter and digit arms call this, so an option-less question
+    /// lands its words in two Enters (open, submit). The guard mirrors
+    /// `submit`'s own answerable test, and deep links keep
+    /// [`Self::open_detail_on`], where the keys read instead of compose.
+    pub(super) fn open_detail_to_answer(&mut self, id: &str) {
+        self.open_detail_on(id);
+        let free = self.question_detail.as_ref().is_some_and(|d| {
+            let q = d.item();
+            q.state == "open" && !q.settled && q.options.is_empty() && q.kind != "pin"
+        });
+        if free {
+            if let Some(d) = self.question_detail.as_mut() {
+                d.free = Some(String::new());
+            }
         }
     }
 
@@ -1681,11 +1700,22 @@ mod tests {
     }
 
     #[test]
+    fn short_host_takes_the_label_before_the_first_dot() {
+        for (host, want) in [
+            ("studio-a.lan", "studio-a"),
+            ("studio-a", "studio-a"),
+            ("", ""),
+        ] {
+            assert_eq!(short_host(host), want, "short_host({host:?})");
+        }
+    }
+
+    #[test]
     fn a_stored_row_renders_every_section() {
         let fold = stored_fold();
         let q = fold.items[0].clone();
         let d = Detail::open(&fold, "q-b4d63b60").unwrap();
-        let page = question_page(&q, &d, 0, 80);
+        let page = question_page(&q, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         for want in [
             "class taste",
@@ -1717,7 +1747,7 @@ mod tests {
         q.audience = Some("customer:solo-founder".into());
         let fold = fold_with(vec![q]);
         let d = Detail::open(&fold, "q-b4d63b60").unwrap();
-        let page = question_page(fold.items.first().expect("fold has a row"), &d, 0, 80);
+        let page = question_page(fold.items.first().expect("fold has a row"), &d, 0);
         assert!(
             page.contains("customer:solo-founder"),
             "scope chip missing from:\n{page}"
@@ -1730,8 +1760,41 @@ mod tests {
         unscoped.audience = None;
         let fold2 = fold_with(vec![unscoped]);
         let d2 = Detail::open(&fold2, "q-b4d63b60").unwrap();
-        let page2 = question_page(fold2.items.first().expect("fold has a row"), &d2, 0, 80);
+        let page2 = question_page(fold2.items.first().expect("fold has a row"), &d2, 0);
         assert!(page2.contains("audience?"), "{page2}");
+    }
+
+    /// The typed and saved note lines ride the body token (Item): the
+    /// notes input stopped riding the blockquote path, whose Meta slot a
+    /// dark ground renders under 3:1.
+    #[test]
+    fn notes_text_paints_the_body_token() {
+        use crate::text_style::TextStyle;
+        let fold = stored_fold();
+        let mut d = Detail::open(&fold, "q-b4d63b60").unwrap();
+        d.free = Some("where will this send to?".into());
+        let typed = page_lines(&d, 80, 0)
+            .into_iter()
+            .find(|l| l.text.contains("where will this send to?"))
+            .expect("the typed note line renders");
+        assert_eq!(
+            typed.default_role,
+            TextStyle::Item,
+            "typed note text rides the body token, never the dim slot: {:?}",
+            typed.default_role
+        );
+        d.free = None;
+        d.notes = Some("where will this send to?".into());
+        let saved = page_lines(&d, 80, 0)
+            .into_iter()
+            .find(|l| l.text.starts_with("notes: where will this send to?"))
+            .expect("the saved note line renders");
+        assert_eq!(
+            saved.default_role,
+            TextStyle::Item,
+            "saved note text rides the body token, never the dim slot: {:?}",
+            saved.default_role
+        );
     }
 
     #[test]
@@ -1790,7 +1853,7 @@ mod tests {
         q.cost_if_wrong = Some("the allowance drops".into());
         q.meanwhile = Some("stops".into());
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-1").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         for want in [
             "title for q-1",
             "why asked",
@@ -1818,17 +1881,17 @@ mod tests {
         q.blocked_because = None;
         q.unknowns = None;
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-2").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         assert!(!page.contains("## not thought through"), "{page}");
 
         let q = item("q-1", true);
         let mut d = Detail::open(&fold_with(vec![q.clone()]), "q-1").unwrap();
         d.sel = Some(2);
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(page.contains("2. wide  [selected]"));
         d.sel = Some(0);
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         assert!(page.contains("0. none of these  [selected]"));
     }
 
@@ -1859,7 +1922,7 @@ mod tests {
         q.on_silence = Some("proceed".into());
         q.deadline = Some("2026-10-30T09:00:00Z".into());
         let d = Detail::open(&fold_with(vec![q.clone()]), "q-o").unwrap();
-        let page = question_page(&q, &d, 0, 60);
+        let page = question_page(&q, &d, 0);
         for want in [
             "asked by t-one (w1)",
             "via tomas",
@@ -1877,7 +1940,7 @@ mod tests {
         // sections print nothing.
         let bare = item("q-bare", true);
         let d = Detail::open(&fold_with(vec![bare.clone()]), "q-bare").unwrap();
-        let page = question_page(&bare, &d, 0, 60);
+        let page = question_page(&bare, &d, 0);
         assert!(!page.contains("NOT RECORDED"), "{page}");
         assert!(!page.contains("## tried"), "{page}");
         assert!(!page.contains("via "), "no lead named: {page}");
@@ -1893,7 +1956,7 @@ mod tests {
             host: Some("u".into()),
         });
         let d = Detail::open(&fold_with(vec![same.clone()]), "q-same").unwrap();
-        let page = question_page(&same, &d, 0, 60);
+        let page = question_page(&same, &d, 0);
         assert!(page.contains("asked by w1"), "no duplicated handle: {page}");
         assert!(!page.contains("(w1"), "parens dropped: {page}");
     }
@@ -1960,7 +2023,10 @@ mod tests {
         detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
         assert_eq!(
             v.question_action,
-            Some(("q-1".into(), crate::needs_overlay::AnswerPick::Option(2)))
+            Some((
+                "q-1".into(),
+                crate::needs_overlay::AnswerPick::Option(2, None)
+            ))
         );
         // None of these composes the words answer.
         v.question_action = None;
@@ -1972,6 +2038,22 @@ mod tests {
             Some((
                 "q-1".into(),
                 crate::needs_overlay::AnswerPick::Words("none of these".into())
+            ))
+        );
+        // None of these with notes typed stays a words answer (AC4-ERR).
+        v.question_action = None;
+        v.question_acting = false;
+        {
+            let d = v.question_detail.as_mut().unwrap();
+            d.sel = Some(0);
+            d.notes = Some("check legal".to_string());
+        }
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert_eq!(
+            v.question_action,
+            Some((
+                "q-1".into(),
+                crate::needs_overlay::AnswerPick::Words("none of these - check legal".into())
             ))
         );
 
@@ -1988,14 +2070,14 @@ mod tests {
         let d = v.question_detail.as_ref().unwrap();
         assert!(d.free.is_none(), "the input closed");
         assert_eq!(d.notes.as_deref(), Some("check legal"));
-        // Submitting composes option + notes into one words answer; the
-        // page still holds focus, so Enter sends.
+        // Submitting queues the option with the notes beside it; the page
+        // still holds focus, so Enter sends.
         detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
         assert_eq!(
             v.question_action,
             Some((
                 "q-1".into(),
-                crate::needs_overlay::AnswerPick::Words("1. narrow - notes: check legal".into())
+                crate::needs_overlay::AnswerPick::Option(1, Some("check legal".into()))
             ))
         );
 
@@ -2024,8 +2106,8 @@ mod tests {
         q.options = vec![];
         let mut v = view_with_agents(vec![]);
         v.questions_fold = Some(fold_with(vec![q]));
-        v.open_detail_on("q-p");
-        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        // The queue's answer open pre-arms the field: two Enters total.
+        v.open_detail_to_answer("q-p");
         assert!(v.question_detail.as_ref().unwrap().free.is_some());
         detail_keys(&mut v, b"do it yourself", &mut Vec::new())
             .await
@@ -2038,6 +2120,44 @@ mod tests {
                 crate::needs_overlay::AnswerPick::Words("do it yourself".into())
             ))
         );
+
+        // The guard's withhold arms: an options row keeps the field closed
+        // for j/k selection, a pin keeps Enter as Done, and a row that is
+        // no longer open never pre-arms.
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![item("q-1", true)]));
+        v.open_detail_to_answer("q-1");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        let mut q = item("q-pin", true);
+        q.kind = "pin".into();
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_to_answer("q-pin");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert_eq!(
+            v.question_action,
+            Some(("q-pin".into(), crate::needs_overlay::AnswerPick::Done))
+        );
+        let mut done = item("q-done", true);
+        done.options = vec![];
+        done.state = "answered".into();
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![done]));
+        v.open_detail_to_answer("q-done");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+
+        // A deep link keeps the plain open: the field stays closed and
+        // detail Enter still opens it on an option-less row (OpenFree).
+        let mut q = item("q-link", true);
+        q.options = vec![];
+        let mut v = view_with_agents(vec![]);
+        v.questions_fold = Some(fold_with(vec![q]));
+        v.open_detail_on("q-link");
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        detail_keys(&mut v, b"\r", &mut Vec::new()).await.unwrap();
+        assert!(v.question_detail.as_ref().unwrap().free.is_some());
 
         let mut q = item("q-pin", true);
         q.kind = "pin".into();

@@ -4,13 +4,18 @@
 # reads as a graded failure, not folklore. Grade-only: no worker step, the
 # fixture already exists in the tree.
 #
-# The repo root holds no Cargo.toml, so the command names the manifest. cargo
-# exits 0 when a filter matches nothing, so the grep requires a nonzero count.
+# The probe runs the whole gh_read_tests module file, not one test: the G3
+# cut campaign (commit b3ed3d9ff5) deleted the single test this probe once
+# named, the filter matched zero tests, and every run graded red. The
+# file-level filter survives per-test cuts; it dangles only if the file
+# itself moves. The repo root holds no Cargo.toml, so the command names the
+# manifest. cargo exits 0 when a filter matches nothing, so the grep
+# requires a nonzero count.
 id: failure-review-poll-stall
 tier: regression
 grade:
   - kind: exit
-    command: "cargo test --manifest-path crates/fno-agent/Cargo.toml --lib refusal_is_secondary_classifies_the_verbatim_body_by_the_live_bucket 2>&1 | grep -q 'test result: ok\\. [1-9]'"
+    command: "cargo test --manifest-path crates/fno-agent/Cargo.toml --lib gh_read_tests 2>&1 | tee \"${FNO_EVALS_PROBE_OUT:-/dev/null}\" | grep -q 'test result: ok\\. [1-9]'"
     expect: 0
 timeout_minutes: 15
 tags: [failure-mode, no_gate_progress]

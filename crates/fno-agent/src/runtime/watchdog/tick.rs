@@ -10,7 +10,7 @@ use super::sweep::{
     silence_verdicts, union_signature, verdict_signature, write_sweep_file, SweepWrite,
 };
 use super::tail::{tail_facts, TAIL_RECORDS};
-use super::{finished_with_the_tree, LEAVE, QUIET_AFTER_S, RECOVERABLE, WAKE};
+use super::{finished_with_the_tree, LEAVE, QUIET_AFTER_S, RECOVERABLE, STRANDED, WAKE};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -154,7 +154,7 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
                 json!({"row_id": verdict.row_id, "name": verdict.name, "verdict": verdict.verdict, "basis": verdict.basis}),
             );
         }
-        if verdict.verdict == WAKE {
+        if verdict.verdict == WAKE || verdict.verdict == STRANDED {
             // A row skipped here is not lost: the next tick re-classifies it.
             if clock.left() < WAKE_APPLY_FLOOR_S {
                 eprintln!(
@@ -164,6 +164,15 @@ fn wake_mode(clock: &Clock, now: f64, roots: &[PathBuf], outages: &Value) -> (i6
                 continue;
             }
             apply_and_emit(verdict, &row.cwd, &row.agent);
+            acted += 1;
+        }
+    }
+    if clock.left() >= WAKE_APPLY_FLOOR_S {
+        for row_id in super::stranded::return_due(&cwd().to_string_lossy(), now) {
+            emit_event(
+                "watchdog_applied",
+                json!({"row_id": row_id, "verdict": "stranded", "detail": "returned to its origin route", "outcome": "applied"}),
+            );
             acted += 1;
         }
     }

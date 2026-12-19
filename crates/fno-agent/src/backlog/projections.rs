@@ -573,7 +573,6 @@ fn state_file_collisions(path: &Path) -> Vec<PathBuf> {
         graph.clone(),
         graph_md_path(),
         dir.join("graph-archive.json"),
-        crate::state_layout::place(&state_dir(), "ledger.json"),
         dir.join(format!("{name}.bak")),
         dir.join(format!("{name}.lock")),
         dir.join("backups").join(format!("{name}.bak")),
@@ -1808,24 +1807,41 @@ fn public_columns<'a>(
     cols
 }
 
-fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
+/// The roadmap's visible facts per column: label, then title and meta.
+/// Ids, slugs, PR links and every other row field stay out by construction.
+fn public_roadmap_items(
+    entries: &[Value],
+    project: &str,
+) -> Vec<(&'static str, Vec<(String, Vec<String>)>)> {
     let cols = public_columns(entries, project);
+    PUBLIC_COLUMNS
+        .iter()
+        .filter_map(|(col, label)| {
+            let rows = cols.get(col).filter(|rows| !rows.is_empty())?;
+            let items = rows
+                .iter()
+                .map(|e| {
+                    let title = Some(one_line(e.get("title")))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "(untitled)".to_string());
+                    let meta = ["priority", "size"]
+                        .iter()
+                        .filter_map(|k| e.get(*k).filter(|v| truthy(Some(v))).map(py_str))
+                        .collect();
+                    (title, meta)
+                })
+                .collect();
+            Some((*label, items))
+        })
+        .collect()
+}
+
+fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
     let mut out = vec![format!("# {project} roadmap"), String::new()];
-    for (col, label) in PUBLIC_COLUMNS {
-        let items = &cols[col];
-        if items.is_empty() {
-            continue;
-        }
+    for (label, items) in public_roadmap_items(entries, project) {
         out.push(format!("## {label}"));
         out.push(String::new());
-        for e in items {
-            let title = Some(one_line(e.get("title")))
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "(untitled)".to_string());
-            let meta: Vec<String> = ["priority", "size"]
-                .iter()
-                .filter_map(|k| e.get(*k).filter(|v| truthy(Some(v))).map(py_str))
-                .collect();
+        for (title, meta) in items {
             out.push(if meta.is_empty() {
                 format!("- {title}")
             } else {
@@ -1835,6 +1851,63 @@ fn render_public_roadmap_md(entries: &[Value], project: &str) -> String {
         out.push(String::new());
     }
     format!("{}\n", out.join("\n").trim_end())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A title that names a node id (`ab-12cd`) or a PR number (`#12`, `PR 12`)
+/// would put the reference on a page that promises none.
+fn title_names_reference(title: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b[a-z]{1,6}-[0-9a-f]{0,3}[0-9][0-9a-f]{0,3}\b|#\d+|\bPRs? ?\d+")
+            .expect("static regex")
+    })
+    .is_match(title)
+}
+
+/// The static public page: the roadmap's Now / Next / Later / Shipped lists
+/// as plain HTML, with no node id, slug, link, or PR number anywhere.
+fn render_public_roadmap_html(entries: &[Value], project: &str) -> String {
+    let mut omitted = 0usize;
+    let mut body = String::new();
+    for (label, items) in public_roadmap_items(entries, project) {
+        let mut lis = String::new();
+        for (title, meta) in items {
+            if title_names_reference(&title) {
+                omitted += 1;
+                continue;
+            }
+            let meta = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" <small>{}</small>", html_escape(&meta.join(" · ")))
+            };
+            lis.push_str(&format!("<li>{}{meta}</li>\n", html_escape(&title)));
+        }
+        if !lis.is_empty() {
+            body.push_str(&format!("<h2>{label}</h2>\n<ul>\n{lis}</ul>\n"));
+        }
+    }
+    if omitted > 0 {
+        eprintln!(
+            "Warning: omitted {omitted} public row(s) from the {project} roadmap page: title \
+             names a node id or PR number; the rest published."
+        );
+    }
+    let name = html_escape(project);
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <title>{name} roadmap</title>\n\
+         <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}}small{{color:#666}}</style>\n\
+         </head>\n<body>\n<h1>{name} roadmap</h1>\n{body}</body>\n</html>\n"
+    )
 }
 
 /// Drop rows whose public title carries a leak class (the write-time title
@@ -1906,23 +1979,26 @@ fn render_public_backlog_html(project: &str, out: &str) -> bool {
     }
 }
 
-/// `fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH]`:
+/// `fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH] [--public-html PATH]`:
 /// the public roadmap and open-work projections through one leak gate.
 pub fn run_roadmap(tail: &[String]) -> i32 {
     if wants_help(tail) {
         println!(
-            "Usage: fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH]\n\n  \
-             Render public roadmap and backlog projections through one leak gate."
+            "Usage: fno backlog roadmap [--project P] [--out PATH] [--backlog-html PATH] \
+             [--public-html PATH]\n\n  \
+             Render public roadmap and backlog projections through one leak gate.\n  \
+             --public-html writes the roadmap as static HTML with no node id, slug, or PR number."
         );
         return 0;
     }
-    let (mut project, mut out, mut backlog_html) = (None, None, None);
+    let (mut project, mut out, mut backlog_html, mut public_html) = (None, None, None, None);
     let mut args = tail.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--project" => &mut project,
             "--out" => &mut out,
             "--backlog-html" => &mut backlog_html,
+            "--public-html" => &mut public_html,
             other => return usage_error("roadmap", other),
         };
         match args.next() {
@@ -1957,6 +2033,13 @@ pub fn run_roadmap(tail: &[String]) -> i32 {
     if let Some(html) = &backlog_html {
         if !render_public_backlog_html(&project, html) {
             eprintln!("Error: public backlog HTML render failed; see the warning above");
+            return 1;
+        }
+    }
+    if let Some(html) = &public_html {
+        let path = expand(html);
+        if let Err(e) = write_file(&path, &render_public_roadmap_html(&entries, &project)) {
+            eprintln!("Error: public roadmap HTML write failed: {e}");
             return 1;
         }
     }
@@ -2152,252 +2235,5 @@ pub fn run_album(tail: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn id_display_number_shows_the_number_first_with_the_hex_beside_it() {
-        let held = std::collections::HashMap::from([
-            ("go-1a2b".to_string(), "go-1".to_string()),
-            ("no-number-x".to_string(), "x-7".to_string()),
-        ]);
-        assert_eq!(display_id("go-1a2b", &held), "go-1 (go-1a2b)");
-        assert_eq!(
-            display_id("plain", &std::collections::HashMap::new()),
-            "plain"
-        );
-    }
-
-    #[test]
-    fn graph_md_cards_carry_lane_blockers_and_done_links() {
-        let entries = vec![
-            json!({"id": "x-1", "title": "Blocked thing", "status": "ready", "priority": "p2",
-                   "project": "fno", "blocked_by": ["x-2"], "plan_path": "internal/p.md"}),
-            json!({"id": "x-2", "title": "The blocker", "status": "ready", "priority": "p1",
-                   "type": "feature"}),
-            json!({"id": "x-3", "title": "Shipped", "status": "done", "project": "fno",
-                   "completed_at": "2026-01-02T00:00:00Z", "pr_url": "https://github.com/o/r/pull/9",
-                   "additional_prs": [{"number": 10, "note": "follow-up"}],
-                   "artifact_url": "javascript:alert(1)"}),
-        ];
-        let md = render_graph_md(&entries, true);
-        assert!(md.starts_with("---\nkanban-plugin: board\n---\n\n## In Progress\n\n\n## Now\n"));
-        assert!(md.contains(
-            "- [ ] **Blocked thing** `x-1` · fno · p2 · audience?\n  internal/p.md\n  blocked by: x-2 (The blocker)"
-        ));
-        assert!(md.contains("- [ ] **The blocker** `x-2` · (unscoped) · p1 · audience? · [orphan]"));
-        assert!(md.contains(
-            "- [x] **Shipped** `x-3` · fno · p2 · audience?\n  https://github.com/o/r/pull/9\n  #10 - follow-up\n  artifact: `javascript:alert(1)`"
-        ));
-        assert!(md.ends_with("%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%\n"));
-        let plain = render_graph_md(&entries, false);
-        assert!(plain.starts_with("## In Progress\n"));
-        assert!(!plain.contains("kanban:settings"));
-    }
-
-    #[test]
-    fn bases_refuse_a_hand_authored_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("epics.base");
-        let content = &bases()[0].1;
-        assert_eq!(write_base(&path, content), "written");
-        assert_eq!(write_base(&path, content), "unchanged");
-        std::fs::write(&path, "hand made\n").unwrap();
-        assert_eq!(write_base(&path, content), "refused");
-        assert!(content.starts_with(GENERATED_MARKER));
-    }
-
-    #[test]
-    fn render_targets_refuse_unknown_keys_and_relative_paths() {
-        assert!(parse_target(&json!({"path": "/tmp/b.html", "scpoe": "x"}))
-            .unwrap_err()
-            .contains("unknown key(s) 'scpoe'"));
-        assert!(parse_target(&json!({"path": "rel/b.html"}))
-            .unwrap_err()
-            .contains("must be absolute"));
-        let target = parse_target(&json!({"path": "/tmp/b.html", "project": "fno"})).unwrap();
-        assert_eq!(target.scope, "fno");
-        assert_eq!(target.projection, "local");
-        // An empty scope would widen to every project; it refuses instead.
-        assert!(parse_target(&json!({"path": "/tmp/b.html", "scope": " "}))
-            .unwrap_err()
-            .contains("scope must not be empty"));
-        let star = parse_target(&json!({"path": "/tmp/b.html", "scope": "*"})).unwrap();
-        assert_eq!(star.scope, "all");
-    }
-
-    #[test]
-    fn render_path_expands_one_target_per_workspace_project() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("work.toml");
-        let body = format!(
-            "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"{p}\"\n[[work.workspaces.main.projects]]\nname = \"beta\"\npath = \"{p}\"\n",
-            p = dir.path().display()
-        );
-        std::fs::write(&cfg, body).unwrap();
-        let _a = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
-        let _b = crate::claims::EnvVarGuard::set("FNO_GLOBAL_SETTINGS_PATH", cfg.to_str().unwrap());
-        let template = format!("{}/{{project}}/b.html", dir.path().display());
-        let global = json!({"backlog": {"render_path": template}});
-        let targets = targets_from_global(&global, &[], None);
-        let get = |s: &str| {
-            targets
-                .iter()
-                .find(|t| t.scope == s)
-                .map(|t| t.path.clone())
-        };
-        assert_eq!(
-            get("alpha"),
-            Some(format!("{}/alpha/b.html", dir.path().display()))
-        );
-        assert_eq!(
-            get("beta"),
-            Some(format!("{}/beta/b.html", dir.path().display()))
-        );
-    }
-
-    #[test]
-    fn render_targets_row_overrides_the_template_row_for_its_project() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("work.toml");
-        let body = format!(
-            "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"{p}\"\n[[work.workspaces.main.projects]]\nname = \"beta\"\npath = \"{p}\"\n",
-            p = dir.path().display()
-        );
-        std::fs::write(&cfg, body).unwrap();
-        let _a = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
-        let _b = crate::claims::EnvVarGuard::set("FNO_GLOBAL_SETTINGS_PATH", cfg.to_str().unwrap());
-        let template = format!("{}/{{project}}/b.html", dir.path().display());
-        let explicit = format!("{}/beta.html", dir.path().display());
-        let global = json!({
-            "backlog": {
-                "render_path": template,
-                "render_targets": [{"path": explicit, "scope": "beta"}],
-            }
-        });
-        let targets = targets_from_global(&global, &[], None);
-        let get = |s: &str| {
-            targets
-                .iter()
-                .find(|t| t.scope == s)
-                .map(|t| t.path.clone())
-        };
-        assert_eq!(get("beta"), Some(explicit), "explicit row wins for beta");
-        assert_eq!(
-            get("alpha"),
-            Some(format!("{}/alpha/b.html", dir.path().display()))
-        );
-    }
-
-    #[test]
-    fn render_path_without_the_placeholder_contributes_no_rows() {
-        let global = json!({"backlog": {"render_path": "/tmp/fixed.html"}});
-        let targets = targets_from_global(&global, &[], None);
-        assert!(
-            targets.iter().all(|t| t.scope == "all"),
-            "no per-project rows: {targets:?}"
-        );
-    }
-
-    /// A `render_path` template row for a workspace project with no live
-    /// rows skips quietly: the engine reads an empty named scope as the
-    /// typo'd-project signature and an enumerated scope cannot be a typo.
-    /// An explicit row for the same project still materializes (typed
-    /// scope, empty means suspect), and `None` (store unreadable) keeps
-    /// every template row so the engine reports the store.
-    #[test]
-    fn render_path_skips_template_rows_for_projects_with_no_live_rows() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join("work.toml");
-        let body = format!(
-            "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"{p}\"\n[[work.workspaces.main.projects]]\nname = \"beta\"\npath = \"{p}\"\n",
-            p = dir.path().display()
-        );
-        std::fs::write(&cfg, body).unwrap();
-        let _a = crate::claims::EnvVarGuard::set("FNO_CONFIG", cfg.to_str().unwrap());
-        let _b = crate::claims::EnvVarGuard::set("FNO_GLOBAL_SETTINGS_PATH", cfg.to_str().unwrap());
-        let template = format!("{}/{{project}}/b.html", dir.path().display());
-        let global = json!({"backlog": {"render_path": template}});
-        let populated: BTreeSet<String> = ["alpha".to_string()].into_iter().collect();
-        assert_eq!(
-            populated_projects(&[
-                json!({"project": "alpha"}),
-                json!({"project": ""}),
-                json!({"id": "x-1"}),
-            ]),
-            populated,
-            "only non-empty project names join the set"
-        );
-        let targets = targets_from_global(&global, &[], Some(&populated));
-        assert!(
-            targets.iter().any(|t| t.scope == "alpha"),
-            "the populated project's row stays: {targets:?}"
-        );
-        assert!(
-            !targets.iter().any(|t| t.scope == "beta"),
-            "the empty project's row skips: {targets:?}"
-        );
-        let explicit = format!("{}/beta.html", dir.path().display());
-        let global = json!({
-            "backlog": {
-                "render_path": template,
-                "render_targets": [{"path": explicit, "scope": "beta"}],
-            }
-        });
-        let targets = targets_from_global(&global, &[], Some(&populated));
-        assert!(
-            targets
-                .iter()
-                .any(|t| t.scope == "beta" && t.path == explicit),
-            "the explicit typed row still dispatches: {targets:?}"
-        );
-        let global = json!({"backlog": {"render_path": template}});
-        let targets = targets_from_global(&global, &[], None);
-        assert!(
-            targets.iter().any(|t| t.scope == "beta"),
-            "no store answer keeps the row a store answer would skip: {targets:?}"
-        );
-    }
-
-    #[test]
-    fn project_local_backlog_value_reads_only_project_layers() {
-        let _lock = crate::claims::test_env_lock()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(root.join(".git")).unwrap();
-        let cfg_dir = root.join(".fno");
-        std::fs::create_dir_all(&cfg_dir).unwrap();
-        std::fs::write(
-            cfg_dir.join("config.toml"),
-            "backlog.render_targets = []\nbacklog.render_path = \"/tmp/p/{project}.html\"\n",
-        )
-        .unwrap();
-        let _n = crate::claims::EnvVarGuard::set("FNO_NO_CANONICAL_CONFIG", "1");
-        let value = crate::backlog::advance_settings::project_local_backlog_value_at(
-            Some(&root),
-            "render_path",
-        );
-        assert_eq!(
-            value,
-            Some(json!("/tmp/p/{project}.html")),
-            "the project file's value is the answer"
-        );
-        let bare = dir.path().join("bare");
-        let none = crate::backlog::advance_settings::project_local_backlog_value_at(
-            Some(&bare),
-            "render_targets",
-        );
-        assert_eq!(none, None, "no project file, no value");
-    }
-}
+#[path = "projections_tests.rs"]
+mod tests;

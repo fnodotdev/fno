@@ -153,11 +153,11 @@ fn sentinel_repo_matches(payload: Option<&Value>, want: Option<&str>) -> bool {
     }
 }
 
-/// The session ids whose ledger rows own `pr` in `repo`. A broken ledger is
+/// The session ids whose run rows own `pr` in `repo`. A broken store is
 /// named on stderr; a clean miss stays quiet. Either way the caller reads no
 /// owner and goes read-only.
-fn pr_session_ids(ledger: &Path, pr: i64, repo: Option<&str>) -> Vec<String> {
-    let (sessions, reason) = crate::ledger_axes::pr_sessions(Some(ledger), pr, repo);
+fn pr_session_ids(runs_journal: &Path, pr: i64, repo: Option<&str>) -> Vec<String> {
+    let (sessions, reason) = crate::ledger_axes::pr_sessions(Some(runs_journal), pr, repo);
     if crate::ledger_axes::reason_is_infra_failure(reason.as_deref()) {
         if let Some(r) = reason {
             eprintln!("WARN {r}");
@@ -243,7 +243,7 @@ struct Ctx<'a> {
     repo_root: &'a Path,
     node_root: &'a Path,
     carveout_root: &'a Path,
-    ledger: PathBuf,
+    runs_journal: PathBuf,
     local_slug: Option<String>,
     gh: &'a GhRunner,
 }
@@ -274,7 +274,7 @@ fn process_payload(
     // Resolve the owning sessions; no owner, or no real PR, reads read-only.
     if session_ids.is_none() && !readonly {
         let resolved = if pr > 0 {
-            pr_session_ids(&ctx.ledger, pr, repo_slug.as_deref())
+            pr_session_ids(&ctx.runs_journal, pr, repo_slug.as_deref())
         } else {
             Vec::new()
         };
@@ -624,7 +624,7 @@ fn cmd_run(rest: &[String]) -> i32 {
         repo_root: &repo_root,
         node_root: &node_root,
         carveout_root: &node_root,
-        ledger: crate::paths_cli::ledger_json(&cwd),
+        runs_journal: crate::paths_cli::global_events_json(&cwd),
         local_slug,
         gh,
     };
@@ -725,7 +725,7 @@ fn cmd_run(rest: &[String]) -> i32 {
         if !args.sessions.is_empty() {
             payload["session_ids"] = json!(args.sessions);
         } else {
-            let owners = pr_session_ids(&ctx.ledger, pr, current_slug.as_deref());
+            let owners = pr_session_ids(&ctx.runs_journal, pr, current_slug.as_deref());
             if owners.is_empty() {
                 payload["carveouts_readonly"] = json!(true);
             } else {

@@ -36,6 +36,22 @@ impl Budget {
             .checked_sub(Duration::from_millis(SERIALIZE_RESERVE_MS))?;
         (dl > Instant::now()).then_some(dl)
     }
+    /// The deadline the SEQUENTIAL phase bounds against: the source deadline
+    /// minus the concurrent floor, with the floor capped at half the
+    /// remaining source wall so a small budget splits its time instead of
+    /// spending the sequential phase outright (a board under the 22s the
+    /// full floor needs would otherwise never run its claims or registry
+    /// reads at all, and the drain gate reads them as unreadable sources).
+    /// The concurrent sources read the full source deadline; this only caps
+    /// what the inline sequential reads may spend before those spawn.
+    pub(crate) fn sequential_deadline(&self) -> Option<Instant> {
+        let dl = self.source_deadline()?;
+        let remaining = dl.duration_since(Instant::now());
+        let half = (remaining.as_millis() as u64) / 2;
+        let floor = CONCURRENT_FLOOR_MS.min(half);
+        let capped = dl.checked_sub(Duration::from_millis(floor))?;
+        (capped > Instant::now()).then_some(capped)
+    }
     /// Claim the budget for `name`; returns its deadline or None once spent.
     pub(crate) fn start(&mut self, name: &'static str) -> Option<Instant> {
         let dl = self.source_deadline();
@@ -215,6 +231,75 @@ pub(crate) fn run_with_timeout_accepting(
     }
 }
 
+/// What one bounded in-process wait produced. The generic core of
+/// [`run_in_process_until`]; the sequential phase reads the same four arms
+/// through its own wrapper (`org_board::run_sequential_read`).
+pub(crate) enum Bounded<T> {
+    /// The read answered inside the bound.
+    Answer(T),
+    /// The wait hit the deadline (or had none left) and the read was
+    /// abandoned on its thread.
+    TimedOut,
+    /// The reader thread could not spawn.
+    SpawnFailed,
+    /// A reader that ended without an answer.
+    Disconnected,
+}
+
+/// Run one closure on a detached thread and await it until `deadline`; the
+/// wait gives up at the deadline and the read is abandoned there. A read
+/// that panics hands its panic back to the caller, so the join keeps
+/// reading it as a failure. A joined read let one slow source hold the
+/// whole board past its budget.
+pub(crate) fn run_bounded_until<T: Send + 'static>(
+    deadline: Instant,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Bounded<T> {
+    let bound = Budget::spawn_bound(deadline);
+    if bound.is_zero() {
+        return Bounded::TimedOut;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("board-source".to_string())
+        .spawn(move || {
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read));
+            // No receiver means the wait gave up at the deadline: the
+            // answer, or the panic, has no reader.
+            drop(tx.send(answer));
+        })
+        .is_ok();
+    if !spawned {
+        return Bounded::SpawnFailed;
+    }
+    match rx.recv_timeout(bound) {
+        Ok(Ok(answer)) => Bounded::Answer(answer),
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Bounded::TimedOut,
+        // Only a reader that ended without an answer gets here.
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Bounded::Disconnected,
+    }
+}
+
+/// Run one in-process read and await it until `deadline`. In-process work
+/// cannot be killed, so the deadline bounds the WAIT: a read still running
+/// then is abandoned on its thread, its answer drops, and the source reads
+/// as the budget kill it is. A read that panics hands its panic back to the
+/// caller, so the join keeps reading it as a failure. A joined read let one
+/// slow source hold the whole board past its budget.
+pub(crate) fn run_in_process_until(
+    deadline: Instant,
+    spent_err: &str,
+    read: impl FnOnce() -> SourceRead + Send + 'static,
+) -> SourceRead {
+    match run_bounded_until(deadline, read) {
+        Bounded::Answer(answer) => answer,
+        Bounded::TimedOut => SourceRead::over_budget(spent_err.to_string()),
+        Bounded::SpawnFailed => SourceRead::err("reader thread failed to spawn"),
+        Bounded::Disconnected => SourceRead::err("reader ended without an answer"),
+    }
+}
+
 pub(crate) fn run_json(cmd: Vec<String>, cwd: &Path, timeout: Duration) -> SourceRead {
     match run_with_timeout(&cmd, cwd, timeout) {
         Err(e) if e.over_budget() => SourceRead::over_budget(e.message().to_string()),
@@ -235,6 +320,16 @@ pub(crate) fn run_json(cmd: Vec<String>, cwd: &Path, timeout: Duration) -> Sourc
 /// payload before the caller's outer timer fires.
 pub const SERIALIZE_RESERVE_MS: u64 = 1_000;
 
+/// Held back from the SEQUENTIAL phase so the concurrent section always has
+/// wall: the claims scan and the registry read ran inline with no deadline
+/// enforcement past their slice claim, so under wake contention they spent
+/// the whole pot before the concurrent sources spawned (measured 2026-11-28:
+/// four beats at once left every board ok at 28.8s with the distress sweep
+/// dead as "exhausted after registry::load_registry", the last source to
+/// claim a still-future deadline). Like SERIALIZE_RESERVE_MS this derives
+/// from the ONE board budget; it is never a second timeout.
+pub(crate) const CONCURRENT_FLOOR_MS: u64 = 20_000;
+
 /// Whole-board budget when a human runs the board by hand and passes no
 /// `--budget-ms`. This budgets the ENTIRE board, never a per-source read: an
 /// independent per-source default is exactly what must not exist here (the old
@@ -250,38 +345,5 @@ pub(crate) fn now_secs_board() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::org_board::SRC_READY;
-
-    #[test]
-    fn sources_derive_from_one_deadline_and_exhaustion_names_the_last_source() {
-        let mut b = Budget::new(5_000);
-        let first = b.start("claims");
-        std::thread::sleep(Duration::from_millis(10));
-        // Every source reads the SAME deadline: the wall each one gets is
-        // whatever remains at ITS spawn, never a slice banked at claim time.
-        assert_eq!(b.start(SRC_READY), first);
-        assert!(first.is_some());
-        // A zero budget is spent before any source.
-        let mut b = Budget::new(0);
-        assert!(b.start("claims").is_none());
-        assert_eq!(
-            b.spent_error(),
-            "not-read: board budget exhausted before any source"
-        );
-    }
-
-    #[test]
-    fn a_nonzero_exit_is_a_failure_never_a_budget_kill() {
-        let dir = tempfile::tempdir().unwrap();
-        let cmd = vec![
-            "/bin/sh".to_string(),
-            "-c".to_string(),
-            "echo boom >&2; exit 3".to_string(),
-        ];
-        let err = run_with_timeout(&cmd, dir.path(), Duration::from_secs(10)).unwrap_err();
-        assert!(!err.over_budget());
-        assert!(err.message().contains("exit 3"), "{}", err.message());
-    }
-}
+#[path = "budget_tests.rs"]
+mod tests;

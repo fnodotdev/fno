@@ -47,8 +47,11 @@ impl Compositor {
     }
 
     pub(super) fn draw(&mut self, frame: &Frame) -> std::io::Result<()> {
+        let started = std::time::Instant::now();
         let placed = image_layer::take();
-        self.draw_to(&mut std::io::stdout().lock(), frame, placed)
+        let drawn = self.draw_to(&mut std::io::stdout().lock(), frame, placed);
+        crate::paint_stats::record_draw(started);
+        drawn
     }
 
     /// The frame, then the image layer. While the placement's rect still
@@ -61,10 +64,12 @@ impl Compositor {
         frame: &Frame,
         placed: Option<Placement>,
     ) -> std::io::Result<()> {
-        let full = match &self.last {
-            Some(prev) => prev.rows != frame.rows || prev.cols != frame.cols,
-            None => true,
-        };
+        let editor_returned = super::editor::take_repaint();
+        let full = editor_returned
+            || match &self.last {
+                Some(prev) => prev.rows != frame.rows || prev.cols != frame.cols,
+                None => true,
+            };
         let placed = placed.filter(|p| holes_intact(frame, p.rect));
         let skip = placed.as_ref().map(|p| p.rect);
         let fresh = placed
@@ -274,6 +279,7 @@ mod tests {
             cursor_visible: false,
             scroll_offset: 0,
             history_lines: 0,
+            blocks: Vec::new(),
         }
     }
 

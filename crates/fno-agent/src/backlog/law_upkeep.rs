@@ -24,7 +24,7 @@ use crate::law_recheck::{guard_verdict, reading_verdict, Verdict};
 use crate::pr_watch::refresh;
 use crate::question_intake::{run_intake, IntakeRequest};
 
-const USAGE: &str = "usage: fno inbox decisions upkeep run [--apply] [--json] | fno inbox decisions upkeep install [--hour N] [--dry-run] | fno inbox decisions upkeep status [--json] | fno inbox decisions upkeep uninstall";
+const USAGE: &str = "usage: fno inbox decisions upkeep run [--apply] [--json] | fno inbox decisions upkeep install [--hour N] [--dry-run] | fno inbox decisions upkeep propose [--output FILE] | fno inbox decisions upkeep retire --from FILE [--all] | fno inbox decisions upkeep status [--json] | fno inbox decisions upkeep uninstall";
 
 /// After groom's default hour (2), so the nightly passes never race.
 const HOUR_DEFAULT: i64 = 2;
@@ -521,7 +521,7 @@ fn uninstall_agent() -> Value {
 /// (0 answered or acted, 1 the pass could not run, 2 usage).
 pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
     let Some((action, rest)) = argv.split_first() else {
-        eprintln!("fno inbox decisions upkeep: a subcommand is required (run | install | status | uninstall)\n{USAGE}");
+        eprintln!("fno inbox decisions upkeep: a subcommand is required (run | propose | retire | install | status | uninstall)\n{USAGE}");
         return 2;
     };
     match action.as_str() {
@@ -580,6 +580,8 @@ pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
             println!("{}", install_agent(hour, dry_run));
             0
         }
+        "propose" => super::law_prune::run_propose(rest),
+        "retire" => super::law_prune::run_retire(rest),
         "status" => {
             println!("{}", status_json());
             0
@@ -596,72 +598,5 @@ pub(crate) fn run_upkeep(argv: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(fields: Value) -> Value {
-        let mut base = json!({"decision_id": "d-test0001", "subject": "s"});
-        if let (Some(base), Some(over)) = (base.as_object_mut(), fields.as_object()) {
-            for (k, v) in over {
-                base.insert(k.clone(), v.clone());
-            }
-        }
-        base
-    }
-
-    #[test]
-    fn a_quote_free_stale_law_retracts_and_a_quoted_one_only_asks() {
-        let bare = row(json!({}));
-        let quoted = row(json!({"quote": "merge main, never rebase"}));
-        assert_eq!(stale_action(&bare, true), StaleAction::Retract);
-        assert_eq!(stale_action(&quoted, true), StaleAction::Question);
-        // Without apply the pass reports and touches nothing.
-        assert_eq!(stale_action(&bare, false), StaleAction::Report);
-        assert_eq!(stale_action(&quoted, false), StaleAction::Report);
-        // A blank quote is no quote: the user's own words must be real.
-        let blank = row(json!({"quote": "   "}));
-        assert_eq!(stale_action(&blank, true), StaleAction::Retract);
-    }
-
-    #[test]
-    fn same_subject_in_two_laws_reads_as_one_duplicate_group() {
-        // Rows must be law-shaped: is_law reads authority_source and ts.
-        let law = |id: &str, subject: &str| {
-            json!({
-                "decision_id": id,
-                "subject": subject,
-                "authority_source": "operator",
-                "ts": "2026-11-13T00:00:00Z",
-            })
-        };
-        let groups = duplicate_groups(&[
-            law("d-aaa", "Merge Main"),
-            law("d-bbb", "merge main"),
-            law("d-ccc", "other law"),
-        ]);
-        assert_eq!(groups.len(), 1, "{groups:?}");
-        let group = groups.first().expect("one duplicate group");
-        assert_eq!(group["subject"], "merge main");
-        assert_eq!(group["decision_ids"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn plist_renders_the_nightly_apply_command() {
-        let rendered = render_plist("/usr/local/bin/fno", "/usr/local/bin", 3, Some("/repo"));
-        assert!(
-            rendered.contains("<key>StartCalendarInterval</key>"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("<integer>3</integer>"), "{rendered}");
-        assert!(rendered.contains("<string>--apply</string>"), "{rendered}");
-        assert!(rendered.contains("law</string>"), "{rendered}");
-        assert!(rendered.contains("/repo"), "{rendered}");
-    }
-
-    #[test]
-    fn the_door_refuses_an_unknown_subcommand_with_usage() {
-        let code = run_upkeep(&["nope".to_string()]);
-        assert_eq!(code, 2);
-        assert_eq!(run_upkeep(&[]), 2);
-    }
-}
+#[path = "law_upkeep_tests.rs"]
+mod tests;

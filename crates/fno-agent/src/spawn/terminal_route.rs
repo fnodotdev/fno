@@ -15,7 +15,7 @@
 //! unreviewed, or assign a reviewer. "No run ends at green and sits."
 //!
 //! The ladder axis is the NODE, not the run: prior terminals come from the
-//! ledger's per-session rows (graph_node_id + termination_reason), which
+//! per-session run rows (graph_node_id + termination_reason), which
 //! finalize writes before this step runs. A second non-delivery terminal on
 //! one node also asks the lead a question carrying both postmortems (the
 //! pair rule). The claim moves with the route (the claim-handoff
@@ -30,7 +30,7 @@ use crate::distress::HelpClass;
 use serde_json::Value;
 use std::path::Path;
 
-/// Ledger reasons that prove the node can deliver: the budget ladder's
+/// Run-row reasons that prove the node can deliver: the budget ladder's
 /// progress signal (a node that shipped before gets a lead question on its
 /// second budget trip; a node that never shipped is stuck).
 const DELIVERED_REASONS: &[&str] = &[
@@ -41,7 +41,7 @@ const DELIVERED_REASONS: &[&str] = &[
 ];
 
 /// What finalize knows at the terminal; the decision joins these to the
-/// ledger and the journals.
+/// run rows and the journals.
 pub(crate) struct TerminalRouteFacts<'a> {
     pub cwd: &'a Path,
     pub session_id: &'a str,
@@ -64,8 +64,8 @@ pub(crate) struct TerminalRouteFacts<'a> {
 /// Decide, emit, route, and move the claim. Returns the class routed, for
 /// the finalize log line.
 pub(crate) fn route_terminal(f: &TerminalRouteFacts<'_>) -> Option<HelpClass> {
-    let ledger = read_ledger(f.cwd);
-    let (class, rung, evidence) = decide(f, &ledger)?;
+    let runs = crate::loopcheck::run_rows(f.global_events);
+    let (class, rung, evidence) = decide(f, &runs)?;
     let turn_key = format!("terminal:{}", f.reason);
     if terminal_row_exists(f, &turn_key) {
         return None; // idempotent finalize retry: row and route already exist
@@ -103,9 +103,9 @@ pub(crate) fn route_terminal(f: &TerminalRouteFacts<'_>) -> Option<HelpClass> {
 /// (merge unreviewed, or assign a reviewer). DoneAwaitingMerge stays out:
 /// its merge-guard owns the follow-up. Interrupted is absent on purpose
 /// (respected; see the module doc).
-fn decide(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Option<(HelpClass, u64, String)> {
+fn decide(f: &TerminalRouteFacts<'_>, runs: &[Value]) -> Option<(HelpClass, u64, String)> {
     let mine = || -> String { terminal_evidence(f) };
-    let priors = ledger_priors(f, ledger);
+    let priors = run_priors(f, runs);
     let count = |reasons: &[&str]| -> u64 {
         priors
             .iter()
@@ -165,7 +165,7 @@ fn terminal_evidence(f: &TerminalRouteFacts<'_>) -> String {
             &crate::paths::AgentsHome::from_env()
                 .otel_dir()
                 .join("otel.db"),
-            &crate::paths_cli::ledger_json(f.cwd),
+            f.global_events,
             Some(f.session_id),
             f.harness_session_id,
         );
@@ -221,11 +221,10 @@ fn newest_termination_row(f: &TerminalRouteFacts<'_>) -> Option<Value> {
     best.map(|(_, row)| row)
 }
 
-/// Prior ledger rows for the node as (session, reason) pairs, excluding
+/// Prior run rows for the node as (session, reason) pairs, excluding
 /// this run: the node-scoped history the ladders count.
-fn ledger_priors(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Vec<(String, String)> {
-    ledger
-        .iter()
+fn run_priors(f: &TerminalRouteFacts<'_>, runs: &[Value]) -> Vec<(String, String)> {
+    runs.iter()
         .filter_map(|row| {
             let node = row.get("graph_node_id").and_then(Value::as_str)?;
             if node != f.node? {
@@ -242,11 +241,6 @@ fn ledger_priors(f: &TerminalRouteFacts<'_>, ledger: &[Value]) -> Vec<(String, S
             Some((session.to_string(), reason.to_string()))
         })
         .collect()
-}
-
-/// The ledger as JSON rows; unreadable is an empty history.
-fn read_ledger(cwd: &Path) -> Vec<Value> {
-    crate::loopcheck::ledger_file_rows(&crate::paths_cli::ledger_json(cwd))
 }
 
 /// Idempotency: a finalize retry after a partial failure must not re-route.
@@ -454,140 +448,5 @@ fn row_ts(row: &Value) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn led(json: &str) -> Vec<Value> {
-        serde_json::from_str::<Vec<Value>>(json).unwrap()
-    }
-
-    fn facts<'a>(
-        session: &'a str,
-        node: Option<&'a str>,
-        reason: &'a str,
-    ) -> TerminalRouteFacts<'a> {
-        TerminalRouteFacts {
-            cwd: Path::new("/nonexistent-cwd-for-decide-only"),
-            session_id: session,
-            harness_session_id: None,
-            node,
-            reason,
-            postmortem: None,
-            elapsed_min: None,
-            claim_key: None,
-            claim_holder: None,
-            project_events: Path::new("/nonexistent-events"),
-            global_events: Path::new("/nonexistent-events"),
-        }
-    }
-
-    #[test]
-    fn budget_ladder_routes_by_node_history() {
-        // First trip on the node rides the rung-0 resume timer: no prior
-        // Budget terminal on this node in the ledger.
-        let ledger: Vec<Value> = Vec::new();
-        let f = facts("cur", Some("x-n"), "Budget");
-        let (class, rung, _) = decide(&f, &ledger).unwrap();
-        assert_eq!(class, HelpClass::Budget);
-        assert_eq!(rung, 0);
-
-        // Second trip with no delivered step between: a resume burns the cap
-        // again for nothing, so the run routes stuck.
-        let ledger = led(r#"[
-            {"fno_id":"a1","graph_node_id":"x-n","termination_reason":"Budget"},
-            {"fno_id":"a2","graph_node_id":"x-n","termination_reason":"Budget"},
-            {"fno_id":"cur","graph_node_id":"x-n","termination_reason":"Budget"}
-        ]"#);
-        let (class, rung, _) = decide(&f, &ledger).unwrap();
-        assert_eq!(class, HelpClass::Stuck);
-        assert_eq!(rung, 2);
-
-        // Second trip after a delivered step asks the lead with the spend.
-        let ledger = led(r#"[
-            {"fno_id":"a1","graph_node_id":"x-n","termination_reason":"Budget"},
-            {"fno_id":"a2","graph_node_id":"x-n","termination_reason":"DonePRGreen"},
-            {"fno_id":"cur","graph_node_id":"x-n","termination_reason":"Budget"}
-        ]"#);
-        let (class, rung, _) = decide(&f, &ledger).unwrap();
-        assert_eq!(class, HelpClass::Budget);
-        assert_eq!(rung, 1);
-
-        // Rows from other nodes never count as priors: the ladder is
-        // node-scoped.
-        let ledger = led(r#"[
-            {"fno_id":"a1","graph_node_id":"other","termination_reason":"Budget"},
-            {"fno_id":"cur","graph_node_id":"x-n","termination_reason":"Budget"}
-        ]"#);
-        let (class, rung, _) = decide(&f, &ledger).unwrap();
-        assert_eq!(class, HelpClass::Budget);
-        assert_eq!(rung, 0);
-    }
-
-    #[test]
-    fn terminal_evidence_reports_unmetered_cost() {
-        // The row data carries the run's postmortem path: the pair rule
-        // reads it from a prior run's row. Absent reads as null, never an
-        // omitted key.
-        let mut f = facts("cur", Some("x-n"), "Budget");
-        f.postmortem = Some("/tmp/pm-cur.md");
-        let data = terminal_data(
-            &f,
-            &HelpClass::Budget,
-            "terminal Budget",
-            0,
-            "terminal:Budget",
-            "axis=cost value=1.5 cap=0.5",
-        );
-        assert_eq!(
-            data.get("postmortem").and_then(Value::as_str),
-            Some("/tmp/pm-cur.md")
-        );
-        let bare = facts("cur", Some("x-n"), "Budget");
-        let data = terminal_data(
-            &bare,
-            &HelpClass::Budget,
-            "terminal Budget",
-            0,
-            "terminal:Budget",
-            "ev",
-        );
-        assert_eq!(data.get("postmortem").map(Value::is_null), Some(true));
-        let unmetered = facts("session-without-meter", Some("x-n"), "Budget");
-        assert!(terminal_evidence(&unmetered).contains("spend=unmetered"));
-
-        // The pair evidence names both postmortems; a legacy row without
-        // the key reads as unrecorded.
-        let prior = serde_json::json!({
-            "run": "a1",
-            "data": {"kind": "terminal", "postmortem": "/tmp/pm-a1.md"}
-        });
-        let ev = pair_evidence(
-            "x-n",
-            &prior,
-            Some("/tmp/pm-cur.md"),
-            "axis=cost value=1.5 cap=0.5; spend=$1.50",
-        );
-        assert!(ev.contains("postmortems: /tmp/pm-cur.md and /tmp/pm-a1.md"));
-        let legacy = serde_json::json!({"run": "a0", "data": {"kind": "terminal"}});
-        let ev = pair_evidence("x-n", &legacy, None, "terminal Budget on node");
-        assert!(ev.contains("unrecorded (row predates the terminal route)"));
-
-        // The budget axis facts read cap and value off the termination row;
-        // a malformed cap reads as absent while the trip stays real.
-        let row = serde_json::json!({
-            "ts": "2026-10-10T12:00:00Z",
-            "data": {"session_id": "cur", "axis": "cost", "cap": 0.5, "value": 1.5}
-        });
-        let (axis, cap, value) = budget_axis_facts(&row).unwrap();
-        assert_eq!(axis, "cost");
-        assert_eq!(cap.as_deref(), Some("0.5"));
-        assert_eq!(value, "1.5");
-        let bare = serde_json::json!({
-            "ts": "2026-10-10T12:00:00Z",
-            "data": {"session_id": "cur", "axis": "cost", "value": 1.5}
-        });
-        let (axis, cap, _) = budget_axis_facts(&bare).unwrap();
-        assert_eq!(axis, "cost");
-        assert_eq!(cap, None);
-    }
-}
+#[path = "terminal_route_tests.rs"]
+mod tests;

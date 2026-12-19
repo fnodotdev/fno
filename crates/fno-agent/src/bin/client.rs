@@ -4,15 +4,15 @@
 //! call it directly.
 
 use fno_agent::cli_args::SpawnAxes;
-use fno_agent::client::resolve_daemon_bin;
 use fno_agent::client::{
-    call, call_if_running, check_daemon_drift, drift_from_status, ClientError,
+    call, call_if_running, check_daemon_drift, daemon_lane, drift_from_status, ClientError,
 };
 use fno_agent::drift::{drift_warning, DriftState};
 use fno_agent::harness::{AsHarness, Harness};
 use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
+use fno_agent::spawn::pane_origin::{apply_pane_origin_default, seatable_caller_pane};
 use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
@@ -54,15 +54,12 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "detect",
     "digest",
     "distress-scan",
-    "drive",
     "drive-authority",
     "evals-macro",
     "evidence-gate",
     "finalize",
     "fleet-incident",
-    "grid",
     "help",
-    "host",
     "judge",
     "kill-check",
     "lead-checkin",
@@ -91,7 +88,6 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "honesty-sweep",
     "prove-it-verdicts",
     "test-run",
-    "promote",
     "publish-review",
     "reap",
     "roster-reap",
@@ -139,10 +135,26 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
-    fno_agent::legacy_env::adopt();
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Debug breadcrumbs: with `debug = true` in the global config the
+    // invocation names the log and records itself before any door can exit
+    // early.
+    if fno_agent::debug_log::enabled() {
+        let joined = args.join(" ");
+        let path = fno_agent::state_layout::home_of(AgentsHome::from_env().root(), "logs")
+            .join("debug.log");
+        fno_agent::debug_log::note_startup(&path, "fno-agent", &format!("start {joined}"));
+    }
+    if let Some(body) = args
+        .first()
+        .filter(|_| matches!(args.get(1).map(String::as_str), Some("--help" | "-h")))
+        .and_then(|command| fno_agent::usage::machine_door_help(command))
+    {
+        println!("{body}");
+        fno_agent::usage_events::exit_cli(0);
+    }
     run_gh_and_front_doors(&args);
     run_transport_doors(&args);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -162,12 +174,16 @@ fn main() {
             fno_agent::usage_events::exit_cli(code);
         }
     }
-    let args = match fno_agent::spawn_seam::admit_spawn(args) {
-        Ok(args) => args,
+    let admitted = match fno_agent::spawn_seam::admit_spawn(args) {
+        Ok(admitted) => admitted,
         Err(code) => fno_agent::usage_events::exit_cli(code),
     };
+    let args = admitted.argv;
     if let Some(timing) = spawn_timing.as_mut() {
         timing.record_seam();
+        // The basis rides the timing to the claude receipt and the pane row;
+        // every launch lane reads it back through SpawnTiming::model_basis.
+        timing.record_model_basis(admitted.model_basis);
     }
     // Every other client command passes its own seam (agents_seam).
     let command = args.first().cloned().unwrap_or_default();
@@ -281,6 +297,12 @@ fn run_transport_doors(args: &[String]) {
     if args.first().map(String::as_str) == Some("harness-roster") {
         fno_agent::usage_events::exit_cli(fno_agent::harness_roster::run_harness_roster(
             &args[1..],
+        ));
+    }
+    // `user-hours`: refusal-or-ok JSON read of `[user.working_hours]`.
+    if args.first().map(String::as_str) == Some("user-hours") {
+        fno_agent::usage_events::exit_cli(fno_agent::agents_config::run_user_hours(
+            args.get(1..).unwrap_or_default(),
         ));
     }
     // `terminals`: the delivered-terminal vocabulary JSON read; Python's
@@ -436,10 +458,12 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
     // payload reaches the spawned command instead of being captured here.
     // A leaf that rides `status` as its first argument parses its own
     // `--help`; the status usage line would answer for the wrong command.
-    let status_leaf = command == "status"
+    // `compaction outstanding` likewise answers its own `--help`, per leaf.
+    let status_leaf = (command == "status"
         && args
             .get(1)
-            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str()));
+            .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
+        || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
     if !status_leaf && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
@@ -516,6 +540,34 @@ fn spawn_agent_name(params: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// The request fields a receipt's model is resolved from.
+#[derive(serde::Deserialize, Default)]
+struct ReceiptParams {
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    harness_args: Vec<String>,
+    route: Option<String>,
+    cwd: Option<String>,
+}
+
+/// The model a daemon-hosted spawn receipt names, from the request's own
+/// harness, argv and route.
+fn daemon_spawn_model(
+    params: &Value,
+    timing: Option<&fno_agent::spawn_seam::SpawnTiming>,
+) -> fno_agent::receipt_model::ReceiptModel {
+    let req: ReceiptParams = serde_json::from_value(params.clone()).unwrap_or_default();
+    fno_agent::receipt_model::resolve(
+        &req.provider,
+        &req.harness_args,
+        req.route.as_deref(),
+        std::path::Path::new(req.cwd.as_deref().unwrap_or(".")),
+        timing.and_then(|t| t.model_basis()),
+        &[],
+    )
+}
+
 /// The daemon-bound path: build the request, run the client-side ask and
 /// spawn lanes, then forward what is left to the daemon and render it.
 async fn run_daemon_command(
@@ -559,8 +611,7 @@ async fn run_daemon_command(
         }
     }
 
-    // Intercept `spawn` only: `host` and `promote` also map to agent.spawn
-    // and fall through to the daemon RPC unchanged.
+    // Intercept `spawn` only; every other method falls through to the daemon RPC.
     let mut lease = SpawnLease::default();
     if method == "agent.spawn" && command == "spawn" {
         fno_agent::spawn::watcher_probe::probe_client_spawn(&params);
@@ -577,10 +628,11 @@ async fn run_daemon_command(
         // No client-side handler matched: fall through to the daemon RPC below.
     }
 
-    let daemon_bin = resolve_daemon_bin();
     if let Err(code) = stamp_request_cwd(&method, &mut params) {
         return code;
     }
+    let spawn_model =
+        (method == "agent.spawn").then(|| daemon_spawn_model(&params, spawn_timing.as_ref()));
     let DaemonRequest {
         req,
         spawn_gate: daemon_spawn_gate,
@@ -597,11 +649,15 @@ async fn run_daemon_command(
         Err(code) => return code,
     };
 
+    let Some(daemon_lane) = daemon_lane() else {
+        eprintln!("fno-agent: no fno image found");
+        return 1;
+    };
     let call_result = if command == "rm" {
         let Ok(result) = fno_agent::restart_run::rm_after_drift_repair(
             &check_daemon_drift(&home).await,
             fno_agent::restart_run::restart_daemon_for_rm(),
-            call(&home, &daemon_bin, &req),
+            call(&home, &daemon_lane, &req),
         )
         .await
         else {
@@ -609,7 +665,7 @@ async fn run_daemon_command(
         };
         result
     } else {
-        call(&home, &daemon_bin, &req).await
+        call(&home, &daemon_lane, &req).await
     };
     drop(daemon_spawn_gate);
     if matches!(&call_result, Ok(resp) if matches!(resp.payload, ResponsePayload::Ok(_))) {
@@ -628,6 +684,7 @@ async fn run_daemon_command(
                     home: &home,
                     flags: &flags,
                     thread_portal_params: thread_portal_params.as_ref(),
+                    spawn_model,
                 };
                 reply.render(result).await
             }
@@ -815,6 +872,39 @@ fn ask_target(home: &AgentsHome, agent_name: &str) -> Result<bool, i32> {
     ))
 }
 
+/// One demote policy for both spawn checks: a refused derived placement
+/// steps down a rung and re-checks (split, then new portal, then none); a
+/// typed placement still refuses the birth. `Some` is the exit code the
+/// caller returns.
+fn demote_derived_or_fail(
+    params: &mut Value,
+    agent_name: &str,
+    host: Option<&str>,
+    refusal: &impl std::fmt::Display,
+) -> Option<i32> {
+    use fno_agent::spawn_portal::{check_before_birth, demote_derived_placement, Demoted};
+    let mut refusal = refusal.to_string();
+    loop {
+        match demote_derived_placement(params) {
+            None => {
+                eprintln!("{refusal}");
+                return Some(2);
+            }
+            Some(Demoted::Plain) => {
+                eprintln!("hand-off placement refused, spawning without one: {refusal}");
+                return None;
+            }
+            Some(Demoted::NewPortal) => {
+                eprintln!("hand-off split refused, opening a new portal instead: {refusal}");
+                match check_before_birth(params, agent_name, host) {
+                    Ok(()) => return None,
+                    Err(next) => refusal = next.to_string(),
+                }
+            }
+        }
+    }
+}
+
 /// The client-side `spawn`: `Some(exit)` when a client lane took the spawn,
 /// `None` when it falls through to the daemon RPC.
 fn run_client_spawn(
@@ -830,30 +920,68 @@ fn run_client_spawn(
         Err(code) => return Some(code),
     };
     let substrate = substrate.as_str();
-    let params: &Value = params;
     let agent_name: &str = agent_name;
     if let Some(code) = relay_client_spawn(home, args, params, agent_name, substrate, lease) {
         return Some(code);
     }
+    // A relay checked for the host it picked. Every other lane is born here.
+    if substrate == "bg" {
+        if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
+        {
+            // A hand-off's derived placement demotes: strip it, name why,
+            // and let the succession launch as a plain spawn. Typed
+            // placements keep today's refusal.
+            if let Some(code) = demote_derived_or_fail(params, agent_name, None, &refusal) {
+                return Some(code);
+            }
+        }
+    }
+    let params: &Value = params;
     // A DEFAULT never opens a view: a bare spawn is a paneless thread,
     // inside a mux or out. Only an explicit placement flag opens
-    // anything, and it opens through place_thread_portal_after_spawn.
+    // anything, and it opens through spawn_portal::place_after_birth. A
+    // bare hand-off is the one derived exception: the successor splits
+    // beside the predecessor's cell, and a mux that refuses the derived
+    // view demotes it above rather than failing the succession.
+    let mut thread_params: Option<Value> = None;
     if substrate == "pane" {
         // 4a-G2: the `pane` substrate (the default) is mux-hosted, and
         // the pane spine answers every harness arm itself - the Python
         // bounce this branch kept for unseated shapes is deleted.
         let promotion = lease.promotion.as_ref();
         let caller_session = fno_agent::spawn_promote::gate_input(promotion).caller_session;
-        return Some(fno_agent::spawn_guard::run_guarded_pane(
+        let code = fno_agent::spawn_guard::run_guarded_pane(
             params,
             agent_name,
             caller_session.as_deref(),
             || {
-                let code = fno_agent::pane_spawn::run_pane_spawn(home, params, agent_name, args);
+                let model_basis = spawn_timing
+                    .as_deref()
+                    .and_then(|t| t.model_basis())
+                    .map(str::to_string);
+                let code = fno_agent::pane_spawn::run_pane_spawn(
+                    home,
+                    params,
+                    agent_name,
+                    args,
+                    model_basis,
+                );
                 fno_agent::spawn_promote::settle(promotion, code, agent_name)
             },
-        ));
+        );
+        // An automated pane the mux refused at the tab cap leaves no pane
+        // behind: the same worker spawns as a thread below.
+        if code != fno_agent::pane_spawn::EXIT_PANE_TAB_FULL {
+            return Some(code);
+        }
+        let mut thread = params.clone();
+        if let Some(map) = thread.as_object_mut() {
+            map.insert("substrate".into(), Value::String("thread".into()));
+            map.remove("bounded_placement");
+        }
+        thread_params = Some(thread);
     }
+    let params: &Value = thread_params.as_ref().unwrap_or(params);
     // An --account spawn is decided inside maybe_run_spawn: the seam's
     // stamp names the account it applied; a spawn no arm takes falls
     // through to the daemon RPC.
@@ -873,8 +1001,8 @@ fn run_client_spawn(
         // A placement failure never recolors the spawn verdict: the
         // receipt is the truth, the worker is live, and a nonzero here
         // reads as spawn failure to a retrying caller - a duplicate.
-        if let Err(detail) = place_thread_portal_after_spawn(params, agent_name) {
-            eprintln!("{detail}");
+        if let Some(line) = fno_agent::spawn_portal::place_after_birth(params, agent_name, None) {
+            eprintln!("{line}");
         }
     }
     Some(code)
@@ -913,8 +1041,8 @@ fn admit_client_spawn(
     if substrate == "thread" {
         substrate = "bg".to_string();
     }
-    if let Err(message) = validate_spawn_placement(params, &substrate) {
-        eprintln!("{message}");
+    if let Err(refusal) = fno_agent::spawn_portal::admit(params, &substrate) {
+        eprintln!("{refusal}");
         return Err(2);
     }
     // Trust preflight: refuse an untrusted claude workspace before the
@@ -937,6 +1065,7 @@ fn admit_client_spawn(
     if lease.promotion.is_none() {
         fno_agent::spawn_promote::raw_role_pair_gate(params)?;
     }
+
     Ok(substrate)
 }
 
@@ -945,7 +1074,7 @@ fn admit_client_spawn(
 fn relay_client_spawn(
     home: &AgentsHome,
     args: &[String],
-    params: &Value,
+    params: &mut Value,
     agent_name: &str,
     substrate: &str,
     lease: &SpawnLease,
@@ -1013,6 +1142,18 @@ fn relay_client_spawn(
         }
     };
     let t = target?;
+    if substrate == "bg" {
+        if let Err(refusal) =
+            fno_agent::spawn_portal::check_before_birth(params, agent_name, Some(&t.host))
+        {
+            // The remote's mux refused the placement. A derived hand-off
+            // placement demotes here too, re-checking each rung there.
+            if let Some(code) = demote_derived_or_fail(params, agent_name, Some(&t.host), &refusal)
+            {
+                return Some(code);
+            }
+        }
+    }
     let strip = if substrate == "pane" {
         fno_agent::spawn_place::PANE_STRIP
     } else {
@@ -1027,18 +1168,20 @@ fn relay_client_spawn(
         if was_pinned { "" } else { " (least-loaded)" }
     );
     let code = fno_agent::spawn_remote::run(&tail);
-    if code == 0 && substrate == "bg" {
-        if let Err(detail) = place_thread_portal_after_spawn(params, agent_name) {
-            eprintln!("{detail}");
-        }
-    }
-    // The receipt's last line names the host: a lead reading the
-    // tail sees where the spawn went without scrolling.
+    // The receipt's tail names the host, and the portal under it: a lead
+    // reading the tail sees where the spawn went without scrolling.
     eprintln!(
         "{}",
         fno_agent::spawn_place::receipt_line(&t.host, how, code)
     );
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
+    if code == 0 && substrate == "bg" {
+        if let Some(line) =
+            fno_agent::spawn_portal::place_after_birth(params, agent_name, Some(&t.host))
+        {
+            eprintln!("{line}");
+        }
+    }
     Some(code)
 }
 
@@ -1166,6 +1309,14 @@ fn hold_daemon_spawn_gate(
     }
     drop(lease.roster_scope.take());
     gate_result.map_err(|refusal| {
+        // The caller holds this refusal, so the first-turn watch owes it no
+        // "stuck at gate" notice for the same launch.
+        fno_agent::spawn_watch::settle_gate_refusal(
+            home,
+            fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+            agent_name,
+            &refusal,
+        );
         if let Some(receipt) = &refusal.receipt {
             println!("{receipt}");
         }
@@ -1198,6 +1349,9 @@ struct DaemonReply<'run> {
     home: &'run AgentsHome,
     flags: &'run RenderFlags,
     thread_portal_params: Option<&'run Value>,
+    /// The model a daemon-hosted spawn runs on, resolved from the request
+    /// before the daemon answers; the daemon's own answer wins when it names one.
+    spawn_model: Option<fno_agent::receipt_model::ReceiptModel>,
 }
 
 impl DaemonReply<'_> {
@@ -1230,6 +1384,9 @@ impl DaemonReply<'_> {
         if command == "rename" {
             fno_agent::rename::stamp_title_push(self.home, &mut result);
         }
+        if let (Some(model), Some(obj)) = (&self.spawn_model, result.as_object_mut()) {
+            model.stamp(obj);
+        }
         self.print(&result);
         // Keep drift warnings on read/removal commands stderr-only; `call`
         // already ensured a daemon, so only these commands pay the probe.
@@ -1247,8 +1404,10 @@ impl DaemonReply<'_> {
         // portal places here, after the receipt, exactly as the
         // client-side lanes do.
         if let Some(place_params) = self.thread_portal_params {
-            if let Err(detail) = place_thread_portal_after_spawn(place_params, self.agent_name) {
-                eprintln!("{detail}");
+            if let Some(line) =
+                fno_agent::spawn_portal::place_after_birth(place_params, self.agent_name, None)
+            {
+                eprintln!("{line}");
             }
         }
         0
@@ -1346,72 +1505,6 @@ fn report_call_failure(command: &str, agent_name: &str, home: &AgentsHome, e: &C
     1
 }
 
-fn validate_spawn_placement(params: &Value, substrate: &str) -> Result<(), String> {
-    // R1: one typed read of the placement block at this boundary. A
-    // field of an unexpected JSON type lands on None, the same answer a
-    // misspelled or absent key gave the string-key reads this replaces.
-    #[derive(serde::Deserialize, Default)]
-    struct PlacementParams {
-        squad: Option<String>,
-        split: Option<String>,
-        at: Option<String>,
-        tab: Option<String>,
-        portal: Option<u8>,
-        portal_new: Option<bool>,
-    }
-    let p: PlacementParams = serde_json::from_value(params.clone()).unwrap_or_default();
-    let squad = p.squad.as_deref();
-    let split = p.split.as_deref();
-    let at = p.at.as_deref();
-    let tab = p.tab.as_deref();
-    let portal = p.portal;
-    let portal_new = p.portal_new == Some(true);
-
-    if squad.is_some_and(|name| name.trim().is_empty()) {
-        return Err("--workspace/-s needs a nonblank workspace name".into());
-    }
-    // A portal is the pane a thread hosts: the placement flags are
-    // legal for a thread WHEN --portal names it (an index, or `new` where
-    // the server picks the index), refused for a bare thread where they
-    // mean nothing. Mirrors Python's placement_refusal, the one contract
-    // both runtimes read; the portal's 0-255 range is enforced at the
-    // parse arm, so a bad index never reaches this check.
-    if (portal.is_some() || portal_new) && substrate != "bg" {
-        return Err(
-            "--portal applies only to the thread lane; a pane hosts its \
-             own geometry and headless hosts no session at all"
-                .into(),
-        );
-    }
-    if at.is_some() && substrate == "bg" {
-        return Err("--at needs --as pane (a thread has no calling pane)".into());
-    }
-    let placement_requested = squad.is_some() || split.is_some() || at.is_some() || tab.is_some();
-    if placement_requested && substrate == "bg" && portal.is_none() && !portal_new {
-        return Err("--workspace/-s, --split/-x, and --tab on the \
-             thread lane need --portal N|new: a thread hosts no pane until a portal \
-             opens one, so the placement has nothing to place"
-            .into());
-    }
-    if placement_requested && portal.is_none() && !portal_new && substrate != "pane" {
-        return Err(
-            "--workspace/-s, --split/-x, --at, and --tab apply only to the pane lane \
-             (thread/headless have no pane geometry)"
-                .into(),
-        );
-    }
-    if split.is_some_and(|direction| !matches!(direction, "left" | "right" | "up" | "down")) {
-        return Err(format!(
-            "--split/-x must be left, right, up, or down (got {:?})",
-            split.unwrap_or_default()
-        ));
-    }
-    if tab.is_some_and(|selector| selector.trim().is_empty()) {
-        return Err("--tab needs a nonblank selector or pane-group name".into());
-    }
-    Ok(())
-}
-
 fn effective_spawn_message(message: &str, substrate: &str) -> String {
     if substrate == "pane" {
         message.to_owned()
@@ -1434,115 +1527,6 @@ fn effective_spawn_message(message: &str, substrate: &str) -> String {
 /// - no resolvable / unknown provider: stderr usage error + exit 2.
 ///
 /// Returns `Some(exit_code)` when handled client-side, `None` to fall through.
-/// One-call portal placement on the Rust lanes, the twin of the
-/// Python `thread_portal.place_thread_portal`: a thread spawn with
-/// `--portal` ends with the portal open, through the same `fno mux thread`
-/// reach a manual second command would type. The worker is already live, so
-/// a placement failure is reported AFTER the spawn receipt and never
-/// un-spawns anyone; the exit code stays the spawn's, because a nonzero
-/// here reads as spawn failure to a retrying caller - a duplicate worker.
-fn place_thread_portal_after_spawn(params: &Value, name: &str) -> Result<(), String> {
-    // R1: the portal pick rides one typed read, the twin of the
-    // validator's placement struct.
-    #[derive(serde::Deserialize, Default)]
-    struct PortalParams {
-        portal: Option<u8>,
-        portal_new: Option<bool>,
-    }
-    let p: PortalParams = serde_json::from_value(params.clone()).unwrap_or_default();
-    let portal = p.portal;
-    let portal_new = p.portal_new == Some(true);
-    if portal.is_none() && !portal_new {
-        return Ok(());
-    }
-    // The word --portal named: an index, or `new` for the server-picked
-    // next free one. The literal forwards; this caller never computes an
-    // index from a render (portals.md's repoint race).
-    let portal_word = portal
-        .map(|p| p.to_string())
-        .unwrap_or_else(|| "new".into());
-    // `--from current` names the calling pane: resolve it HERE, where
-    // FNO_PANE still names the pane the spawn ran inside, and ride the
-    // plain `--at` anchor the server splits beside. The literal never
-    // forwards - the thread door has no calling pane to resolve it with.
-    let mut from_current = false;
-    if params.get("from").and_then(Value::as_str).map(str::trim) == Some("current") {
-        from_current = true;
-    }
-    let mut args = vec![
-        "mux".to_string(),
-        "thread".to_string(),
-        name.to_string(),
-        "--portal".to_string(),
-        portal_word.clone(),
-    ];
-    for (flag, key) in [
-        ("--workspace", "squad"),
-        ("--split", "split"),
-        ("--at", "at"),
-        ("--tab", "tab"),
-        ("--from", "from"),
-    ] {
-        if from_current && key == "from" {
-            continue;
-        }
-        if let Some(v) = params.get(key).and_then(|v| v.as_str()) {
-            if !v.is_empty() {
-                args.push(flag.to_string());
-                args.push(v.to_string());
-            }
-        }
-    }
-    if from_current {
-        let fno_pane = std::env::var("FNO_PANE")
-            .ok()
-            .and_then(|s| s.trim().trim_start_matches('%').parse::<u64>().ok());
-        match fno_pane {
-            Some(pane) => {
-                args.push("--at".to_string());
-                args.push(pane.to_string());
-            }
-            None => {
-                return Err(format!(
-                    "--from current needs a calling pane; run the spawn \
-                     inside a mux pane (FNO_PANE unset) or name the cell: \
-                     `--from portal N` / `--from <worker>`"
-                ));
-            }
-        }
-    }
-    let out = std::process::Command::new(fno_agent::scrape::fno_bin())
-        .args(&args)
-        .output()
-        .map_err(|e| {
-            format!(
-                "portal {portal_word} placement failed: {e} (the worker is live; \
-                 place it with 'fno mux thread {name} --portal {portal_word}')"
-            )
-        })?;
-    if !out.status.success() {
-        let raw = if out.stderr.is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        };
-        let detail = String::from_utf8_lossy(raw).trim().to_string();
-        let detail = if detail.is_empty() {
-            "no output".to_string()
-        } else {
-            detail
-        };
-        return Err(format!(
-            "portal {portal_word} placement failed: {detail} (the worker is live; \
-             place it with 'fno mux thread {name} --portal {portal_word}')"
-        ));
-    }
-    if !out.stdout.is_empty() {
-        print!("{}", String::from_utf8_lossy(&out.stdout));
-    }
-    Ok(())
-}
-
 fn maybe_run_spawn(
     home: &AgentsHome,
     params: &Value,
@@ -1607,6 +1591,12 @@ fn client_spawn(
         .flat_map(|r| r.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .collect();
 
+    // The compose's model-pin basis, read before the gate guard consumes the
+    // timing: it rides into the claude lane's receipt and row write.
+    let model_basis = spawn_timing
+        .as_deref()
+        .and_then(|t| t.model_basis())
+        .map(str::to_string);
     let mut gate_guard = admit_spawn(
         home,
         params,
@@ -1619,7 +1609,7 @@ fn client_spawn(
     )?;
     if seed.sandboxed {
         if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, &seed.cwd) {
-            eprintln!("fno-agent spawn: [sandbox] devcontainer refused: {reason}");
+            eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
             if let Some(g) = gate_guard.as_mut() {
                 g.release();
             }
@@ -1644,6 +1634,8 @@ fn client_spawn(
             &harness_args,
             route.as_ref(),
             sandbox_settings.as_deref(),
+            params.pointer("/role").and_then(Value::as_str),
+            model_basis.as_deref(),
         ),
         output_format: output_format.as_deref(),
     };
@@ -1937,8 +1929,9 @@ fn spawn_worker_cwd(params: &Value, substrate: &str) -> Result<(std::path::PathB
         return Ok((std::path::PathBuf::new(), false));
     }
     let caller = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // An explicit --cwd (or the node's worktree, spawn_bare's render)
-    // wins over the node row's recorded checkout, as on the daemon path.
+    // An explicit --cwd (or spawn_bare's render answer: the node's worktree,
+    // or the project checkout for a tree the render found fresh) wins over
+    // the node row's recorded checkout, as on the daemon path.
     let node_cwd = match params.get("cwd") {
         Some(_) => Ok(None),
         None => fno_agent::spawn_cwd::node_cwd_or_refuse(params, &caller),
@@ -2037,6 +2030,12 @@ fn run_spawn_gate(
     }) {
         Ok(g) => Ok(g),
         Err(refusal) => {
+            fno_agent::spawn_watch::settle_gate_refusal(
+                home,
+                fno_agent::spawn_promote::caller_session_id(home).as_deref(),
+                name,
+                &refusal,
+            );
             // One line by default; the receipt rides --json.
             if params.get("json_out").and_then(Value::as_bool) == Some(true) {
                 if let Some(receipt) = &refusal.receipt {
@@ -2059,6 +2058,8 @@ fn spawn_claude_flags<'a>(
     harness_args: &'a [String],
     route: Option<&'a fno_agent::spawn_route::Route>,
     settings: Option<&'a str>,
+    role: Option<&'a str>,
+    model_basis: Option<&'a str>,
 ) -> fno_agent::claude_ask::HarnessFlags<'a> {
     fno_agent::claude_ask::HarnessFlags {
         add_dir: None,
@@ -2073,6 +2074,8 @@ fn spawn_claude_flags<'a>(
             settings: &r.settings,
         }),
         settings,
+        role,
+        model_basis,
     }
 }
 
@@ -2107,6 +2110,32 @@ macro_rules! emit {
         }
         Some(outcome.exit_code)
     }};
+}
+
+/// A lane's JSON receipt with the model the worker runs on stamped in.
+macro_rules! emit_receipt {
+    ($call:expr, $provider:expr, $outcome:expr) => {{
+        let mut outcome = $outcome;
+        outcome.stdout = receipt_model_of($call, $provider).stamp_line(&outcome.stdout);
+        emit!(outcome)
+    }};
+}
+
+fn receipt_model_of(
+    call: &SpawnCall<'_>,
+    provider: &str,
+) -> fno_agent::receipt_model::ReceiptModel {
+    fno_agent::receipt_model::resolve(
+        provider,
+        call.harness_args,
+        serde_json::from_value::<ReceiptParams>(call.params.clone())
+            .unwrap_or_default()
+            .route
+            .as_deref(),
+        call.cwd,
+        call.claude_flags.model_basis,
+        call.route_env,
+    )
 }
 
 /// Launch an admitted spawn on its substrate's lane. `None` hands the spawn
@@ -2162,9 +2191,13 @@ fn launch_thread_lane(
         "claude" => launch_claude_thread(call, gate_guard),
         "opencode" => launch_opencode_thread(call, gate_guard),
         // footnote (ACP) and muse (MSP): an fno-owned host holds the session.
-        h @ ("footnote" | "muse") => emit!(fno_agent::thread_host::dispatch(
-            home, h, "bg", name, message, from_name, cwd, timeout, params
-        )),
+        h @ ("footnote" | "muse") => emit_receipt!(
+            call,
+            h,
+            fno_agent::thread_host::dispatch(
+                home, h, "bg", name, message, from_name, cwd, timeout, params
+            )
+        ),
         // Codex thread is supervisor-hosted by the daemon. Returning `None`
         // preserves the request's `substrate=thread` so the daemon can own the
         // held app-server process and register its full thread identity.
@@ -2189,7 +2222,10 @@ fn launch_thread_lane(
                 eprint!("{}", outcome.stderr);
             }
             if !outcome.stdout.is_empty() {
-                print!("{}", outcome.stdout);
+                print!(
+                    "{}",
+                    receipt_model_of(call, other).stamp_line(&outcome.stdout)
+                );
             }
             // The row exists once dispatch returned: release the gate now,
             // like the claude arm, so a waiter never queues behind this
@@ -2272,7 +2308,10 @@ fn launch_claude_thread(
         timeout,
         route_env,
         None,
-        None,
+        fno_agent::claude_ask::route_default_permission_mode(
+            claude_flags.passthrough,
+            route.and_then(|r| r.permission_mode.as_deref()),
+        ),
         route.and_then(|r| r.effort.as_deref()),
         claude_flags,
         surface_cwd,
@@ -2297,7 +2336,10 @@ fn launch_claude_thread(
         eprint!("{}", outcome.stderr);
     }
     if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
+        print!(
+            "{}",
+            receipt_model_of(call, "claude").stamp_line(&outcome.stdout)
+        );
     }
     // Flush the receipt BEFORE the bounded QoS roster poll so
     // line-parsing consumers never wait on the demotion.
@@ -2366,21 +2408,32 @@ fn launch_opencode_thread(
         }
         return Some(2);
     }
-    emit!(fno_agent::opencode_serve::dispatch_opencode_serve(
-        home,
-        name,
-        message,
-        from_name,
-        cwd,
-        model,
-        route.and_then(|r| r.effort.as_deref()),
-        params.get("node").and_then(|v| v.as_str()),
-    ))
+    emit_receipt!(
+        call,
+        "opencode",
+        fno_agent::opencode_serve::dispatch_opencode_serve(
+            home,
+            name,
+            message,
+            from_name,
+            cwd,
+            model,
+            route.and_then(|r| r.effort.as_deref()),
+            params.get("node").and_then(|v| v.as_str()),
+        )
+    )
 }
 
 /// The one-shot lanes of the vendor CLIs: each runs one turn to completion
 /// and exits. Model selection rides each lane's own config.
 fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
+    // stdout is the worker's reply on every one-shot, so the model rides stderr.
+    let model = receipt_model_of(call, provider);
+    eprintln!(
+        "spawn: harness={provider} model={} model_basis={}",
+        model.model.as_deref().unwrap_or("unnamed"),
+        model.basis
+    );
     use fno_agent::claude_ask::{dispatch_claude_headless, ClaudeHome};
     use fno_agent::gemini_ask::dispatch_gemini_once;
     use fno_agent::opencode_ask::dispatch_opencode_once;
@@ -2393,6 +2446,7 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
         cwd,
         timeout,
         harness_args,
+        route,
         route_env,
         claude_flags,
         output_format,
@@ -2414,7 +2468,10 @@ fn launch_headless_lane(call: &SpawnCall<'_>, provider: &str) -> Option<i32> {
                 false,
                 timeout,
                 None,
-                None,
+                fno_agent::claude_ask::route_default_permission_mode(
+                    claude_flags.passthrough,
+                    route.and_then(|r| r.permission_mode.as_deref()),
+                ),
                 None,
                 output_format,
                 claude_flags,
@@ -2466,9 +2523,10 @@ fn launch_codex_headless(call: &SpawnCall<'_>) -> Option<i32> {
         false,
         call.timeout,
         None,
-        None,
+        call.route.and_then(|r| r.effort.as_deref()),
         None,
         call.harness_args,
+        call.route.and_then(|r| r.codex.as_ref()),
     );
     if let Some(receipt) = daemon_receipt.as_ref() {
         fno_agent::codex_ask::append_daemon_receipt(&mut outcome, receipt);
@@ -2581,33 +2639,6 @@ fn unresolvable_ask_exit(params: &Value, name: &str) -> i32 {
     };
     eprintln!("{}", msg);
     2
-}
-
-/// One-line pointers for the commands retired at G4: the grid, the
-/// WebSocket drive surface, and the interactive daemon PTY hosting behind
-/// `host`/`promote` moved to the mux. Returns `None` for a live command. Callers
-/// print the pointer and exit non-zero so a script never reads a retired command
-/// as a silent success (AC5-EDGE).
-fn retired_command_pointer(command: &str) -> Option<&'static str> {
-    match command {
-        "grid" => Some(
-            "fno agent grid was retired at G4: agent panes now live in the mux. \
-             Open `fno mux`, or script panes with `fno mux pane ls|read|run|send|wait|kill`.",
-        ),
-        "drive" => Some(
-            "fno agent drive was retired at G4: drive an agent pane in the mux. \
-             Use `fno mux pane send <pane> --raw ...` for keystrokes (without --raw the payload is wrapped in an <fno_mail> envelope), or open `fno mux` and type into the pane.",
-        ),
-        "host" => Some(
-            "fno agent host was retired at G4: open `fno mux` (the spawn command \
-             launches in the mux itself; the lane template owns the placement).",
-        ),
-        "promote" => Some(
-            "fno agent promote is now fno agent hq promote <session> --scope <scope>; \
-             the old pane command was retired at G4 (a spawn lands in the mux by default).",
-        ),
-        _ => None,
-    }
 }
 
 /// Dispatch `fno-agent status`: probe an already-running daemon and print its
@@ -3086,237 +3117,15 @@ fn reap_plan(only_done: bool) -> ReapPlan {
     }
 }
 
+// src/bin/*.rs files are bin targets, so the siblings live under tests/ to
+// stay undiscovered.
 #[cfg(test)]
-mod reap_tests {
-    use super::*;
-
-    /// The scope contract the merge hold names: a scoped `--done` run runs
-    /// the done/eval pass alone. The unscoped run keeps both sidelines.
-    #[test]
-    fn a_done_scoped_reap_runs_neither_sideline_sweep() {
-        let plan = reap_plan(true);
-        assert!(!plan.teams, "a scoped run never sweeps teams");
-        assert!(!plan.mux_tabs, "a scoped run never sweeps mux tabs");
-        let plain = reap_plan(false);
-        assert!(plain.teams && plain.mux_tabs, "the unscoped run keeps both");
-    }
-}
+#[path = "tests/reap_tests.rs"]
+mod reap_tests;
 
 #[cfg(test)]
-mod spawn_parse_tests {
-    use super::*;
-
-    /// The bare hand-off (`spawn --promote <scope> --hand-off`, no `--name`)
-    /// parses without a name: the seam skips the mint for a hand-off on
-    /// purpose, and the settle draw fills the name at plan. Every other
-    /// nameless spawn still demands a name at the parse.
-    #[test]
-    fn a_bare_hand_off_parses_without_a_name() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--print"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (method, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(method, "agent.spawn");
-        assert!(params.get("name").is_none(), "the draw owns the name");
-        assert_eq!(params["promote"], serde_json::json!(["alpha"]));
-        assert_eq!(params["hand_off"], serde_json::json!(true));
-    }
-
-    #[test]
-    fn a_dry_run_flag_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--dry-run"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert!(params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-    }
-
-    /// The equals-form incident: an owned scalar flag reached
-    /// the unowned-passthrough arm (it contains `=`), so `--dry-run=true`
-    /// rode the harness argv and the spawn LAUNCHED - the exact opposite of
-    /// what the caller asked. The equals form must parse like the space form.
-    #[test]
-    fn an_equals_form_dry_run_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off", "--dry-run=true"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        // The parse only ever inserts true, so presence pins the value.
-        assert!(params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-        assert!(
-            !params
-                .as_object()
-                .is_some_and(|m| m.contains_key("harness_args")),
-            "the flag must never ride the harness argv"
-        );
-    }
-
-    #[test]
-    fn an_equals_form_false_scalar_parses_as_absent() {
-        let rest: Vec<String> = ["--name", "w", "--dry-run=false", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("dry_run")));
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("harness_args")));
-    }
-
-    #[test]
-    fn an_equals_form_scalar_with_a_non_bool_refuses() {
-        let rest: Vec<String> = ["--name", "w", "--dry-run=maybe", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert!(err.contains("true or false"), "got: {err}");
-    }
-
-    #[test]
-    fn an_equals_form_hand_off_parses_into_the_spawn_params() {
-        let rest: Vec<String> = ["--promote", "alpha", "--hand-off=true"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(params["hand_off"], serde_json::json!(true));
-        assert!(!params
-            .as_object()
-            .is_some_and(|m| m.contains_key("harness_args")));
-    }
-
-    /// The unowned-flag law keeps its edge: a foreign equals-form flag still
-    /// rides the harness argv verbatim, and the harness's own scalar pairs
-    /// forward through the harness-args arm.
-    #[test]
-    fn an_unowned_equals_form_flag_still_rides_the_harness_argv() {
-        let rest: Vec<String> = ["--name", "w", "--dangerously-skip-permissions=true", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(
-            params.pointer("/harness_args"),
-            Some(&serde_json::json!(["--dangerously-skip-permissions=true"]))
-        );
-    }
-
-    #[test]
-    fn an_explicit_spawned_by_marks_the_relay_leg() {
-        // The ssh relay's carried parent edge stamps the explicit marker the
-        // placement guard reads; ambient provenance never claims it.
-        let rest: Vec<String> = ["--name", "quinlan@mbp3", "--spawned-by", "s-parent", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(
-            params.get("spawned_by_session"),
-            Some(&serde_json::json!("s-parent"))
-        );
-        assert_eq!(
-            params.get("spawned_by_explicit"),
-            Some(&serde_json::json!(true))
-        );
-    }
-
-    #[test]
-    fn a_nameless_spawn_without_a_hand_off_still_refuses() {
-        let err = build_request("spawn", &[]).unwrap_err();
-        assert_eq!(err, "spawn needs a <name> or --name");
-        let bare_hand_off: Vec<String> = ["--hand-off"].iter().map(|s| s.to_string()).collect();
-        let err = build_request("spawn", &bare_hand_off).unwrap_err();
-        assert_eq!(err, "spawn needs a <name> or --name");
-    }
-
-    #[test]
-    fn unowned_space_form_before_the_prompt_refuses() {
-        // `spawn w --resume abc msg`: --resume in space form, before the
-        // prompt, is the retired passthrough spelling (amends the passthrough
-        // law): it refuses and points at the two legal forms.
-        let rest: Vec<String> = ["w", "--resume", "abc", "msg"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert!(
-            err.contains("space form"),
-            "the refusal names the retired spelling: {err}"
-        );
-    }
-
-    #[test]
-    fn a_portal_new_spawn_parses_the_wire_key() {
-        // `--portal new` asks the server for the next free index: the
-        // literal rides `portal_new` so no caller ever computes an index
-        // from a stale render (the portals.md repoint race). An index
-        // still rides `portal`, and a word that is neither refuses with
-        // the thread door's wording. The asserts walk the object's
-        // entries: no string-key read, no slice indexing.
-        let find = |params: &Value, key: &str| {
-            params
-                .as_object()
-                .expect("spawn params are an object")
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v.clone())
-        };
-        let rest: Vec<String> = ["--name", "kite", "--portal", "new", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(find(&params, "portal_new"), Some(serde_json::json!(true)));
-        assert_eq!(
-            find(&params, "portal"),
-            None,
-            "no index is computed client-side"
-        );
-        let rest: Vec<String> = ["--name", "kite", "--portal", "2", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let (_, params) = build_request("spawn", &rest).unwrap();
-        assert_eq!(find(&params, "portal"), Some(serde_json::json!(2)));
-        let rest: Vec<String> = ["--name", "kite", "--portal", "left", "fix"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let err = build_request("spawn", &rest).unwrap_err();
-        assert_eq!(err, "--portal takes an index 0-255 or new");
-    }
-
-    #[test]
-    fn a_portal_new_thread_counts_as_a_named_portal_for_the_gates() {
-        // `--portal new` satisfies the thread lane's portal gates exactly
-        // like an explicit index: legal on the thread lane, a named portal
-        // for the placement flags, refused on the pane lane.
-        let params = serde_json::json!({"portal_new": true});
-        validate_spawn_placement(&params, "bg").expect("new places on the thread lane");
-        validate_spawn_placement(&params, "pane")
-            .expect_err("a portal belongs to the thread lane only");
-        let placed = serde_json::json!({"portal_new": true, "split": "left"});
-        validate_spawn_placement(&placed, "bg")
-            .expect("new names the portal the placement flags need");
-        let bare: serde_json::Value = serde_json::json!({"split": "left"});
-        let err = validate_spawn_placement(&bare, "bg").unwrap_err();
-        assert!(
-            err.contains("--portal"),
-            "a bare thread still refuses without a portal: {err}"
-        );
-    }
-}
+#[path = "tests/spawn_parse_tests.rs"]
+mod spawn_parse_tests;
 
 /// `fno-agent roster-reap`: the roster-side sweep (gap one). Dry-run
 /// by default; `--apply` executes. Takes only --json/--apply.
@@ -3845,9 +3654,9 @@ fn apply_request_axes(
     }
     if let Some(axes) = axes {
         if let Some(v) = &axes.provider {
-            // Spawn never reaches here with a value (scan refuses the axis
-            // tokens up front); the arm stays a named refusal should the
-            // strip ever regress.
+            // Spawn never reaches here with a value (scan skips the axis
+            // tokens; the tombstone above is the real gate); the arm stays a
+            // named refusal should the strip ever regress.
             if KNOWN_PROVIDERS.contains(&v.as_str()) || v == "agy" || "opencode" == v {
                 return Err(format!("{v} is a harness, not a provider; use --harness {v}").into());
             }
@@ -3936,7 +3745,7 @@ fn parse_axis_flag(
         // The portal placement trio, same spellings the mux
         // thread command uses. Parsed here so the default Rust runtime
         // accepts what the help advertises; the placement itself runs
-        // after the spawn receipt (place_thread_portal_after_spawn).
+        // after the spawn receipt (spawn_portal::place_after_birth).
         "--portal" => {
             let raw = str_arg(it, "--portal")?;
             match raw.as_str().and_then(|s| s.parse::<u8>().ok()) {
@@ -3995,8 +3804,8 @@ fn parse_seat_flag(
     match a {
         // The named cell a split halves (spawn only): `portal N`, a
         // worker name, or `current`. `current` stays literal here: the
-        // placement layer resolves it from FNO_PANE when the spawn ran
-        // inside a pane. Every other command's `--from` is promote's
+        // pane spine and the mux thread door each resolve it from FNO_PANE
+        // when the spawn ran inside a pane. Every other command's `--from` is promote's
         // resume pointer below.
         "--from" if command == "spawn" => {
             params.insert("from".into(), str_arg(it, "--from")?);
@@ -4457,15 +4266,19 @@ fn finish_spawn_request(
     // `thread` and `headless` never touch the daemon's PTY host. An
     // unknown provider keeps today's behavior (the daemon's
     // provider_for_pty errors as before).
-    fno_agent::spawn_bare::settle_substrate(params);
-    let substrate = params
-        .get("substrate")
-        .and_then(Value::as_str)
-        .unwrap_or("pane");
+    let lane_unflagged = !params.contains_key("substrate");
     let pty_capable = params
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(|p| KNOWN_PROVIDERS.contains(&p));
+    fno_agent::spawn_bare::settle_substrate(params);
+    apply_pane_origin_default(params, lane_unflagged, pty_capable, || {
+        seatable_caller_pane(&fno_agent::pane_spawn::FsMux)
+    });
+    let substrate = params
+        .get("substrate")
+        .and_then(Value::as_str)
+        .unwrap_or("pane");
     if substrate == "pane" && pty_capable {
         apply_interactive_defaults(params)?;
     }
@@ -4719,7 +4532,32 @@ fn spawn_receipt_line(name: &str, result: &Value) -> String {
             receipt["harness_session_id"] = json!(session_id);
         }
     }
+    let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
+    if let Some(obj) = receipt.as_object_mut() {
+        for (key, value) in [("model", facts.model), ("model_basis", facts.model_basis)] {
+            if let Some(value) = value {
+                obj.insert(key.to_string(), Value::String(value));
+            }
+        }
+    }
     serde_json::to_string(&receipt).unwrap_or_default()
+}
+
+/// The model fields a daemon spawn result may already carry.
+#[derive(serde::Deserialize, Default)]
+struct ReceiptFacts {
+    model: Option<String>,
+    model_basis: Option<String>,
+}
+
+/// `, model M (basis)` for a plain receipt line; empty when no basis was stamped.
+fn receipt_model_phrase(facts: &ReceiptFacts) -> String {
+    let basis = facts.model_basis.as_deref().unwrap_or_default();
+    match (facts.model.as_deref(), basis) {
+        (_, "") => String::new(),
+        (Some(m), b) => format!(", model {m} ({b})"),
+        (None, b) => format!(", model unnamed ({b})"),
+    }
 }
 
 /// The stderr twin of the spawn receipt: the same facts in plain words on
@@ -4746,7 +4584,9 @@ fn spawn_receipt_twin(name: &str, result: &Value) -> String {
     } else {
         format!("fno agent attach {name} to steer")
     };
-    format!("spawn receipt: {name} {status} ({harness}{session}) - {reach}")
+    let facts: ReceiptFacts = serde_json::from_value(result.clone()).unwrap_or_default();
+    let model = receipt_model_phrase(&facts);
+    format!("spawn receipt: {name} {status} ({harness}{session}{model}) - {reach}")
 }
 
 /// Render agents list as Python-matching JSON (Task 3.1; discovered lane

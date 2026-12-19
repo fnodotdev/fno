@@ -182,7 +182,13 @@ struct StoreFile {
     /// until their first drag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     feed_width: Option<serde_json::Value>,
+    /// The feed's two-state row order from before the table view. Read
+    /// once as the view's group when no `feed_view` is saved; never written.
     feed_order: Option<serde_json::Value>,
+    /// The feed's table view: sort, group, column filters and folded groups.
+    /// Absent or unreadable means the shipped default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feed_view: Option<serde_json::Value>,
     /// The open-session chooser's last pick, as its lowercase name. Absent
     /// means "no pick yet" and the chooser pre-selects Split right.
     open_target: Option<serde_json::Value>,
@@ -229,6 +235,10 @@ struct StoreFile {
     /// The sideline agents view's group-by axis. Default absent = workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_group: Option<serde_json::Value>,
+    /// The machine band filter's chosen host, while the `other machines`
+    /// layer paints. Default absent = all bands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine_filter: Option<serde_json::Value>,
     /// The card's `node · PR` header row. Default absent = true (shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card_head: Option<serde_json::Value>,
@@ -522,10 +532,36 @@ pub fn load_feed_order() -> Option<String> {
         .and_then(|v| v.as_str().map(str::to_string))
 }
 
-/// Persist the feed's row order. Best-effort like every other write here.
-pub fn save_feed_order(order: &str) {
+/// The activity feed's table view as persisted. Columns and groupings
+/// travel by name, never by index, so a column added later reads as absent
+/// instead of shifting every saved choice.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FeedViewPref {
+    pub sort: String,
+    pub sort_desc: bool,
+    pub group: String,
+    pub group_desc: bool,
+    #[serde(default)]
+    pub filters: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub collapsed: Vec<String>,
+}
+
+/// Read the feed's saved table view; absent or unreadable is `None`.
+pub fn load_feed_view() -> Option<FeedViewPref> {
+    #[cfg(test)]
+    if TEST_PATH.with(|c| c.borrow().is_none()) {
+        return None;
+    }
+    read_raw()
+        .feed_view
+        .and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// Persist the feed's table view. Best-effort like every other write here.
+pub fn save_feed_view(pref: &FeedViewPref) {
     mutate(|file| {
-        file.feed_order = serde_json::to_value(order).ok();
+        file.feed_view = serde_json::to_value(pref).ok();
     });
 }
 
@@ -556,17 +592,41 @@ const LEGACY_ORG_BOARD_SEEN: &str = "org_board_seen";
 pub const EXPERIMENTAL_PANE_SHARE: &str = "pane_share";
 pub const EXPERIMENTAL_OTHER_MACHINES: &str = "other_machines";
 
-/// Read one experimental toggle. Absent, corrupt, or non-bool reads as
-/// `false`: a feature stays off until the operator turns it on.
+/// Read one experimental toggle from `experimental.<name>` in config, the
+/// switch the settings tab sets and `fno config set` sets without the menu.
+/// Absent or non-bool reads as `false`: a feature stays off until the
+/// operator turns it on.
 pub fn load_experimental(name: &str) -> bool {
     #[cfg(test)]
     if TEST_PATH.with(|c| c.borrow().is_none()) {
         return false;
     }
-    read_raw()
-        .experimental
-        .and_then(|v| v.get(name).and_then(|b| b.as_bool()))
+    std::env::current_dir()
+        .map(|cwd| crate::digest_overlay::section_bool(&cwd, "experimental", name, false))
         .unwrap_or(false)
+}
+
+/// Remove one experimental toggle the view store held before config took
+/// over, and return its stored bool so the caller can carry it into config
+/// once. `None` when the store held no bool under `name`.
+pub fn take_experimental(name: &str) -> Option<bool> {
+    #[cfg(test)]
+    if TEST_PATH.with(|c| c.borrow().is_none()) {
+        return None;
+    }
+    let held = read_raw()
+        .experimental
+        .is_some_and(|v| v.get(name).is_some());
+    if !held {
+        return None;
+    }
+    let mut stored = None;
+    mutate(|file| {
+        if let Some(serde_json::Value::Object(map)) = file.experimental.as_mut() {
+            stored = map.remove(name).and_then(|v| v.as_bool());
+        }
+    });
+    stored
 }
 
 /// Remove the retired HQ preference from the store and return what the
@@ -622,19 +682,6 @@ impl LaunchScreen {
             LaunchScreen::Hq => LaunchScreen::Agents,
         }
     }
-}
-
-/// Persist one experimental toggle, keeping the others. Best-effort like
-/// every other write here.
-pub fn save_experimental(name: &str, on: bool) {
-    mutate(|file| {
-        let mut map = match file.experimental.take() {
-            Some(serde_json::Value::Object(m)) => m,
-            _ => serde_json::Map::new(),
-        };
-        map.insert(name.to_string(), serde_json::Value::Bool(on));
-        file.experimental = Some(serde_json::Value::Object(map));
-    });
 }
 
 /// How much of each sideline row renders. Orthogonal to the panel's
@@ -1004,6 +1051,22 @@ pub fn save_group_by_lead(on: bool) {
     });
 }
 
+pub fn load_machine_filter() -> Option<String> {
+    #[cfg(test)]
+    if TEST_PATH.with(|c| c.borrow().is_none()) {
+        return None;
+    }
+    read_raw()
+        .machine_filter
+        .and_then(|v| serde_json::from_value(v).ok())
+}
+
+pub fn save_machine_filter(host: Option<&str>) {
+    mutate(|file| {
+        file.machine_filter = host.map(|h| serde_json::Value::from(h));
+    });
+}
+
 pub fn load_manual_order() -> Vec<String> {
     #[cfg(test)]
     if TEST_PATH.with(|c| c.borrow().is_none()) {
@@ -1174,35 +1237,50 @@ mod tests {
         save(&m);
         assert_eq!(load(), m, "next write repairs the file");
     }
-    // The experimental toggles: absent and corrupt read off, and each name
-    // persists without disturbing the others.
+    // A toggle the store held before config took over comes out once, and a
+    // non-bool value reads as nothing to carry.
     #[test]
-    fn experimental_toggles_default_off_and_persist_independently() {
+    fn take_experimental_returns_a_stored_bool_once() {
         let _s = Scratch::new("experimental");
-        assert!(!load_experimental("org_board"), "absent reads off");
+        assert_eq!(take_experimental("other_machines"), None, "absent");
         std::fs::write(
             view_path(),
-            r#"{"experimental":{"org_board":"yes-please"}}"#,
+            r#"{"experimental":{"other_machines":true,"pane_share":"yes-please"}}"#,
         )
         .unwrap();
-        assert!(!load_experimental("org_board"), "corrupt reads off");
-        save_experimental("org_board", true);
-        save_experimental("pane_share", true);
-        save_experimental("pane_share", false);
-        assert!(load_experimental("org_board"));
-        assert!(!load_experimental("pane_share"));
+        assert_eq!(take_experimental("pane_share"), None, "corrupt reads None");
+        assert_eq!(take_experimental("other_machines"), Some(true));
+        assert_eq!(take_experimental("other_machines"), None, "taken once");
+    }
+
+    // The machine band filter: absent reads all bands, a host round-trips,
+    // and clearing reads all again.
+    #[test]
+    fn machine_filter_absent_reads_none_and_a_host_round_trips() {
+        let _s = Scratch::new("machine-filter");
+        assert_eq!(load_machine_filter(), None, "absent reads all bands");
+        save_machine_filter(Some("u"));
+        assert_eq!(load_machine_filter().as_deref(), Some("u"));
+        save_machine_filter(None);
+        assert_eq!(load_machine_filter(), None);
     }
 
     #[test]
     fn take_legacy_org_board_returns_the_stored_value_once() {
         let _s = Scratch::new("legacy-org-board");
         assert_eq!(take_legacy_org_board(), None, "absent reads None");
-        save_experimental("org_board", true);
-        save_experimental("org_board_seen", true);
-        save_experimental("pane_share", true);
+        std::fs::write(
+            view_path(),
+            r#"{"experimental":{"org_board":true,"org_board_seen":true,"pane_share":true}}"#,
+        )
+        .unwrap();
         assert_eq!(take_legacy_org_board(), Some(true));
         assert_eq!(take_legacy_org_board(), None, "a second read finds nothing");
-        assert!(load_experimental("pane_share"), "other toggles survive");
+        assert_eq!(
+            take_experimental("pane_share"),
+            Some(true),
+            "others survive"
+        );
     }
 
     #[test]

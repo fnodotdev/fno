@@ -266,6 +266,57 @@ fn claude_auto_mode_rules_refuse_malformed_settings_unchanged() {
 }
 
 #[test]
+fn claude_otel_env_writes_only_while_the_receiver_owns_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let port_file = dir.path().join("otel/port");
+    std::fs::write(
+        &settings,
+        json!({"model": "opus", "env": {"KEEP": "1"}}).to_string(),
+    )
+    .unwrap();
+
+    let no_receiver = install_claude_otel_env(&settings, &port_file);
+    assert!(!no_receiver.changed && no_receiver.already_present);
+    assert!(!std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("OTEL_LOGS_EXPORTER"));
+
+    std::fs::create_dir_all(port_file.parent().unwrap()).unwrap();
+    std::fs::write(&port_file, "4319\n").unwrap();
+    let result = install_claude_otel_env(&settings, &port_file);
+    assert!(result.changed && result.error.is_none(), "{result:?}");
+    let env = read_json(&settings).get("env").cloned().unwrap_or_default();
+    assert_eq!(env.get("KEEP"), Some(&json!("1")));
+    assert_eq!(env.get("CLAUDE_CODE_ENABLE_TELEMETRY"), Some(&json!("1")));
+    assert_eq!(
+        env.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+        Some(&json!("http://127.0.0.1:4319/v1/logs"))
+    );
+    assert_eq!(claude_otel_env_status(&settings, &port_file), Ok(true));
+
+    std::fs::write(&port_file, "4320\n").unwrap();
+    assert_eq!(claude_otel_env_status(&settings, &port_file), Ok(false));
+    assert!(install_claude_otel_env(&settings, &port_file).changed);
+    assert!(!install_claude_otel_env(&settings, &port_file).changed);
+
+    let foreign = dir.path().join("foreign.json");
+    let body = json!({"env": {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}}).to_string();
+    std::fs::write(&foreign, &body).unwrap();
+    assert!(install_claude_otel_env(&foreign, &port_file).already_present);
+    assert_eq!(std::fs::read_to_string(&foreign).unwrap(), body);
+
+    let bad = dir.path().join("bad.json");
+    std::fs::write(&bad, r#"{"env":[]}"#).unwrap();
+    let refused = install_claude_otel_env(&bad, &port_file);
+    assert!(refused
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("`env` is not an object"));
+}
+
+#[test]
 fn claude_settings_path_respects_config_dir_override() {
     let home = Path::new("/home/worker");
     let account = Path::new("/var/tmp/claude-account");
@@ -276,5 +327,58 @@ fn claude_settings_path_respects_config_dir_override() {
     assert_eq!(
         claude_settings_path(home, Some(account)),
         account.join("settings.json")
+    );
+}
+
+#[test]
+fn write_json_edits_in_place_and_backs_up_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let original = "{\n    \"zeta\": [1,2],\n    \"hooks\": {\"Stop\": [{\"x\": 1}]},\n    \"alpha\": true\n}\n";
+    std::fs::write(&path, original).unwrap();
+    let mut data: Value = serde_json::from_str(original).unwrap();
+    data.pointer_mut("/hooks")
+        .and_then(Value::as_object_mut)
+        .unwrap()
+        .insert("SessionStart".into(), json!([{"hooks": []}]));
+    let bak = write_json(&path, &data).unwrap().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("{\n    \"zeta\": [1,2],\n"), "{text}");
+    assert!(text.ends_with("    \"alpha\": true\n}\n"), "{text}");
+    assert_eq!(read_json(&path), data);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    data.as_object_mut()
+        .unwrap()
+        .insert("alpha".into(), json!(false));
+    write_json(&path, &data).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+    assert!(write_json(&path, &data).unwrap().is_none());
+}
+
+#[test]
+fn write_json_refuses_what_it_cannot_edit_in_place_and_follows_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    // Duplicate keys: serde reads the last, the CST edit reaches the first.
+    let dup = dir.path().join("dup.json");
+    std::fs::write(&dup, "{\"a\": 1, \"a\": 2}\n").unwrap();
+    assert!(write_json(&dup, &json!({"a": 3})).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&dup).unwrap(),
+        "{\"a\": 1, \"a\": 2}\n"
+    );
+
+    let real = dir.path().join("real.json");
+    std::fs::write(&real, "{\n    \"a\": 1\n}\n").unwrap();
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    write_json(&link, &json!({"a": 2})).unwrap();
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "{\n    \"a\": 2\n}\n"
     );
 }
