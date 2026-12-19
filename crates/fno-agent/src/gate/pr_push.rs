@@ -1470,6 +1470,7 @@ fn docs_gate_bounded(
             continue;
         }
         let script = path.to_string_lossy().into_owned();
+        eprintln!("pr-push: running {gate}");
         match crate::loopcheck::bounded_read(
             script.as_ref(),
             &[],
