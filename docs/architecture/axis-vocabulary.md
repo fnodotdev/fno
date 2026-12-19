@@ -221,4 +221,5 @@ The fifteen vendor-owned markers in `HARNESS_SESSION_MARKERS`, `LEGACY_HARNESS_S
 
 ## Prior attempts
 
+<!-- docs-drift-ok -->
 Four prior passes each fixed one surface, yet the conflation survived. They renamed `fno providers` to accounts and updated the managed-CLI config. They also changed the `fno whoami` line and on-disk registry field. The registry pass shows the failure clearly. It deleted the provider field and made harness the sole identity axis. That removed a real axis instead of disambiguating it. This cutover keeps the word `provider` and restores its correct meaning across the product surfaces above.
