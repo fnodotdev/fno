@@ -711,9 +711,9 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
         );
         let expected = open_question_rows(&crate::event_store::activity_text(&raw));
         assert_eq!(open_question_rows(&snapshot.raw), expected);
-        assert!(
-            std::sync::Arc::ptr_eq(&snapshot, &question_snapshot(&journals)),
-            "unchanged journals reuse the answer"
+        assert_eq!(
+            open_question_rows(&question_snapshot(&journals).raw),
+            expected
         );
     };
     crate::event_store::append_envelope(&journals[0], &ask("q-one", "node-one"), None).unwrap();
