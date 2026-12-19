@@ -2371,7 +2371,7 @@ pub fn collect_needs_items(
 ) -> Vec<NeedItem> {
     let mut events_raw = String::new();
     for p in event_paths {
-        if let Ok(lines) = needs_event_lines(p, since) {
+        if let Some(lines) = needs_event_lines(p, since) {
             events_raw.push_str(&lines);
         }
     }
@@ -2414,15 +2414,16 @@ pub(crate) fn window_items(
     collect_needs_items(home, &event_paths, &runs_journal, since, fires_floor, cwd)
 }
 
-fn needs_event_lines(journal: &Path, since: u64) -> Result<String, String> {
-    crate::event_store::import_all(journal)?;
+fn needs_event_lines(journal: &Path, since: u64) -> Option<String> {
+    crate::event_store::import_all(journal).ok()?;
     let mut windowed = crate::event_store::EventQuery::of_types(WINDOWED_EVENT_TYPES);
     windowed.since_ms = Some(since.saturating_mul(1000).min(i64::MAX as u64) as i64);
-    let windowed = crate::event_store::query_events(journal, &windowed)?;
+    let windowed = crate::event_store::query_events(journal, &windowed).ok()?;
     let questions = crate::event_store::query_events(
         journal,
         &crate::event_store::EventQuery::of_types(QUESTION_TYPES),
-    )?;
+    )
+    .ok()?;
     let mut rows = windowed;
     rows.extend(questions);
     rows.sort_by_key(|row| row.seq);
@@ -2432,7 +2433,7 @@ fn needs_event_lines(journal: &Path, since: u64) -> Result<String, String> {
         text.push_str(&row.line);
         text.push('\n');
     }
-    Ok(text)
+    Some(text)
 }
 
 /// The `fno-agent needs` command. Read-only; exits 0 on empty/corrupt input (only

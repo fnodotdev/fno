@@ -31,6 +31,21 @@ struct Entry {
     payload: Value,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct InFlight;
+
+#[derive(Deserialize)]
+struct NeedsSources {
+    sources: Vec<NeedSource>,
+}
+
+#[derive(Deserialize)]
+struct NeedSource {
+    store: Option<String>,
+    readable: Option<bool>,
+    error: Option<String>,
+}
+
 pub(crate) struct NeedsCache {
     entries: Mutex<HashMap<PathBuf, Entry>>,
     compute: Mutex<()>,
@@ -51,7 +66,7 @@ impl NeedsCache {
         home: &AgentsHome,
         cwd: &Path,
         compute: impl FnOnce() -> (Value, Option<String>),
-    ) -> Result<(Value, Option<String>, u64), String> {
+    ) -> Result<(Value, Option<String>, u64), InFlight> {
         let fno_dir = home
             .root()
             .parent()
@@ -63,10 +78,7 @@ impl NeedsCache {
                 return Ok((payload, None, age));
             }
         }
-        let _guard: MutexGuard<'_, ()> = self
-            .compute
-            .try_lock()
-            .map_err(|_| COMPUTE_IN_FLIGHT.to_string())?;
+        let _guard: MutexGuard<'_, ()> = self.compute.try_lock().map_err(|_| InFlight)?;
         let (payload, error) = compute();
         if error.is_none() {
             if let Some(mark) = mark {
@@ -152,7 +164,7 @@ pub(crate) fn rpc(home: &AgentsHome, req: &Request) -> Response {
                 req.id,
                 json!({"answer": payload, "error": error, "cached_s": cached_s}),
             ),
-            Err(reason) => Response::err(req.id, ErrorCode::Internal, reason),
+            Err(InFlight) => Response::err(req.id, ErrorCode::Internal, COMPUTE_IN_FLIGHT),
         },
         NeedsLeg::Window => {
             let Some(since) = params.since_epoch else {
@@ -175,13 +187,13 @@ pub(crate) fn rpc(home: &AgentsHome, req: &Request) -> Response {
 }
 
 fn unreadable_reason(payload: &Value) -> Option<String> {
+    let payload: NeedsSources = serde_json::from_value(payload.clone()).ok()?;
     let bad = payload
-        .get("sources")?
-        .as_array()?
-        .iter()
-        .find(|source| source.get("readable") == Some(&Value::Bool(false)))?;
-    let store = bad.get("store").and_then(Value::as_str).unwrap_or("source");
-    let error = bad.get("error").and_then(Value::as_str).unwrap_or("");
+        .sources
+        .into_iter()
+        .find(|source| source.readable == Some(false))?;
+    let store = bad.store.as_deref().unwrap_or("source");
+    let error = bad.error.as_deref().unwrap_or("");
     Some(if error.is_empty() {
         store.to_string()
     } else {

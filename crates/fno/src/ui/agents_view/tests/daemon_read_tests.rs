@@ -37,7 +37,7 @@ fn daemon_read_timeout_leaves_budget_for_fallback() {
             needs_rpc(&socket, dir.path(), "items", None),
             |remaining| async move {
                 assert!(remaining >= Duration::from_millis(500));
-                Ok(NeedsRead {
+                Ok::<_, DaemonReadError>(NeedsRead {
                     answer: serde_json::json!({"items": []}),
                     error: None,
                 })
@@ -110,7 +110,7 @@ fn internal_daemon_error_runs_fallback() {
             needs_rpc(&socket, dir.path(), "items", None),
             |_| async {
                 fallback_called.set(true);
-                Ok(NeedsRead {
+                Ok::<_, DaemonReadError>(NeedsRead {
                     answer: serde_json::json!({"items": []}),
                     error: None,
                 })

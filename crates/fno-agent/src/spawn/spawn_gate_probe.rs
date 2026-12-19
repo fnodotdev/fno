@@ -18,6 +18,7 @@
 //! degrades one request instead of wedging every glance on the machine.
 
 use crate::protocol::{ErrorCode, Request, Response};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -29,6 +30,11 @@ use std::time::{Duration, Instant};
 /// every client of the daemon.
 pub(crate) const GATE_PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 pub(crate) const LANES_CACHE_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+struct LanesParams {
+    cwd: Option<String>,
+}
 
 /// The payload the mux client sends, as the daemon-side default.
 fn default_probe_payload() -> Value {
@@ -89,7 +95,17 @@ pub(crate) fn gate_probe_rpc<C>(_ctx: &C, req: &Request) -> Response {
 }
 
 pub(crate) fn lanes_rpc<C>(_ctx: &C, req: &Request) -> Response {
-    let Some(cwd) = req.params.get("cwd").and_then(Value::as_str) else {
+    let params: LanesParams = match serde_json::from_value(req.params.clone()) {
+        Ok(params) => params,
+        Err(error) => {
+            return Response::err(
+                req.id,
+                ErrorCode::InvalidParams,
+                format!("invalid lanes params: {error}"),
+            )
+        }
+    };
+    let Some(cwd) = params.cwd.as_deref() else {
         return Response::err(
             req.id,
             ErrorCode::InvalidParams,

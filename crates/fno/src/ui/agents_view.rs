@@ -2462,23 +2462,32 @@ pub fn supervisor_sock_path() -> PathBuf {
     runtime_home().join("supervisor.sock")
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub(crate) struct NeedsRead {
     pub answer: serde_json::Value,
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonReadError(pub String);
+
+impl From<String> for DaemonReadError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
 /// Give the daemon half the read budget. Any daemon error falls back with the
 /// remaining time, while semantic source errors stay in `NeedsRead.error`.
-pub(crate) async fn daemon_first<T, D, F, Fut>(
+pub(crate) async fn daemon_first<T, D, S, F, Fut, E>(
     budget: std::time::Duration,
     socket: D,
     fallback: F,
-) -> Result<T, String>
+) -> Result<T, E>
 where
-    D: std::future::Future<Output = Result<T, String>>,
+    D: std::future::Future<Output = Result<T, S>>,
     F: FnOnce(std::time::Duration) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
+    Fut: std::future::Future<Output = Result<T, E>>,
 {
     let started = tokio::time::Instant::now();
     let socket_budget = budget / 2;
@@ -2486,9 +2495,6 @@ where
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(_)) | Err(_) => {
             let remaining = budget.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return Err("read budget exhausted before fallback".to_string());
-            }
             fallback(remaining).await
         }
     }
@@ -2499,6 +2505,18 @@ where
 /// The framing (a 4-byte little-endian body length, then the body, no newline
 /// anywhere) is the daemon's wire contract. The 16 MiB cap mirrors the
 /// daemon's MAX_FRAME_BYTES, so an oversize answer is refused, not read.
+#[derive(serde::Deserialize)]
+struct DaemonRpcResponse {
+    result: Option<serde_json::Value>,
+    error: Option<DaemonRpcError>,
+}
+
+#[derive(serde::Deserialize)]
+struct DaemonRpcError {
+    code: String,
+    message: String,
+}
+
 async fn daemon_rpc(
     sock: &std::path::Path,
     method: &str,
@@ -2533,13 +2551,12 @@ async fn daemon_rpc(
     conn.read_exact(&mut answer)
         .await
         .map_err(|e| format!("read: {e}"))?;
-    let resp: serde_json::Value =
+    let resp: DaemonRpcResponse =
         serde_json::from_slice(&answer).map_err(|e| format!("decode: {e}"))?;
-    if let Some(err) = resp.get("error") {
-        return Err(format!("{method} error: {err}"));
+    if let Some(error) = resp.error {
+        return Err(format!("{method} error: {}: {}", error.code, error.message));
     }
-    resp.get("result")
-        .cloned()
+    resp.result
         .ok_or_else(|| format!("{method}: answer carried neither result nor error"))
 }
 
@@ -2660,38 +2677,36 @@ pub(crate) async fn needs_rpc(
     cwd: &std::path::Path,
     leg: &str,
     since_epoch: Option<u64>,
-) -> Result<NeedsRead, String> {
+) -> Result<NeedsRead, DaemonReadError> {
     let mut params = serde_json::json!({"cwd": cwd.to_string_lossy(), "leg": leg});
     if let Some(since) = since_epoch {
         params["since_epoch"] = serde_json::json!(since);
     }
-    let result = daemon_rpc(sock, "agent.needs", params).await?;
-    let error = result
-        .get("error")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let answer = result
-        .get("answer")
-        .cloned()
-        .ok_or_else(|| "agent.needs: answer carried no projection payload".to_string())?;
-    Ok(NeedsRead { answer, error })
+    let result = daemon_rpc(sock, "agent.needs", params)
+        .await
+        .map_err(DaemonReadError)?;
+    serde_json::from_value(result)
+        .map_err(|error| DaemonReadError(format!("agent.needs: invalid projection: {error}")))
 }
 
 /// Read the caller-scoped lane snapshot through the daemon cache.
 pub(crate) async fn lanes_rpc(
     sock: &std::path::Path,
     cwd: &std::path::Path,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, DaemonReadError> {
     let result = daemon_rpc(
         sock,
         "agent.lanes",
         serde_json::json!({"cwd": cwd.to_string_lossy()}),
     )
-    .await?;
-    result
-        .get("answer")
-        .cloned()
-        .ok_or_else(|| "agent.lanes: answer carried no lane reading".to_string())
+    .await
+    .map_err(DaemonReadError)?;
+    let read: NeedsRead = serde_json::from_value(result)
+        .map_err(|error| DaemonReadError(format!("agent.lanes: invalid lane reading: {error}")))?;
+    if let Some(error) = read.error {
+        return Err(DaemonReadError(error));
+    }
+    Ok(read.answer)
 }
 
 /// One probe compute costs ~2s of blocking-pool work daemon-side; the

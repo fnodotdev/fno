@@ -309,7 +309,9 @@ pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
                     )
                     .await
                 }
-                _ => Err("needs window request has no usable cwd or timestamp".to_string()),
+                _ => Err(crate::agents_view::DaemonReadError(
+                    "needs window request has no usable cwd or timestamp".to_string(),
+                )),
             }
         },
         |remaining| async move {
@@ -328,7 +330,9 @@ pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
             .map_err(|_| "needs window fallback timed out".to_string())?
             .map_err(|e| e.to_string())?;
             if !output.status.success() {
-                return Err("needs window fallback exited nonzero".to_string());
+                return Err(crate::agents_view::DaemonReadError(
+                    "needs window fallback exited nonzero".to_string(),
+                ));
             }
             let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
             Ok(crate::agents_view::NeedsRead {
@@ -384,7 +388,9 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
                     )
                     .await
                 }
-                None => Err("needs --items request has no cwd".to_string()),
+                None => Err(crate::agents_view::DaemonReadError(
+                    "needs --items request has no cwd".to_string(),
+                )),
             }
         },
         |remaining| async move {
@@ -403,12 +409,14 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
             .map_err(|_| format!("timed out after {}ms", QUESTIONS_TIMEOUT.as_millis()))?
             .map_err(|e| e.to_string())?;
             if !output.status.success() {
-                return Err(questions_reason(&output.stdout).unwrap_or_else(|| {
-                    match output.status.code() {
-                        Some(code) => format!("needs --items exited {code}"),
-                        None => "needs --items was killed by a signal".to_string(),
-                    }
-                }));
+                return Err(crate::agents_view::DaemonReadError(
+                    questions_reason(&output.stdout).unwrap_or_else(|| {
+                        match output.status.code() {
+                            Some(code) => format!("needs --items exited {code}"),
+                            None => "needs --items was killed by a signal".to_string(),
+                        }
+                    }),
+                ));
             }
             let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
             Ok(crate::agents_view::NeedsRead {
@@ -417,7 +425,8 @@ pub async fn questions_now() -> Result<QuestionsFold, String> {
             })
         },
     )
-    .await?;
+    .await
+    .map_err(|error| error.0)?;
     if let Some(error) = read.error {
         return Err(error);
     }
