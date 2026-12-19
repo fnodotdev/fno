@@ -365,7 +365,11 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
     scrub_daemon_launch(
         cmd.as_std_mut(),
         home.root(),
-        std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).is_some_and(|v| v == "1"),
+        launched_by_eval_worker(
+            std::env::var_os(crate::spawn_seam::EVALS_SEALED_ENV).as_deref(),
+            std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+            crate::spawn_seam::evals_claude_config_dir().as_deref(),
+        ),
     );
     // Inherit the worker/daemon bin overrides so a test harness's binaries are used.
     if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
@@ -419,8 +423,20 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
 /// config root hides every real transcript, its spaces root is a temp dir, and
 /// its cwd is the eval's throwaway repo. Drop every pin the eval runner sets
 /// and start in the agents home. An unsealed caller is left untouched.
-fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, sealed: bool) {
-    if !sealed {
+/// True when the caller is an eval worker: sealed, or pinned to the eval
+/// sandbox's Claude config root, which every claude eval worker carries
+/// whether sealed or not.
+fn launched_by_eval_worker(
+    sealed: Option<&std::ffi::OsStr>,
+    config_dir: Option<&std::ffi::OsStr>,
+    evals_config_dir: Option<&std::path::Path>,
+) -> bool {
+    sealed.is_some_and(|v| v == "1")
+        || matches!((config_dir, evals_config_dir), (Some(c), Some(e)) if std::path::Path::new(c) == e)
+}
+
+fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, eval: bool) {
+    if !eval {
         return;
     }
     for key in crate::evals::runner::pinned_env_keys() {
@@ -435,7 +451,7 @@ fn scrub_daemon_launch(cmd: &mut std::process::Command, home: &std::path::Path, 
 
 #[cfg(test)]
 mod sealed_env_tests {
-    use super::scrub_daemon_launch;
+    use super::{launched_by_eval_worker, scrub_daemon_launch};
 
     fn removed(cmd: &std::process::Command, key: &str) -> bool {
         cmd.get_envs()
@@ -451,6 +467,19 @@ mod sealed_env_tests {
         for key in crate::evals::runner::pinned_env_keys() {
             assert!(removed(&sealed, key), "{key} must not reach the daemon");
         }
+        let evals = std::path::Path::new("/state/evals/claude-config");
+        let os = std::ffi::OsStr::new;
+        assert!(launched_by_eval_worker(Some(os("1")), None, None));
+        assert!(
+            launched_by_eval_worker(None, Some(os("/state/evals/claude-config")), Some(evals)),
+            "an unsealed claude eval worker is pinned by its config root"
+        );
+        assert!(!launched_by_eval_worker(
+            None,
+            Some(os("/home/u/.claude")),
+            Some(evals)
+        ));
+        assert!(!launched_by_eval_worker(Some(os("0")), None, Some(evals)));
         for key in ["FNO_SPACES_DIR", "CLAUDE_CONFIG_DIR", "FNO_EVALS_SEALED"] {
             assert!(removed(&sealed, key), "{key} is part of the pin list");
         }
