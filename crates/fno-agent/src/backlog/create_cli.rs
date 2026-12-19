@@ -1128,8 +1128,16 @@ fn id_from_plan_file_name(path: &Path) -> Option<String> {
 
 fn plan_frontmatter_ids_in(dir: &Path) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return out,
+        Err(err) => {
+            eprintln!(
+                "warning: plans dir {} is unreadable ({err}); minting without its claimed ids",
+                dir.display()
+            );
+            return out;
+        }
     };
     for entry in entries.flatten() {
         let path = entry.path();
