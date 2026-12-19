@@ -30,7 +30,7 @@ pub(crate) fn line(view: &View) -> Result<String, String> {
     // The child carries no thread geometry, so the line adds the equal
     // flags, ahead of the closing `--prompt-file -`.
     if let Some(l) = view.launcher.as_ref() {
-        let flags = placement::Places::read(view, l.squad).flags(l.draft.placement);
+        let flags = placement::Places::read(view, l.squad).flags(l.draft.effective_placement());
         let at = argv.len().saturating_sub(2);
         argv.splice(at..at, flags);
     }
