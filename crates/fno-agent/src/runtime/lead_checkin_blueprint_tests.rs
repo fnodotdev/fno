@@ -75,6 +75,50 @@ fn blueprint_reading_owned(
     entries: &[Value],
     scope: &str,
 ) -> Result<Value, String> {
+    let outside = OutsideView {
+        held: other_owned
+            .as_ref()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default(),
+        answered: HashSet::new(),
+    };
+    blueprint_reading_outside(
+        dir,
+        config_toml,
+        board,
+        session_id,
+        holders,
+        spawned,
+        slots,
+        floor,
+        other_owned,
+        idea_children,
+        seat_leads,
+        idea_rows,
+        entries,
+        scope,
+        &outside,
+    )
+}
+
+/// The same call with the outside view named, for the offer walk.
+fn blueprint_reading_outside(
+    dir: &std::path::Path,
+    config_toml: &str,
+    board: Value,
+    session_id: Option<&str>,
+    holders: Vec<String>,
+    spawned: usize,
+    slots: Result<usize, String>,
+    floor: &str,
+    other_owned: Result<HashMap<String, String>, String>,
+    idea_children: Result<usize, String>,
+    seat_leads: Vec<SeatScope>,
+    idea_rows: &[Value],
+    entries: &[Value],
+    scope: &str,
+    outside: &OutsideView,
+) -> Result<Value, String> {
     // The FNO_CONFIG pin below is the SOLE config candidate for every
     // concurrent reader, so it must not interleave with another test's
     // config read (the spawn-gate reservation suite reads max_live under
@@ -105,6 +149,7 @@ fn blueprint_reading_owned(
         &seat_leads,
         scope,
         entries,
+        outside,
     );
     match prior_provider {
         Some(v) => std::env::set_var("FNO_ROUTE_PROVIDER", v),
@@ -415,8 +460,9 @@ fn r_blueprint_fails_without_a_session_id() {
 /// target-ready past the outer team's beat, and a lead that trusted the
 /// line would have seated a duplicate worker in another lead's territory.
 /// The row skips naming the team that owns it. A drained scope's offer
-/// line honors the same owner map, and also drops claimed, low-difficulty
-/// and already-queued rows, then ranks the rest nearest first. The last
+/// line honors the same owner map, and also drops claimed and
+/// already-queued rows, then ranks a ready node that owes no plan first and
+/// the rest nearest first. The last
 /// two cases keep their own names as helper functions: the test-audit
 /// scope of this path admits no new declaration.
 #[test]
@@ -472,9 +518,13 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     ];
     let owned = HashMap::from([("x-owned".to_string(), "x-team".to_string())]);
     let queued = std::collections::HashSet::from(["x-kid"]);
-    let offers = adjacent_offers("x-scope", &entries, &owned, &queued, "high", 2);
+    let view = OutsideView {
+        held: owned.keys().cloned().collect(),
+        answered: HashSet::new(),
+    };
+    let offers = adjacent_offers("x-scope", &entries, &view, &queued, "high", 2, 2);
     let ids: Vec<&str> = offers.iter().filter_map(|o| o["id"].as_str()).collect();
-    assert_eq!(ids, ["x-sib", "x-far"], "{offers:?}");
+    assert_eq!(ids, ["x-low", "x-sib"], "{offers:?}");
     let lines = render_lines(&json!({"offers": offers}));
     assert!(
         lines.iter().any(|l| l.starts_with(
@@ -482,7 +532,7 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
         )),
         "{lines:?}"
     );
-    assert!(adjacent_offers("x-scope", &entries, &owned, &queued, "high", 0).is_empty());
+    assert!(adjacent_offers("x-scope", &entries, &view, &queued, "high", 0, 2).is_empty());
 
     // A scope whose only child is a user-only idea row is still drained:
     // the skipped row never counts as a candidate, so the offer prints,
@@ -529,6 +579,106 @@ fn a_child_of_a_deeper_live_team_never_prints_as_start_target_ready_or_offer() {
     a_multi_root_scope_never_offers_its_own_subtree();
     an_open_planless_scope_root_routes_like_an_idea_child();
     a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots();
+    replay_a_drained_level_two_lead_picks_the_node_only_the_top_scope_holds();
+}
+
+/// A level 2 lead whose scope holds nothing to start, on a board a level 0
+/// lead's scope covers whole. Every outside node used to read as owned, so
+/// the beat said "no offer" while ready nodes sat with no worker.
+#[allow(clippy::indexing_slicing)]
+fn replay_a_drained_level_two_lead_picks_the_node_only_the_top_scope_holds() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-outside-{}", std::process::id()));
+    let team = |scope: &str, level: u8| Team {
+        scope: scope.to_string(),
+        level,
+        holder: format!("lead-{scope}"),
+        holder_session: None,
+    };
+    let teams = [team("fno,fno-web", 0), team("x-mine", 2), team("x-peer", 2)];
+    let folded = json!({"owned_scopes": {
+        "x-mine": "x-mine", "x-peer": "x-peer", "x-peer-kid": "x-peer",
+        "x-open": "fno,fno-web", "x-raw": "fno,fno-web",
+    }});
+    let held = held_near(Some(&folded), Some(2), &teams);
+    assert!(held.contains("x-peer-kid") && held.contains("x-mine"));
+    assert!(!held.contains("x-open"), "{held:?}");
+    assert_eq!(
+        held_near(Some(&folded), None, &teams).len(),
+        5,
+        "fails closed"
+    );
+
+    let mut graph = vec![
+        json!({"id": "x-mine", "project": "fno", "type": "epic", "status": "ready"}),
+        json!({"id": "x-peer", "project": "fno", "type": "epic", "status": "ready"}),
+        json!({"id": "x-peer-kid", "project": "fno", "parent": "x-peer", "status": "ready",
+                "difficulty": "low", "priority": "p0"}),
+        json!({"id": "x-raw", "project": "fno", "status": "idea", "difficulty": "high"}),
+        json!({"id": "x-open", "project": "fno", "status": "ready", "difficulty": "low"}),
+    ];
+    let mut view = OutsideView {
+        held,
+        answered: HashSet::new(),
+    };
+    let beat = |graph: &[Value], view: &OutsideView, gate: &str| {
+        let reading = blueprint_reading_outside(
+            &dir,
+            "",
+            unplanned_board(&[], Some(0)),
+            Some("sess-1"),
+            vec![],
+            0,
+            Ok(4),
+            "high",
+            Ok(HashMap::new()),
+            Ok(0),
+            vec![],
+            &[],
+            graph,
+            "x-mine",
+            view,
+        )
+        .unwrap();
+        let mut data = serde_json::Map::new();
+        data.insert("capacity_gate".into(), json!(gate));
+        data.insert("capacity_gate_axis".into(), json!("cpu-share"));
+        crate::lead_checkin_pick::annotate(&mut data, Some(&reading), None, None, None, &[]);
+        data
+    };
+    let open_start = "fno agent spawn \"/fno:target x-open\"";
+    let data = beat(&graph, &view, "accepted");
+    assert_eq!(data["pick_node"], "x-open", "{data:?}");
+    assert_eq!(data["pick_offered"], open_start);
+
+    let data = beat(&graph, &view, "refused");
+    assert!(data["pick_offered"].is_null(), "{data:?}");
+    assert_eq!(
+        data["pick_line"],
+        "pick: none offered (at capacity: cpu-share)"
+    );
+
+    // An answered start gives its line to the next one.
+    view.answered.insert(open_start.to_string());
+    let data = beat(&graph, &view, "accepted");
+    assert_eq!(data["pick_offered"], "start /fno:blueprint subagent x-raw");
+    view.answered.clear();
+
+    // No ready node: the next unplanned one, with its plan command. A node of
+    // another project names its checkout, or the spawn door refuses it.
+    graph.pop();
+    let data = beat(&graph, &view, "accepted");
+    assert_eq!(data["pick_node"], "x-raw", "{data:?}");
+    graph.pop();
+    graph.push(
+        json!({"id": "x-raw", "project": "no-such-project-x", "cwd": "/stored",
+            "status": "idea", "difficulty": "high"}),
+    );
+    let data = beat(&graph, &view, "accepted");
+    assert_eq!(
+        data["pick_offered"],
+        "fno agent spawn --cwd \"/stored\" \"/fno:blueprint x-raw\""
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A scope spelled with several members is not one node id. The offer
@@ -562,23 +712,27 @@ fn a_multi_root_scope_never_offers_its_own_subtree() {
         json!({"id": "x-pq", "project": "fno", "status": "idea", "difficulty": "medium",
                 "tags": ["premise-question"], "title": "premise open"}),
     ];
-    let owned = HashMap::new();
+    let view = OutsideView::default();
     let walk = |limit: usize| {
         adjacent_offers(
             "x-root-a,x-root-b",
             &entries,
-            &owned,
-            &std::collections::HashSet::new(),
+            &view,
+            &HashSet::new(),
             "high",
+            limit,
             limit,
         )
     };
     // The first member's chain is long. Hops still count from the member
-    // that shares the ancestor, so the sibling of the second member leads.
-    let offers = walk(3);
+    // that shares the ancestor, so the sibling of the second member leads
+    // the unplanned rows. The ready row leads them all: it can build now.
+    let offers = walk(4);
     assert_eq!(
         offers,
         vec![
+            json!({"id": "x-out-ready", "command": "/target",
+                    "near": "no shared ancestor", "title": "out ready"}),
             json!({"id": "x-b-sib", "command": "/blueprint",
                     "near": "shares x-b-parent", "title": "sibling of b"}),
             json!({"id": "x-sib", "command": "/blueprint",
@@ -590,7 +744,7 @@ fn a_multi_root_scope_never_offers_its_own_subtree() {
     );
     // The table decides the command, not the difficulty band: a medium
     // idea with an open premise question owes a plan.
-    let offers = walk(5);
+    let offers = walk(6);
     let last = json!({"id": "x-pq", "command": "/blueprint", "near": "no shared ancestor",
             "title": "premise open"});
     assert_eq!(offers.last(), Some(&last), "{offers:?}");

@@ -810,6 +810,40 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     crate::merge_gates::repo_slug_from_origin(&url)
 }
 
+/// What the newest stored answer says about a PR, with no network read.
+pub(crate) struct CachedFacts {
+    pub head: String,
+    /// A red this PR can fix: a red made only of outside holds is not one.
+    pub red: bool,
+    /// The facts two stops are compared on.
+    pub world: String,
+}
+
+pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
+    let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let out = row.pointer("/output")?;
+    let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
+    let failed: Vec<String> = out["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
+        .collect();
+    let head = out["head"].as_str().unwrap_or_default().to_string();
+    Some(CachedFacts {
+        red: out["verdict"].as_str() == Some("red")
+            && !crate::outside_holds::all_outside_holds(&failed),
+        world: format!(
+            "{head}|{}|{}|{}",
+            fact("/pr_state"),
+            fact("/verdict"),
+            fact("/review_coverage/reviewed_count")
+        ),
+        head,
+    })
+}
+
 pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> {
     let path = rows_newest_first(dir, slug_key, pr).into_iter().next()?;
     let row = std::fs::read_to_string(path).ok()?;

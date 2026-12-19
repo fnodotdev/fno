@@ -173,6 +173,14 @@ fn run_bounded_attempt(
     auth: crate::bounded_spawn::AppAuth,
     env: &[(&str, &str)],
 ) -> (BoundedRun, bool) {
+    let step = if args.contains(&"push") {
+        "push"
+    } else {
+        args.first()
+            .copied()
+            .unwrap_or_else(|| fno_bin.to_str().unwrap_or("command"))
+    };
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
     if timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND {
         return (BoundedRun::Refused, false);
     }
@@ -181,6 +189,9 @@ fn run_bounded_attempt(
             Ok(pair) => pair,
             Err(kind) => return (BoundedRun::SpawnFailed(kind), false),
         };
+    if args.contains(&"push") {
+        crate::pr_push::mark_push_started();
+    }
     let pgid = child.id() as i32;
 
     let mut stdout_pipe = child.stdout.take();
@@ -231,6 +242,7 @@ fn run_bounded_attempt(
         WaitFailed,
     }
 
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
     let start = std::time::Instant::now();
     let outcome = loop {
         match child.try_wait() {
@@ -560,6 +572,19 @@ pub(crate) fn bounded_read_env(
     timeout: std::time::Duration,
     env: &[(&str, &str)],
 ) -> Result<BoundedOutput, GhReadError> {
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
+    if crate::bounded_cmd::push_deadline_active()
+        && timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND
+    {
+        return Err(GhReadError::timed_out(
+            read_name,
+            timeout,
+            "push deadline expired".into(),
+        ));
+    }
     // The fleet request budget admits before the spawn: a refusal leaves no
     // child and carries the ledger's refusal line. gh and the loop-check
     // adapters that wrap it are GitHub traffic; fno and git reads are not,
@@ -568,6 +593,10 @@ pub(crate) fn bounded_read_env(
     if let Some(line) = crate::gh_budget::admit_spawn_app(bin, args, cwd) {
         return Err(GhReadError::budget_refused_with_detail(read_name, line));
     }
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
     }

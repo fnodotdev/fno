@@ -1137,6 +1137,7 @@ fn run_archive(
             provenance: json!({}),
             closed_by: Some("mux".to_string()),
             closed_via_succession: None,
+            ground: None,
             caller,
             home: Some(home.clone()),
             journal_path: crate::paths::space_dir(cwd).join("events.jsonl"),
@@ -1862,7 +1863,7 @@ fn user_owed(data: &Value) -> bool {
 
 /// A worker's call waits on this row. Its text quotes a command, which can name
 /// any PR, and its subject names the worker, which can too. Neither answers it.
-fn live_request(data: &Value) -> bool {
+pub(crate) fn live_request(data: &Value) -> bool {
     data.pointer("/subject")
         .and_then(Value::as_str)
         .is_some_and(|subject| subject.contains(crate::thread_permission::SUBJECT_MARK))

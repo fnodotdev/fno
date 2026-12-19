@@ -15,7 +15,7 @@ Every `<help class=... reason=... evidence=...>` routes to its next step. The ru
 | `env-denied` | off-session, lead: The run hit an environment or gate refusal it cannot clear (help 0). Evidence carries the receipt. A lead decides. | off-session, lead: The run hit an environment or gate refusal it cannot clear (help 2). Evidence carries the receipt. A lead decides. |
 | `gate-deadlock` | off-session, evidence holder: Two gates wait on each other (help 0). The evidence names the holder to break the deadlock. The stop allows as Interrupted. | off-session, evidence holder: Two gates wait on each other (help 2). The evidence names the holder to break the deadlock. The stop allows as Interrupted. |
 | `gate-unsatisfiable` | off-session, lead: The run hit an environment or gate refusal it cannot clear (help 0). Evidence carries the receipt. A lead decides. | off-session, lead: The run hit an environment or gate refusal it cannot clear (help 2). Evidence carries the receipt. A lead decides. |
-| `question` | off-session, ladder: A session asks a question (help 0). Answer by mail or record a ruling with fno inbox decide. 10 minutes without a read climbs the ladder. | off-session, ladder: A session asks a question (help 2). Answer by mail or record a ruling with fno inbox decide. 10 minutes without a read climbs the ladder. |
+| `question` | off-session, ladder: A session asks a question (help 0). Answer by mail or record a ruling with fno inbox decide. A holder that has not read it by its next beat passes it one lead up. | off-session, ladder: A session asks a question (help 2). Answer by mail or record a ruling with fno inbox decide. A holder that has not read it by its next beat passes it one lead up. |
 | `budget` | timer: 300s backoff, 5m/10m/15m cap | off-session, lead: Budget hit twice (help 2). The evidence names the cap axis and value. A lead re-scopes or raises it. |
 | `unclassified` | off-session, lead: An unclassified help (help 0). No route matched. A lead triages it, else it climbs the question ladder. | off-session, lead: An unclassified help (help 2). No route matched. A lead triages it, else it climbs the question ladder. |
 
@@ -28,16 +28,16 @@ flowchart TD
     route -->|in-session| block["stop hook blocks with the route text (2-cap)"]
     route -->|off-session| mail["fno/help-router mail to the owner rung"]
     route -->|timer| wait["daemon arm fires the wake after the backoff"]
-    mail -->|unread 10 min| climb["climb the owner ladder one rung"]
-    climb --> page["fno inbox outstanding ask files on the user page"]
+    mail -->|unread at the next beat| climb["climb the owner ladder one rung"]
+    climb --> page["past the top lead it becomes a question row"]
 ```
 
 ## Emission rule
 
-Emit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder on a 10 minute lease from READ.
+Emit the tag, then take the routed step. STOP only for irreversible, money, public surface, or taste. The in-session classes block at most twice per run and class (the third help mails the lead). Question climbs the owner ladder one lead at a time, on the holder's beat.
 
-## Delivery legs and the lease
+## Delivery legs and the beat clock
 
-Off-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed, failed). The lease runs from READ, proven in the recipient transcript at the sweep. A delivery that hands and is never read climbs one rung after 10 minutes, ending on the user page (`fno inbox outstanding ask`).
+Off-session routes deliver through `burn_watch::wake_with_text`: mail from `fno/help-router` first. A durable receipt triggers the resume fallback. The route row records the leg that landed (queued, handed, failed). A read is proven in the recipient transcript at the sweep. A delivery the holder has not read by its next beat climbs to the nearest live lead above it. The clock is the first check-in after the delivery plus 10 minutes, and one check-in interval plus 10 minutes when no check-in lands. A holder that is no live lead has 10 minutes. Past the top lead the route becomes a question row on the node, and the question ladder holds it ([attention items](attention-items.md)).
 
 A live decision on the escalation's node records `ruled` instead and sends nothing, so a lead's ruling cannot be re-asked.

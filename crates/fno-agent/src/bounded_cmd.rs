@@ -3,6 +3,63 @@
 
 use crate::pid::Pid;
 
+thread_local! {
+    static PUSH_DEADLINE: std::cell::RefCell<Option<(std::time::Instant, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn push_deadline_start(duration: std::time::Duration) {
+    PUSH_DEADLINE.with(|state| {
+        *state.borrow_mut() = Some((
+            std::time::Instant::now() + duration,
+            "initialization".into(),
+        ))
+    });
+}
+
+pub(crate) fn push_deadline_limit(limit: std::time::Duration, step: &str) -> std::time::Duration {
+    PUSH_DEADLINE.with(|state| {
+        let mut state = state.borrow_mut();
+        match state.as_mut() {
+            Some((deadline, current)) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if !remaining.is_zero() {
+                    *current = step.to_string();
+                }
+                limit.min(remaining)
+            }
+            None => limit,
+        }
+    })
+}
+
+pub(crate) fn push_deadline_finish() -> (bool, String) {
+    PUSH_DEADLINE.with(|state| match state.borrow_mut().take() {
+        Some((deadline, step)) => (std::time::Instant::now() >= deadline, step),
+        None => (false, "unknown".into()),
+    })
+}
+
+pub(crate) fn push_deadline_expired() -> bool {
+    PUSH_DEADLINE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .is_some_and(|(deadline, _)| std::time::Instant::now() >= *deadline)
+    })
+}
+
+pub(crate) fn push_deadline_active() -> bool {
+    PUSH_DEADLINE.with(|state| state.borrow().is_some())
+}
+
+pub(crate) fn push_deadline_remaining(limit: std::time::Duration) -> std::time::Duration {
+    PUSH_DEADLINE.with(|state| {
+        state.borrow().as_ref().map_or(limit, |(deadline, _)| {
+            limit.min(deadline.saturating_duration_since(std::time::Instant::now()))
+        })
+    })
+}
+
 /// The budget for a read that crosses the network: fetch, push, ls-remote, gh.
 pub(crate) const NET_SECS: u64 = 120;
 /// The budget for a probe of local state.
@@ -96,6 +153,18 @@ fn run_unadmitted(
     secs: u64,
 ) -> std::io::Result<std::process::Output> {
     use std::os::unix::process::CommandExt;
+    let step = cmd
+        .get_args()
+        .next()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| cmd.get_program().to_string_lossy().into_owned());
+    let limit = push_deadline_limit(std::time::Duration::from_secs(secs), &step);
+    if limit.is_zero() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "push deadline expired",
+        ));
+    }
     let mut child = cmd
         .process_group(0)
         .stdin(std::process::Stdio::null())
@@ -109,7 +178,7 @@ fn run_unadmitted(
         let err = keep_capped(stderr, "stderr");
         (out, err)
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let deadline = std::time::Instant::now() + push_deadline_limit(limit, &step);
     let mut pause = std::time::Duration::from_millis(1);
     let status = loop {
         match child.try_wait() {

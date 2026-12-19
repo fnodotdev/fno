@@ -59,8 +59,8 @@ predicates = ["actor_is_session", "reversible", "has_recommendation", "why_user_
 [[rule]]
 id = "lead_idle_pick_unanswered"
 action = "block"
-what = "your beat offered a pick and your scope has no live worker"
-why = "an idle fleet is the lead's defect to fix; a start the spawn gate refused is the gate's evidence to carry, an untaken pick is not"
+what = "your beat offered a pick, the spawn gate had room for it, and nobody took it"
+why = "a lead never just waits on its own nodes, and a worker parked on a person is not a busy fleet; a start the spawn gate refused is the gate's evidence to carry, an untaken pick is not"
 instead = "run the pick's command, or answer the beat with --pick \"<what you started>\"; a spawn the gate refused lets the stop pass"
 default = true
 [rule.when]

@@ -284,7 +284,16 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
                 assert!(
                     reason.contains(&format!("the {workflow} workflow")),
                     "{cmd}: {reason}"
-                )
+                );
+                if workflow == "wire-regen" {
+                    assert!(
+                        reason.contains("prints a command to apply a patch"),
+                        "{reason}"
+                    );
+                    assert!(reason.contains("commit and push"), "{reason}");
+                } else {
+                    assert!(reason.contains("commits this file"), "{reason}");
+                }
             }
             _ => panic!("must refuse: {cmd}"),
         }

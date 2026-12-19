@@ -27,6 +27,8 @@ One module answers "who owns this" (`owner_ladder.rs`):
 3. **LeastLoaded**: among live leads with a beat inside 7,200 s, the fewest held nodes plus open notices. A tie goes to the newest beat. Each pick records an `authority-router` decision.
 4. **User**: no live lead qualifies. The caller files the question page.
 
+A row that its holder does not answer moves by one rule, `climb`, which the question ladder and the help router both read. It goes to the nearest live team above the holder, and a gap in the levels is no stop. A holder that is gone hands the row to its scope's successor. The lowest level number keeps it. The clock is the holder's next beat, and `unanswered` is its one definition.
+
 A rung whose holder session equals the asker is skipped, so a worker never routes to itself. An unreadable registry is `Err`, never an empty team list. The ladder never resolves out of a half-readable world.
 
 ## The notice_route arm

@@ -301,6 +301,12 @@ pub(crate) fn holds_pr(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
     matches!(holds_verdict(home, pr, repo), Some(Verdict::Frozen { .. }))
 }
 
+/// Whether the record answers that no freeze holds this PR. An unreadable
+/// record is not a lift.
+pub(crate) fn lifted(home: &AgentsHome, pr: u64, repo: Option<&str>) -> bool {
+    matches!(holds_verdict(home, pr, repo), Some(Verdict::Clear))
+}
+
 /// The PR-scoped hold line the stop gate renders: the same live-freeze read
 /// as `holds_pr`, carrying the subject and the lift doors so a blocked
 /// worker can name what holds the merge. None on Clear, on no record, and

@@ -1,4 +1,136 @@
 use super::*;
+use crate::territory::Team;
+
+/// A world of live teams, each `(scope, level, session)`, over one epic node.
+fn three_levels(teams: &[(&str, u8, &str)]) -> World {
+    World {
+        teams: teams
+            .iter()
+            .map(|(scope, level, sid)| Team {
+                scope: scope.to_string(),
+                level: *level,
+                holder: format!("lead-{sid}"),
+                holder_session: Some(sid.to_string()),
+            })
+            .collect(),
+        entries: vec![
+            json!({"id": "x-epic", "type": "epic", "project": "proj-a"}),
+            json!({"id": "n-1", "parent": "x-epic", "project": "proj-a"}),
+            json!({"id": "n-2", "project": "proj-b"}),
+        ],
+        projects: Ok([
+            ("proj-a".to_string(), "/a".to_string()),
+            ("proj-b".to_string(), "/b".to_string()),
+        ]
+        .into()),
+        beats: Default::default(),
+        load: Default::default(),
+        now: 0,
+    }
+}
+
+fn held_by(session: &str, scope: &str, class: &str) -> Value {
+    json!({"question_id": "q-1", "node": "n-1", "session_id": "s-w", "class": class,
+        "rung": {"level": "lead", "holder_session": session, "scope": scope, "beat_secs": 3300}})
+}
+
+#[allow(clippy::indexing_slicing)]
+fn moved_to(step: Step) -> Option<String> {
+    match step {
+        Step::Move(Some(rung)) => rung["holder_session"].as_str().map(str::to_string),
+        other => panic!("the row did not move to a lead: {other:?}"),
+    }
+}
+
+/// The clock is the holder's beat: nothing moves while the beat that
+/// follows arrival still runs, then one level at a time to the top lead.
+/// There a class the user alone rules reaches the board, and any other row
+/// stays and wakes the top lead again.
+#[test]
+fn an_unanswered_row_climbs_a_level_per_beat_and_only_the_users_class_reaches_the_board() {
+    let w = three_levels(&[
+        ("x-epic", 2, "s-2"),
+        ("proj-a", 1, "s-1"),
+        ("proj-a,proj-b", 0, "s-0"),
+    ]);
+    let row = held_by("s-2", "x-epic", "gate-override");
+    let at = |beat, now| step(&row, 1_000, HolderBeat::Live(beat), &w, false, now);
+    assert_eq!(
+        at(Some(900), 1_700),
+        Step::Wait,
+        "the beat was before the row"
+    );
+    assert_eq!(at(Some(1_500), 1_700), Step::Wait, "the beat still runs");
+    assert_eq!(moved_to(at(Some(1_500), 2_100)).as_deref(), Some("s-1"));
+    assert_eq!(at(None, 4_899), Step::Wait);
+    assert_eq!(moved_to(at(None, 4_900)).as_deref(), Some("s-1"));
+
+    let top = held_by("s-0", "proj-a,proj-b", "gate-override");
+    let rules = Rules::default();
+    let late = |row: &Value, user_only| {
+        step(
+            row,
+            1_000,
+            HolderBeat::Live(Some(1_500)),
+            &w,
+            user_only,
+            9_000,
+        )
+    };
+    assert_eq!(late(&top, false), Step::Again);
+    let taste = held_by("s-0", "proj-a,proj-b", "taste");
+    assert!(needs_user(&taste, &rules));
+    assert_eq!(late(&taste, true), Step::Move(None));
+
+    let mark = crate::thread_permission::SUBJECT_MARK;
+    let permission = json!({"node": "n-1", "subject": format!("worker-a{mark}req-1")});
+    assert!(
+        needs_user(&permission, &rules),
+        "the call waits on the user"
+    );
+}
+
+/// A holder that is gone misses its beat at once: its scope's successor
+/// takes the row, then the next live lead, over a gap in the levels. With no
+/// live lead the user hears it, but only after the whole clock.
+#[test]
+fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
+    let row = held_by("s-gone", "x-epic", "gate-override");
+    let late = |w: &World, now| step(&row, 1_000, HolderBeat::Gone, w, false, now);
+    let succeeded = three_levels(&[("x-epic", 2, "s-new"), ("proj-a,proj-b", 0, "s-0")]);
+    assert_eq!(moved_to(late(&succeeded, 1_600)).as_deref(), Some("s-new"));
+    let gap = three_levels(&[("proj-a,proj-b", 0, "s-0")]);
+    assert_eq!(moved_to(late(&gap, 1_600)).as_deref(), Some("s-0"));
+    let nobody = three_levels(&[]);
+    assert_eq!(late(&nobody, 1_600), Step::Wait);
+    assert_eq!(late(&nobody, 4_900), Step::Move(None));
+    the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead();
+    an_unread_registry_places_nothing();
+}
+
+/// A lead's own ask: a class only the user rules skips every lead, and a
+/// class a lead rules goes to the lead above.
+#[test]
+#[allow(clippy::indexing_slicing)]
+fn a_leads_own_ask_goes_to_the_user_only_for_the_users_class() {
+    let w = three_levels(&[("x-epic", 2, "s-2"), ("proj-a,proj-b", 0, "s-0")]);
+    let rules = Rules::default();
+    let ask = |class| place_leads_ask(Some("n-1"), "s-2", class, &rules, &w, 3_300);
+    assert_eq!(ask(Some("taste")), None);
+    assert_eq!(ask(None), None);
+    let up = ask(Some("gate-override")).expect("a lead above takes it");
+    assert_eq!(up["holder_session"], json!("s-0"));
+}
+
+/// A lead's row is off the board, and shows once the daemon that climbs it
+/// has missed two intervals.
+#[test]
+fn a_row_no_sweep_moved_for_two_intervals_shows_on_the_board() {
+    let data = held_by("s-2", "x-epic", "gate-override");
+    let asked = "1970-01-01T00:00:00Z";
+    assert!(!on_board(&data, asked, 3_300 + BEAT_GRACE_SECS));
+    assert!(on_board(&data, asked, 2 * 3_300 + BEAT_GRACE_SECS));
+}
 
 #[test]
 fn a_climb_adds_one_via_hop_and_lands_on_the_next_rung_or_the_board() {
@@ -30,4 +162,64 @@ fn the_notification_leg_matches_the_board_visibility_level() {
         rung_is_user(Some(&json!({}))),
         "a rung with no level reads user-rung, matching on_board"
     );
+}
+
+/// The daemon's own loop over the stores: one pass moves the row and wakes
+/// its new holder, and the next pass inside that lead's beat moves nothing.
+fn the_daemon_moves_a_gone_holders_row_once_and_wakes_the_next_lead() {
+    let _root = crate::paths::DeclaredRoot::declare("question-climb");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let mut lead = crate::state::RegistryEntry::default();
+    lead.name = "lead-s-1".into();
+    lead.harness_session_id = Some("s-1".into());
+    lead.status = crate::AgentStatus::Live;
+    lead.role_scope = Some("proj-a".into());
+    lead.role_level = Some(1);
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(lead);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let index = crate::provider_cap::questions_path(&home);
+    let now = chrono::Utc::now();
+    let asked = now - chrono::Duration::hours(3);
+    let mut data = held_by("s-gone", "x-epic", "gate-override");
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("question".into(), json!("May it merge?"));
+        fields.insert("blocks".into(), json!([]));
+    }
+    let row = json!({"ts": asked.to_rfc3339(), "type": "operator_question",
+        "source": "target", "data": data});
+    crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    let mut wakes: Vec<(String, String)> = Vec::new();
+    for _ in 0..2 {
+        climb_unanswered_with(
+            &home,
+            now.timestamp(),
+            &|| Some(three_levels(&[("proj-a", 1, "s-1")])),
+            &mut |session, note| wakes.push((session.to_string(), note.to_string())),
+        );
+    }
+    let woken: Vec<&str> = wakes.iter().map(|(session, _)| session.as_str()).collect();
+    assert_eq!(woken, ["s-1"], "{wakes:?}");
+    assert!(wakes.iter().all(|(_, note)| note.contains("May it merge?")));
+    let (asked, _) = crate::question_intake::question_rows(&index);
+    let moved = asked
+        .get("q-1")
+        .and_then(|row| row.pointer("/data"))
+        .unwrap();
+    assert_eq!(holder(moved), Some("s-1"), "{moved}");
+}
+
+/// No read of the leads is no proof that there are none, so a machine's
+/// blocker is refused and never lands on the user's board.
+fn an_unread_registry_places_nothing() {
+    let root = crate::paths::DeclaredRoot::declare("question-unread");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    std::fs::write(home.registry_json(), "{ not json").unwrap();
+    let placed = place_class(root.path(), Some("n-1"), Some("s-w"), Some("gate-override"));
+    assert!(placed.is_err(), "{placed:?}");
 }

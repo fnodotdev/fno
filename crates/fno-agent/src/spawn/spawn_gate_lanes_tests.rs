@@ -458,6 +458,14 @@ fn provider_count_parks_a_worker_waiting_on_ci_watch() {
         reading.reserved.is_empty(),
         "the parked row's own claim is deduped, not counted and not named"
     );
+    // The worker's own watcher ends and starts a turn. No receipt and no stop
+    // row says so, and the seat is in use all the same.
+    let turn = serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(),
+        "type": "inside_leg_report", "source": "daemon",
+        "data": {"session_id": a, "seq": 1, "state": "working"}});
+    std::fs::write(dir.join("agents").join("events.jsonl"), format!("{turn}\n")).unwrap();
+    let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
+    assert!(reading.parked.is_empty(), "{:?}", reading.parked);
     std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }

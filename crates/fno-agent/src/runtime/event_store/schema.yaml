@@ -3979,7 +3979,7 @@ event_types:
           type: string
         blocker:
           type: string
-          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, unknown]
+          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, quota, build, gh_read, person, unknown]
         task_id:
           type: [string, "null"]
         expires_at_ms:
@@ -5089,6 +5089,9 @@ event_types:
         closed_by:
           type: string
           description: "Optional. Session id that closed it, which need not be the session that asked."
+        duplicate_of:
+          type: string
+          description: "Optional. The question that stands in for a withdrawn copy. A wait on the copy moves to it."
     consumers: [operator, fno-agent needs]
 
   - name: operator_question_snoozed
@@ -6024,7 +6027,7 @@ event_types:
           description: "Target session identifier from the manifest."
         gate:
           type: string
-          enum: [held_on_question, unrecorded_decision]
+          enum: [held_on_question, unrecorded_decision, person_park, person_refused]
           description: "Which question fold blocked."
         held:
           type: array
