@@ -873,21 +873,30 @@ enum PathRoute {
     Refuse(String),
 }
 
-/// The crate directory (`crates/<name>`) a path names, or None when the
-/// argument is no crates/ path. `Err` when it reaches below the crate root:
-/// a file path cannot pick a cargo test target without guessing, so the caller
-/// refuses and names the flags that do.
-pub(crate) fn crate_dir(arg: &str) -> Option<Result<String, String>> {
+/// What an argument says about `crates/`: not a crates path, a crate
+/// directory (`crates/<name>`), or a path below a crate root. A file path
+/// cannot pick a cargo test target without guessing, so the caller refuses a
+/// `Below` and names the flags that do.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CratePath {
+    No,
+    Dir(String),
+    Below(String),
+}
+
+pub(crate) fn crate_dir(arg: &str) -> CratePath {
     let rel = arg.strip_prefix("./").unwrap_or(arg);
-    let rel = rel.strip_prefix("crates/")?;
+    let Some(rel) = rel.strip_prefix("crates/") else {
+        return CratePath::No;
+    };
     let mut parts = rel.split('/').filter(|p| !p.is_empty());
-    let name = parts.next()?;
+    let Some(name) = parts.next() else {
+        return CratePath::No;
+    };
     if parts.next().is_some() {
-        return Some(Err(format!(
-            "{arg} is below a crate root; name the crate (crates/{name}) and select tests with --lib <module>:: or --test <file stem>"
-        )));
+        return CratePath::Below(name.to_string());
     }
-    Some(Ok(format!("crates/{name}")))
+    CratePath::Dir(format!("crates/{name}"))
 }
 
 fn looks_like_python_path(arg: &str) -> bool {
@@ -905,13 +914,17 @@ fn route_paths(rest: &[String]) -> PathRoute {
     let mut python = false;
     for a in &rest[..end] {
         match crate_dir(a) {
-            Some(Ok(dir)) => {
+            CratePath::Dir(dir) => {
                 if !crates.contains(&dir) {
                     crates.push(dir);
                 }
             }
-            Some(Err(msg)) => return PathRoute::Refuse(msg),
-            None => python |= looks_like_python_path(a),
+            CratePath::Below(name) => {
+                return PathRoute::Refuse(format!(
+                    "{a} is below a crate root; name the crate (crates/{name}) and select tests with --lib <module>:: or --test <file stem>"
+                ))
+            }
+            CratePath::No => python |= looks_like_python_path(a),
         }
     }
     if crates.is_empty() {
@@ -939,7 +952,7 @@ fn route_paths(rest: &[String]) -> PathRoute {
     out.extend(
         rest.iter()
             .enumerate()
-            .filter(|(i, a)| *i >= end || crate_dir(a).is_none())
+            .filter(|(i, a)| *i >= end || crate_dir(a) == CratePath::No)
             .map(|(_, a)| a.clone()),
     );
     PathRoute::Rust(out)
