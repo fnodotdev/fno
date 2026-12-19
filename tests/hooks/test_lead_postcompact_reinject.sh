@@ -266,7 +266,7 @@ FNO_PLATFORM=claude
 OUT="$(printf '%s' '{"source":"compact","session_id":"l2bbbbbb-0000"}' \
   | env CLAUDE_CODE_SESSION_ID="l0aaaaaa-0000" FNO_PLATFORM=claude bash "$LEAD" 2>/dev/null)"; RC=$?
 [[ $RC -eq 0 ]] && echo "$OUT" | jq -e --arg c "$CANON_L2" '.hookSpecificOutput.additionalContext
-    | contains("level 2 over x-1") and contains($c) and (contains("level 0") | not)' >/dev/null 2>&1 \
+    | contains("level 2 over x-1") and contains("l2bbbbbb-0000") and contains($c) and (contains("level 0") | not)' >/dev/null 2>&1 \
   && pass "two leads one cwd: level 2 gets its own team line and canon despite a level 0 env id" \
   || fail "two-leads rc=$RC payload=${OUT:0:300}"
 OUT="$(printf '%s' '{"source":"compact","session_id":"wcccccc0-0000"}' \

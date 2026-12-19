@@ -89,6 +89,8 @@ TEAM_SCOPE="$(printf '%s' "$MY_ROW" | jq -r '.role_scope // empty' 2>/dev/null)"
 # stays inline: it is computed here and exists in no file.
 CONTEXT="## You are still the lead
 
+Session: ${SID}. Confirm it matches your current harness session before acting on this block.
+
 Team: level ${TEAM_LEVEL:-?} over ${TEAM_SCOPE:-?}. Confirm with \`fno whoami\`. Read every file below in full before your first lever.
 
 Read this file: ${BRIEF}"
