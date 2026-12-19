@@ -131,20 +131,22 @@ fn flow_claim_lifecycle_and_judgment_transport() {
         let _claims = SandboxClaimRoot::at(dir.path());
         let _restore_bin = MissingBin::poison();
         let marker = dir.path().join("calls");
-        let claim =
-            crate::claims::claim_path(&merge_lock_key(dir.path()), Some(dir.path())).unwrap();
+        let claim_db = crate::claim_store::database_path(Some(dir.path())).unwrap();
+        let claim_key = merge_lock_key(dir.path());
         let script = crate::write_exec_stub(
             dir.path(),
             "agent-stub",
             &format!(
                 r#"#!/usr/bin/env python3
-import json,sys,pathlib
+import json,sys,pathlib,sqlite3
 request=json.load(sys.stdin)
 op=request.get('op','decide')
-claim=pathlib.Path({claim})
+db=sqlite3.connect('file:'+{claim_db}+'?mode=ro', uri=True)
+def held():
+    return db.execute('SELECT 1 FROM claims WHERE key = ?', ({claim_key},)).fetchone() is not None
 with open({marker},'a') as f: f.write(op+'\n')
 if op=='merge-preflight':
-    assert claim.exists()
+    assert held()
     calls=pathlib.Path({marker}).read_text().splitlines()
     if len(calls)==1:
         print(json.dumps({{'outcome':'judgment_needed','warnings':[],'facts':{{}}}}))
@@ -154,13 +156,14 @@ elif op=='merge-judgment':
     assert request['pr']==7
     assert request['effect']=='merge'
     assert request['decide_only'] is True
-    assert not claim.exists(), 'judgment still holds merge lock'
+    assert not held(), 'judgment still holds merge lock'
     print(json.dumps({{'outcome':'judged'}}))
 else:
-    assert claim.exists(), 'decision did not reacquire merge lock'
+    assert held(), 'decision did not reacquire merge lock'
     print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
 "#,
-                claim = json!(claim.to_string_lossy()),
+                claim_db = json!(claim_db.to_string_lossy()),
+                claim_key = json!(claim_key),
                 marker = json!(marker.to_string_lossy())
             ),
         );
