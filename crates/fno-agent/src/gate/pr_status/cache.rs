@@ -225,7 +225,6 @@ pub(crate) fn run_door(op: &str, payload: &Value) -> (i32, String, String) {
         "status-wait" => super::wait::run_wait(payload),
         "status-logs" => super::logs::run_logs_door(payload),
         "status-ci" => super::status_ci(payload),
-        "status-rerun" => status_rerun(payload),
         _ => (2, String::new(), format!("unknown status door op {op}\n")),
     }
 }
@@ -400,9 +399,7 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if fresh {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }
@@ -584,7 +581,11 @@ pub(crate) fn cached_status_in(
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
     let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
-        Ok(lock) => lock,
+        Ok(MissLock::Acquired(lock)) => Some(lock),
+        Ok(MissLock::RefreshUnlocked) => None,
+        Ok(MissLock::Unavailable) => {
+            return live_through(cwd, pr, None, &slug, &dir, "", Some(&pulls), hold_state);
+        }
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
     let prior = read_row(&dir, &key)
@@ -617,6 +618,13 @@ pub(crate) fn cached_status_in(
 /// retry bound. `tries` is None for the real bound. A busy lock under
 /// `refresh` yields no lock rather than a wait row: the flag bought one live
 /// read, so the caller runs its own.
+#[derive(Debug)]
+enum MissLock {
+    Acquired(crate::gh_budget::FileLock),
+    RefreshUnlocked,
+    Unavailable,
+}
+
 fn miss_lock(
     dir: &Path,
     key: &str,
@@ -624,15 +632,16 @@ fn miss_lock(
     pr: u64,
     refresh: bool,
     tries: Option<u32>,
-) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
+) -> Result<MissLock, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
     match locked {
-        Ok(lock) => Ok(Some(lock)),
-        Err(_) if refresh => Ok(None),
+        Ok(lock) => Ok(MissLock::Acquired(lock)),
+        Err(why) if why.starts_with("cannot open ") => Ok(MissLock::Unavailable),
+        Err(_) if refresh => Ok(MissLock::RefreshUnlocked),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }
@@ -751,52 +760,6 @@ fn fresh_probe() -> CountingProbe<crate::pr_status_facts::RealGhProbe> {
         inner: crate::pr_status_facts::RealGhProbe,
         calls: AtomicUsize::new(0),
     }
-}
-
-/// The `status-rerun` door op: the rerun-recovery fact for a PR head,
-/// fail-open (`{"recovered": false, "failed": []}` on any read error). The
-/// merge gate asks with the covered head it already holds; no sha asks the
-/// light head read.
-fn status_rerun(payload: &Value) -> (i32, String, String) {
-    let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let pr = payload.get("pr").and_then(Value::as_u64).unwrap_or(0);
-    let cwd = Path::new(cwd_str);
-    let no_recovery = || json!({"recovered": false, "failed": []}).to_string();
-    let Some(slug) = git_slug(cwd) else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    let probe = fresh_probe();
-    let sha = payload
-        .get("sha")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            read_head(&probe, cwd, &slug, pr).ok().and_then(|info| {
-                info.get("head_sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-        });
-    let Some(sha) = sha else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    // Same convention as status_read: absent or zero reads unbounded. The
-    // merge gate always sends its gh-read budget; the reader caller omits
-    // it, so the reader keeps today's unbounded fan-out.
-    let deadline = match payload.get("deadline_s").and_then(Value::as_u64) {
-        Some(0) | None => None,
-        Some(secs) => Some(std::time::Instant::now() + std::time::Duration::from_secs(secs)),
-    };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, deadline);
-    if fact.is_null() {
-        return (
-            1,
-            String::new(),
-            "rerun probe exceeded its gh read bound\n".to_string(),
-        );
-    }
-    (0, format!("{fact}\n"), String::new())
 }
 
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {

@@ -993,7 +993,7 @@ pub(crate) fn field_lookup<'a>(
 /// Field-filter comparison, byte-compatible with Python find's
 /// `_field_matches`: strings equal, booleans by lowercase name, null against
 /// `null`, anything else by compact JSON.
-fn field_matches(actual: &serde_json::Value, expected: &str) -> bool {
+pub(crate) fn field_matches(actual: &serde_json::Value, expected: &str) -> bool {
     match actual {
         serde_json::Value::String(s) => s == expected,
         serde_json::Value::Bool(b) => b.to_string() == expected.to_lowercase(),
@@ -1003,7 +1003,7 @@ fn field_matches(actual: &serde_json::Value, expected: &str) -> bool {
 }
 
 /// The kind of an envelope: first non-empty of type/kind/event.
-fn envelope_kind(row: &serde_json::Value) -> Option<(&str, &'static str)> {
+pub(crate) fn envelope_kind(row: &serde_json::Value) -> Option<(&str, &'static str)> {
     for field in FIND_QUERY_FIELDS {
         match row.get(field).and_then(|v| v.as_str()) {
             Some(s) if !s.is_empty() => return Some((s, field)),

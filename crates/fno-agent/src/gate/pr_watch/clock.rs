@@ -198,7 +198,7 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
 }
 
 fn self_exe() -> Result<std::path::PathBuf, DoorError> {
-    std::env::current_exe().map_err(|e| DoorError::Failed(format!("fno-agent binary: {e}")))
+    Ok(crate::agent_binary::resolve())
 }
 
 /// One round trip with this binary's own door; JSON out, optional JSON in.

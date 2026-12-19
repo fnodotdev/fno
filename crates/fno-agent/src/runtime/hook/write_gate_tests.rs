@@ -256,7 +256,7 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
             _ => panic!("must refuse: {cmd}"),
         }
     }
-    // A worker barred from cargo is told the CI job that writes the page.
+    // A worker barred from cargo is told how to apply the CI patch.
     for (cmd, workflow) in [
         (
             "python3 -c \"open('docs/architecture/help-routing.md','w').write('x')\"",
@@ -284,7 +284,12 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
                 assert!(
                     reason.contains(&format!("the {workflow} workflow")),
                     "{cmd}: {reason}"
-                )
+                );
+                assert!(
+                    reason.contains("prints a command to apply a patch"),
+                    "{reason}"
+                );
+                assert!(reason.contains("commit and push"), "{reason}");
             }
             _ => panic!("must refuse: {cmd}"),
         }
@@ -464,6 +469,29 @@ fn invoked_script_contents_join_the_scan_and_chained_regens_refuse() {
         }
         _ => panic!("script contents must refuse"),
     }
+    std::fs::write(tools.join("regen.sh"), "echo x > docs/gen.md\n").unwrap();
+    assert!(matches!(judge("bash tools/regen.sh"), Sec::Block(_)));
+    let patch = |path: &str| {
+        let command = format!(
+            "*** Begin Patch\n*** Update File: {path}\n@@\n+run: bash tools/regen.sh\n*** End Patch"
+        );
+        let p = Payload {
+            raw: String::new(),
+            tool: "apply_patch".into(),
+            file_path: String::new(),
+            command: command.clone(),
+            cwd: repo.to_string_lossy().into_owned(),
+            session_id: String::new(),
+            fp_norm: String::new(),
+            cmd_norm: norm(&command),
+        };
+        generated_section(&p, &repo)
+    };
+    assert!(matches!(
+        patch(".github/workflows/docs-regen.yml"),
+        Sec::Allow
+    ));
+    assert!(matches!(patch("docs/gen.md"), Sec::Block(_)));
     // A read by an inline script and a bare mention stay allowed.
     assert!(matches!(
         judge("python3 -c \"print(open('docs/gen.md').read())\""),

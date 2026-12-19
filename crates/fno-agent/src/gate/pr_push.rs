@@ -1470,6 +1470,7 @@ fn docs_gate_bounded(
             continue;
         }
         let script = path.to_string_lossy().into_owned();
+        eprintln!("pr-push: running {gate}");
         match crate::loopcheck::bounded_read(
             script.as_ref(),
             &[],
@@ -1952,7 +1953,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     PUSH_RECEIPT_TARGET.with(|receipt| *receipt.borrow_mut() = Some((cwd.clone(), target.clone())));
 
     // (2c) A PR below a full CI tier waits for a slot (ci_tier.rs).
-    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target) {
+    if let Some(refusal) = crate::ci_tier::push_hold(&cwd, &target, &git) {
         eprintln!("pr-push: {refusal}");
         return 3;
     }

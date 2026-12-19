@@ -1069,6 +1069,90 @@ fn ac2_hp_fingerprint_backstop_no_progress() {
     assert_eq!(d3.fires, 3);
 }
 
+#[test]
+fn ci_tier_hold_suppresses_no_progress_until_the_keeper_wakes() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    fs::write(cwd.join(".fno/config.toml"), "[ci_tier]\nenabled = true\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/widget.git",
+        ][..],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let now = chrono::Utc::now();
+    let held_at = now - chrono::Duration::seconds(10);
+    let manifest = cwd.join("target-state.md");
+    let transcript = cwd.join("transcript.jsonl");
+    let global = cwd.join("global-events.jsonl");
+    let events = project_events(cwd);
+    fs::write(
+        &manifest,
+        new_manifest(
+            "sess-tier",
+            &(now - chrono::Duration::minutes(1)).to_rfc3339(),
+            false,
+        )
+        .replace(
+            "session_id: sess-tier\n",
+            "session_id: sess-tier\nharness_session_id: sess-harness\n",
+        ),
+    )
+    .unwrap();
+    fs::write(&transcript, transcript_empty()).unwrap();
+    for row in [
+        serde_json::json!({"ts": held_at.to_rfc3339(), "type":"ci_tier_pass", "source":"daemon", "data":{"slug":"acme/widget", "slots":1, "active":[1]}}),
+        serde_json::json!({"ts": held_at.to_rfc3339(), "type":"ci_tier_held", "source":"rust", "data":{"slug":"acme/widget", "branch":"feat", "pr":7, "cwd":cwd, "session_id":"sess-harness", "head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"}}),
+    ] {
+        fno_agent::event_store::append_envelope(&global, &row.to_string(), None).unwrap();
+    }
+    let mock = MockBins::ci_red();
+    make_script(
+        mock._dir.path(),
+        "git",
+        r#"case "$*" in *merge-base*) exit 1 ;; *status*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
+    );
+    let now_text = now.to_rfc3339();
+    let args = [
+        "loop-check",
+        "--state",
+        manifest.to_str().unwrap(),
+        "--transcript",
+        transcript.to_str().unwrap(),
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--now",
+        &now_text,
+        "--events",
+        events.to_str().unwrap(),
+        "--global-events",
+        global.to_str().unwrap(),
+        &format!("--gh-bin={}", mock.gh.display()),
+        &format!("--git-bin={}", mock.git.display()),
+    ];
+    for _ in 0..4 {
+        let (_, decision) = fire(&args);
+        assert_eq!(decision.decision, "block");
+        assert_ne!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    }
+    let wake = serde_json::json!({"ts": now.to_rfc3339(), "type":"ci_tier_wake", "source":"daemon", "data":{"slug":"acme/widget", "branch":"feat", "held_ms":held_at.timestamp_millis()}});
+    fno_agent::event_store::append_envelope(&global, &wake.to_string(), None).unwrap();
+    let (_, decision) = fire(&args);
+    assert_eq!(decision.termination_reason.as_deref(), Some("NoProgress"));
+}
+
 /// AC5-HP: declared no-CI (ci.declared_none: true) -> CI read skipped, DonePRGreen reachable.
 #[test]
 fn ac5_hp_declared_no_ci_skipped() {
