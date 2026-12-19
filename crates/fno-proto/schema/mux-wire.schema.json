@@ -5033,7 +5033,7 @@
       "type": "string"
     },
     "MouseEvent": {
-      "description": "One mouse event forwarded from a client (v7, brief US1/US2/US3). Coordinates\nare 0-based and pane-rect-local; the server either SGR-encodes this onto the\npane's PTY (the app has mouse reporting on) or interprets it mux-side.\n(v112) `alt` carries the SGR alt/meta modifier bit (8), the one modifier\nevery mouse-reporting terminal reports and cmd never is (SGR has no cmd\nbit): an alt click on a mouse-owning pane is the mux's link-open gesture\nthere. `#[serde(default)]` keeps a pre-v112 peer decoding.\nCI regeneration probe.",
+      "description": "One mouse event forwarded from a client (v7, brief US1/US2/US3). Coordinates\nare 0-based and pane-rect-local; the server either SGR-encodes this onto the\npane's PTY (the app has mouse reporting on) or interprets it mux-side.\n(v112) `alt` carries the SGR alt/meta modifier bit (8), the one modifier\nevery mouse-reporting terminal reports and cmd never is (SGR has no cmd\nbit): an alt click on a mouse-owning pane is the mux's link-open gesture\nthere. `#[serde(default)]` keeps a pre-v112 peer decoding.",
       "properties": {
         "alt": {
           "default": false,
