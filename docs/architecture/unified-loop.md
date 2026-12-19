@@ -570,4 +570,7 @@ The megatron fleet-orchestration driver (`loop_megatron.rs`, the Python megatron
 
 ### Batch-queue deprecation (task 3.2)
 
-The `/batch-queue` command surface was removed (it was deprecated in the step-5 collapse, then dropped in the OSS-launch cleanup). The backlog subsumes it: `fno backlog intake` + `rank`/`blocked_by` + `/fno:target bg --all-ready` express "run these plans in order" with claims and gh-cross-checked closes that the batch queue never had. The exit-12 `fno loop` stub was removed in the same change (zero callers, confirmed by two greps).
+The `/batch-queue` command surface was removed (it was deprecated in the step-5 collapse, then dropped in the OSS-launch cleanup). The backlog subsumes it: `fno backlog intake` + `rank`/`blocked_by` + `/fno:target bg --all-ready` express "run these plans in order" with claims and gh-cross-checked closes that the batch queue never had.
+
+<!-- docs-drift-ok -->
+The exit-12 `fno loop` stub was removed in the same change (zero callers, confirmed by two greps).

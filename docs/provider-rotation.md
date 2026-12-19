@@ -1167,7 +1167,7 @@ Nothing advances a cursor today. The round-robin advance had no caller, so it wa
 | Surface | How combo is supplied |
 |---------|-----------------------|
 | `/target` skill | `/fno:target combo my-stack "feature"` (positional 2-token modifier) |
-| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) |
+| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) | <!-- docs-drift-ok -->
 
 <!-- docs-drift-ok -->
 (The `/megawalk` skill and `fno megawalk` combo rows are gone with the retired megawalk surface.)
