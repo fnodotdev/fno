@@ -519,11 +519,9 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
                                     .text_color(rgb(p.muted))
                                     .child(format!("{} · {} · {}", t.sender, when, t.id)),
                             )
-                            .child(
-                                div()
-                                    .text_color(rgb(p.fg))
-                                    .child(super::model::body_without_header(&t.content.text)),
-                            )
+                            .child(div().text_color(rgb(p.fg)).child(
+                                super::model::body_without_header(&t.content.text).to_string(),
+                            ))
                             .child(
                                 clickable(
                                     ElementId::NamedInteger("mail-reply".into(), mail_id),
