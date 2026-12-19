@@ -1317,6 +1317,7 @@ fn stale_connect(e: &std::io::Error) -> bool {
 /// closed or reset (it is dying or dead), so the caller may wait for its
 /// reap. `Other` is a spent deadline, a protocol error or a bad reply: the
 /// keeper may still be alive, and the caller must not wait on it.
+#[derive(Debug)]
 enum HandshakeError {
     SocketEnded(String),
     Other(String),
