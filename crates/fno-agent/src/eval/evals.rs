@@ -690,7 +690,9 @@ pub(crate) fn resolve_bank_dir(explicit: Option<String>) -> std::path::PathBuf {
 }
 
 /// The canonical repo root the bank resolves against: FNO_REPO_ROOT, then
-/// the first git worktree-list row, then cwd (the Python resolver's walk).
+/// the first git worktree-list row, then the work-map project that carries
+/// the bank (a daemon anchored outside any repo has no worktree list), then
+/// cwd (the Python resolver's walk).
 pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
     if let Some(root) = std::env::var_os("FNO_REPO_ROOT") {
         if !root.is_empty() {
@@ -709,9 +711,31 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
                 .lines()
                 .find_map(|l| l.strip_prefix("worktree ").map(str::to_string))
         })
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| cwd.clone());
+        .map(std::path::PathBuf::from);
     main_root
+        .or_else(workspace_bank_root)
+        .unwrap_or_else(|| cwd.clone())
+}
+
+/// The first `work.workspaces` project whose checkout holds `evals/bank`.
+fn workspace_bank_root() -> Option<std::path::PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Workspace {
+        #[serde(default)]
+        projects: Vec<Project>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: Option<String>,
+    }
+    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
+    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.try_into().ok()?;
+    workspaces
+        .into_values()
+        .flat_map(|ws| ws.projects)
+        .filter_map(|project| project.path)
+        .map(|path| crate::github_app::expand_tilde(std::path::Path::new(&path)))
+        .find(|root| root.join("evals").join("bank").is_dir())
 }
 
 /// One attempt-door call: (returncode, last-line JSON). An unreachable

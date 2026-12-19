@@ -246,30 +246,34 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
 
     // The tolerant run-row read (the one owner, `scoreboard::readers`); a
     // broken store is no planned rows, not a crash.
-    let rows: Vec<Value> =
-        crate::scoreboard::readers::load_ledger_rows(inputs.runs_journal).unwrap_or_default();
-    let graph_nodes: Vec<Value> = graph_rows(inputs.graph_path).unwrap_or_default();
+    let rows = ledger_rows(inputs.runs_journal);
+    let graph_nodes = graph_rows(inputs.graph_path);
 
     let origin = git_origin_url(inputs.cwd).unwrap_or_default();
     let project = remote_url_to_slug(&origin);
     let target = gate_plan_key(inputs.plan_path, project.as_deref());
     let target_file = resolve_loose(Path::new(plan_file_txt), inputs.cwd);
-    let node_plan_paths: std::collections::HashMap<String, PathBuf> = graph_nodes
+    // Canonicalizing is a filesystem walk, so a node's plan path resolves only
+    // when a plan-less ledger row names that node.
+    let node_plan_paths: std::collections::HashMap<&str, &str> = graph_nodes
         .iter()
-        .filter_map(|node| {
-            let id = node.get("id")?.as_str()?;
-            let pp = node.get("plan_path")?.as_str()?;
-            Some((
-                id.to_string(),
-                resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd),
-            ))
-        })
+        .filter_map(|node| Some((node.get("id")?.as_str()?, node.get("plan_path")?.as_str()?)))
         .collect();
+    let resolved_nodes = std::cell::RefCell::new(std::collections::HashMap::<&str, PathBuf>::new());
+    let node_plan_is_target = |nid: &str| {
+        let Some((&id, &pp)) = node_plan_paths.get_key_value(nid) else {
+            return false;
+        };
+        let mut resolved = resolved_nodes.borrow_mut();
+        *resolved.entry(id).or_insert_with(|| {
+            resolve_loose(Path::new(pp.split('#').next().unwrap_or(pp)), inputs.cwd)
+        }) == target_file
+    };
 
     // Scope rows to this plan BEFORE the fold: it joins per plan, so an
     // unscoped global run store measures someone else's deliverables.
     let filtered: Vec<Value> = rows
-        .into_iter()
+        .iter()
         .filter(|row| {
             if let (Some(key), Some(t)) = (
                 gate_plan_key(
@@ -290,13 +294,11 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
                 return false;
             }
             match row.get("graph_node_id").and_then(Value::as_str) {
-                Some(nid) => node_plan_paths
-                    .get(nid)
-                    .map(|p| *p == target_file)
-                    .unwrap_or(false),
+                Some(nid) => node_plan_is_target(nid),
                 None => false,
             }
         })
+        .cloned()
         .collect();
 
     // Frontmatter declares the carveouts vocabulary and the node id; a
@@ -324,14 +326,13 @@ pub(crate) fn compute_plan_fidelity_from(inputs: &GateInputs) -> Value {
     };
     let node_id = scalar_word("node").or_else(|| scalar_word("claims"));
 
-    let now_iso = inputs.now.to_rfc3339();
-    let join = crate::scoreboard::plan_join::plan_fidelity_op(&json!({
-        "rows": filtered,
-        "entries": graph_nodes,
-        "since_days": inputs.since_days,
-        "now": now_iso,
-        "unmeasurable": "refuse",
-    }));
+    let join = crate::scoreboard::plan_join::plan_fidelity_over(
+        filtered,
+        std::sync::Arc::clone(&graph_nodes),
+        inputs.since_days,
+        inputs.now,
+        "refuse",
+    );
     let mut decision = match join {
         Ok(pf) if pf.get("state").and_then(Value::as_str) == Some("ok") => {
             let plan_rows = pf
@@ -461,9 +462,78 @@ fn read_plan_text(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn graph_rows(graph_path: &Path) -> Option<Vec<Value>> {
-    let store = GraphStore::new(graph_path);
-    backlog_api::rows(&store).ok()
+type Stamp = Vec<Option<(std::time::SystemTime, u64)>>;
+
+struct Held {
+    path: PathBuf,
+    stamp: Stamp,
+    rows: std::sync::Arc<Vec<Value>>,
+}
+
+/// A store file, its WAL and its shm: size and mtime of each moves on any
+/// committed write, so an unchanged stamp means unchanged rows.
+fn store_stamp(db: &Path) -> Stamp {
+    let side = |suffix: &str| {
+        let mut name = db.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    [db.to_path_buf(), side("-wal"), side("-shm")]
+        .iter()
+        .map(|p| {
+            let meta = std::fs::metadata(p).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        })
+        .collect()
+}
+
+/// One read per store version. The daemon's PR arms fold this decision for
+/// every open PR on every pass, and each fold parsed the whole run ledger and
+/// every graph row again.
+fn held_rows(
+    slot: &'static std::sync::Mutex<Option<Held>>,
+    path: &Path,
+    stamp: Stamp,
+    read: impl FnOnce() -> Option<Vec<Value>>,
+) -> std::sync::Arc<Vec<Value>> {
+    {
+        let held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = held.as_ref().filter(|h| h.path == path && h.stamp == stamp) {
+            return std::sync::Arc::clone(&h.rows);
+        }
+    }
+    // An unreadable store answers empty for this call only: holding the
+    // failure would outlive the moment the store comes back unchanged.
+    let Some(rows) = read() else {
+        return std::sync::Arc::default();
+    };
+    let rows = std::sync::Arc::new(rows);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Held {
+        path: path.to_path_buf(),
+        stamp,
+        rows: std::sync::Arc::clone(&rows),
+    });
+    rows
+}
+
+/// The tolerant run-row read; a broken store is no planned rows.
+fn ledger_rows(runs_journal: &Path) -> std::sync::Arc<Vec<Value>> {
+    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let stamp = crate::event_store::try_store_path(runs_journal)
+        .map(|db| store_stamp(&db))
+        .unwrap_or_default();
+    held_rows(&SLOT, runs_journal, stamp, || {
+        crate::scoreboard::readers::load_ledger_rows(runs_journal).ok()
+    })
+}
+
+fn graph_rows(graph_path: &Path) -> std::sync::Arc<Vec<Value>> {
+    static SLOT: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let stamp = store_stamp(&crate::backlog::database_path(graph_path));
+    held_rows(&SLOT, graph_path, stamp, || {
+        let store = GraphStore::new(graph_path);
+        backlog_api::rows(&store).ok()
+    })
 }
 
 fn git_origin_url(cwd: &Path) -> Option<String> {
