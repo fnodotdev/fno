@@ -159,7 +159,7 @@ Four facts to know before you touch a priority:
 
 - A lift does not reach children. Lift each pid.
 - Read `pbi_flags` from `proc_bsdinfo`. `0x10000` means that another process set the band. `0x8000` means that the process set it, or inherited it from a parent that did. `getpriority(PRIO_DARWIN_PROCESS)` answers 0 for a process in the band, so it misleads.
-- `taskpolicy -B -p` exits 0 even when it changes nothing. It cannot clear `0x8000`. Read the flags again to prove a lift.
+- `taskpolicy -B -p` can exit 0 and change nothing. It cannot clear `0x8000`. Read the flags again to prove a lift.
 - A process cannot clear `0x10000` on itself with `setpriority`.
 
 Each change writes a `priority_change` event with the pid, start time, action, reason and result. `fno doctor` prints one line for each fleet process in the band, with the cause from that record and the command that lifts it. It never guesses a cause. The same rows are in `background_band` of `fno-agent status --json`.
