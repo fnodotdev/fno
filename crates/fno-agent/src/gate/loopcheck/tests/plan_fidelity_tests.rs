@@ -135,40 +135,16 @@ fn golden_replay_unreadable_plan_refuses() {
 }
 
 #[test]
-fn golden_replay_joined_plan_passes() {
+fn a_delivery_joins_its_plan_by_path_or_by_node() {
+    use serde_json::json;
     let fix = Fixture::new();
     let plan = fix.root().join("plans/joined.md");
     let decision =
         compute_plan_fidelity_from(&fix.inputs(&plan.to_string_lossy(), &Fixture::no_body, None));
     assert_golden("joined", &fix, decision);
-}
 
-fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    path
-}
-
-#[test]
-fn body_guard_timeout_is_named_not_silent() {
-    let fix = Fixture::new();
-    let slow = stub_script(&fix.root(), "slow.sh", "#!/bin/bash\nsleep 5\n");
-    let mut cmd = std::process::Command::new("bash");
-    cmd.arg(&slow).current_dir(fix.root().join("repo"));
-    let out = bounded_spawn(cmd, std::time::Duration::from_millis(200)).unwrap();
-    let reason = body_guard_verdict(&out).unwrap();
-    assert!(
-        reason.contains("carve-out check unreadable (timeout)"),
-        "{reason}"
-    );
-}
-
-/// The shipped row carries a node id and no plan path, so the graph is the
-/// only link from the delivery to the plan.
-#[test]
-fn a_node_only_delivery_joins_through_the_graph_and_an_unreadable_graph_reads_again() {
-    use serde_json::json;
-    let fix = Fixture::new();
+    // A shipped row with a node id and no plan path: the graph is the only
+    // link to the plan. An unreadable graph is read again on the next call.
     let plan = fix.root().join("plans/named.md");
     std::fs::write(&plan, "# plan named\n").unwrap();
     let plan = plan.to_string_lossy().into_owned();
@@ -204,4 +180,24 @@ fn a_node_only_delivery_joins_through_the_graph_and_an_unreadable_graph_reads_ag
     let seen = decide();
     assert_eq!(seen["delivered"], 1, "{seen}");
     assert_eq!(seen["refused"], false, "{seen}");
+}
+
+fn stub_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path
+}
+
+#[test]
+fn body_guard_timeout_is_named_not_silent() {
+    let fix = Fixture::new();
+    let slow = stub_script(&fix.root(), "slow.sh", "#!/bin/bash\nsleep 5\n");
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(&slow).current_dir(fix.root().join("repo"));
+    let out = bounded_spawn(cmd, std::time::Duration::from_millis(200)).unwrap();
+    let reason = body_guard_verdict(&out).unwrap();
+    assert!(
+        reason.contains("carve-out check unreadable (timeout)"),
+        "{reason}"
+    );
 }
