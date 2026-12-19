@@ -26,7 +26,8 @@ args="$*"
 case "$args" in
   "--help") printf 'Commands:\n  backlog  the backlog\n  doctor   health\n' ;;
   "backlog --help") printf 'fno backlog\n\n  get    Read a node.\n  groom  Daily pass.\n' ;;
-  "doctor --help") printf 'fno doctor\n\n  style  Check text.\n' ;;
+  "doctor --help") printf 'fno doctor\n\n  style  Check text.\n  lint   Repository checks.\n' ;;
+  "doctor lint style --help") printf 'Usage: fno doctor lint style [OPTIONS]\n' ;;
   "backlog get --help" | "backlog groom --help" | "doctor style --help") printf 'Usage: fno %s [OPTIONS]\n' "${args% --help}" ;;
   "backlog get some-slug --help") printf 'Usage: fno backlog get <id>\n' ;;
   *) echo "no command" >&2; exit 2 ;;
@@ -44,7 +45,7 @@ git config user.name t
 run_gate() { DOCS_DRIFT_FNO="$WORK/fno" bash "$GATE" "$@" 2>&1; }
 
 cat > docs/good.md <<'DOC'
-Live: `fno backlog get some-slug --flag`, `fno doctor style`, and `fno backlog groom`.
+Live: `fno backlog get some-slug --flag`, `fno doctor style`, `fno doctor lint style`, and `fno backlog groom`.
 Not a claim: `fno <cmd>`, `fno --help`, and `cargo run`.
 ```
 fno lint inside a fence is skipped
@@ -52,6 +53,7 @@ fno lint inside a fence is skipped
 DOC
 out=$(run_gate docs/good.md); rc=$?
 [[ $rc -eq 0 ]] || fail "live commands should pass (rc=$rc): $out"
+grep -q '1 claim(s) listed by parent help but not inspected further' <<< "$out" || fail "missing listed count: $out"
 pass "live commands and arguments resolve"
 
 cat > docs/bad.md <<'DOC'

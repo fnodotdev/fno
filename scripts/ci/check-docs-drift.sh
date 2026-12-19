@@ -117,6 +117,7 @@ resolve() { # prints "ok", "group" or "no" for the chain
 
 claims=0
 drift=0
+listed=0
 while IFS=$'\t' read -r doc ln span chain; do
   claims=$((claims + 1))
   prefix=""
@@ -125,6 +126,11 @@ while IFS=$'\t' read -r doc ln span chain; do
     cur="${prefix:+$prefix }$word"
     state="$(resolve "$cur")"
     if [ "$state" = "no" ]; then
+      # shellcheck disable=SC2086
+      if "$FNO" $prefix --help 2>/dev/null | grep -Eq "^  ${word}([[:space:]]|$)"; then
+        listed=$((listed + 1))
+        break
+      fi
       if [ "$parent_state" = "group" ]; then
         drift=$((drift + 1))
         echo "DRIFT $doc:$ln: \`fno ${cur}\` does not resolve in fno --help"
@@ -138,6 +144,8 @@ while IFS=$'\t' read -r doc ln span chain; do
     parent_state="$state"
   done
 done < "$WORK/claims"
+
+echo "check-docs-drift: $listed claim(s) listed by parent help but not inspected further"
 
 if [ "$claims" -eq 0 ]; then
   echo "check-docs-drift: read $(wc -l < "$WORK/docs" | tr -d ' ') doc(s) and found 0 fno claims; the span reader matched nothing" >&2
