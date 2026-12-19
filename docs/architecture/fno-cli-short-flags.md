@@ -99,9 +99,9 @@ Two subtleties worth knowing:
 - **`megatron reconcile --pr` is exempt.** Its `--pr` is a 1-indexed *candidate-position* selector for ambiguous backfills, not a PR number; renaming it `--pr-number` would be actively misleading. The exemption is encoded in `TWO_SPELLING_EXEMPTIONS` in the convention test.
 - **Direct (non-Click) calls.** Tests and internal callers sometimes invoke a Typer command function directly, leaving unfilled params holding their `OptionInfo` declaration defaults instead of `None`. `merge_deprecated_alias` coerces `OptionInfo` to "not passed" so direct calls keep pre-alias semantics.
 
-### Discoverability: `fno help shorthands`
+### Discoverability
 
-`-p` is deliberately the most overloaded letter, which makes a legend mandatory. `fno help shorthands` is a help topic (special-cased in `help_command` before the subprocess forward) printing the global register, every per-command `-p` meaning, the unix-entrenched exceptions, and the canonical spellings. Bare `fno help` appends a one-line pointer at it.
+`-p` is deliberately the most overloaded letter. Read the target command's `--help` for its current meaning and supported flags.
 
 ## Enforcement: the convention test is the source of truth
 
@@ -124,4 +124,4 @@ Any future `typer.Option` that declares a global long without its short, or reus
 |-------|--------|-------|
 | 1 | shipped | The global uppercase register + the collision/invariant test + `-p`/`-c`/`-t` on `agents ask` (Python and Rust). |
 | 2 | shipped | The lowercase per-command map across the backlog family, `agents send` (the `-k`/`-b` shorts originally landed on `inbox send`, which has since been removed), `providers add`, `gate verify`/`check`, `event emit`, `done`, `carveout add` (table above), + runtime dispatch tests. |
-| 3 | shipped | Canonicalize `--session-id`/`--pr-number` (old spellings become hidden aliases via `_flag_aliases.merge_deprecated_alias`) and ship the `fno help shorthands` legend documenting the global register and each command's `-p` meaning. |
+| 3 | shipped | Canonicalize `--session-id`/`--pr-number` (old spellings become hidden aliases via `_flag_aliases.merge_deprecated_alias`) and ship the `fno help shorthands` legend documenting the global register and each command's `-p` meaning. | <!-- docs-drift-ok -->
