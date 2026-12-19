@@ -274,6 +274,11 @@ jobs:
         working-directory: crates/fno
         run: cargo build --bin fno
 
+      - name: Command surface and caller ratchet
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: crates/fno/target/debug/fno doctor lint command-ratchet
+
       - name: State-roots ratchet (declared root)
         if: ${{ !cancelled() }}
         env:
