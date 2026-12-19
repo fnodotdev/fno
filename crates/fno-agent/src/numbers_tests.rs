@@ -311,6 +311,7 @@ fn a_node_number_in_a_path_branch_or_backticked_command_is_left_alone() {
         "worktrees/footnote/x-aaaa/crates",
         "feature/x-aaaa-numbers",
         "run `fno backlog get x-aaaa --json`",
+        "run ``fno backlog get `x-aaaa` --json``",
     ] {
         assert_eq!(annotate_with(kept, &held), kept);
     }

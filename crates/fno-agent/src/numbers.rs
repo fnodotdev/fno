@@ -880,11 +880,38 @@ fn inside_command_context(text: &str, span: std::ops::Range<usize>) -> bool {
         .map_or(text.len(), |newline| span.end + newline);
     let line = &text[line_start..line_end];
     let before = &line[..span.start - line_start];
-    let after = &line[span.end - line_start..];
-    let ticks_before = before.bytes().filter(|byte| *byte == b'`').count();
-    let ticks_after = after.bytes().filter(|byte| *byte == b'`').count();
-    if ticks_before % 2 == 1 && ticks_after % 2 == 1 {
-        return true;
+    let id_start = span.start - line_start;
+    let id_end = span.end - line_start;
+    let mut backticks = line.char_indices().peekable();
+    let mut open_span = None;
+    while let Some((start, ch)) = backticks.next() {
+        if ch != '`' {
+            continue;
+        }
+        let mut width = 1;
+        while backticks.peek().is_some_and(|(_, next)| *next == '`') {
+            backticks.next();
+            width += 1;
+        }
+        if let Some((open_start, open_width)) = open_span {
+            if width == open_width {
+                if open_start < id_start && id_end <= start {
+                    return true;
+                }
+                open_span = None;
+            }
+        } else if start < id_start {
+            let escaped = line[..start]
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'\\')
+                .count()
+                % 2
+                == 1;
+            if !escaped {
+                open_span = Some((start, width));
+            }
+        }
     }
 
     let fno_end = before
