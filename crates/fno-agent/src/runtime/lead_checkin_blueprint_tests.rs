@@ -594,14 +594,18 @@ fn replay_a_drained_level_two_lead_picks_the_node_only_the_top_scope_holds() {
         holder_session: None,
     };
     let teams = [team("fno,fno-web", 0), team("x-mine", 2), team("x-peer", 2)];
-    let folded = Ok(json!({"owned_scopes": {
+    let folded = json!({"owned_scopes": {
         "x-mine": "x-mine", "x-peer": "x-peer", "x-peer-kid": "x-peer",
         "x-open": "fno,fno-web", "x-raw": "fno,fno-web",
-    }}));
-    let held = held_near(&folded, Some(2), &teams);
+    }});
+    let held = held_near(Some(&folded), Some(2), &teams);
     assert!(held.contains("x-peer-kid") && held.contains("x-mine"));
     assert!(!held.contains("x-open"), "{held:?}");
-    assert_eq!(held_near(&folded, None, &teams).len(), 5, "fails closed");
+    assert_eq!(
+        held_near(Some(&folded), None, &teams).len(),
+        5,
+        "fails closed"
+    );
 
     let mut graph = vec![
         json!({"id": "x-mine", "project": "fno", "type": "epic", "status": "ready"}),

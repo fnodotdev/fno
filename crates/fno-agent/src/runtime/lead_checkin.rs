@@ -1484,7 +1484,11 @@ fn collect_readings(
             );
             let teams = crate::territory::live_teams(&home.registry_json()).map_err(|e| e.0)?;
             let outside = crate::lead_checkin_blueprint::OutsideView {
-                held: crate::lead_checkin_blueprint::held_near(&folded, seat_level, &teams),
+                held: crate::lead_checkin_blueprint::held_near(
+                    folded.as_ref().ok(),
+                    seat_level,
+                    &teams,
+                ),
                 answered,
             };
             crate::lead_checkin_blueprint::r_blueprint(

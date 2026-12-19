@@ -59,13 +59,11 @@ pub(crate) struct OutsideView {
 /// top scope would hide every node from every lead below it. An unread level
 /// opens nothing.
 pub(crate) fn held_near(
-    folded: &Result<Value, String>,
+    folded: Option<&Value>,
     level: Option<i64>,
     teams: &[Team],
 ) -> HashSet<String> {
     let fold: SeatFold = folded
-        .as_ref()
-        .ok()
         .and_then(|f| serde_json::from_value(f.clone()).ok())
         .unwrap_or_default();
     let above: HashSet<&str> = teams
@@ -374,17 +372,27 @@ fn nearest(path: &[String], members: &[Vec<String>]) -> (usize, String) {
 }
 
 /// One offer candidate's sort key: not ready to build, hops to a shared
-/// ancestor, audience miss, domain miss, priority, the shared ancestor, the
-/// node id, then the lifecycle command that starts it.
-type OfferKey<'a> = (bool, usize, bool, bool, String, String, &'a str, String);
+/// ancestor, project miss, audience miss, domain miss, priority, the shared
+/// ancestor, the node id, then the lifecycle command that starts it.
+type OfferKey<'a> = (
+    bool,
+    usize,
+    bool,
+    bool,
+    bool,
+    String,
+    String,
+    &'a str,
+    String,
+);
 
 /// Open nodes outside this scope that the lifecycle table starts. A ready
 /// node (planned, or owing no plan) ranks first, because it can build now;
 /// then an unplanned one, with a blueprint or the target that plans inline.
 /// A drained scope offers these instead of a bare "no unplanned node" beat.
 /// Inside each group nearness ranks: the hop count to an ancestor shared with
-/// any member of the scope; the scope's audience or domain wins a tie, then
-/// priority and id. The scope's own nodes (its members, their ancestors and
+/// any member of the scope; the scope's project, audience or domain wins a
+/// tie, then priority and id. The scope's own nodes (its members, their ancestors and
 /// their children), nodes the view holds, starts it reads as answered, rows
 /// this scope already queues, contained, claimed and user-only rows never
 /// print. `blueprint_room` caps the blueprint offers alone: a build worker
@@ -421,6 +429,7 @@ pub(crate) fn adjacent_offers(
     let me = scope_members(scope).find_map(|m| by_id.get(m)).copied();
     let my_audience = me.and_then(audience);
     let my_domain = me.and_then(|m| s_str(m, "domain"));
+    let homes = home_projects(scope, &by_id);
     let mut ranked: Vec<OfferKey> = Vec::new();
     for row in entries {
         let Some(id) = s_str(row, "id") else { continue };
@@ -445,6 +454,7 @@ pub(crate) fn adjacent_offers(
         ranked.push((
             !ready,
             distance,
+            s_str(row, "project").is_some_and(|p| !homes.contains(&p)),
             my_audience.is_none() || audience(row) != my_audience,
             my_domain.is_none() || s_str(row, "domain") != my_domain,
             s_str(row, "priority").unwrap_or("p9").to_string(),
@@ -454,11 +464,10 @@ pub(crate) fn adjacent_offers(
         ));
     }
     ranked.sort();
-    let homes = home_projects(scope, &by_id);
     let mut room = blueprint_room;
     ranked
         .into_iter()
-        .filter_map(|(_, distance, _, _, _, via, id, command)| {
+        .filter_map(|(_, distance, _, _, _, _, via, id, command)| {
             let row = by_id.get(id)?;
             let near = if distance == usize::MAX {
                 "no shared ancestor".to_string()
