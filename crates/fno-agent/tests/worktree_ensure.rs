@@ -267,5 +267,5 @@ fn keeps_an_edit_made_under_an_empty_index_and_refuses_a_held_lock() {
         "edited\n"
     );
     assert!(wt.join("extra.txt").exists());
-    assert_eq!(git(&wt, &["status", "--porcelain"]), " M README.md");
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "M README.md");
 }
