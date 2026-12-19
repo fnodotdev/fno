@@ -359,6 +359,17 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     assert!(check_audience_word(&parse(&["--audience", "internal"])).is_ok());
     assert!(check_audience_word(&parse(&["--audience", "ask"])).is_ok());
     assert!(check_filing_flags(&parse(&["--priority", "p9"])).is_err());
+    let answer = parse(&["--no-epic", "  independent maintenance  "]);
+    assert_eq!(answer.no_epic.as_deref(), Some("independent maintenance"));
+    assert!(check_filing_flags(&answer).is_ok());
+    for extra in [
+        vec!["--no-epic", "tiny"],
+        vec!["--no-epic", "independent maintenance", "--parent", "x-epic"],
+    ] {
+        let refusal = check_filing_flags(&parse(&extra)).unwrap_err();
+        assert_eq!(refusal.exit, 2);
+        assert!(refusal.message.contains("--no-epic"));
+    }
 }
 
 #[test]

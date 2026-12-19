@@ -16,6 +16,10 @@ fn linked_receipt_names_score_and_undo() {
     let node = json!({"id": "ab-new", "title": "Deployment pipeline hardening phase two",
                           "type": "feature", "domain": "code"});
     let entries = vec![epic_row, node.clone()];
+    let mut stored = node.clone();
+    let applied = apply(&mut stored, &entries);
+    assert_eq!(stored["parent"], "x-e0aa0001");
+    assert!(applied[0].contains("undo:"));
     let r = resolve(&node, &entries, None);
     assert_eq!(r.kind, "linked");
     let lines = receipt_lines(&r, "ab-new", &entries);

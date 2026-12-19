@@ -10,8 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::node_ref::{find_node, would_create_cycle, would_exceed_epic_depth};
 use super::relatedness::epic_candidates;
 
-/// Only these types roll up. Bugs, epics, and roadmap containers are exempt
-/// by their kind - a bug serves a defect, not a mission.
+/// Types counted by orphan health and ready ordering. Filing also covers bugs.
 pub const ROLLUP_TYPES: [&str; 2] = ["feature", "task"];
 
 /// Work that is over. A shipped feature with no mission edge is history, not
@@ -346,6 +345,14 @@ mod tests;
 /// Apply the filing resolution against the caller's write snapshot.
 pub fn apply(node: &mut Value, entries: &[Value]) -> Vec<String> {
     let resolution = resolve(node, entries, None);
+    apply_resolution(node, entries, resolution)
+}
+
+pub fn apply_resolution(
+    node: &mut Value,
+    entries: &[Value],
+    resolution: Resolution,
+) -> Vec<String> {
     let lines = receipt_lines(&resolution, id(node), entries);
     if matches!(resolution.kind, "linked" | "team") {
         if let (Some(object), Some(epic)) = (node.as_object_mut(), resolution.epic_id) {

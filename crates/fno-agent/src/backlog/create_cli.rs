@@ -1421,6 +1421,17 @@ fn prompt_missing_record_fields(args: &mut AddArgs) {
 /// have always fired. `idea` runs it before the prior-work read so a refused
 /// filing prints no foreign node id ahead of its error.
 fn check_filing_flags(args: &AddArgs) -> Result<(String, &'static str), Refusal> {
+    if let Some(reason) = &args.no_epic {
+        if let Some(message) = why_text_refusal("--no-epic", reason) {
+            return Err(refused(message, 2));
+        }
+        if args.parent.is_some() {
+            return Err(refused(
+                "Error: --no-epic cannot be combined with --parent".into(),
+                2,
+            ));
+        }
+    }
     validate_priority(&args.priority, args.blocks_everything)?;
     if let Some(word) = &args.prefix {
         if !node_ref::valid_prefix_word(word) {
@@ -1728,17 +1739,7 @@ pub(crate) fn create_node(
             None => None,
         };
 
-        if let Some(reason) = &args.no_epic {
-            if let Some(message) = why_text_refusal("--no-epic", reason) {
-                return Err(refused(message, 2));
-            }
-            if args.parent.is_some() {
-                return Err(refused(
-                    "Error: --no-epic cannot be combined with --parent".into(),
-                    2,
-                ));
-            }
-        }
+        let mut filing_resolution = None;
         if args.no_epic.is_none()
             && args.parent.is_none()
             && super::rank_cli::agent_harness_writing_rank().is_some()
@@ -1755,6 +1756,7 @@ pub(crate) fn create_node(
                     .join("\n");
                 return Err(refused(format!("Error: name an epic or explain why this stands alone. No id was minted.\n{candidates}\nUse --parent <id>, file a new small epic with fno backlog idea <title> --type epic --audience internal --why <goal>, or --no-epic \"<why it stands alone>\"."), 2));
             }
+            filing_resolution = Some(resolution);
         }
 
         let minted = match &args.prefix {
@@ -1886,7 +1888,8 @@ pub(crate) fn create_node(
             }
         }
 
-        let rollup_lines = autolink::apply(&mut node, rows);
+        let resolution = filing_resolution.unwrap_or_else(|| autolink::resolve(&node, rows, None));
+        let rollup_lines = autolink::apply_resolution(&mut node, rows, resolution);
         let mut working = rows.to_vec();
         working.push(node.clone());
 
