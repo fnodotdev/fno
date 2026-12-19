@@ -3373,8 +3373,8 @@ pub(crate) fn read_contract_rows(path: &Path) -> Result<Vec<Value>, StoreError> 
     Ok(ids.into_iter().filter_map(|id| by_id.remove(&id)).collect())
 }
 
-/// Every distinct folder a node names as its `cwd` or `source_cwd`. A few
-/// dozen strings, so no caller loads the rows to collect them.
+/// Every distinct folder a node names as its `cwd` or `source_cwd`, read from
+/// those columns alone.
 pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {
     let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
     let mut statement = connection
