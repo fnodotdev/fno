@@ -307,6 +307,11 @@ pub(crate) fn flake_checks(path: &Path, cwd: &Path) -> HashSet<String> {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|row| row.pointer("/data/repo").and_then(Value::as_str) == Some(repo.as_str()))
+        .filter(|row| {
+            row.pointer("/data/failure_evidence")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
         .filter_map(|row| {
             row.pointer("/data/check")
                 .and_then(Value::as_str)
