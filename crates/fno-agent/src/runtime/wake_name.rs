@@ -97,6 +97,17 @@ pub(crate) fn record_at(
         return Ok(());
     }
     crate::rm_tombstone::update_json_array(file, |mut entries| {
+        let mut carried = carried.clone();
+        if is_session_id_name(&carried.name, session_id) {
+            if let Some(name) = entries.iter().rev().find_map(|row| {
+                (row.get("session_id").and_then(Value::as_str) == Some(session_id))
+                    .then(|| row.get("name").and_then(Value::as_str))
+                    .flatten()
+                    .filter(|name| !is_session_id_name(name, session_id))
+            }) {
+                carried.name = name.to_string();
+            }
+        }
         entries.retain(|row| row.get("session_id").and_then(Value::as_str) != Some(session_id));
         entries.push(carried.to_row_json(session_id, now));
         while entries.len() > CAP {
@@ -104,6 +115,10 @@ pub(crate) fn record_at(
         }
         entries
     })
+}
+
+pub(crate) fn is_session_id_name(name: &str, session_id: &str) -> bool {
+    name == session_id || name == crate::identity::canonical_handle(session_id)
 }
 
 /// The tombstoned identity `session_id` held when its row stopped, read from

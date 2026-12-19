@@ -955,6 +955,7 @@ fn named_row<'a>(
 ) -> Option<&'a crate::state::RegistryEntry> {
     registry.entries.iter().rev().find(|e| {
         !e.name.is_empty()
+            && !crate::wake_name::is_session_id_name(&e.name, session_id)
             && (e.harness_session_id.as_deref() == Some(session_id)
                 || e.predecessor_session_ids.iter().any(|p| p == session_id))
     })
