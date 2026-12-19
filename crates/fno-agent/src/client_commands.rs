@@ -1696,7 +1696,7 @@ where
 /// POSIX shell quoting matching Python's `shlex.quote`: empty -> `''`; a string
 /// of only "safe" chars (`[\w@%+=:,./-]`) is returned as-is; otherwise it is
 /// single-quoted with embedded `'` escaped as `'"'"'`.
-pub(crate) fn shlex_quote(s: &str) -> String {
+pub fn shlex_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();
     }

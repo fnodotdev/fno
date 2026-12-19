@@ -154,7 +154,7 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
         page.last_read = Some(Instant::now());
         let tx = tx.clone();
         tokio::spawn(async move {
-            let read = tokio::task::spawn_blocking(|| feed::fno_json(&feed::LS))
+            let read = tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
                 .await
                 .unwrap_or_else(|e| Err(ReadFailed(e.to_string())));
             let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(read))));

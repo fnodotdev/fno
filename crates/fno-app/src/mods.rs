@@ -89,7 +89,7 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
             for ask in ask_rx {
                 let reply = match ask {
                     Ask::Installed => {
-                        Reply::Installed(feed::parse_installed(feed::fno_json(&feed::LS)))
+                        Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }
                     Ask::Gallery => Reply::Gallery(feed::read_gallery()),
                     Ask::Recipe(path) => {
@@ -1438,6 +1438,21 @@ mod tests {
             Ok(LISTING.to_vec()),
         )));
         assert!(page.error.is_none());
+    }
+
+    #[test]
+    fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
+        let (mut page, _rx) = page();
+        page.reading = true;
+        page.apply(Reply::Installed(Err(ReadFailed(
+            "fno config plugins ls --json gave no answer in 1s".into(),
+        ))));
+        assert!(!page.reading);
+        assert!(page.read);
+        assert_eq!(
+            page.error.as_ref().map(|error| error.0.as_str()),
+            Some("fno config plugins ls --json gave no answer in 1s")
+        );
     }
 
     #[test]

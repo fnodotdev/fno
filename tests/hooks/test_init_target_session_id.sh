@@ -353,6 +353,73 @@ if grep -q 'REFUSED: foreign session manifest' "$TMP_F/init-out.txt"; then
 fi
 pass "(h): same-session rescue accepts the pi manifest"
 
+# ── (i)-(l) a foreign manifest whose owner stopped is archived, not refused ──
+# `fno` stub answers the registry read and the node claim read from env
+# fixtures; the fno-agent wrapper archives by moving the manifest aside and
+# otherwise delegates to the state-path stub.
+run_foreign() {
+  local _dir="$1" _reg="$2" _claim="$3"
+  mkdir -p "${_dir}/space"
+  printf -- '---\nfno_id: other-run\nsession_id: old\nharness_session_id: old-sess\ntarget_claim_key: node:x-test\n---\n' \
+    > "${_dir}/space/target-state.md"
+  cat > "${_dir}/bin/fno" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "agent internal registry json") [[ "$FNO_TEST_REG" == fail ]] && exit 1; printf '%s\n' "$FNO_TEST_REG" ;;
+  "agent claim status node:x-test --json --no-roster") printf '%s\n' "$FNO_TEST_CLAIM" ;;
+  *) exit 1 ;;
+esac
+STUB
+  cat > "${_dir}/bin/fno-agent-wrap" <<STUB
+#!/usr/bin/env bash
+if [[ "\${1:-}" == state-cli && "\${2:-}" == archive ]]; then mv "\$4" "\$4.archived"; exit 0; fi
+exec "${_dir}/bin/fno-agent" "\$@"
+STUB
+  chmod 755 "${_dir}/bin/fno" "${_dir}/bin/fno-agent-wrap"
+  (cd "$_dir" && \
+    HOME="${_dir}/home" PATH="${_dir}/bin:$PATH" \
+    FNO_AGENT_BIN="${_dir}/bin/fno-agent-wrap" FNO_TEST_SPACE="${_dir}/space" \
+    FNO_TEST_REG="$_reg" FNO_TEST_CLAIM="$_claim" \
+    CLAUDE_CODE_SESSION_ID=cur-sess TARGET_START=1 TARGET_INPUT="test-foreign" \
+    TARGET_SESSION_ID= TARGET_LOCATION_OK="main-acknowledged" \
+    bash "$INIT" >"${_dir}/init-out.txt" 2>&1)
+}
+CLAIM_MINE='{"state":"live","session_id":"cur-sess"}'
+
+log "(i): exited owner + claim live for this session => archived, fresh init"
+make_repo TMP_I; _ALL_TMPS+=("$TMP_I")
+run_foreign "$TMP_I" '{"agents":[{"harness_session_id":"old-sess","status":"exited"}]}' "$CLAIM_MINE" \
+  || fail "(i): init exited non-zero"
+grep -q 'archived foreign manifest for stopped session old-sess' "$TMP_I/init-out.txt" \
+  || fail "(i): no archive line"
+pass "(i): exited owner healed"
+
+log "(j): owner missing from a good registry read => archived"
+make_repo TMP_J; _ALL_TMPS+=("$TMP_J")
+run_foreign "$TMP_J" '{"agents":[]}' "$CLAIM_MINE" || fail "(j): init exited non-zero"
+grep -q 'archived foreign manifest' "$TMP_J/init-out.txt" || fail "(j): no archive line"
+pass "(j): missing owner healed"
+
+log "(k): live owner => refused as today"
+make_repo TMP_K; _ALL_TMPS+=("$TMP_K")
+run_foreign "$TMP_K" '{"agents":[{"harness_session_id":"old-sess","status":"live"}]}' "$CLAIM_MINE" \
+  && fail "(k): live owner was not refused"
+grep -q 'REFUSED: foreign session manifest' "$TMP_K/init-out.txt" || fail "(k): no refusal text"
+pass "(k): live owner refused"
+
+log "(l): failed registry read => refused as today"
+make_repo TMP_L; _ALL_TMPS+=("$TMP_L")
+run_foreign "$TMP_L" fail "$CLAIM_MINE" && fail "(l): failed registry read was not refused"
+grep -q 'REFUSED: foreign session manifest' "$TMP_L/init-out.txt" || fail "(l): no refusal text"
+pass "(l): failed registry read refused"
+
+log "(m): exited owner but claim held by another session => refused"
+make_repo TMP_M; _ALL_TMPS+=("$TMP_M")
+run_foreign "$TMP_M" '{"agents":[{"harness_session_id":"old-sess","status":"exited"}]}' '{"state":"live","session_id":"someone-else"}' \
+  && fail "(m): claim held by another session was not refused"
+grep -q 'REFUSED: foreign session manifest' "$TMP_M/init-out.txt" || fail "(m): no refusal text"
+pass "(m): foreign-held claim refused"
+
 # AC1-HP (claude wins over an inherited foreign codex id) and AC3-ERR (the id a
 # live row owns is refused) are proven at the command level in Python
 # (test_target_cli.py::test_resolve_owned_identity_command_refuses_collision):
