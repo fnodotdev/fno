@@ -100,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn law_and_legacy_forms_parse_and_junk_refuses() {
+    fn the_delivered_header_reader_holds_every_form() {
         let law = header_of("`@candor · fmail-0badc0de1234`").unwrap();
         assert_eq!(law.sender, "candor");
         assert_eq!(law.id, "fmail-0badc0de1234");
@@ -120,19 +120,13 @@ mod tests {
         ] {
             assert!(header_of(junk).is_none(), "{junk:?} must refuse");
         }
-    }
 
-    #[test]
-    fn whitespace_and_midline_tails_hold() {
         assert!(is_header_line("  `@candor · fmail-0badc0de1234`  "));
         assert!(is_header_line("`@candor · fmail-0badc0de1234` tail"));
         assert!(!is_header_line(
             "typed words then `@candor · fmail-0badc0de1234`"
         ));
-    }
 
-    #[test]
-    fn body_holds_only_when_a_whole_line_is_a_header() {
         assert!(body_holds_header_line(
             "lead in\n`@a · fmail-0badc0de1234`\ntrail"
         ));
