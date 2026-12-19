@@ -65,7 +65,7 @@ Input ("feature" or path/to/plan)
 | Aspect | `flat` (default) | `waves` |
 |--------|------------------|--------------------|
 | Weight | Lightweight, in-session | Heavy, multi-agent |
-| Orchestration | Reads 00-INDEX.md, runs waves inline | Spawns subagent per task via `fno agent internal target wave ready` |
+| Orchestration | Reads the plan file, runs its tasks inline | Spawns subagent per task via `fno agent internal target wave ready` |
 | Resume | `--resume`, `--retry <id>` | STATE.md based |
 | Best for | Small-to-medium plans | Large plans with parallel waves |
 
@@ -248,7 +248,7 @@ Slash commands in `commands/` (2 total). These are user-facing entry points that
 
 | Command | File | Purpose |
 |---------|------|---------|
-| `/fno:cancel-target` | `cancel-target.md` | Stop active target loop (removes state file) |
+| `/fno:cancel-target` | `cancel-target.md` | Stop the active target loop. It writes a cancel signal and keeps the manifest. The next stop ends the run as `Interrupted`. |
 | `/fno:fno-me` | `fno-me.md` | Join this session to the fno mesh |
 
 ---
@@ -305,7 +305,7 @@ Hooks provide lifecycle control for autonomous loops, context injection, and sig
 
 | Event | Trigger | Hooks |
 |-------|---------|-------|
-| `Stop` | Session exit attempted | `target-stop-hook.sh` - blocks exit when `target-state.md` shows `status: IN_PROGRESS` and output lacks a `<promise>` tag |
+| `Stop` | Session exit attempted | `target-stop-hook.sh` - blocks the exit until the PR, CI, review and plan checks agree |
 | `PostToolUse` | After any tool call | `hook-front.sh PostToolUse` (spend-drift leg) - interactive spend cap and model-drift check |
 | `SessionStart` | Session begins | `inject-project-vision.sh` - loads project vision into context |
 
@@ -330,11 +330,7 @@ Hooks provide lifecycle control for autonomous loops, context injection, and sig
 
 #### In-Session Loop (Stop Hook)
 
-The stop hook (`target-stop-hook.sh`) blocks session exit when:
-- `target-state.md` has `status: IN_PROGRESS`
-- The model's output does **not** contain a `<promise>` tag
-
-This keeps the autonomous pipeline running until completion.
+The stop hook (`target-stop-hook.sh`) blocks the session exit while the run is not done. A `<promise>` tag makes it check the PR, CI, the review and the plan's `done_probes`. The tag alone never ends the run. [How done is decided](guides/how-done-is-decided.md) lists each check.
 
 #### Cross-Session Loop (External)
 
@@ -354,7 +350,7 @@ Autonomous loops signal completion with:
 
 ## State File Schemas
 
-State files live in `.fno/` at the project root. They are created and managed by skills and agents during execution.
+Skills and agents create and manage these files during a run. The target manifest is in the state folder of the project, outside the checkout. Read it with `fno do state show`. An old install can still have it at `.fno/target-state.md`, and the command reads it there too.
 
 ### target-state.md
 
@@ -379,7 +375,7 @@ For the full field list see [architecture/control-plane-loop.md](architecture/co
 
 #### Completion (external truth, not gates)
 
-There are no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. A session is done when external reality agrees: a PR exists, CI is green, every required bot has reviewed, plus a budget ceiling. That decision is made by the read-only `fno agent loop check` command (see [architecture/control-plane-loop.md](architecture/control-plane-loop.md)); terminal side effects (ledger record, plan stamp/graduate, handoff) are written by `fno agent loop finalize`. The `<promise>` tag signals the agent's belief that work is complete; the loop only terminates when `loop-check` confirms it against the world.
+There are no completion gates. The gate machinery (gate booleans, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. A session is done when external reality agrees: a PR exists, CI is green, and the required review is complete. The plan's `done_probes` must also pass. A spent budget ends the run with its own reason. That decision is made by the read-only `fno agent loop check` command (see [architecture/control-plane-loop.md](architecture/control-plane-loop.md)); terminal side effects (ledger record, plan stamp/graduate, handoff) are written by `fno agent loop finalize`. The `<promise>` tag signals the agent's belief that work is complete; the loop only terminates when `loop-check` confirms it against the world.
 
 ### STATE.md
 
@@ -400,9 +396,9 @@ in_progress:
     started: "2026-03-31T10:00:00Z"
 ```
 
-### 00-INDEX.md
+### Execution Strategy
 
-Execution strategy created by the plan skill. Lives in the plan directory.
+The wave block that blueprint writes under `## Execution Strategy` in the plan file.
 
 ```yaml
 execution_mode: mixed | sequential | parallel

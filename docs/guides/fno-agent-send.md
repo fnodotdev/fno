@@ -17,7 +17,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 ## Prerequisites
 
 - `fno` CLI installed; the compiled `fno-agent` binary on `$PATH` for codex/gemini hosted delivery.
-- The target agent already registered via `fno agent spawn "<prompt>" --name <n> --harness <h>` - see [fno-agent-spawn.md](fno-agent-spawn.md).
+- The target agent already registered via `fno agent spawn --name <n> --harness <h> "<prompt>"` - see [fno-agent-spawn.md](fno-agent-spawn.md).
 
 ## Basic send
 
@@ -80,9 +80,9 @@ The process still exits 0.
 
 Send resolves delivery in order:
 
-**claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. Claude peers are never PTY-injected (Locked Decision 9); the daemon's `agent.deliver` RPC returns `delivered: false, reason: "claude-routes-via-socket"` for claude names, and the Python dispatcher handles the socket delivery directly.
+**claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. Claude peers are never PTY-injected (Locked Decision 9); the daemon's `agent.deliver` RPC returns `delivered: false, reason: "claude-routes-via-socket"` for claude names, and the client handles the socket delivery directly.
 
-**codex and gemini hosted peers.** The Python dispatcher calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. The daemon checks the per-provider injection gate, then writes the bracketed-paste frame into the worker's PTY socket. If the daemon is unreachable, `_daemon_rpc` returns None and the message goes durable with a stderr notice - no exception raised, no nonzero exit.
+**codex and gemini hosted peers.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. The daemon checks the per-provider injection gate, then writes the bracketed-paste frame into the worker's PTY socket. If the daemon is unreachable, `_daemon_rpc` returns None and the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
 **Everything else** (offline peer, gate not passed, inject failed). The message stays in the durable inbox store. The recipient picks it up at their next drain or turn-start.
 

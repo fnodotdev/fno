@@ -388,7 +388,7 @@ Three tiers of execution, escalating in complexity and cost:
 |------|-------|----------|-------|--------|
 | **Lightweight** | `/execute` | Focused plan, single session, 2-5 files | `.fno/STATE.md` | None (inline) |
 | **Heavy** | `/execute waves` | Multi-phase plan with waves, parallel tasks | `.fno/STATE.md` + `SUMMARY.md` | Spawns target agents |
-| **Autonomous** | `/target` | End-to-end from idea to PR, loop until done | `.fno/target-state.md` | Full pipeline with stop hook |
+| **Autonomous** | `/target` | End-to-end from idea to PR, loop until done | The PR, CI and review | Full pipeline with stop hook |
 
 #### Decision Tree
 
@@ -396,10 +396,10 @@ Three tiers of execution, escalating in complexity and cost:
 Is it a quick focused change (< 1 session)?
   YES -> /execute path/to/plan.md
   NO  -> Does the plan have waves/parallel tasks?
-    YES -> /execute waves path/to/plan/
+    YES -> /execute waves path/to/plan.md
     NO  -> Do you want full autonomy (idea to PR)?
       YES -> /target "feature description"
-      NO  -> /execute waves path/to/plan/
+      NO  -> /execute waves path/to/plan.md
 ```
 
 ### Quality Gate Pattern
@@ -440,10 +440,9 @@ waves:
 
 | File | Owner | Purpose | Lifetime |
 |------|-------|---------|----------|
-| `target-state.md` | target | Pipeline iteration tracking, status, phase | Duration of target loop |
+| `target-state.md` | target | Session inputs, written once | Duration of target loop |
 | `STATE.md` | do waves | Wave and task progress | Duration of plan execution |
 | `SUMMARY.md` | do waves agents | Task completion notes, concerns | Duration of plan execution |
-| `00-INDEX.md` | blueprint | Execution strategy, wave definitions | Permanent (part of plan) |
 | `current-PLAN.md` | do waves | Current task spec for subagent | Per-task (overwritten) |
 | `CONTEXT.md` | blueprint | User constraints and domain checklist | Duration of plan execution |
 
@@ -625,14 +624,12 @@ The target autonomous loop uses a stop hook to enforce completion:
 
 | Parameter | Value |
 |-----------|-------|
-| State file | `.fno/target-state.md` |
-| Status values | `IN_PROGRESS`, `COMPLETE`, `BLOCKED` (only these three) |
+| Manifest | Session inputs only. Read it with `fno do state show`. |
 | Completion signal | `<promise>MISSION COMPLETE: ...</promise>` tag in output |
-| Stop hook | Blocks session exit when status is `IN_PROGRESS` and no promise tag |
+| Stop hook | Blocks the exit until the PR, CI, review and plan checks agree |
 | External loop | `scripts/run-target-loop.sh` re-invokes CLI across sessions |
 
-**The Golden Rule:** Status remains `IN_PROGRESS` until the model outputs a
-`<promise>` tag. The stop hook enforces this mechanically - no trust involved.
+**The Golden Rule:** The `<promise>` tag is a claim, not proof. The stop hook checks the claim against the PR, CI and the review.
 
 **Forbidden statuses:** `EXECUTION_COMPLETE`, `REVIEW_PENDING`, `AWAITING_MERGE`,
 `DONE`, or any other invented status. These will break the stop hook.
@@ -690,10 +687,10 @@ The target autonomous loop uses a stop hook to enforce completion:
 
 | Element | Convention | Example |
 |---------|-----------|---------|
-| Directory | `.fno/` in project root | `.fno/target-state.md` |
+| Directory | `.fno/` in project root | `.fno/config.toml` |
 | Files | UPPER-CASE `.md` for important state | `STATE.md`, `SUMMARY.md` |
 | Files | kebab-case `.md` for specific state | `target-state.md` |
-| Plan index | Always `00-INDEX.md` | `.fno/00-INDEX.md` |
+| Plan | One file, dated and named | `20261218-add-retries.md` |
 
 ### General Rules
 

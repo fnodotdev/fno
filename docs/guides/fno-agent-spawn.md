@@ -7,7 +7,7 @@ Use this guide when an orchestrator (script, LLM session, CI job) needs to launc
 ## Prerequisites
 
 - `fno` CLI installed, with the compiled `fno-agent` binary.
-- The provider CLI (`claude` / `codex` / `gemini`) on `$PATH`, signed in.
+- The CLI of the harness you want, on `$PATH` and signed in.
 
 ## The axes: harness and route
 
@@ -15,14 +15,14 @@ A spawn picks two fno-owned axes. Confusing them is the mistake this surface exi
 
 | Axis | Flag | Short | Values | Means |
 |---|---|---|---|---|
-| **harness** | `--harness` | `-H` | `claude` \| `codex` \| `gemini` \| `opencode` \| `agy` | The CLI **binary** to launch. |
+| **harness** | `--harness` | `-H` | `claude`, `codex`, `opencode`, `muse` and [the rest of the roster](../harnesses/command-matrix.md) | The CLI **binary** to launch. |
 | **route** | `--route` | - | `vendor/model` (`zai/glm-5.3-flash[1m]`), `vendor,model`, or a declared lane name | The model **vendor and model**, one string. |
 
 `--harness` defaults to the invoking harness, then `claude`. `--route` names the vendor and model in one string. `--provider`/`-P` is a tombstone and exits 2. The message: "was split at the axis rename: the CLI binary is `--harness/-H`; a model vendor is only routable at spawn via the lane template."
 
 The harness-native flags (`--model`, `--effort`, `--permission-mode`) pass through to the harness (D2276). They are shorthand for the same flag behind it, not fno axes.
 
-Two shorts moved. `-H` takes a harness value. It used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--substrate headless`.
+Two shorts moved. `-H` takes a harness value. It used to mean headless. `-p` now means headless, mirroring the harnesses' own one-shot short (`claude -p`). A one-shot is `--headless`, `-p`, `--once`, `-o`, or `--as headless`.
 
 ```bash
 fno agent spawn --name worker --harness codex "fix the failing test"         # binary only
@@ -32,7 +32,7 @@ fno agent spawn --name worker --route zai/glm-5.2 "fix the failing test"     # r
 
 ## The default substrate
 
-A spawn with no `--as` seats a **thread**. Thread is the persistent lane: closing a view never ends the worker. Nothing opens a pane by accident. Three inputs refuse and name `--as pane`. The first is a pane placement flag (`--workspace`, `--split`, `--at`, `--tab`). The second is a `--` fence token the thread lane cannot carry. The third is a harness with no thread lane.
+A spawn with no `--as` seats a **thread**. Thread is the persistent lane: closing a view never ends the worker. Nothing opens a pane by accident. A placement flag (`--workspace`, `--split`, `--tab`, `--from`) opens a portal onto the thread. Three inputs refuse and name `--as pane`. The first is `--at`. The second is a `--` fence token the thread lane cannot carry. The third is a harness with no thread lane.
 
 ## Routing a worker to another vendor
 
@@ -66,24 +66,25 @@ Pipe it: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
 
 ## Persistent codex/gemini peer (daemon PTY)
 
-Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno-agent` daemon (lazy-started). The receipt is the daemon's JSON payload, also carrying `.short_id`. The Python fallback runtime cannot host PTY workers and exits 13 with guidance.
+Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno-agent` daemon (lazy-started). The receipt is the daemon's JSON payload, also carrying `.short_id`.
 
 ## Place a pane in a mux workspace
 
-Pane-hosted agents can join an existing mux workspace and tile beside its focused pane:
+A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:
 
 ```bash
 fno agent spawn --name helper \
-  -H codex --workspace helpers --split right "fix the failing test"
+  -H codex --as pane --workspace helpers --split right "fix the failing test"
 ```
 
-`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`. Omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The options are rejected for `thread` and `headless`, which have no mux geometry.
+Without `--as pane`, the same flags start a thread and open a portal. See [Place a thread through a portal](#place-a-thread-through-a-portal---portal).
+
+`--workspace` (short `-s`) selects a workspace by the same visible name shown in the mux sideline. `--split` (short `-x`) accepts `left`, `right`, `up`, or `down`. Omit it to create a new tab in that workspace. Omitting both options preserves the cwd-routed new-tab behavior. Placement does not change the worker's cwd. The command refuses these options for `headless` and `cloud`, which have no mux geometry.
 
 The workspace does not have to exist first: the first placement into a name creates it, so there is no separate create step. A blank name is an error rather than a silent fall back to the default.
 
 Migrating an older command: `--squad` is a hidden deprecated alias for `--workspace`.
 It still resolves, and `--workspace` wins when both are passed, whatever the order.
-That holds on every path that can place a pane: a `--substrate pane` spawn is Python-owned, and a direct `fno-agent` pane spawn re-execs the Python CLI with the original arguments rather than resolving placement itself.
 Rewrite the flag anyway; passing both is just a half-finished migration.
 
 The lower-level equivalent avoids option punctuation entirely: `fno mux pane run workspace reviews split right echo ready`. It also accepts `--workspace` / `-s` and `--split` / `-x`.
@@ -114,10 +115,10 @@ A bare `--split` anchors on the caller's own pane (FNO_PANE), not on whatever th
 
 ```bash
 fno agent spawn --name digger \
-  -H codex --substrate pane --at current --split down "investigate the failing test"
+  -H codex --as pane --at current --split down "investigate the failing test"
 ```
 
-`--at current` resolves the calling pane from the `FNO_PANE` environment variable the mux server sets in every pane, and requires `--split` and `--substrate pane`. It opts into *strict* placement: if the anchor pane is gone, a selector names a workspace or tab the anchor is not in, or the split cannot fit the minimum pane size, the spawn refuses (nonzero exit) rather than substituting focus or minting a new tab.
+`--at current` resolves the calling pane from the `FNO_PANE` environment variable the mux server sets in every pane, and requires `--split` and `--as pane`. It opts into *strict* placement: if the anchor pane is gone, a selector names a workspace or tab the anchor is not in, or the split cannot fit the minimum pane size, the spawn refuses (nonzero exit) rather than substituting focus or minting a new tab.
 The mux server never creates a tab and never steals the viewer's focus on this path.
 On a strict spawn the `--json` receipt carries `placement` with the server-committed `anchor`, `direction`, `fallback` (`refuse`), `squad` (the receipt's field name for the workspace), and `tab`, so automation captures real identities instead of predicting pane ids.
 A provider that exits before it is ready is treated as a launch failure: the spawned pane is reaped, the split collapses through normal tree normalization, and no agent registry row is written.
@@ -134,7 +135,7 @@ A spawn is a paneless thread: a DEFAULT never opens a view. An explicit placemen
 ### Spawn and place in one call
 
 ```bash
-fno agent spawn --name w2 --substrate thread --portal 1 \
+fno agent spawn --name w2 --as thread --portal 1 \
   "fix the failing test"
 ```
 
@@ -240,14 +241,8 @@ Precedence is `--cwd` > `--fresh` > caller cwd. An explicit `--cwd` always wins;
 | Condition | Exit | Message shape |
 |---|---|---|
 | Name already registered | 2 | `agent '<name>' already exists; use 'fno agent session rm <name>' first or pick another name` |
-| No `--harness` for a new name | 2 | harness required |
 | Unknown provider | 2 | `unknown provider '<p>'; supported: claude, codex, gemini` |
 | Unsupported provider/effort pair | 2 | names the provider's supported effort values |
-| Plain codex/gemini spawn on the Python fallback | 13 | requires the fno-agent daemon (Rust runtime); use `--once` |
 | Registry unreadable | 12 | `registry read failed: ...` |
 
-Both runtimes produce byte-identical receipts and error messages for the shared surfaces; parity is pinned by `cli/tests/agents/test_ask_e2e_dispatch.py` and `crates/fno-agent/tests/spawn_routing.rs`.
-
-## Rollout note
-
-The deployed `fno` and `~/.cargo/bin/fno-agent` are snapshots. After this epic group merges, run `fno doctor update` and refresh the cargo bins. Until then, old binaries keep create-on-ask behavior and reject `spawn -H claude`. `fno doctor` detects the skew.
+`crates/fno-agent/tests/spawn_routing.rs` tests these receipts and messages.

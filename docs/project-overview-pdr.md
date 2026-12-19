@@ -48,9 +48,8 @@ graph LR
 
 ```mermaid
 graph TD
-    START["/target 'build user dashboard'"] --> THINK[Think: Design exploration]
-    THINK --> PLAN[Plan: Wave decomposition]
-    PLAN --> INDEX["00-INDEX.md: Wave strategy"]
+    START["/target 'build user dashboard'"] --> PLAN[Plan: Wave decomposition]
+    PLAN --> INDEX["One Markdown plan: Wave strategy"]
 
     INDEX --> W1[Wave 1: Sequential tasks]
     INDEX --> W2[Wave 2: Parallel tasks]
@@ -66,7 +65,7 @@ graph TD
     EXEC2b --> VERIFY3[Verifier: Check acceptance criteria]
     EXEC3 --> VERIFY4[Verifier: Check acceptance criteria]
 
-    VERIFY1 --> REVIEW[Code Review: 6 specialized agents]
+    VERIFY1 --> REVIEW[Code Review: one inline reviewer]
     VERIFY2 --> REVIEW
     VERIFY3 --> REVIEW
     VERIFY4 --> REVIEW
@@ -98,7 +97,7 @@ Target is the autonomous delivery pipeline for one feature or backlog node. The 
 
 There are no completion-gate booleans, no `fno gate` surface, and no `current_phase` state - the pre-wedge gate machinery was removed in the control-plane collapse. `loop-check` writes nothing; terminal side-effects (ledger record, plan stamp, handoff) are written by the separate `fno agent loop finalize` command.
 
-**Allowed statuses:** `IN_PROGRESS`, `COMPLETE`, `BLOCKED` - nothing else. Any other status breaks the loop.
+A green PR that nobody reviewed ends as `DoneUnreviewed`, not as `DonePRGreen`. [How done is decided](guides/how-done-is-decided.md) explains the difference.
 
 ### 2. Wave-Based Orchestration
 
@@ -132,13 +131,7 @@ The **operator** skill routes tasks to specialized target agents based on keywor
 Quality is not optional and not negotiated. The plugin enforces multiple layers:
 
 - **TDD discipline** - target agents write the failing test first, verify it fails, then implement. Every task.
-- **Code review** - 6 specialized subagents run in parallel, each checking a different concern:
-  - `code-reviewer` (Opus) - CLAUDE.md compliance, bugs, code quality
-  - `type-design-analyzer` (Sonnet) - type invariants, encapsulation
-  - `integration-test-analyzer` - journey tests, DB verification
-  - `silent-failure-hunter` - error swallowing, missing handlers
-  - `ux-flow-tester` - user journey simulation
-  - `multi-device-checker` - responsive/cross-device behavior
+- **Code review** - one reviewer reads the diff inline and records a verdict for the current commit. `--fresh` uses a subagent with an empty context. `peer` asks a model from another vendor. See [review](guides/review.md).
 - **Verification agents** - independent verifier checks acceptance criteria after task completion
 - **Goal verifier** - validates original user goals are met, not just task checklists
 
@@ -203,7 +196,7 @@ The plugin never trusts the AI's claim that something works. Every claim is mech
 - "Tests pass" - actually run the test suite and check the exit code
 - "Build succeeds" - actually run the build command
 - "Feature works" - spawn the verifier agent to independently check acceptance criteria
-- "PR is ready" - run all 6 review agents before creating it
+- "PR is ready" - review the diff before creating it
 
 ### Test-First, Always
 

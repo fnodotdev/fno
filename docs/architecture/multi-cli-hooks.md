@@ -296,7 +296,7 @@ Run these checks after changing the Codex adapter or hook surface:
 
 ```bash
 python3 scripts/sync-codex-agents.py --check
-bash scripts/test-sync-codex-agents.sh
-bash scripts/test_stop_hook_events.sh
+bash tests/hooks/test_loop_check_shim.sh
+bash tests/hooks/test_target_stop_hook_codex_uuid.sh
 bash tests/test-target-state-recovery.sh
 ```

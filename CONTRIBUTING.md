@@ -4,66 +4,69 @@ Welcome. This guide covers the dev environment, how to run the tests and gates l
 
 ## Development setup
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Most contributors also have `jq`, `gh` (authenticated), and `git`.
+You need `git`, `gh` (signed in), `jq` and a stable Rust toolchain from [rustup](https://rustup.rs). The Python contract tests also need [uv](https://docs.astral.sh/uv/).
+
+1. Clone the repository and enter it:
+
+   ```bash
+   git clone https://github.com/fnodotdev/fno.git
+   cd fno
+   ```
+
+2. Run the setup script:
+
+   ```bash
+   bash scripts/setup.sh
+   ```
+
+   The script checks the tools and creates the state folders. If your machine has no `fno` command, it also installs the released one. [Local clone](docs/install.md#local-clone) describes each step.
+
+### The installed command and your build
+
+The `fno` on your PATH is the installed command. It does not contain your changes. To run your changes, build the two binaries in the clone:
 
 ```bash
-git clone https://github.com/fnodotdev/fno.git
-cd footnote
-uv tool install ./cli      # puts `fno` on your PATH
-fno --version
+cargo build --manifest-path crates/fno/Cargo.toml --bin fno
+cargo build --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent
+./crates/fno/target/debug/fno --version
 ```
 
-For iterating on the CLI itself, work inside `cli/` and run your local changes with `uv run fno` (no reinstall needed; `uv tool install` above pins a static copy):
-
-```bash
-cd cli
-uv sync                    # create the dev venv with test/lint deps
-uv run fno --version       # runs the local development version
-```
+> **Warning:** A development build uses your real `~/.fno` state. Before you run a command that writes, follow [Sandbox a shell reproduction](docs/path-config.md#sandbox-a-shell-reproduction). Setting `FNO_HOME` alone does not protect your backlog.
 
 ## Running the tests
 
-The Python suite runs from `cli/` via uv. This mirrors the per-PR CI command:
+CI builds and tests each pull request. Run the tests for the files you changed, and leave the full suite to CI.
+
+Each crate under `crates/` has its own Rust tests. To run one test module:
 
 ```bash
-cd cli
-uv run pytest --tb=short -q -m "not flaky_socket"
+cargo test --manifest-path crates/fno-agent/Cargo.toml --lib claude_ask::tests
 ```
 
-Pytest markers (declared in `cli/pyproject.toml`) tag the slower and special tiers: `slow_e2e` and `slow_e2e_25min` (nightly only), `e2e` (run explicitly with `-m e2e`), `smoke` (real-binary, gated by `GEMINI_SMOKE=1`), and `flaky_socket` (socket/timing-sensitive, quarantined). The per-PR command above excludes the quarantined tier via `-m "not flaky_socket"`.
-
-The Rust agent runtime lives in `crates/fno-agent/`:
+The integration tests of `fno-agent` start processes and share sockets. Run them one at a time, as CI does:
 
 ```bash
-cd crates/fno-agent
-cargo test --lib --bins
-# The process-backed integration tests contend for sockets and PTYs, so CI runs
-# them one at a time. Run them the same way or they flake on you too.
-# `--test '*'` and not `--tests`: the latter also pulls the lib and bin
-# unittests, so it would re-run the line above serially.
-cargo test --test '*' -- --test-threads=1
+cargo test --manifest-path crates/fno-agent/Cargo.toml --test '*' -- --test-threads=1
 ```
 
-### Soaking the socket/timing tests under load (on-demand)
-
-The `claude_ask` socket tests (Rust `crates/fno-agent/src/spawn/claude_ask.rs` and
-the Python `cli/tests/agents/test_harness_claude_followup.py` twin) are
-synchronized by observed readiness signals, not fixed sleeps, so they should
-pass deterministically even under CPU saturation. This is kept as an on-demand
-local check rather than a per-PR CI lane (it would burn the minutes budget).
-To soak it, saturate the cores and loop the clusters (expect zero failures):
+The Python tests under `tests/py/` check the built binaries from the outside. Build both binaries first, then run the tests from the root of the clone:
 
 ```bash
-# saturate all cores in one shell
-for i in $(seq 1 "$(sysctl -n hw.ncpu 2>/dev/null || nproc)"); do yes >/dev/null & done
-# then loop the clusters from the repo root in another shell (this crate has
-# no top-level Cargo.toml, so the Rust loop pins --manifest-path)
+uv run --with pytest --with pytest-timeout --with pyyaml --with psutil \
+  pytest tests/py -m 'not slow_e2e and not smoke and not e2e'
+```
+
+`tests/py/pytest.ini` defines the markers and the time limit for each test.
+
+The shell tests are under `tests/`. Run the ones that cover your change, for example `bash tests/test_config.sh`. The [testing guide](docs/testing-guide.md) describes each group.
+
+### Repeat the socket tests under load
+
+The `claude_ask` socket tests wait for observed signals, so they must pass on a busy machine. If you change `crates/fno-agent/src/spawn/claude_ask.rs`, run them in a loop while other work uses the processor:
+
+```bash
 for i in $(seq 1 50); do cargo test --manifest-path crates/fno-agent/Cargo.toml --lib claude_ask::tests || break; done
-for i in $(seq 1 50); do (cd cli && uv run pytest tests/agents/test_harness_claude_followup.py::test_ask_followup_happy_path -q) || break; done
-# stop the load when done: pkill yes
 ```
-
-There is also a large set of bash integration tests under `tests/` (hooks, gates, events, dispatch) that CI runs individually; run the ones relevant to your change, e.g. `bash tests/hooks/test_target_bg_job_governance.sh`.
 
 ## Start with an issue
 
@@ -73,9 +76,11 @@ Open a GitHub issue before sending a pull request. The issue states the problem:
 
 CI runs these on every PR (`.github/workflows/`):
 
-- **cli-ci** - `uv build`, the pytest suite, `fno config paths verify`, and the bash hook/gate/event integration tests.
-- **rust-ci** - `cargo test --lib --bins`, then `cargo test --test '*' -- --test-threads=1`, `cargo build --bin fno-agent`, `scripts/check-event-schema-parity.sh`, and the generated-copies dirty-tree step. Editing a canonical capability or merge-posture table means rebuild, then commit the regenerated copies.
-- **provider-smoke** - provider-adapter smoke checks.
+- **cli-ci** runs the `fno-agent` Rust tests, the Python contract tests under `tests/py/`, the shell tests, and the check that generated files match their sources.
+- **rust-ci** runs `cargo fmt --check`, `cargo check` and `clippy` on the crates.
+- **guards** runs the small repository checks in `scripts/ci/`.
+
+If you edit a capability or merge-posture table, rebuild and commit the regenerated copies. `generated-artifacts.tsv` names the command for each generated file.
 
 Run these locally before pushing:
 
@@ -84,6 +89,7 @@ Run these locally before pushing:
   bash scripts/generate-skill-bundles.sh
   fno doctor bundle check          # must report "skill bundles fresh"
   ```
+- **Format and size.** Run `cargo fmt --check` in each crate you changed, and `bash scripts/ci/check-file-budget.sh`.
 - **Static checks** in `scripts/ci/`: `check-no-hardcoded-paths.sh`, `check-no-stale-skill-refs.sh`. Run the one that covers your area.
 
 ## Skill self-containment
@@ -92,7 +98,7 @@ Driver skills (`/target`) must stay portable to any markdown-aware runtime. CI e
 
 ## State files are CLI-owned
 
-Never hand-edit `~/.fno/graph.db` or the immutable session manifest `.fno/target-state.md` (an inputs-only file; the only legal post-init write is first-fill of `plan_path` via `fno state set`). Use the `fno` commands (e.g. `fno backlog`). Hooks detect direct graph mutations post-hoc. See `skills/using-fno/SKILL.md` for the full surface map.
+Never hand-edit `~/.fno/db/graph.db` or the session manifest `target-state.md`. Read the manifest with `fno do state show`. Change the backlog with `fno backlog`. Hooks detect direct graph mutations post-hoc. See `skills/using-fno/SKILL.md` for the full surface map.
 
 ## Conventions
 

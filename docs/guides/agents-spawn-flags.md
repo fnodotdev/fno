@@ -4,15 +4,37 @@ The long-form prose behind the `--help` one-liners. The CLI carries the one line
 
 ## Placement flags
 
-`--workspace/-s` sends the new pane to a workspace by its visible name. Without it the pane lands in the cwd-derived default.
+A spawn with no placement flag starts a thread and opens no window. `--as` picks another session shape.
 
-`--split/-x` tiles the new pane left, right, up, or down of the workspace's focused pane.
+| Session shape | What a placement flag does |
+|---|---|
+| `thread` (the default) | It opens a portal, a window onto the thread. Closing the portal does not stop the worker. |
+| `pane` | It places the pane that holds the worker. Closing the pane stops the worker. |
+| `headless`, `cloud` | The command refuses. These workers have no window, so a tab or a split means nothing. |
 
-`--at` pins the new pane next to the calling pane. `--at current` resolves the caller from `FNO_PANE`, so run it inside a mux pane. It fails closed instead of falling back. It requires `--split`.
+A thread with a portal beside another worker's cell:
 
-`--tab` places the pane by tab selector. A bare number is the visible 1-based ordinal. `id:<n>` is the stable tab id. `name:<s>`, `ordinal:<n>`, `active`, and `new` are explicit forms. A bare name is a pane group: reuse the first numbered group tab with room, or create the next.
+```bash
+fno agent spawn --name helper -H codex --split right --from lead "fix the failing test"
+```
 
-Every placement flag needs `--as pane`. Without it the spawn refuses and names the flag. It never opens a pane on its own.
+A pane beside the pane you run the command in:
+
+```bash
+fno agent spawn --name helper -H codex --as pane --at current --split down "fix the failing test"
+```
+
+`--workspace/-s` names the workspace. Without it, the worker goes to the workspace of the current folder.
+
+`--split/-x` takes `left`, `right`, `up` or `down`.
+
+`--tab` picks a tab. A number is the visible position, starting at 1. `id:<n>` is the stable tab id. `name:<s>`, `ordinal:<n>`, `active`, and `new` are explicit forms. Do not combine `--tab new` with `--split`.
+
+`--from` names the cell to split: `portal 0`, a worker name, or `current`.
+
+`--portal N` shows the thread in portal N. `--portal new` takes the next free number. Portals work with threads only.
+
+`--at` works with `--as pane` only. On a thread, the command refuses it and names `--from`. `--at current` finds the calling pane from `FNO_PANE`, so run it inside a mux pane. It needs `--split`, and it refuses if that pane is gone.
 
 `--bounded-placement` (hidden) is the spawn-side lane for automated placement, such as the outage handoff's successor spawn. Placement serializes under the mux lease. The selector picks a stable tab with room. At most four panes per tab are enforced.
 
@@ -26,7 +48,7 @@ Every placement flag needs `--as pane`. Without it the spawn refuses and names t
 
 `--role` selects a routing role. If configuration names a secondary provider, the auxiliary roles (coordinate, tidy, orient, consolidate, post-merge) and the delivery lane route to it. Production roles and the default stay primary.
 
-`--model/-m` is forwarded as-is to the provider's own CLI. There is no fuzzy resolution. On the default pane substrate every provider honors it. On thread or headless it reaches claude, codex, and agy.
+`--model/-m` is forwarded as-is to the provider's own CLI. There is no fuzzy resolution. In a pane, every provider honors it. On thread or headless it reaches claude, codex, and agy.
 
 `--agent` names an agent definition the launched session runs under. claude takes `fno:<name>` on every lane and also resolves a bare name. opencode takes it on the pane lane only. An unknown name exits 1 before launch. The launched main thread gets the agent body but not its `skills:` list, so footnote's agents carry no `skills:` list. An agent that needs a skill loads it from its body with the Skill tool. codex, agy and gemini refuse the flag, and the codex refusal names the `.codex/agents/<role>.toml` role and the `spawn_agent` `agent_type` that replaces it.
 

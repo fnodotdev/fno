@@ -1,6 +1,24 @@
 # `fno agent`: every command, per harness
 
-`fno agent` supports eight harness CLIs: `claude`, `codex`, `gemini`, `agy` (Antigravity), `opencode`, `pi`, `cursor-agent`, and `grok`. Each harness has different substrates, session IDs, and re-entry paths. This page explains the contract. The canonical table lives at `crates/fno-agent/src/harness_capabilities.toml`. Every build regenerates the byte copies from it: the `fno` crate's, which `include_str!`s it. The crates publish to crates.io independently, so neither copy is a dependency edge. When a generated copy diverges, the pre-push drift gate and the `generated config copies match` CI job fail. The complete supported-harness roster is wider than this matrix. `KNOWN_HARNESSES` in `crates/fno-agent/src/spawn/provider.rs` is the one roster. It also carries `hermes` and `openclaw`, identity-only hosts with no dispatch row (`docs/SETUP-HERMES.md`, `docs/SETUP-OPENCLAW.md`). The roster-parity CI gate (`scripts/ci/check-harness-roster-parity.py`) holds each evidence surface as a subset of that roster.
+This page explains how `fno agent` commands behave on each harness: the session shapes, the session ids and the ways back into a session. Two generated pages hold the complete lists. Use them first:
+
+- [The command matrix](harnesses/command-matrix.md) shows which fno command runs on which harness.
+- [The capability matrix](harnesses/capability-matrix.md) shows what each harness can do.
+
+Read their states with care. `native` and `capable` are the two kinds of support. `unmeasured` means that nobody has checked. It does not mean yes, and it does not mean no. A declared capability is a claim in `crates/fno-agent/src/harness_capabilities.toml`. A measured one comes from a live run with a date.
+
+`KNOWN_HARNESSES` in `crates/fno-agent/src/spawn/provider.rs` is the complete roster. It holds `claude`, `codex`, `gemini`, `agy`, `opencode`, `pi`, `omp`, `hermes`, `openclaw`, `cursor-agent`, `grok`, `zcode`, `footnote` and `muse`. `hermes` and `openclaw` can host fno but cannot run a worker. The table below covers eight of the others in detail. `scripts/ci/check-harness-roster-parity.py` checks each list against the roster.
+
+### Muse
+
+Muse has two session shapes in fno, and no pane.
+
+| Shape | Command | What it does |
+|---|---|---|
+| `thread` (the default) | `fno agent spawn -H muse --name helper "Find the cause of the test failure."` | It keeps one `muse serve` session that takes mail. |
+| `headless` | `fno agent spawn -H muse --as headless --name once "Summarize the open PRs."` | It runs one turn of `muse exec --json` and ends. |
+
+A looping `/fno:target` run refuses on Muse, because fno installs no Muse stop hook. [The Muse launch guide](harnesses/launch/launch-muse.md) covers the sandbox and the known refusals.
 
 Before calling a newly declared lane supported, run `fno doctor harness <name> --live`. The probe reads eight behaviors on the real lane: SPAWN, IDENTITY, CLAIM, MAIL BOTH WAYS, VIEW, SURVIVE, ROW MATCHES, and MANIFEST PINNED. The capability table is input only to ROW MATCHES. It is evidence for no other line. Without `--live`, the probe prints all eight markers and its no-spawn argv.
 
