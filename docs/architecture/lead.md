@@ -9,6 +9,7 @@ Three facts fix the design, all measured against the harness internals:
 - The in-session lead arm reads BOARD truth. It blocks exit while actionable rows exist, and exits `NoWork` on a clean board or while it waits only on the user, CI or a worker. `NoProgress` remains the bounded fail-closed path.
 - The beat is data. `agents.<harness>.beat` defaults to `auto`, which reads the harness capability row's `beat`. The row names `daemon`, `loop`, `goal` or `schedule`, and `fno agent internal harness beat` prints the result. On `loop` the lead injects the native `/loop` with `fno agent mail send '<command>' --to-self --raw`. The daemon's `lead_settle` arm mails every role on every harness, so quiet polling invokes no model anywhere.
 - `lead.checkin_interval` is a 55-minute heartbeat under the one-hour prompt cache.
+- The daemon counts the beat from the lead's last model activity when the last beat left no work due. A lead silent for the wake line (five minutes before the beat) gets a one-line wake that asks for no tool call, which keeps the cache warm. Work due, or a check-in row near one and a half beats old, asks for the full check-in, so the second missed beat never fires on a deferred one. An unreadable transcript keeps the check-in-only timing.
 
 ## The one arm, and the demand reads
 

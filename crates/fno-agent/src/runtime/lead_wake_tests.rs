@@ -86,6 +86,45 @@ fn the_wake_ladder_and_the_parked_gate_walk_together() {
         plans.is_empty(),
         "one operator notice per lapse; a fresh check-in re-arms"
     );
+    // An active lead with nothing due is counted from its activity: no wake.
+    // Silent past the line it gets the one-line wake, once. Work due, or a
+    // check-in row near two beats old, asks for the full check-in.
+    let sig = |quiet_idle, work_due, last_quiet_wake| {
+        BTreeMap::from([(
+            "x-aaa".to_string(),
+            ActivitySignal {
+                quiet_idle,
+                work_due,
+                last_quiet_wake,
+            },
+        )])
+    };
+    let plan_with = |signals: &BTreeMap<String, ActivitySignal>, last: i64| {
+        let beats = BTreeMap::from([("x-aaa".to_string(), Some(last))]);
+        plan_wakes_with(
+            &teams,
+            &beats,
+            &BTreeMap::new(),
+            &no_parks,
+            signals,
+            beat,
+            now,
+            &mut unplanned,
+        )
+        .into_iter()
+        .map(|p| (p.quiet, p.operator))
+        .collect::<Vec<_>>()
+    };
+    let fifty = now - 3000;
+    assert!(plan_with(&sig(600, false, None), fifty).is_empty());
+    assert_eq!(plan_with(&sig(3100, false, None), fifty), [(true, false)]);
+    assert!(plan_with(&sig(3100, false, Some(now - 60)), fifty).is_empty());
+    assert_eq!(plan_with(&sig(600, true, None), fifty), [(false, false)]);
+    assert_eq!(
+        plan_with(&sig(600, false, None), now - 5000),
+        [(false, false)],
+        "a check-in row near two beats old is asked for in full"
+    );
     // The parked gate walks the same map: a held park sleeps inside the
     // heartbeat window, an unreadable recheck also sleeps (fail-closed),
     // a moved set lifts in either direction, the lift's receipt holds

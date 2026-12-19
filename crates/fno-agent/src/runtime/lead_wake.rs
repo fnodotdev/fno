@@ -75,6 +75,20 @@ pub(crate) struct WakePlan<'a> {
     pub idle_secs: i64,
     pub operator: bool,
     pub park_beat: bool,
+    /// A one-line wake that asks for no check-in: the lead is silent but
+    /// nothing is due, so the turn only keeps the prompt cache warm.
+    pub quiet: bool,
+}
+
+/// What the daemon reads of one lead beyond its check-in row. A lead with no
+/// entry keeps the check-in-only timing.
+pub(crate) struct ActivitySignal {
+    /// Seconds since the lead's last model activity.
+    pub quiet_idle: i64,
+    /// Whether the last beat left work that a check-in would act on.
+    pub work_due: bool,
+    /// When the last one-line wake was sent.
+    pub last_quiet_wake: Option<i64>,
 }
 
 /// The node ids a scope spelling names: its comma-separated members, trimmed.
@@ -108,6 +122,34 @@ pub(crate) fn plan_wakes<'a>(
     now: i64,
     recheck: &mut dyn FnMut(&str, &ParkState) -> ParkVerdict,
 ) -> Vec<WakePlan<'a>> {
+    plan_wakes_with(
+        teams,
+        beats,
+        wakes,
+        parks,
+        &BTreeMap::new(),
+        beat_secs,
+        now,
+        recheck,
+    )
+}
+
+/// [`plan_wakes`] with each lead's activity reading. With no work due, a
+/// lead active since its check-in is counted from that activity, and a lead
+/// silent past the line gets the one-line wake. A check-in row near two beats
+/// old, or work due, asks for the full check-in as before, so the second
+/// missed beat never fires on a deferred check-in.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_wakes_with<'a>(
+    teams: &'a [Team],
+    beats: &BTreeMap<String, Option<i64>>,
+    wakes: &BTreeMap<String, i64>,
+    parks: &BTreeMap<String, ParkState>,
+    signals: &BTreeMap<String, ActivitySignal>,
+    beat_secs: i64,
+    now: i64,
+    recheck: &mut dyn FnMut(&str, &ParkState) -> ParkVerdict,
+) -> Vec<WakePlan<'a>> {
     // The wake fires BEFORE the beat deadline: five minutes early by
     // default, floored at half the beat so a short beat still gets a real
     // window. The old line fired one minute after the deadline, so the
@@ -124,6 +166,8 @@ pub(crate) fn plan_wakes<'a>(
         // to the receipt ladder with the normal wake text, except the
         // heartbeat itself, whose text carries the held-park marker.
         let park_beat;
+        let mut quiet = false;
+        let mut shown_idle = idle_secs;
         match parks.get(&team.scope) {
             Some(state) if idle_secs < PARK_HEARTBEAT_SECS => match recheck(&team.scope, state) {
                 ParkVerdict::Lifted => park_beat = false,
@@ -131,16 +175,35 @@ pub(crate) fn plan_wakes<'a>(
             },
             Some(_) => park_beat = true,
             None => {
+                park_beat = false;
                 if idle_secs < wake_line {
                     continue;
                 }
-                park_beat = false;
+                let deferred = signals
+                    .get(&team.scope)
+                    .filter(|sig| !sig.work_due && idle_secs < beat_secs + beat_secs / 2);
+                if let Some(sig) = deferred {
+                    if idle_secs.min(sig.quiet_idle) < wake_line {
+                        continue;
+                    }
+                    // Already sent since the lead's last activity.
+                    if sig
+                        .last_quiet_wake
+                        .is_some_and(|w| w >= now - sig.quiet_idle)
+                    {
+                        continue;
+                    }
+                    quiet = true;
+                    shown_idle = idle_secs.min(sig.quiet_idle);
+                }
             }
         }
         let second_line = last + 2 * beat_secs + WAKE_AFTER_SECS;
         let receipt = wakes.get(&team.scope).copied();
         let operator;
-        if receipt.is_none_or(|w| w <= last) {
+        if quiet {
+            operator = false;
+        } else if receipt.is_none_or(|w| w <= last) {
             // First lapse of this beat (the wake lands before the deadline): the
             // lead is woken alone. The
             // operator lane never fires on a first lapse, and no other
@@ -161,9 +224,10 @@ pub(crate) fn plan_wakes<'a>(
         }
         out.push(WakePlan {
             lead: team,
-            idle_secs,
+            idle_secs: shown_idle,
             operator,
             park_beat,
+            quiet,
         });
     }
     out
@@ -194,6 +258,16 @@ pub(crate) fn wake_text(idle_secs: i64, beat_secs: i64) -> String {
          A second missed beat in a row tells the operator.",
         mins(idle_secs),
         mins(beat_secs),
+    )
+}
+
+/// The one-line wake for a lead that is silent with nothing due. It asks for
+/// no tool call; the turn exists to keep the one-hour prompt cache warm.
+pub(crate) fn quiet_wake_text(quiet_secs: i64) -> String {
+    format!(
+        "Automatic lead-wake from the fno daemon: nothing changed and you have been \
+         quiet for {}m. Reply with one line and make no tool call.",
+        mins(quiet_secs),
     )
 }
 
@@ -264,6 +338,9 @@ pub(crate) fn wake_receipts(
             let Ok(row) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
+            if row.pointer("/data/quiet").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             let (Some(scope), Some(ts)) = (
                 row.get("data")
                     .and_then(|d| d.get("scope"))
@@ -277,6 +354,37 @@ pub(crate) fn wake_receipts(
             }
             let entry = out.entry(scope.to_string()).or_insert(ts);
             *entry = (*entry).max(ts);
+        }
+    }
+    out
+}
+
+/// The newest one-line `lead_wake` receipt per live team scope. These rows
+/// never enter [`wake_receipts`]: a quiet wake is no missed-beat lapse.
+pub(crate) fn quiet_wake_receipts(
+    journals: &[std::path::PathBuf],
+    teams: &[Team],
+) -> BTreeMap<String, i64> {
+    let scopes: std::collections::HashSet<&str> = teams.iter().map(|t| t.scope.as_str()).collect();
+    let mut out: BTreeMap<String, i64> = BTreeMap::new();
+    for journal in journals {
+        for line in crate::event_store::journal_text(journal, &["lead_wake"]).lines() {
+            let Ok(row) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if row.pointer("/data/quiet").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let (Some(scope), Some(ts)) = (
+                row.pointer("/data/scope").and_then(Value::as_str),
+                row.get("ts").and_then(Value::as_str).and_then(parse_ts),
+            ) else {
+                continue;
+            };
+            if scopes.contains(scope) {
+                let entry = out.entry(scope.to_string()).or_insert(ts);
+                *entry = (*entry).max(ts);
+            }
         }
     }
     out
@@ -370,7 +478,9 @@ fn act_on_plan(
     let mut acted = 0u64;
     let mut notes: Vec<String> = Vec::new();
     let lead_session = plan.lead.holder_session.clone().unwrap_or_default();
-    let text = if plan.park_beat {
+    let text = if plan.quiet {
+        quiet_wake_text(plan.idle_secs)
+    } else if plan.park_beat {
         park_beat_text(plan.idle_secs)
     } else {
         wake_text(plan.idle_secs, beat_secs)
@@ -378,7 +488,10 @@ fn act_on_plan(
     if !lead_session.is_empty() && deliver(&lead_session, &text) {
         acted += 1;
         notes.push(format!("woke {}", plan.lead.holder));
-        if let Some(note) = resume_resting_goal(home, &plan, &lead_session, roots) {
+        if let Some(note) = (!plan.quiet)
+            .then(|| resume_resting_goal(home, &plan, &lead_session, roots))
+            .flatten()
+        {
             notes.push(format!("{} {}", plan.lead.holder, note));
             acted += 1;
         }
@@ -399,6 +512,7 @@ fn act_on_plan(
         beat_secs,
         beat_journal,
         acted,
+        plan.quiet,
     );
     (acted, notes.join(", "))
 }
@@ -413,6 +527,7 @@ fn emit_receipt(
     beat_secs: i64,
     beat_journal: Option<&str>,
     acted: u64,
+    quiet: bool,
 ) {
     let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
     let payload = serde_json::json!({
@@ -423,6 +538,7 @@ fn emit_receipt(
         "beat_secs": beat_secs,
         "beat_journal": beat_journal,
         "acted": acted,
+        "quiet": quiet,
     });
     if let Err(error) = emitter.emit("lead_wake", &payload) {
         eprintln!("lead-wake: receipt emit failed: {error}");
@@ -519,6 +635,9 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
     // repo and an epic-list scope misses and keeps the holder-cwd fold.
     let workspace_roots = crate::territory::workspace_paths(config_cwd);
     let mut beats: BTreeMap<String, Option<i64>> = BTreeMap::new();
+    // scope -> whether the last beat left work a check-in would act on. A
+    // beat that stamped no readable data counts as due.
+    let mut work_due: BTreeMap<String, bool> = BTreeMap::new();
     // scope -> the held park the last beat stamped, when it stamped one.
     let mut parks: BTreeMap<String, ParkState> = BTreeMap::new();
     // scope -> the journal the beat was read from, so the receipt can say
@@ -562,6 +681,17 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             // mirror, so the arm reads the stamp through the same shape the
             // beat wrote it with.
             let view = crate::runtime::lead_checkin::de::BeatData::snapshot(data);
+            work_due.insert(
+                team.scope.clone(),
+                view.open_prs.unwrap_or(0) > 0
+                    || view.free_claim_no_driver.unwrap_or(0) > 0
+                    || view.blocked.unwrap_or(0) > 0
+                    || view
+                        .control_plane_attention
+                        .as_ref()
+                        .is_some_and(|a| !a.is_empty())
+                    || view.readers_failed.as_ref().is_some_and(|r| !r.is_empty()),
+            );
             if view.held_park == Some(true) {
                 let ids: Vec<String> = view
                     .held_park_qs
@@ -597,7 +727,35 @@ pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, 
             }
         }
     };
-    let plans = plan_wakes(&teams, &beats, &wakes, &parks, beat_secs, now, &mut recheck);
+    let quiet_wakes = quiet_wake_receipts(&crate::tick_ledger::journals(home), &teams);
+    let mut signals: BTreeMap<String, ActivitySignal> = BTreeMap::new();
+    for team in &teams {
+        let Some(quiet_idle) = team
+            .holder_session
+            .as_deref()
+            .and_then(crate::team_reap::transcript_age_now)
+        else {
+            continue;
+        };
+        signals.insert(
+            team.scope.clone(),
+            ActivitySignal {
+                quiet_idle,
+                work_due: work_due.get(&team.scope).copied().unwrap_or(true),
+                last_quiet_wake: quiet_wakes.get(&team.scope).copied(),
+            },
+        );
+    }
+    let plans = plan_wakes_with(
+        &teams,
+        &beats,
+        &wakes,
+        &parks,
+        &signals,
+        beat_secs,
+        now,
+        &mut recheck,
+    );
     let mut acted = 0u64;
     let mut notes: Vec<String> = Vec::new();
     let mut skip_reason: Option<String> = None;
