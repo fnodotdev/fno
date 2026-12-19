@@ -273,10 +273,7 @@ fn resolve_stop_target(e: &RegistryEntry, seams: &PaneStopSeams) -> StopTarget {
         // proved the row's process dead; anything else is a gap no probe
         // recorded. The footnote reader is its own proof: its NotHeld is the
         // session's own heartbeat pid probed gone.
-        let proven = (matches!(
-            e.status,
-            crate::AgentStatus::Exited | crate::AgentStatus::Failed
-        ) && e.exited_at.is_some())
+        let proven = (e.status == crate::AgentStatus::Exited && e.exited_at.is_some())
             || e.harness_name() == "footnote";
         return ask_holder(e, seams, "pane row carries no verified pid", proven);
     };

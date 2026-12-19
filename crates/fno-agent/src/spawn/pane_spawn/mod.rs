@@ -692,21 +692,23 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         Err(refusal) => return refuse(&refusal),
     };
 
-    if let Err(exc) = write_pane_row(
-        home,
-        name,
-        ctx,
-        &pane,
-        &bind,
-        replacing,
-        &spawn_trigger,
-        plan.delivered_seed.as_deref(),
-    ) {
-        return refuse(&PaneRefusal {
-            line: format!("registry row write failed: {exc}"),
-            exit_code: 12,
-            after_pane: Some(pane),
-        });
+    if !matches!(bind, ArmBind::Died { .. }) {
+        if let Err(exc) = write_pane_row(
+            home,
+            name,
+            ctx,
+            &pane,
+            &bind,
+            replacing,
+            &spawn_trigger,
+            plan.delivered_seed.as_deref(),
+        ) {
+            return refuse(&PaneRefusal {
+                line: format!("registry row write failed: {exc}"),
+                exit_code: 12,
+                after_pane: Some(pane),
+            });
+        }
     }
 
     // The spawn-time late-bind pass: one more chance for a bind that landed

@@ -1385,9 +1385,13 @@ fn keeper_handshake(
     let Some(left) = time_left() else {
         return Err(expired());
     };
-    stream
-        .set_read_timeout(Some(left))
-        .map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(left)).map_err(|e| {
+        if e.raw_os_error() == Some(libc::EINVAL) {
+            HandshakeError::SocketEnded(format!("keeper child ended: {e}"))
+        } else {
+            HandshakeError::Other(e.to_string())
+        }
+    })?;
     stream
         .write_all(&keeper_frame_identify())
         .map_err(|e| HandshakeError::SocketEnded(e.to_string()))?;
@@ -1440,9 +1444,13 @@ fn keeper_handshake(
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        stream
-            .set_read_timeout(Some(left))
-            .map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(left)).map_err(|e| {
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                HandshakeError::SocketEnded(format!("keeper child ended: {e}"))
+            } else {
+                HandshakeError::Other(e.to_string())
+            }
+        })?;
         let n = match stream.read(&mut read_buf) {
             Ok(n) => n,
             // A signal landing mid-read is not the keeper's answer: read again
@@ -1472,7 +1480,11 @@ fn keeper_handshake(
         let Some(left) = time_left() else {
             return Err(expired());
         };
-        let _ = stream.set_read_timeout(Some(left.min(quiet)));
+        if let Err(error) = stream.set_read_timeout(Some(left.min(quiet))) {
+            if error.raw_os_error() == Some(libc::EINVAL) {
+                break;
+            }
+        }
         let n = match stream.read(&mut read_buf) {
             Ok(0) => break,
             // The quiet window closing ends the drain; only a spent deadline
@@ -1486,13 +1498,18 @@ fn keeper_handshake(
             Ok(n) => n,
         };
         buf.extend_from_slice(&read_buf[..n]);
-        loop {
+        'frames: loop {
             match keeper_decode(&buf) {
                 KeeperRead::NeedMore => break,
                 KeeperRead::Frame(tag, payload, used) => {
                     buf.drain(..used);
-                    if tag == KEEPER_TAG_OUTPUT {
-                        ring.extend_from_slice(&payload);
+                    match tag {
+                        KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
+                        KEEPER_TAG_EXITED => {
+                            buf.extend_from_slice(&keeper_encode(tag, &payload));
+                            break 'frames;
+                        }
+                        _ => {}
                     }
                 }
             }
