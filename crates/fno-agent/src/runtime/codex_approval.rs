@@ -313,12 +313,14 @@ impl ApprovalLane {
             worker: Some(self.worker.clone()),
             user_rule: self.user_rule,
             evidence: Some(format!(
-                "codex thread {}, turn {}, item {}; command {}; available decisions {}",
+                "codex thread {}, turn {}, item {}; command {}; available decisions {}; a person answers it with: fno agent ask {} --answer {}",
                 approval.thread_id,
                 approval.turn_id,
                 approval.item_id,
                 json!(approval.command),
-                json!(approval.available_decisions)
+                json!(approval.available_decisions),
+                self.worker,
+                approval.answers()
             )),
             listed: true,
         }
