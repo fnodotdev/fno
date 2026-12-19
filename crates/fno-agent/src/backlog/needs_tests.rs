@@ -690,7 +690,8 @@ fn the_archive_door_withdraws_open_items_and_refuses_the_rest() {
 fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
     let _root = crate::paths::DeclaredRoot::declare("shared_questions_match_cold");
     let tmp = tempfile::tempdir().unwrap();
-    let journals = vec![tmp.path().join("one.jsonl"), tmp.path().join("two.jsonl")];
+    let journals = [tmp.path().join("one.jsonl"), tmp.path().join("two.jsonl")];
+    let [first, second] = &journals;
     let ask = |qid: &str, node: &str| {
         json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":[node],"question":"choose","subject":node}}).to_string()
     };
@@ -716,25 +717,24 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
             expected
         );
     };
-    crate::event_store::append_envelope(&journals[0], &ask("q-one", "node-one"), None).unwrap();
+    crate::event_store::append_envelope(first, &ask("q-one", "node-one"), None).unwrap();
     check();
-    crate::event_store::append_envelope(&journals[1], &ask("q-two", "node-two"), None).unwrap();
+    crate::event_store::append_envelope(second, &ask("q-two", "node-two"), None).unwrap();
     check();
-    crate::event_store::append_envelope(&journals[0], &close, None).unwrap();
+    crate::event_store::append_envelope(first, &close, None).unwrap();
     check();
     // Journal order wins over commit order for a repeated question id.
-    crate::event_store::append_envelope(&journals[0], &ask("q-two", "earlier-journal"), None)
-        .unwrap();
+    crate::event_store::append_envelope(first, &ask("q-two", "earlier-journal"), None).unwrap();
     check();
-    let store = crate::event_store::store_path(&journals[1]);
+    let store = crate::event_store::store_path(second);
     std::fs::rename(&store, store.with_extension("old")).unwrap();
-    crate::event_store::append_envelope(&journals[1], &ask("q-three", "node-three"), None).unwrap();
+    crate::event_store::append_envelope(second, &ask("q-three", "node-three"), None).unwrap();
     check();
     std::fs::write(
-        journals[0].with_extension("jsonl.2"),
+        first.with_extension("jsonl.2"),
         ask("q-legacy", "legacy-node") + "\n",
     )
     .unwrap();
-    std::fs::write(&journals[0], ask("q-tail", "tail-node") + "\n{torn").unwrap();
+    std::fs::write(first, ask("q-tail", "tail-node") + "\n{torn").unwrap();
     check();
 }

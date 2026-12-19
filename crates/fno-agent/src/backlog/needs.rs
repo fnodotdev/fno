@@ -1223,7 +1223,6 @@ static QUESTION_CACHE: std::sync::LazyLock<std::sync::Mutex<QuestionCaches>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(QuestionCaches::default()));
 
 fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
-    use std::os::unix::fs::MetadataExt;
     let mut local = QuestionCaches::default();
     let mut shared = match QUESTION_CACHE.try_lock() {
         Ok(cache) => Some(cache),
@@ -1239,80 +1238,9 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     let mut readable = true;
     for path in journals {
         let held = caches.journals.entry(path.clone()).or_default();
-        let previous_revision = held.revision;
-        let store = crate::event_store::store_path(path);
-        let identity = std::fs::metadata(&store).ok().map(|m| {
-            (
-                m.dev(),
-                m.ino(),
-                crate::event_store::store_telemetry_prune_mark(&store),
-            )
-        });
-        let boundary = crate::event_store::max_seq(path);
-        // Legacy families include un-ingested rotated bytes. Keep their cold
-        // reader until those files have moved into the store.
-        let routed = store != path.with_extension("db");
-        let legacy = if routed {
-            path.is_file() && crate::event_store::stray_has_uningested_bytes(path, &store)
-        } else {
-            let prefix = format!(
-                "{}.",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            );
-            path.exists()
-                || path
-                    .parent()
-                    .and_then(|p| std::fs::read_dir(p).ok())
-                    .is_some_and(|entries| {
-                        entries.flatten().any(|entry| {
-                            entry
-                                .file_name()
-                                .to_string_lossy()
-                                .strip_prefix(&prefix)
-                                .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
-                        })
-                    })
-        };
-        let incremental = identity.is_some()
-            && identity == held.identity
-            && boundary.as_ref().is_ok_and(|seq| *seq >= held.cursor)
-            && !legacy;
-        let mut query = crate::event_store::EventQuery::of_types(QUESTION_TYPES);
-        if incremental {
-            query.after_seq = Some(held.cursor);
-            query.until_seq = boundary.as_ref().ok().copied();
-        }
-        let mut journal_changed = false;
-        match crate::event_store::journal_text_checked(path, &query) {
-            Ok(text) => {
-                if incremental {
-                    if !text.is_empty() {
-                        held.fold.absorb(&text);
-                        held.raw.push_str(&text);
-                        journal_changed = true;
-                    }
-                } else if held.raw != text {
-                    held.fold = HeldFold::default();
-                    held.fold.absorb(&text);
-                    held.raw = text;
-                    journal_changed = true;
-                }
-                held.identity = identity;
-                held.cursor = boundary.unwrap_or(0);
-            }
-            Err(_) => {
-                // Never retain yesterday's hold after an unreadable source.
-                *held = QuestionJournal::default();
-                held.raw = crate::event_store::journal_text(path, QUESTION_TYPES);
-                held.fold.absorb(&held.raw);
-                journal_changed = true;
-                readable = false;
-            }
-        }
-        if journal_changed {
-            held.revision = previous_revision.wrapping_add(1);
-        }
+        readable &= held.refresh(path);
     }
+
     let revisions: Vec<_> = journals
         .iter()
         .map(|p| {
@@ -1375,6 +1303,87 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         .as_ref()
         .expect("a changed question read installs an answer")
         .clone()
+}
+
+impl QuestionJournal {
+    fn refresh(&mut self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let mut readable = true;
+        let previous_revision = self.revision;
+        let store = crate::event_store::store_path(path);
+        let identity = std::fs::metadata(&store).ok().map(|m| {
+            (
+                m.dev(),
+                m.ino(),
+                crate::event_store::store_telemetry_prune_mark(&store),
+            )
+        });
+        let boundary = crate::event_store::max_seq(path);
+        // Legacy families include un-ingested rotated bytes. Keep their cold
+        // reader until those files have moved into the store.
+        let routed = store != path.with_extension("db");
+        let legacy = if routed {
+            path.is_file() && crate::event_store::stray_has_uningested_bytes(path, &store)
+        } else {
+            let prefix = format!(
+                "{}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            path.exists()
+                || path
+                    .parent()
+                    .and_then(|p| std::fs::read_dir(p).ok())
+                    .is_some_and(|entries| {
+                        entries.flatten().any(|entry| {
+                            entry
+                                .file_name()
+                                .to_string_lossy()
+                                .strip_prefix(&prefix)
+                                .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+                        })
+                    })
+        };
+        let incremental = identity.is_some()
+            && identity == self.identity
+            && boundary.as_ref().is_ok_and(|seq| *seq >= self.cursor)
+            && !legacy;
+        let mut query = crate::event_store::EventQuery::of_types(QUESTION_TYPES);
+        if incremental {
+            query.after_seq = Some(self.cursor);
+            query.until_seq = boundary.as_ref().ok().copied();
+        }
+        let mut journal_changed = false;
+        match crate::event_store::journal_text_checked(path, &query) {
+            Ok(text) => {
+                if incremental {
+                    if !text.is_empty() {
+                        self.fold.absorb(&text);
+                        self.raw.push_str(&text);
+                        journal_changed = true;
+                    }
+                } else if self.raw != text {
+                    self.fold = HeldFold::default();
+                    self.fold.absorb(&text);
+                    self.raw = text;
+                    journal_changed = true;
+                }
+                self.identity = identity;
+                self.cursor = boundary.unwrap_or(0);
+            }
+            Err(_) => {
+                // Never retain yesterday's hold after an unreadable source.
+                *self = QuestionJournal::default();
+                self.raw = crate::event_store::journal_text(path, QUESTION_TYPES);
+                self.fold.absorb(&self.raw);
+                journal_changed = true;
+                readable = false;
+            }
+        }
+        if journal_changed {
+            self.revision = previous_revision.wrapping_add(1);
+        }
+        readable
+    }
 }
 
 pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
