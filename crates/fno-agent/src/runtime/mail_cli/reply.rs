@@ -437,8 +437,8 @@ pub fn run(args: &[String]) -> i32 {
                     &query,
                 )
                 .ok()
-                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                .and_then(|row| row.get("body").and_then(Value::as_str).and_then(help_asker));
+                .and_then(|text| serde_json::from_str::<HelpMailBody>(&text).ok())
+                .and_then(|row| row.body.as_deref().and_then(help_asker));
                 match asker {
                     Some(asker) => asker,
                     None => {
@@ -474,9 +474,11 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// The directed lanes (to_kind name/session/node). A stored sender predating
-/// the address flip carries the retired `<harness>-<short8>` form: migrate it
-/// and deliver. Refusing here would invent a wall at a knowledge boundary.
+#[derive(serde::Deserialize)]
+struct HelpMailBody {
+    body: Option<String>,
+}
+
 fn help_asker(body: &str) -> Option<String> {
     crate::mail_header::strip_reply_trailer(body)
         .lines()
@@ -486,6 +488,9 @@ fn help_asker(body: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The directed lanes (to_kind name/session/node). A stored sender predating
+/// the address flip carries the retired `<harness>-<short8>` form: migrate it
+/// and deliver. Refusing here would invent a wall at a knowledge boundary.
 fn directed_lane_reply(
     orig: &Value,
     to_kind: &str,

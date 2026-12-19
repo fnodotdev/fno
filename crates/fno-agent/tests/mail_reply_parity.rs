@@ -714,4 +714,38 @@ fn reply_to_help_router_reaches_asker() {
         .unwrap_or_default()
         .contains("help-router"));
     let _ = std::fs::remove_dir_all(&root);
+    let root = temp_root("help-chat-store");
+    let id = seed_project_thread(&root);
+    let chat = root.join("db/mail/chats/chat-seedparent00000/messages.jsonl");
+    let mut row = bus_row(
+        id,
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
+    );
+    let map = row.as_object_mut().expect("bus row");
+    map.insert("type".into(), serde_json::json!("message"));
+    map.insert("chat_id".into(), serde_json::json!("chat-seedparent00000"));
+    map.insert(
+        "body".into(),
+        serde_json::json!(format!(
+            "help\nread-proof: marker\nasker: {asker}\nreply: fno mail reply --to {id}"
+        )),
+    );
+    std::fs::write(chat, format!("{row}\n")).unwrap();
+    seed_bus(&root, &[]);
+    let leg = run_case(&root, false, false, None, &["--to", id, "ack"]);
+    let log = std::fs::read_to_string(root.join("bus/messages.jsonl")).unwrap();
+    let replies: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let to = replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str);
+    assert_eq!(to, Some(asker), "{}{}", leg.stdout, leg.stderr);
+    let _ = std::fs::remove_dir_all(&root);
 }
