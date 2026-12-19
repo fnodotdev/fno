@@ -290,7 +290,7 @@ fn background_budget() -> f64 {
     (0.40 - other).max(0.08)
 }
 
-fn thread_cpu_ns() -> Option<u64> {
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         // SAFETY: timespec contains only integers; clock_gettime receives a
