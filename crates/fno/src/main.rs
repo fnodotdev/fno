@@ -1492,9 +1492,8 @@ fn tsv_help(args: &[OsString]) -> Option<String> {
         // Claimed rows whose classifier answers `--help` itself, measured
         // per row on the shipped binary; the generic arm must not rob them.
         ["inbox", "decide" | "decisions" | "notify" | "outstanding" | "peers"] => None,
-        // The bare group keeps its full menu (add/get/find/triage); subrows
-        // stay on the generic arm, measured by the tsv-rows walk.
-        ["backlog"] => None,
+        // These groups keep their full menus; subrows stay on their owners.
+        ["backlog" | "inbox"] => None,
         [] => None,
         words => {
             let note = fno::command_names::note_for(words)?;

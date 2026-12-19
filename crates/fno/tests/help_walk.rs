@@ -185,11 +185,15 @@ fn fno_tsv_rows_answer_help() {
     }
     let groups: &[&[&str]] = &[
         &["config"],
+        &["config", "plugin"],
         &["config", "plugins"],
         &["config", "accounts", "combos"],
         &["config", "accounts", "benchmarks"],
         &["doctor"],
         &["doctor", "event"],
+        &["inbox"],
+        &["inbox", "user"],
+        &["inbox", "approvals"],
         &["do"],
         &["do", "target"],
         &["mux", "pane"],
