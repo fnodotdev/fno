@@ -855,7 +855,8 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
   fi
   if [[ -z "$_FM_OURS" ]]; then
     _FM_ORPHAN=""
-    if [[ -n "$_FM_HSID" && "$_FM_HSID" != null && -n "${_FM_NODE_ID:-}" ]]; then
+    _FM_NODE_ID=$(sed -n '/^target_claim_key:[[:space:]]*/{s/^target_claim_key:[[:space:]]*node://;s/^target_claim_key:[[:space:]]*//;p;q;}' "$STATE_FILE" | tr -d '"' | xargs 2>/dev/null || true)
+    if [[ -n "$_FM_HSID" && "$_FM_HSID" != null && -n "$_FM_NODE_ID" ]]; then
       _FM_REGISTRY=$(fno agent internal registry-json 2>/dev/null) && _FM_REG_RC=0 || _FM_REG_RC=$?
       if (( _FM_REG_RC == 0 )); then
         _FM_REG_STATUS=$(printf '%s' "$_FM_REGISTRY" | jq -r --arg sid "$_FM_HSID" '(.sessions // .) | if type == "array" then [.[] | select((.harness_session_id // .session_id) == $sid)][0].status // "missing" else .[$sid].status // "missing" end' 2>/dev/null) || _FM_REG_STATUS=""
