@@ -9,8 +9,9 @@
 //! - the user (a sure irreversible act, or one the user's own `ask` rule
 //!   raised): file an outstanding ask and hold the call until they answer.
 //!
-//! fnod down never allows. The transport (opencode here) only lists, parses
-//! and replies; the decision lives once.
+//! fnod down never allows, and a user's rule holds whatever fnod answers: the
+//! user already said who decides. The transports (`opencode_permission`,
+//! `codex_approval`) only read and reply; the decision lives once.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,6 +37,11 @@ pub(crate) struct ThreadAsk {
     pub worker: Option<String>,
     /// The user's own rules evaluate this call to `ask`: they asked to be asked.
     pub user_rule: bool,
+    /// What the transport knows about the ask, for the person who answers.
+    pub evidence: Option<String>,
+    /// The transport lists its pending asks in the lead check-in, so a person
+    /// finds a held one even when no question could be filed.
+    pub listed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,9 +49,10 @@ pub(crate) enum Answer {
     Allow,
     /// Refuse the call; the text reaches the model as the refusal.
     ModelNote(String),
-    /// Leave the call pending; the user answers question `question_id`.
+    /// Leave the call pending; the user answers question `question_id`. None
+    /// is a [`ThreadAsk::listed`] ask no question could be filed for.
     HoldForUser {
-        question_id: String,
+        question_id: Option<String>,
     },
 }
 
@@ -61,7 +68,8 @@ impl Answer {
 
 /// The question fnod reads. No corpus head is trained on it yet, so it
 /// reads untrained and fnod's answer always goes to the model: the ruling
-/// is that an unsure call never reaches the user straight.
+/// is that an unsure call never reaches the user straight. A call the user's
+/// own rule raised is not fnod's to be unsure about, so it still holds.
 pub(crate) fn question(irreversible: bool) -> Question {
     Question {
         id: QUESTION_ID.to_string(),
@@ -121,16 +129,27 @@ pub(crate) fn decide_with(
     let d = fnod::ask(url, timeout, state, q);
     let label = d.label.as_deref();
     let mut hold_error = None;
-    let answer = match (d.escalate, label) {
-        (Escalate::None, Some("routine")) => Answer::Allow,
-        (Escalate::User, _) | (Escalate::None, Some("irreversible")) => match hold(ask) {
-            Ok(question_id) => Answer::HoldForUser { question_id },
+    let holds = ask.user_rule
+        || d.escalate == Escalate::User
+        || (d.escalate == Escalate::None && label == Some("irreversible"));
+    let answer = if holds {
+        match hold(ask) {
+            Ok(question_id) => Answer::HoldForUser {
+                question_id: Some(question_id),
+            },
             Err(e) => {
                 hold_error = Some(e);
-                Answer::ModelNote(note(ask, "it needs the user, and fno could not reach them"))
+                if ask.listed {
+                    Answer::HoldForUser { question_id: None }
+                } else {
+                    Answer::ModelNote(note(ask, "it needs the user, and fno could not reach them"))
+                }
             }
-        },
-        _ => Answer::ModelNote(note(ask, &model_reason(&d))),
+        }
+    } else if d.escalate == Escalate::None && label == Some("routine") {
+        Answer::Allow
+    } else {
+        Answer::ModelNote(note(ask, &model_reason(&d)))
     };
     journal(events, ask, &d, &answer, hold_error.as_ref());
     answer
@@ -189,6 +208,19 @@ fn journal(
     crate::claude_ask::emit_event(events, "thread_permission_answered", &fields);
 }
 
+/// The node the worker runs. A question with options must name one.
+fn worker_node(ask: &ThreadAsk) -> Option<String> {
+    let home = crate::paths::AgentsHome::from_env();
+    // An unreadable registry leaves the ask without a node, and the intake
+    // then refuses it by name.
+    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    registry
+        .find_name_or_full_session_id(&ask.session_id)
+        .or_else(|| registry.find_name_or_full_session_id(ask.worker.as_deref()?))?
+        .node
+        .clone()
+}
+
 /// File the hold as an outstanding ask from the worker's cwd.
 fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
     let who = ask.worker.as_deref().unwrap_or(&ask.session_id);
@@ -212,7 +244,10 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         recommend_why: "allow_once, the narrowest grant that lets the session keep working",
         not_thought_through: "whether a longer-lived grant is wanted; nothing auto-renews",
         tried: "the worker cannot self-approve its own permission ask",
-        evidence: "the thread-permission door filed this hold as a question",
+        evidence: ask
+            .evidence
+            .as_deref()
+            .unwrap_or("the thread-permission door filed this hold as a question"),
         reversible: "no",
         meanwhile: "the worker holds and the session can keep other work moving",
     });
@@ -222,8 +257,10 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         ask: Some("the user answers it at the owning session".to_string()),
         options: Vec::new(),
         blocks: Vec::new(),
-        node: None,
-        subject: Some(format!("{who} permission ask")),
+        node: worker_node(ask),
+        // One question per request: the intake amends an open question that
+        // carries the same subject and node.
+        subject: Some(format!("{who} permission ask {}", ask.request_id)),
         // A machine permission ask serves this project's own operation.
         audience: Some("internal".to_string()),
         why: Some(format!(

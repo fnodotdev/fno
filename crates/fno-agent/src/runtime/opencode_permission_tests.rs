@@ -157,7 +157,7 @@ fn a_failed_reply_journals_and_never_retries_with_always() {
     // A hold sends nothing at all.
     drop(seen);
     let held = Answer::HoldForUser {
-        question_id: "q".into(),
+        question_id: Some("q".into()),
     };
     answer(&serve, Path::new("/w"), &pending("ses_a"), &held, &events).unwrap();
     assert_eq!(fake.seen.lock().unwrap().len(), 1);

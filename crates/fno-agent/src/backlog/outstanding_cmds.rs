@@ -1529,7 +1529,7 @@ pub(crate) struct QuestionFile<'a> {
 /// sections in the template's order.
 pub(crate) fn question_file_text(f: QuestionFile) -> String {
     let mut out = format!(
-        "---\nrecommend: {}\n\n{}\n\n## Options\n",
+        "---\nrecommend: {}\n---\n\n{}\n\n## Options\n",
         f.recommend, f.question
     );
     for (i, (choice, next)) in f.options.iter().enumerate() {

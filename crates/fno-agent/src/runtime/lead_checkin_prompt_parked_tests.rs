@@ -77,3 +77,61 @@ fn a_blocked_manifest_verdict_classifies_parked_and_anything_else_does_not() {
         row.line()
     );
 }
+
+#[test]
+fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_pane() {
+    let row = |name: &str, mux: Option<crate::state::MuxRef>| crate::state::RegistryEntry {
+        name: name.into(),
+        harness: Some("codex".into()),
+        harness_session_id: Some(format!("sid-{name}")),
+        host_mode: Some(crate::state::HOST_MODE_INTERACTIVE.into()),
+        fno_id: Some(format!("id-{name}")),
+        mux,
+        status: crate::AgentStatus::Live,
+        ..Default::default()
+    };
+    let reg = crate::state::Registry {
+        entries: vec![
+            row("thread", None),
+            row(
+                "pane",
+                Some(crate::state::MuxRef {
+                    session: "main".into(),
+                    pane_id: 3,
+                }),
+            ),
+        ],
+        ..Default::default()
+    };
+    let workers = pane_workers(&reg);
+    assert_eq!(workers.get("id-pane"), Some(&("pane", "codex")));
+    assert!(!workers.contains_key("id-thread"));
+
+    let record = |sid: &str| -> crate::codex_approval::Record {
+        serde_json::from_value(json!({
+            "worker": "thread", "thread_id": sid, "pending": [{
+                "request_id": 4, "kind": "command", "thread_id": sid, "turn_id": "u",
+                "item_id": "i", "command": "touch /tmp/x", "since_ms": 1,
+                "available_decisions": ["accept", "cancel"]
+            }]
+        }))
+        .unwrap()
+    };
+    let mut value = json!({"rows": []});
+    add_codex_rows(
+        &mut value,
+        &reg,
+        vec![record("sid-thread"), record("sid-gone")],
+    );
+    let rows = value["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "a record with no live row is left out");
+    assert_eq!(
+        rows[0]["line"],
+        "WAITING ON APPROVAL: thread (codex thread sid-thread) asks touch /tmp/x in turn u item i, \
+         offers accept, cancel - a person answers: fno agent ask thread --answer allow_once|deny"
+    );
+    assert_eq!(
+        rows[0]["approval"]["available_decisions"],
+        json!(["accept", "cancel"])
+    );
+}

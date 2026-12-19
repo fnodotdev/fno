@@ -443,7 +443,8 @@ pub(super) async fn spawn_codex_thread_lane(
             );
         }
     }
-    let handle = Arc::new(driver.into_actor(
+    let approvals = driver.approval_lane(&ctx.home, name);
+    let handle = Arc::new(driver.into_actor_with(
         codex_thread_on_done(&ctx.emitter, ctx.home.registry_json(), name),
         codex_thread_on_status(
             &ctx.emitter,
@@ -454,6 +455,7 @@ pub(super) async fn spawn_codex_thread_lane(
             ctx.opts.notify_on_blocked,
             ctx.opts.notify_on_done,
         ),
+        Some(approvals),
     ));
     ctx.codex_threads
         .lock()

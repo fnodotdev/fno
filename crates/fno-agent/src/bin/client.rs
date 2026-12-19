@@ -609,6 +609,10 @@ async fn run_daemon_command(
         if let Some(code) = run_client_ask(&home, &params, &agent_name) {
             return code;
         }
+        if let Some(refusal) = fno_agent::codex_ask::gate_thread_answer(&mut params) {
+            eprintln!("{refusal}");
+            return 2;
+        }
     }
 
     // Intercept `spawn` only; every other method falls through to the daemon RPC.

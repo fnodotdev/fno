@@ -88,6 +88,35 @@ async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
     std::fs::remove_dir_all(home.root()).ok();
 }
 
+/// A grant needs the user's stamp, and an unknown word is refused by name.
+/// Both refuse before the thread is resumed, and neither reads as a message.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unproven_grant_and_an_unknown_answer_are_refused() {
+    let home = tmp_home("codex-answer-gate");
+    state::update_registry(&home.registry_json(), |registry| {
+        registry
+            .entries
+            .push(thread_entry("t-ask", AgentStatus::Live, None));
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    for (params, want) in [
+        (
+            json!({"name": "t-ask", "answer": "allow_once", "answer_caller": "w2"}),
+            "only the user at their terminal",
+        ),
+        (
+            json!({"name": "t-ask", "answer": "maybe"}),
+            "allow_once, allow_always or deny",
+        ),
+    ] {
+        let resp = handle_ask(&ctx, &Request::new(1, "agent.ask", params)).await;
+        let error = resp.error().expect("refused");
+        assert!(error.message.contains(want), "{}", error.message);
+    }
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
 /// Recovery refuses a codex thread row whose cwd is gone before any
 /// `thread/resume` frame leaves, and settles it Orphaned through the same
 /// failed-resume arm: a resumed thread with no cwd reads alive and can

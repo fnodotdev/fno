@@ -2,7 +2,7 @@
 # regenerates the one copy on every build: crates/fno/src/harness_capabilities.toml
 # (include_str!ed by the fno mux). Edit the canonical and rebuild; the
 # rust-ci generated-copies dirty-tree step fails on a hand-edited copy.
-map_version = 27
+map_version = 28
 
 [harness.claude]
 # Which fresh-context reviewer this harness offers for `/fno:review --fresh`:
@@ -397,20 +397,25 @@ headless = "argv-add-dir"
 carries = ["model", "yolo", "permission_mode", "effort", "add_dir"]
 passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode"]
 
+# Keys answer a codex PANE's prompt. A thread answers the app-server's
+# requestApproval by its request id (runtime/codex_approval.rs).
 [harness.codex.permission_response.allow_once]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["1"]
+substrates = ["pane"]
 
 [harness.codex.permission_response.allow_always]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["2"]
+substrates = ["pane"]
 
 [harness.codex.permission_response.deny]
 supported = true
 rule_ids = ["approval_prompt"]
 keys = ["3"]
+substrates = ["pane"]
 
 # `codex` bare is the interactive create. Measured 2026-09-13 (0.154.0): a
 # bare `codex -C` thread (01a09bcd) stayed absent from the daemon's loaded

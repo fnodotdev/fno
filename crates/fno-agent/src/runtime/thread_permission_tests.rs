@@ -18,6 +18,8 @@ fn ask(user_rule: bool) -> ThreadAsk {
         cwd: PathBuf::from("/w"),
         worker: Some("w1".into()),
         user_rule,
+        evidence: None,
+        listed: false,
     }
 }
 
@@ -115,9 +117,10 @@ fn a_user_rule_holds_for_the_user_and_a_failed_filing_refuses() {
     let events = dir.path().join("events.jsonl");
     let filed = |_: &ThreadAsk| -> Hold { Ok("q-1".into()) };
     let (url, server) = serve_once(ROUTINE, Duration::ZERO);
+    // Untrained, as the shipped question is: the user's rule needs no label.
     let held = decide_with(
         &ask(true),
-        &trained(true),
+        &question(true),
         &url,
         Duration::from_secs(2),
         &filed,
@@ -127,7 +130,7 @@ fn a_user_rule_holds_for_the_user_and_a_failed_filing_refuses() {
     assert_eq!(
         held,
         Answer::HoldForUser {
-            question_id: "q-1".into()
+            question_id: Some("q-1".into())
         }
     );
 
@@ -145,4 +148,19 @@ fn a_user_rule_holds_for_the_user_and_a_failed_filing_refuses() {
     assert!(matches!(refused, Answer::ModelNote(_)), "{refused:?}");
     let data = rows(&events).pop().unwrap();
     assert_eq!(data["hold_error"], "outstanding ask exited 3");
+
+    // A transport that lists its asks keeps the hold without a question.
+    let listed = ThreadAsk {
+        listed: true,
+        ..ask(true)
+    };
+    let held = decide_with(
+        &listed,
+        &question(true),
+        "",
+        Duration::ZERO,
+        &broken,
+        &events,
+    );
+    assert_eq!(held, Answer::HoldForUser { question_id: None });
 }

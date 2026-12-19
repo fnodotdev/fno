@@ -90,9 +90,11 @@ fno creates each worker session with `POST /session?directory=<cwd>`. The create
 
 Each turn runs under `fno agent internal runtime worker --opencode-turn <spec>` (`crates/fno-agent/src/runtime/opencode_turn.rs`). Prose rides `prompt_async`. A slash command rides `POST /session/{id}/command`. That route expands the template in the serve, and its answer comes at the end of the turn. The driver polls the pending asks once a second. It stops once the session goes idle.
 
-Each ask goes through one ladder, `crates/fno-agent/src/runtime/thread_permission.rs`. fnod gets one choice question (`routine`, `unsure`, `irreversible`). A sure `routine` answer allows the call once. An unsure, untrained, slow or absent fnod refuses the call with a note, which the model reads as the tool's refusal. A sure irreversible act, or one the user's own `ask` rule raised, is filed as an outstanding ask and held. fnod down never allows. No corpus head is trained on the question yet, so today every ask goes to the model. Each answer journals one `thread_permission_answered` event.
+Each ask goes through one ladder, `crates/fno-agent/src/runtime/thread_permission.rs`. fnod gets one choice question (`routine`, `unsure`, `irreversible`). A sure `routine` answer allows the call once. An unsure, untrained, slow or absent fnod refuses the call with a note, which the model reads as the tool's refusal. A sure irreversible act is filed as an outstanding ask and held. So is every act the user's own `ask` rule raised, whatever fnod answers: the user already said who decides. fnod down never allows. No corpus head is trained on the question yet, so today every ask outside a user rule goes to the model. The outstanding ask names the worker's node, because the intake refuses a question with options and no node. When it cannot be filed, the call is refused with a note. Each answer journals one `thread_permission_answered` event.
 
 A held ask waits on the serve itself. A person replies to the oldest pending ask of the row's session: `fno agent ask <name> --answer allow_once|deny`. With no ask pending, it exits 2. After `agents.thread_permission.hold_minutes` (default 30) the driver refuses the call with a note naming the question id. The serve never times an ask out on its own: an unanswered ask stayed pending for 742 seconds in the measurement.
+
+The codex thread lane answers through the same ladder over its own protocol. See [Approvals on the thread lane](codex-thread-driver.md#approvals-on-the-thread-lane).
 
 The V1 frames, measured on opencode 1.18.33 on 2026-11-11:
 

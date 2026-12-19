@@ -173,7 +173,8 @@ pub(super) async fn ensure_codex_thread_handle(
         .as_ref()
         .map(|report| report.seq + 1)
         .unwrap_or(1);
-    let handle = Arc::new(driver.into_actor(
+    let approvals = driver.approval_lane(&ctx.home, &entry.name);
+    let handle = Arc::new(driver.into_actor_with(
         codex_thread_on_done(&ctx.emitter, ctx.home.registry_json(), &entry.name),
         codex_thread_on_status(
             &ctx.emitter,
@@ -184,6 +185,7 @@ pub(super) async fn ensure_codex_thread_handle(
             ctx.opts.notify_on_blocked,
             ctx.opts.notify_on_done,
         ),
+        Some(approvals),
     ));
     threads.insert(entry.name.clone(), Arc::clone(&handle));
     Ok(handle)

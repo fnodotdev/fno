@@ -119,7 +119,7 @@ pub(crate) fn serve_contract(base_url: &str, token: &str) -> Contract {
     .unwrap_or(Contract::V1)
 }
 
-fn hold_window(cwd: &Path) -> Duration {
+pub(crate) fn hold_window(cwd: &Path) -> Duration {
     let minutes = crate::agents_config::config_value_deep(
         cwd,
         &["agents", "thread_permission", "hold_minutes"],
@@ -259,7 +259,10 @@ pub(crate) fn drive(
                         if let Answer::HoldForUser { question_id } = &a {
                             held.insert(
                                 p.request_id.clone(),
-                                (Instant::now(), question_id.clone()),
+                                (
+                                    Instant::now(),
+                                    question_id.clone().unwrap_or_else(|| "not filed".into()),
+                                ),
                             );
                         }
                         (a, 0)

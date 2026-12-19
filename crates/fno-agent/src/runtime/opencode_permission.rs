@@ -416,6 +416,8 @@ pub(crate) fn thread_ask(
         cwd: cwd.to_path_buf(),
         worker: worker.map(str::to_string),
         user_rule,
+        evidence: None,
+        listed: false,
     }
 }
 

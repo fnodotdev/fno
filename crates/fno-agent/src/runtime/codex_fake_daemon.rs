@@ -111,6 +111,12 @@ pub struct Behavior {
     /// Answer `thread/archive` with an error frame: the archive-refused
     /// shape a refusal arm must read as a thread that stays active.
     pub fail_archive: bool,
+    /// The params of a command approval the fake raises, under the SAME id as
+    /// the request it interrupts and before that request's own answer: the
+    /// collision the real server's small integer ids produce. Raised at
+    /// `turn/start`, and at `thread/resume` the way a pending one is replayed.
+    /// The client's answer resolves it and completes the turn.
+    pub approval: Option<Value>,
     /// Every request frame this fake received, in arrival order.
     ///
     /// The fake models no sandbox and deliberately never will: whether the
@@ -145,6 +151,7 @@ impl Default for Behavior {
             unacked_turn_start: false,
             failed_turns: 0,
             fail_archive: false,
+            approval: None,
             received: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -413,6 +420,33 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
             received.push(msg.clone());
         }
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        if let Some(answer) = msg.pointer("/result") {
+            // The client answered the approval.
+            let resolved = json!({"method": "serverRequest/resolved", "params": {
+                "threadId": behavior.thread_id, "requestId": id
+            }});
+            if send(&mut sink, resolved).await.is_err() {
+                return;
+            }
+            if let Some((turn_id, _)) = pending.take() {
+                let done = completed(&turn_id, "completed", &answer.to_string());
+                if send(&mut sink, done).await.is_err() {
+                    return;
+                }
+            }
+            continue;
+        }
+        if let (Some(params), Some("turn/start" | "thread/resume")) = (
+            &behavior.approval,
+            msg.pointer("/method").and_then(Value::as_str),
+        ) {
+            let ask = json!({
+                "method": "item/commandExecution/requestApproval", "id": id, "params": params
+            });
+            if send(&mut sink, ask).await.is_err() {
+                return;
+            }
+        }
         let reply = match msg.get("method").and_then(Value::as_str) {
             Some("initialize") if behavior.refuse_initialize => json!({"id": id, "error": {
                 "message": "initialize refused: client protocol newer than daemon"
