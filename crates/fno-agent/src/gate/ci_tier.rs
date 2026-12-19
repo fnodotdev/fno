@@ -139,9 +139,22 @@ fn recancelled_after_rerun(run: &Value, now_ms: i64) -> bool {
 /// the PRs whose visual approval is pinned to the head under test: their CI
 /// cannot restart by a push, so the tier never cancels one and reruns its
 /// cancelled runs at once, outside the slot count.
-pub(crate) fn plan(ranked: &[(Rank, Head)], slots: usize, approved: &HashSet<u64>) -> Plan {
+pub(crate) fn plan(
+    ranked: &[(Rank, Head)],
+    slots: usize,
+    approved: &HashSet<u64>,
+    holders: &HashSet<u64>,
+) -> Plan {
     let mut plan = Plan::default();
-    for ((.., pr), head) in ranked {
+    let mut ordered: Vec<_> = ranked.iter().collect();
+    ordered.sort_by_key(|(rank, head)| {
+        (
+            rank.0,
+            !(holders.contains(&rank.3) && !head.in_flight.is_empty()),
+            *rank,
+        )
+    });
+    for ((.., pr), head) in ordered {
         let idle = head.in_flight.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
             continue;
@@ -799,7 +812,16 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     // Each merge-queue-gate run in flight holds one slot.
     let slots = SIZE.saturating_sub(gates);
     let approved = approved_heads(root, slug, &ranked, &shas);
-    let plan = plan(&ranked, slots, &approved);
+    let holders: HashSet<u64> = passes
+        .last()
+        .filter(|row| crate::ci_cadence::ts_ms(row).is_some_and(|ts| now - ts < FRESH_MS))
+        .and_then(|row| row.pointer("/data/active"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let plan = plan(&ranked, slots, &approved, &holders);
     let cancelled = act(root, &plan.cancel, "cancel", "ci_tier");
     // A full rerun: a cancelled run has no failed job for rerun-failed-jobs.
     let rerun = attribute_reruns(act(root, &plan.rerun, "rerun", "ci_tier"), &ours);
