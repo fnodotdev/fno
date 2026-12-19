@@ -103,13 +103,13 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `stranded` | `launchd:sh.fno.pr-watcher` | the pr-watch tick | the stranded-session sweep | one tick in three |
 | `recovery` | `launchd:sh.fno.pr-watcher` | the pr-watch tick | the recovery sweep | one tick in three |
 
-Under the table, four notes. First, `stranded` and `recovery` have no `KNOWN_ARMS` row, so the readout shows them only after they tick and never reads them `UNOBSERVED`. Second, `stranded`, `recovery` and `watchdog` run one tick in three on staggered slots of the 600 s tick. Their effective cadence is one run per 1800 s. Third, the daemon runs work that writes no arm row: the worktree sweep, the merge reaper, orphan sweeps, the terminal-stop sweep, and liveness. [reaping-faq.md](../reaping-faq.md) holds that list. The evals-arm checks each minute for due launches; the separate evals-gate settle grades finished runs on its one-minute sweep. Fourth, [loops.md](../loops.md) is generated from this same arm list and carries each loop's arming key and live state. When a row reads red, run `fno agent loop control table`.
+Under the table, four notes. First, `stranded` and `recovery` have no `KNOWN_ARMS` row, so the readout shows them only after they tick and never reads them `UNOBSERVED`. Second, `stranded`, `recovery` and `watchdog` run one tick in three on staggered slots of the 600 s tick. Their effective cadence is one run per 1800 s. Third, the daemon runs work that writes no arm row: the worktree sweep, the merge reaper, orphan sweeps, the terminal-stop sweep, and liveness. [reaping-faq.md](../reaping-faq.md) holds that list. The evals-arm checks each minute for due launches. The separate evals-gate settle grades finished runs on its one-minute sweep. Fourth, [loops.md](../loops.md) is generated from this same arm list and carries each loop's arming key and live state. When a row reads red, run `fno agent loop control table`.
 
 The sweep's per-PR rich read is bounded: one row no more often than every two intervals, default 20 minutes. The cheap listing leg already answered that row's state. The least-recently-read order spreads the pool across the window. A fleet budget hold above 10 s pauses the read pass outright. A refused read ends the pass early and never marks the row stale.
 
 Every arm's report-freshness contract (source, bookmark, re-check, send-confirm, against six rules) is audited in [report-freshness.md](report-freshness.md).
 
-## What may an arm read each minute?
+## What can an arm read each minute?
 
 An arm that runs each minute never reads the whole graph, a whole journal or a whole history file. Ask the store for the columns, ids or time window the arm uses. On 2026-12-19 the daemon averaged 1.82 cores, and reads of that kind were about two thirds of it.
 

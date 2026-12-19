@@ -164,7 +164,7 @@ struct Laws {
     unread: Vec<String>,
 }
 
-/// Why the decision store could not be read: the reason an `unread` line names.
+/// Why a set could not be built: the reason an `unread` line names.
 struct LawsUnread(String);
 
 struct CachedLaws {
@@ -275,7 +275,7 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
             }
         }
     }
-    let built = assemble_laws(cwd, &laws);
+    let built = assemble_laws(cwd, &laws).map_err(|LawsUnread(reason)| reason);
     let failed = built.is_err();
     let rules = ServedRules::of(built);
     // A failed build is served, never cached: the next fire retries.
@@ -300,12 +300,12 @@ fn cached_rules(graph: &Path, cwd: &Path) -> ServedRules {
     rules
 }
 
-fn assemble_laws(cwd: &Path, laws: &Laws) -> Result<RuleSet, String> {
+fn assemble_laws(cwd: &Path, laws: &Laws) -> Result<RuleSet, LawsUnread> {
     let index = decision_index::Index {
         rows: laws.rows.clone(),
         damaged: laws.damaged,
     };
-    assemble(cwd, index, &laws.triggers, laws.unread.clone())
+    assemble(cwd, index, &laws.triggers, laws.unread.clone()).map_err(LawsUnread)
 }
 
 pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
@@ -317,8 +317,9 @@ pub fn rule_set(cwd: &Path) -> Result<RuleSet, String> {
 /// derives from the graph path: the home journal would name another store's
 /// laws, and a bad graph path would answer ok with them missing.
 pub fn rule_set_in(graph: &Path, cwd: &Path) -> Result<RuleSet, String> {
-    let laws = read_laws(graph).map_err(|LawsUnread(reason)| reason)?;
-    assemble_laws(cwd, &laws)
+    read_laws(graph)
+        .and_then(|laws| assemble_laws(cwd, &laws))
+        .map_err(|LawsUnread(reason)| reason)
 }
 
 /// The live laws and their imported triggers, read from one graph's store.

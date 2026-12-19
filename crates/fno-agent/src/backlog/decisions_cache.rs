@@ -9,8 +9,8 @@
 //! them; under fleet contention each became a 60-80 s core, which is the load spike this module removes.
 //! This module reads the store once per decision written (keyed on the
 //! rows' own version, so a ruling that lands rebuilds on the next query and
-//! another graph write does not) and renders the payload shape the CLI stdout carries. The fields no
-//! gate parser reads (`plan_rulings`, the standing-law block) stay
+//! another graph write does not) and renders the payload shape the CLI
+//! stdout carries. The fields no gate parser reads (`plan_rulings`, the standing-law block) stay
 //! unset: `operator_law_rows`, `user_ruling_rows` and `held()` consume
 //! the `decisions` array alone.
 

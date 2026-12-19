@@ -3396,9 +3396,9 @@ pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {
     Ok(dirs)
 }
 
-/// Each node's plan path by node id, for a reader that matches plans and
+/// Each node's id and plan path, for a reader that matches plans and
 /// needs no other field.
-pub(crate) fn read_plan_paths(path: &Path) -> Result<HashMap<String, String>, StoreError> {
+pub(crate) fn read_plan_paths(path: &Path) -> Result<Vec<(String, String)>, StoreError> {
     let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
     let mut statement = connection
         .prepare(
