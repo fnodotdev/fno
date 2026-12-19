@@ -873,6 +873,10 @@ pub struct PermissionResponse {
     pub supported: bool,
     pub rule_ids: Vec<String>,
     pub keys: Vec<String>,
+    /// The substrates the keys answer on. Empty is every one; a harness whose
+    /// threads answer over a protocol names `pane`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substrates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1648,6 +1652,17 @@ fn validate_row(harness: &str, caps: &HarnessCapabilities) -> Result<(), Contrac
                 harness,
                 "permission_response",
                 &format!("bad keys for {action}"),
+            ));
+        }
+        if let Some(unknown) = response
+            .substrates
+            .iter()
+            .find(|s| !matches!(s.as_str(), "pane" | "thread" | "headless"))
+        {
+            return Err(field_error(
+                harness,
+                "permission_response",
+                &format!("{action} names unknown substrate {unknown:?}"),
             ));
         }
         if response.supported

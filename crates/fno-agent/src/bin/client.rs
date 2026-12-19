@@ -568,6 +568,17 @@ fn daemon_spawn_model(
     )
 }
 
+/// The client half of an ask: the lanes that never reach the daemon, then the
+/// caller check on a thread approval answer. `None` forwards to the daemon.
+fn settle_ask_client_side(home: &AgentsHome, params: &mut Value, agent_name: &str) -> Option<i32> {
+    if let Some(code) = run_client_ask(home, params, agent_name) {
+        return Some(code);
+    }
+    let refusal = fno_agent::codex_ask::gate_thread_answer(params)?;
+    eprintln!("{refusal}");
+    Some(2)
+}
+
 /// The daemon-bound path: build the request, run the client-side ask and
 /// spawn lanes, then forward what is left to the daemon and render it.
 async fn run_daemon_command(
@@ -606,7 +617,7 @@ async fn run_daemon_command(
     // `ask` runs client-side for every harness: each lane takes the rows it
     // owns, and only a codex thread target reaches the daemon.
     if method == "agent.ask" {
-        if let Some(code) = run_client_ask(&home, &params, &agent_name) {
+        if let Some(code) = settle_ask_client_side(&home, &mut params, &agent_name) {
             return code;
         }
     }
@@ -3445,6 +3456,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--from-name",
     "--to-project",
     "--answer",
+    "--approval",
     "--timeout",
     "--model",
     "--mode",
@@ -3953,6 +3965,10 @@ fn parse_harness_arg_flag(
         // A footnote thread's pending permission ask: allow_once | deny.
         "--answer" => {
             params.insert("answer".into(), str_arg(it, "--answer")?);
+        }
+        // Which pending ask `--answer` is for: the token its command printed.
+        "--approval" if command == "ask" => {
+            params.insert("approval".into(), str_arg(it, "--approval")?);
         }
         // The one dangling retired short: -p is tombstoned above and -P
         // rides the vendor tombstone, so -r would otherwise fall to the

@@ -119,7 +119,7 @@ pub(crate) fn serve_contract(base_url: &str, token: &str) -> Contract {
     .unwrap_or(Contract::V1)
 }
 
-fn hold_window(cwd: &Path) -> Duration {
+pub(crate) fn hold_window(cwd: &Path) -> Duration {
     let minutes = crate::agents_config::config_value_deep(
         cwd,
         &["agents", "thread_permission", "hold_minutes"],
@@ -225,39 +225,39 @@ pub(crate) fn drive(
     let started = Instant::now();
     let mut seen_busy = false;
     let mut last_reach = Instant::now();
-    let mut answered: HashSet<String> = HashSet::new();
-    let mut held: HashMap<String, (Instant, String)> = HashMap::new();
+    // The held asks, published beside the lock so `--answer` finds them.
+    let mut held = HeldAsks::load(&spec.events, answer_lock.map(|p| p.with_extension("held")));
+    let mut answered: HashSet<String> = held.asks.keys().cloned().collect();
     // A decided answer whose reply did not land: sent again on the next
     // poll, the same answer, so one failed POST cannot hang the turn. A
     // reply that keeps failing stops after MAX_REPLY_TRIES.
     let mut unsent: HashMap<String, (Answer, u32)> = HashMap::new();
-    // The held ids, published beside the lock so `--answer` finds them.
-    let held_file = answer_lock.map(|p| p.with_extension("held"));
-    let mut published = String::new();
     loop {
         match perm::list_pending(&serve, &spec.cwd, sid) {
             Ok(pending) => {
                 last_reach = Instant::now();
                 let live: HashSet<&str> = pending.iter().map(|p| p.request_id.as_str()).collect();
-                held.retain(|id, _| live.contains(id.as_str()));
+                held.keep_pending(&live);
                 unsent.retain(|id, _| live.contains(id.as_str()));
                 for p in &pending {
                     let (answer, tries) = if let Some(retry) = unsent.remove(&p.request_id) {
                         retry
-                    } else if let Some((since, qid)) = held.get(&p.request_id) {
+                    } else if let Some((since, qid)) = held.asks.get(&p.request_id) {
                         if since.elapsed() < hold {
                             continue;
                         }
                         let note = format!(
-                            "fno held this {} call for the user (question {qid}) and nobody answered in time. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
-                            p.action
+                            "fno held this {} call for the user (question {}) and nobody answered in time. Do not retry it. Do the task another way, or say in your reply that this step needs the user.",
+                            p.action,
+                            qid.as_deref().unwrap_or("not filed")
                         );
-                        held.remove(&p.request_id);
+                        held.close(qid, "nobody answered in time");
+                        held.asks.remove(&p.request_id);
                         (Answer::ModelNote(note), 0)
                     } else if answered.insert(p.request_id.clone()) {
                         let a = decide_one(spec, &serve, p, decide);
                         if let Answer::HoldForUser { question_id } = &a {
-                            held.insert(
+                            held.asks.insert(
                                 p.request_id.clone(),
                                 (Instant::now(), question_id.clone()),
                             );
@@ -280,15 +280,7 @@ pub(crate) fn drive(
             }
             Err(_) => {}
         }
-        if let Some(file) = &held_file {
-            let mut ids: Vec<&str> = held.keys().map(String::as_str).collect();
-            ids.sort_unstable();
-            let now = ids.join("\n");
-            if now != published {
-                let _ = std::fs::write(file, &now);
-                published = now;
-            }
-        }
+        held.publish();
         let busy = match contract {
             Contract::V1 => session_busy(&spec.base_url, &spec.token, &dir, sid),
             Contract::V2 => session_busy_v2(&spec.base_url, &spec.token, sid),
@@ -299,10 +291,94 @@ pub(crate) fn drive(
         } else {
             busy == Some(false) && (seen_busy || started.elapsed() >= grace)
         };
-        if ended && held.is_empty() {
+        if ended && held.asks.is_empty() {
             return Ok(());
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// The asks one driver holds for the user, and the question filed for each.
+/// Dropping it closes what is left, so no exit of the driver leaves a question
+/// nobody can answer. A killed driver drops nothing: its file stays, and the
+/// session's next driver takes over what the serve still lists.
+struct HeldAsks<'a> {
+    asks: HashMap<String, (Instant, Option<String>)>,
+    events: &'a Path,
+    file: Option<PathBuf>,
+    published: String,
+}
+
+impl<'a> HeldAsks<'a> {
+    fn load(events: &'a Path, file: Option<PathBuf>) -> Self {
+        // Absent is the normal case: no earlier driver was killed.
+        let published = file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_default();
+        let asks = published
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let (id, question) = line.split_once('\t').unwrap_or((line, ""));
+                let question = (!question.is_empty()).then(|| question.to_string());
+                (id.to_string(), (Instant::now(), question))
+            })
+            .collect();
+        Self {
+            asks,
+            events,
+            file,
+            published,
+        }
+    }
+
+    fn close(&self, question: &Option<String>, reason: &str) {
+        if let (Some(question), Some(root)) = (question, self.events.parent()) {
+            let home = crate::paths::AgentsHome::at(root);
+            thread_permission::close_question(&home, question, reason, "fno/opencode-turn");
+        }
+    }
+
+    /// Forget every ask the serve no longer lists.
+    fn keep_pending(&mut self, live: &HashSet<&str>) {
+        let (kept, gone) = std::mem::take(&mut self.asks)
+            .into_iter()
+            .partition(|(id, _)| live.contains(id.as_str()));
+        self.asks = kept;
+        let gone: HashMap<String, (Instant, Option<String>)> = gone;
+        for (_, question) in gone.values() {
+            self.close(question, "the ask is no longer pending on opencode");
+        }
+    }
+
+    fn publish(&mut self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        let mut rows: Vec<String> = self
+            .asks
+            .iter()
+            .map(|(id, (_, question))| format!("{id}\t{}", question.as_deref().unwrap_or("")))
+            .collect();
+        rows.sort_unstable();
+        let now = rows.join("\n");
+        if now == self.published {
+            return;
+        }
+        match std::fs::write(file, &now) {
+            Ok(()) => self.published = now,
+            Err(e) => eprintln!("opencode-turn: held asks {}: {e}", file.display()),
+        }
+    }
+}
+
+impl Drop for HeldAsks<'_> {
+    fn drop(&mut self) {
+        for (_, question) in std::mem::take(&mut self.asks).values() {
+            self.close(question, "the opencode turn driver ended");
+        }
+        self.publish();
     }
 }
 
@@ -416,25 +492,39 @@ pub(crate) fn held_ids(turns: &Path, session_id: &str) -> Vec<String> {
     std::fs::read_to_string(turns.join(format!("{session_id}.held")))
         .unwrap_or_default()
         .lines()
-        .filter(|l| !l.is_empty())
+        .filter_map(|l| l.split('\t').next())
+        .filter(|id| !id.is_empty())
         .map(str::to_string)
         .collect()
 }
 
-/// Answer a held ask of `session_id` for the user, else the oldest pending:
-/// `allow_once` or `deny`. Errors name why nothing was sent.
+/// What a person typed: `allow_once` or `deny`, the ask they read, and the
+/// stamp of who they proved to be.
+pub(crate) struct UserAnswer<'a> {
+    pub choice: &'a str,
+    pub approval: Option<&'a str>,
+    pub caller: &'a str,
+}
+
+/// Answer one pending ask of `session_id`. A grant goes only to the ask its
+/// token names. A denial with no token goes to a held ask, else the oldest.
+/// Errors name why nothing was sent.
 pub(crate) fn answer_for_user(
     base_url: &str,
     token: &str,
     cwd: &Path,
     session_id: &str,
-    choice: &str,
+    answer: &UserAnswer,
     held: &[String],
     contract: Contract,
-) -> Result<String, LaneError> {
-    let reply = match choice {
+) -> Result<Pending, LaneError> {
+    let denied = format!(
+        "{} denied this call. Do not retry it.",
+        thread_permission::denier(answer.caller)
+    );
+    let reply = match answer.choice {
         "allow_once" => Reply::Once,
-        "deny" => Reply::Reject("The user denied this call. Do not retry it."),
+        "deny" => Reply::Reject(&denied),
         other => return Err(LaneError::BadChoice(other.to_string())),
     };
     let serve = Serve {
@@ -443,15 +533,37 @@ pub(crate) fn answer_for_user(
         contract,
     };
     let pending = perm::list_pending(&serve, cwd, session_id)?;
-    let target = pending
-        .iter()
-        .find(|p| held.contains(&p.request_id))
-        .or(pending.first());
-    let Some(first) = target else {
+    let Some(oldest) = pending.first() else {
         return Err(LaneError::NothingPending(session_id.to_string()));
     };
-    perm::reply(&serve, cwd, first, reply)?;
-    Ok(first.request_id.clone())
+    let listing = || {
+        let rows: Vec<String> = pending
+            .iter()
+            .map(|p| format!("{} = {}", p.request_id, p.scope_for_question()))
+            .collect();
+        rows.join(" | ")
+    };
+    let target = match answer.approval {
+        Some(token) => pending
+            .iter()
+            .find(|p| p.request_id == token)
+            .ok_or_else(|| LaneError::TokenNotPending {
+                token: thread_permission::visible(token),
+                pending: listing(),
+            })?,
+        None if matches!(reply, Reply::Once) => {
+            return Err(LaneError::TokenMissing(listing()));
+        }
+        None => pending
+            .iter()
+            .find(|p| held.contains(&p.request_id))
+            .unwrap_or(oldest),
+    };
+    if matches!(reply, Reply::Once) && !target.grantable() {
+        return Err(LaneError::ScopeHidden(target.request_id.clone()));
+    }
+    perm::reply(&serve, cwd, target, reply)?;
+    Ok(target.clone())
 }
 
 #[cfg(test)]

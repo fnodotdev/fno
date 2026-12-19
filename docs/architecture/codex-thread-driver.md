@@ -200,9 +200,44 @@ With no response, a second `item/commandExecution/requestApproval` (server id 5)
 
 The vendor protocol declares file-change and additional-permissions approval requests in `app-server-protocol/src/protocol/common.rs:1882-1915`. Only command-execution approval was measured live. The response types are in `protocol/v2/item.rs:1684-1785` and `protocol/v2/permissions.rs:773-800`.
 
-The FNO user-path spawn was refused before launch: `fno agent spawn --name x89f1-approval-repro -H codex --as thread --cwd /tmp --permission-mode=read-only:on-request ...` returned `the codex thread lane has no carrier for --permission-mode; add --as pane`. No FNO worker hang was measured. The follow-up implementation adds the thread approval path and missing posture carrier.
+Measured again on codex-cli 0.177.4 on 2026-12-18, with the same client shape:
 
-`ActorCtx::route_frame` at `crates/fno-agent/src/runtime/codex_thread.rs:2166-2177` stores every inbound frame with an integer `id` as a response and has no server-request branch. This probe did not create an in-flight fno request with id 4. The build node's regression test must cover that collision.
+| Question | Answer |
+|---|---|
+| Which ids does the server use? | Small integers from 0. The first three requests carried 0, 1 and 2, the range fno's own requests use. |
+| Does a pending request survive a reconnect? | Yes. A new connection that sent `thread/resume` got the same request again, with the same id and `itemId`. |
+| What does `decline` do? | The server resolves the request and the turn goes on. The model said the command did not run, and the turn read `completed`. On 0.167.0 the turn read `interrupted`. |
+| What does `cancel` do? | The server resolves the request and ends the turn as `interrupted`. |
+| Is `turn/steer` taken while a request is pending? | Yes, acked at once. A note sent this way and then a `decline` reached the model together. It followed the note and did not retry. |
+
+### How fno answers
+
+`crates/fno-agent/src/runtime/codex_approval.rs` is the transport. A frame with both an `id` and a `method` is a server request. It never fills the response slot of a request fno sent, whatever its id. The thread actor holds it and asks the ladder in `thread_permission.rs`.
+
+A thread started under an approval policy that asks (`--permission-mode read-only:on-request`) holds every request for a person, because that policy is the user's own rule. A thread on the default `never` policy does not ask. If a request still arrives there, because a viewer changed the policy, the ladder decides it.
+
+A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, whole request and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
+
+Each of those lines prints the command that answers that one request: `fno agent ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
+
+The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. So does every mark the question pages drop, such as a backtick, `**` or a second space. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
+
+If a request does not say what it allows, fno refuses a grant. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text. A request of another type, or one that does not parse, shows in the check-in the same way. Its denial is a JSON-RPC error, which was not measured live.
+
+When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it. After a daemon restart fno reattaches a thread with a pending request however old it is, so its window still ends in a denial.
+
+The receipt says what fno sent and that codex resolved the request. Codex does not say whose answer it took, so the receipt does not claim a grant.
+
+
+| Word | Response | Refused when |
+|---|---|---|
+| `allow_once` | `accept` | the server did not offer it |
+| `allow_always` | `acceptForSession` | the server did not offer it. It never becomes an exec-policy amendment, which writes a rule. |
+| `deny` | a steer with the reason and who denied it, then `decline` | never. The response type always admits `decline`, offered or not. |
+
+Only the user at their terminal grants. An agent can deny. After `agents.thread_permission.hold_minutes` (default 30) fno denies the request with a note. A permissions request takes `allow_once` (the asked profile, for this turn) and `deny` (an empty profile). Those two response shapes come from the vendor types and were not measured live.
+
+The viewer pane of a codex thread is never scraped for a prompt and never gets a key. The `permission_response` keys in `harness_capabilities.toml` name `substrates = ["pane"]`.
 
 ## The sandbox carrier, measured rather than read
 

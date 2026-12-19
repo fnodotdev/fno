@@ -1828,6 +1828,32 @@ pub fn maybe_run_codex_ask(
     Some(outcome.exit_code)
 }
 
+/// Gate `--answer` on a codex thread before the daemon call: only the user at
+/// their terminal grants, and the caller's stamp rides the request. `Some` is
+/// the refusal.
+pub fn gate_thread_answer(params: &mut serde_json::Value) -> Option<String> {
+    params.pointer("/answer")?;
+    gate_thread_answer_from(
+        params,
+        &crate::spawn_gate_admission::AnswerCaller::from_env(),
+    )
+}
+
+/// [`gate_thread_answer`] for a caller already resolved.
+pub(crate) fn gate_thread_answer_from(
+    params: &mut serde_json::Value,
+    caller: &crate::spawn_gate_admission::AnswerCaller,
+) -> Option<String> {
+    let answer = params.pointer("/answer")?.as_str()?.to_string();
+    if let Some(refusal) = caller.allow_refusal(&answer) {
+        return Some(refusal);
+    }
+    params
+        .as_object_mut()?
+        .insert("answer_caller".into(), caller.stamp().into());
+    None
+}
+
 pub fn is_codex_thread_target(registry: &crate::state::Registry, name: &str) -> bool {
     registry
         .find_name_or_full_session_id(name)
