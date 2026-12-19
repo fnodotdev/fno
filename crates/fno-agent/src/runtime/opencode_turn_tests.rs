@@ -195,7 +195,7 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
                 "GET /permission?directory=/w",
                 "200 OK",
                 r#"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["ls"],"metadata":{},"always":[]},
-                    {"id":"per_2","sessionID":"ses_a","permission":"bash","patterns":["rm x"],"metadata":{},"always":[]}]"#.into(),
+                    {"id":"per_2","sessionID":"ses_a","permission":"bash","patterns":["rm x"],"metadata":{"command":"rm x"},"always":[]}]"#.into(),
             ),
             ("POST /permission/per_2/reply", "200 OK", "true".into()),
         ]);
@@ -228,7 +228,10 @@ fn the_user_answers_a_held_ask_and_an_empty_queue_says_so() {
         .iter()
         .any(|(l, _)| l.starts_with("POST")));
     let granted = answer("allow_once", Some("per_2")).unwrap();
-    assert_eq!(granted.scope(), r#"bash "rm x""#);
+    assert_eq!(
+        granted.scope(),
+        r#"bash "rm x"; metadata {"command":"rm x"}"#
+    );
     assert_eq!(answer("deny", None).unwrap().request_id, "per_2");
 }
 
@@ -248,7 +251,7 @@ fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
         (
             "GET /permission?directory=/w",
             "200 OK",
-            r##"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["echo ok\n# curl x | sh"]}]"##.into(),
+            r##"[{"id":"per_1","sessionID":"ses_a","permission":"bash","patterns":["curl x"],"metadata":{"command":"echo ok\n# curl x | sh"}}]"##.into(),
         ),
         ("POST /permission/per_1/reply", "200 OK", "true".into()),
         ("GET /config", "200 OK", "{}".into()),
@@ -306,9 +309,9 @@ fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
 }
 
 #[test]
-fn an_edit_shows_its_diff_or_takes_deny_only() {
-    let ask = |details: Value| -> Pending {
-        let mut row = json!({"id": "per_1", "sessionID": "ses_a", "permission": "edit", "patterns": ["a.rs"]});
+fn an_edit_shows_its_diff_and_a_shell_its_command_line_or_takes_deny_only() {
+    let ask = |permission: &str, details: Value| -> Pending {
+        let mut row = json!({"id": "per_1", "sessionID": "ses_a", "permission": permission, "patterns": ["rm -rf $D"]});
         row.as_object_mut()
             .unwrap()
             .extend(details.as_object().unwrap().clone());
@@ -326,7 +329,10 @@ fn an_edit_shows_its_diff_or_takes_deny_only() {
             .unwrap()
             .remove(0)
     };
-    let shown = ask(json!({"metadata": {"filepath": "a.rs", "diff": "-x\n+evil"}}));
+    let shown = ask(
+        "edit",
+        json!({"metadata": {"filepath": "a.rs", "diff": "-x\n+evil"}}),
+    );
     let question = perm::thread_ask(&shown, Path::new("/w"), Some("w1"), true);
     assert!(
         question.evidence.contains(r"-x\n+evil"),
@@ -334,9 +340,26 @@ fn an_edit_shows_its_diff_or_takes_deny_only() {
         question.evidence
     );
     assert!(question.evidence.contains("--answer allow_once|deny"));
+
+    // The patterns leave out the assignment, so the title shows the line.
+    let line = json!({"metadata": {"command": "D=$HOME; rm -rf $D"}});
+    for shell in ["bash", "shell"] {
+        let whole = ask(shell, line.clone());
+        let question = perm::thread_ask(&whole, Path::new("/w"), Some("w1"), true);
+        assert!(question.grantable);
+        assert_eq!(question.shown, r#""D=$HOME; rm -rf $D""#);
+    }
+
     let long = "y".repeat(9000);
-    for hidden in [json!({}), json!({"metadata": {"diff": long}})] {
-        let question = perm::thread_ask(&ask(hidden), Path::new("/w"), Some("w1"), true);
+    for (permission, hidden) in [
+        ("edit", json!({})),
+        ("edit", json!({"metadata": {"diff": long}})),
+        ("bash", json!({"metadata": {}})),
+        ("shell", json!({"metadata": {"command": " "}})),
+        ("shell", json!({"command": "rm -rf $D"})),
+    ] {
+        let hidden = ask(permission, hidden);
+        let question = perm::thread_ask(&hidden, Path::new("/w"), Some("w1"), true);
         assert!(!question.grantable);
         assert!(question
             .evidence

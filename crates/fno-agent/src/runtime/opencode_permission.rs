@@ -145,6 +145,25 @@ impl Pending {
         resources.join(", ")
     }
 
+    /// One text field of the row's `metadata`.
+    fn metadata(&self, at: &str) -> Option<&str> {
+        let (_, metadata) = self.details.iter().find(|(key, _)| *key == "metadata")?;
+        metadata.pointer(at)?.as_str()
+    }
+
+    fn is_shell(&self) -> bool {
+        matches!(self.action.as_str(), "bash" | "shell")
+    }
+
+    /// The act for the question's title: a shell ask's whole command line, or
+    /// what the ask names.
+    fn act(&self) -> String {
+        match self.metadata("/command").filter(|_| self.is_shell()) {
+            Some(command) => quoted(command),
+            None => self.named(),
+        }
+    }
+
     /// Everything the ask carries, escaped and on one line.
     pub(crate) fn scope(&self) -> String {
         let mut scope = format!("{} {}", visible(&self.action), self.named());
@@ -162,11 +181,22 @@ impl Pending {
     }
 
     /// A person can read all that a grant would allow. An edit that names only
-    /// its file does not say what it writes.
+    /// its file does not say what it writes. A shell ask names the commands it
+    /// matched against the rules and leaves out `cd` and variable assignments,
+    /// so `D=$HOME; rm -rf $D` reads `rm -rf $D`: only `metadata.command` is the
+    /// line that runs.
     pub(crate) fn grantable(&self) -> bool {
         let names = self.resources.iter().any(|r| !r.trim().is_empty());
-        let diff = || self.details.values().any(|v| v.pointer("/diff").is_some());
-        names && (self.action != "edit" || diff()) && self.scope().chars().count() <= SCOPE_CHARS
+        let filled = |at: &str| {
+            self.metadata(at)
+                .is_some_and(|text| !text.trim().is_empty())
+        };
+        let whole = match self.action.as_str() {
+            "edit" => filled("/diff"),
+            _ if self.is_shell() => filled("/command"),
+            _ => true,
+        };
+        names && whole && self.scope().chars().count() <= SCOPE_CHARS
     }
 
     /// The scope, or its head when the question cannot hold it.
@@ -493,7 +523,7 @@ pub(crate) fn thread_ask(
         worker: worker.map(str::to_string),
         user_rule,
         shown: clipped(
-            &p.named(),
+            &p.act(),
             if grantable {
                 "the Evidence section has all of it"
             } else {
