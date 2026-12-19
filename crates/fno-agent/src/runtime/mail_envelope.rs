@@ -337,7 +337,17 @@ fn render_turn(
             )
         })
         .flatten();
-    let sender = header_sender(from_row, remote.as_deref(), from_name, from);
+    let retired = from_session
+        .filter(|_| from_row.is_none())
+        .and_then(|session| crate::wake_name::lookup_beside(registry_path, session));
+    let sender = header_sender(
+        from_row,
+        remote.as_deref(),
+        from_name
+            .filter(|name| !bare_short_id(name))
+            .or_else(|| retired.as_ref().map(|row| row.name.as_str())),
+        from,
+    );
     crate::system_sender::guard_sender(sender)?;
     validate_sender(sender)?;
     validate_attr("msg id", msg_id)?;
