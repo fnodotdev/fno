@@ -8,7 +8,7 @@
 //! writes one result file the caller reads, emits one `pr_push_result` row,
 //! and mails the session when the caller died before it could read the result.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,15 @@ pub(crate) enum Detach {
     Ran { ok: bool, stderr: String },
     /// No verdict came back; the remote tip decides whether it landed.
     Lost(String),
+}
+
+/// The result file the child writes and the caller reads.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct ChildResult {
+    ok: bool,
+    stderr: String,
+    error: Option<String>,
 }
 
 /// What the detached child needs to run, report and notify.
@@ -107,14 +116,13 @@ fn wait_for(result: &Path, bound: Duration) -> Detach {
     let start = Instant::now();
     loop {
         if let Ok(text) = std::fs::read_to_string(result) {
-            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Ok(row) = serde_json::from_str::<ChildResult>(&text) {
                 std::fs::remove_file(result).ok();
-                let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                return match v.get("error").and_then(Value::as_str) {
-                    Some(e) => Detach::Lost(e.to_string()),
+                return match row.error {
+                    Some(e) => Detach::Lost(e),
                     None => Detach::Ran {
-                        ok: v.get("ok").and_then(Value::as_bool).unwrap_or(false),
-                        stderr: field("stderr"),
+                        ok: row.ok,
+                        stderr: row.stderr,
                     },
                 };
             }
@@ -150,10 +158,17 @@ pub fn run_child(argv: &[String]) -> i32 {
         Err(e) => (false, e.clone()),
     };
     let row = match &outcome {
-        Ok((ok, _, err)) => json!({"ok": ok, "stderr": err}),
-        Err(e) => json!({"error": e}),
+        Ok((ok, _, err)) => ChildResult {
+            ok: *ok,
+            stderr: err.clone(),
+            error: None,
+        },
+        Err(e) => ChildResult {
+            error: Some(e.clone()),
+            ..ChildResult::default()
+        },
     };
-    if let Err(e) = std::fs::write(result, row.to_string()) {
+    if let Err(e) = std::fs::write(result, serde_json::to_string(&row).unwrap_or_default()) {
         eprintln!("pr-push: the result file did not land ({e})");
     }
     let sha = if sha.is_empty() {
