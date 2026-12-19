@@ -155,14 +155,20 @@ pub fn run(args: &[String]) -> i32 {
     if let [name, flag] = args.as_slice() {
         if matches!(flag.as_str(), "--help" | "-h") {
             if let Some(group) = GROUPS.iter().find(|group| group.name == name.as_str()) {
-                println!(
-                    "Usage: fno backlog {} <command> [args]\n\n{}\n\nCommands:",
-                    group.name, group.purpose
-                );
+                if commands::from_legacy(group.name).is_some() {
+                    println!("{}\n\nCommands:", group.purpose);
+                } else {
+                    println!(
+                        "Usage: fno backlog {} <command> [args]\n\n{}\n\nCommands:",
+                        group.name, group.purpose
+                    );
+                }
                 for (action, _) in group.actions {
                     println!("  {action}  fno backlog {} {action}", group.name);
                 }
-                return 0;
+                if commands::from_legacy(group.name).is_none() {
+                    return 0;
+                }
             }
         }
     }

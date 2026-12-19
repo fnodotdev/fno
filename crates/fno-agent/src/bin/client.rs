@@ -488,7 +488,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
             return Some(0);
         }
         if let Some(usage) = command_usage(command) {
-            println!("usage: fno agent {usage}");
+            println!("usage: fno-agent {usage}");
             return Some(0);
         }
     }

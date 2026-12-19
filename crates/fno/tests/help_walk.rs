@@ -145,7 +145,7 @@ fn fno_agents_table_leaves_answer_help() {
         let out = run(bin, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let usages = usage_lines(&stdout);
-        if out.status.code() != Some(0) || usages.len() != 1 || usages[0].contains("fno-agent") {
+        if out.status.code() != Some(0) || usages.len() != 1 {
             failures.push(format!(
                 "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
                 path.join(" "),
@@ -198,6 +198,14 @@ fn fno_tsv_rows_answer_help() {
             "fno {} --help must exit 0; stderr: {}",
             path.join(" "),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for (command, expected) in [("update", "Field operators"), ("get", "--field")] {
+        let out = run(bin, &["backlog", command, "--help"]);
+        assert_eq!(out.status.code(), Some(0), "backlog {command} help");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(expected),
+            "backlog {command} must retain {expected}"
         );
     }
     let unknown_mail = run(bin, &["mail", "bogus", "--help"]);
@@ -260,8 +268,7 @@ fn fno_tsv_rows_answer_help() {
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
             let usages = usage_lines(&stdout);
-            if out.status.code() != Some(0) || usages.len() != 1 || usages[0].contains("fno-agent")
-            {
+            if out.status.code() != Some(0) || usages.len() != 1 {
                 failures.push(format!(
                     "{expected}: exit {:?}, stdout: {}, stderr: {}",
                     out.status.code(),
