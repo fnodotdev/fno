@@ -937,7 +937,22 @@ impl MessagesBoard {
                 let chat_id = text_of(t, "chat_id");
                 let rows_of = t.get("rows").and_then(Value::as_array);
                 let last_row = rows_of.and_then(|rs| rs.last());
-                let last = last_row.map(|r| text_of(r, "summary")).unwrap_or("");
+                let last = last_row
+                    .map(|r| {
+                        let body = text_of(r, "body");
+                        let text = if body.trim().is_empty() {
+                            text_of(r, "summary")
+                        } else {
+                            body.trim().lines().next().unwrap_or_default()
+                        };
+                        TLine::of(&inline_spans(text, TextStyle::Meta))
+                            .text
+                            .split_whitespace()
+                            .take(12)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
                 let ts = last_row.map(|r| text_of(r, "ts")).unwrap_or("");
                 let unread =
                     !chat_id.is_empty() && marks.get(chat_id).map(String::as_str) < Some(ts);
@@ -953,7 +968,7 @@ impl MessagesBoard {
                     chat_id: chat_id.to_string(),
                     partner: other_name,
                     partner_key: other.to_string(),
-                    last: last.to_string(),
+                    last,
                     unread,
                     stuck,
                     ts: ts.to_string(),

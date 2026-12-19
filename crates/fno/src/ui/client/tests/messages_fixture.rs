@@ -951,11 +951,20 @@ async fn message_body_paints_inline_bold_and_code_without_marks() {
             {"chat_id":"chat-md","participants":["s1"],
              "rows":[
                {"id":"m1","ts":"2026-10-01T09:00:00Z","from":"first","from_key":"s1","to_key":"s1",
-                "summary":"md","body":"**Settings:** use `fno doctor` now\n**run `fno doctor test` bold**\nand a plain star * stays literal","system":false}],
+                "summary":"**Settings:** use 'fno doctor' now","body":"**Settings:** use `fno doctor` now\n**run `fno doctor test` bold**\nand a plain star * stays literal","system":false}],
              "last_ts":"2026-10-01T09:00:00Z"}
         ],
         "system": {}, "channels": [], "announcements": [], "unreadable": 0,
     }));
+    let rows = b.chat_rows("s1");
+    let preview = rows
+        .iter()
+        .find_map(|row| match row {
+            super::super::messages_view::ChatRow::Thread { last, .. } => Some(last.as_str()),
+            _ => None,
+        })
+        .expect("chat preview");
+    assert_eq!(preview, "Settings: use fno doctor now");
     b.sel_thread = Some("chat-md".into());
     let (lines, _) = b.thread_lines(50);
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
