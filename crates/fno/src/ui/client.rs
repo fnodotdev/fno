@@ -1318,6 +1318,7 @@ enum MoveSrc {
 mod aux_action;
 mod backlog_board;
 mod backlog_style;
+mod changes_view;
 mod chrome_hit;
 mod sideline_rows;
 use sideline_rows::{row_is_inert, ChromeHit, DisplayRow};
@@ -3973,6 +3974,12 @@ async fn attach_and_run(
                         if let Err(e) = compositor.draw(&view.compose()) {
                             break Err(format!("draw: {e}"));
                         }
+                    }
+                }
+                Ok(ServerMsg::ChangesDir { seq, dir, why, .. }) => {
+                    changes_view::answered(&mut view, seq, dir, why);
+                    if let Err(e) = compositor.draw(&view.compose()) {
+                        break Err(format!("draw: {e}"));
                     }
                 }
                 Ok(ServerMsg::Bye { reason }) => break Ok(exit_with_notice(reason)),

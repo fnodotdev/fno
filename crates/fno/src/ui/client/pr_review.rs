@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::backlog_write::{self, ReviewComment};
+use crate::client::file_viewer::clean;
 use crate::client::input_field::{FieldEvent, InputField};
 use crate::pr_diff::{self, DiffRow, FileStatus, PrDiff, PrRef, RowKind};
 use std::collections::BTreeMap;
@@ -663,7 +664,7 @@ pub(crate) fn keys(view: &mut View, bytes: &[u8]) {
 const HINT: &str =
     "j/k move - PgUp/PgDn page - n/p file - c comment - x remove - S send - esc close";
 
-fn status_word(status: FileStatus) -> &'static str {
+pub(crate) fn status_word(status: FileStatus) -> &'static str {
     match status {
         FileStatus::Modified => "modified",
         FileStatus::Added => "added",
@@ -678,10 +679,10 @@ fn num(n: Option<u32>, width: usize) -> String {
 }
 
 /// One diff row's styled line, at this width's gutter.
-fn row_line(row: &DiffRow, marked: bool, cols: usize) -> TLine {
+pub(crate) fn row_line(row: &DiffRow, marked: bool, cols: usize) -> TLine {
     let mark = if marked { "\u{25cf}" } else { " " };
     if row.kind == RowKind::Hunk {
-        return TLine::meta(row.text.clone());
+        return TLine::meta(clean(&row.text));
     }
     let gutter = if cols >= WIDE_GUTTER_AT {
         format!("{} {}", num(row.old, 6), num(row.new, 6))
@@ -703,7 +704,7 @@ fn row_line(row: &DiffRow, marked: bool, cols: usize) -> TLine {
             role: TextStyle::Meta,
         },
         TSeg {
-            text: format!("{sign}{}", row.text),
+            text: format!("{sign}{}", clean(&row.text)),
             role,
         },
     ])
@@ -793,6 +794,34 @@ fn window(review: &Review, h: usize, cols: usize) -> (Vec<TLine>, Option<usize>)
     (lines, cursor_line)
 }
 
+/// Draw the split's drag edge down the left of `rect`, in the accent while it
+/// is dragged, and return the rect that is left. `None` draws nothing.
+pub(crate) fn divide(
+    cells: &mut [Cell],
+    cols: usize,
+    rect: (usize, usize, usize, usize),
+    divider: Option<bool>,
+    theme: &Theme,
+) -> (usize, usize, usize, usize) {
+    let (top, left, h, w) = rect;
+    let Some(active) = divider else {
+        return rect;
+    };
+    let (fg, flags) = match active {
+        true => (theme.brand, crate::proto::cell_flags::BOLD),
+        false => (crate::proto::Color::Indexed(8), 0),
+    };
+    for r in top..top + h {
+        cells[r * cols + left] = Cell {
+            c: '\u{2502}',
+            fg,
+            bg: crate::proto::Color::Default,
+            flags,
+        };
+    }
+    (top, left + 1, h, w - 1)
+}
+
 /// Paint into `rect` (top, left, h, w): the header, the diff window and the foot
 /// row. The board passes the whole screen and its notice, because it covers the
 /// tab bar that shows one; the split passes no notice and draws a divider,
@@ -808,26 +837,11 @@ pub(crate) fn paint(
     divider: Option<bool>,
     theme: &Theme,
 ) {
-    let (top, mut left, h, mut w) = rect;
+    let (top, left, h, w) = rect;
     if h < HEADER_ROWS + 2 || w < 2 || top + h > rows || left + w > cols {
         return;
     }
-    if let Some(active) = divider {
-        let (fg, flags) = match active {
-            true => (theme.brand, crate::proto::cell_flags::BOLD),
-            false => (crate::proto::Color::Indexed(8), 0),
-        };
-        for r in top..top + h {
-            cells[r * cols + left] = Cell {
-                c: '\u{2502}',
-                fg,
-                bg: crate::proto::Color::Default,
-                flags,
-            };
-        }
-        left += 1;
-        w -= 1;
-    }
+    let (top, left, h, w) = divide(cells, cols, rect, divider, theme);
     let (title, to) = header(review);
     backlog_style::paint_title_row(
         cells,

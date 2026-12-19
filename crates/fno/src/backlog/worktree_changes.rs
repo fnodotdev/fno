@@ -64,6 +64,19 @@ pub struct ChangedFile {
 }
 
 impl ChangedFile {
+    /// A file with its rows counted and nothing read from disk.
+    pub fn of(diff: DiffFile, untracked: bool) -> ChangedFile {
+        let count = |kind| diff.rows.iter().filter(|r| r.kind == kind).count();
+        ChangedFile {
+            added: count(RowKind::Added),
+            removed: count(RowKind::Removed),
+            diff,
+            untracked,
+            note: None,
+            seen: 0,
+        }
+    }
+
     pub fn path(&self) -> &str {
         &self.diff.new_path
     }
@@ -321,18 +334,16 @@ fn tracked(top: &Path, base: &str) -> Result<Vec<ChangedFile>, ChangesError> {
         if files.iter().any(|f| f.path() == entry.new) {
             continue;
         }
+        let diff = DiffFile {
+            old_path: entry.old,
+            new_path: entry.new,
+            status,
+            rows,
+        };
         files.push(ChangedFile {
-            added: rows.iter().filter(|r| r.kind == RowKind::Added).count(),
-            removed: rows.iter().filter(|r| r.kind == RowKind::Removed).count(),
-            diff: DiffFile {
-                old_path: entry.old,
-                new_path: entry.new,
-                status,
-                rows,
-            },
-            untracked: false,
             note,
             seen,
+            ..ChangedFile::of(diff, false)
         });
     }
     Ok(files)
@@ -381,18 +392,16 @@ fn untracked(top: &Path, path: String) -> ChangedFile {
             (rows, note, hash(&body))
         }
     };
+    let diff = DiffFile {
+        old_path: path.clone(),
+        new_path: path,
+        status,
+        rows,
+    };
     ChangedFile {
-        added: rows.iter().filter(|r| r.kind == RowKind::Added).count(),
-        removed: 0,
-        diff: DiffFile {
-            old_path: path.clone(),
-            new_path: path,
-            status,
-            rows,
-        },
-        untracked: true,
         note,
         seen,
+        ..ChangedFile::of(diff, true)
     }
 }
 
