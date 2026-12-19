@@ -8,7 +8,7 @@ The operator ruling. When any trigger fires, port a Python behavior to Rust.
 
 The first two triggers do not reach a shared-vocabulary or a generated-artifact guard. Those stay excluded regardless of benefit, because porting them retires nothing and a generated-artifact tripwire is correct as built. The parity-guard trigger applies only when the guard pins two implementations of one decision, not when it checks shared vocabulary or generated data.
 
-**Status: the Python runtime is gone.** This inventory records surviving duplication and generated copies. Completed port records are cut; git history preserves their original citations. A former Python path is not evidence of a live second leg. Add a row only after measuring both current owners.
+**Status: the Python runtime is gone.** This inventory records surviving duplication and generated copies. Completed port records are cut. Git history preserves their original citations. A former Python path is not evidence of a live second leg. Add a row only after measuring both current owners.
 
 ## The discriminator
 
