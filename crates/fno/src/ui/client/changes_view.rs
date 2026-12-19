@@ -12,7 +12,7 @@ use crate::cursor::{cursor_style, resting_band_style};
 use crate::pr_diff::FileStatus;
 use crate::text_style::TSeg;
 use crate::worktree_changes::{self, ChangedFile, Changes, ChangesError, Committed, Scope};
-use std::sync::atomic::{AtomicU64, Ordering as Atomic};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as Atomic};
 
 const MESSAGE_CHARS: usize = 200;
 /// At this panel width the list sits left of the preview, not above it.
@@ -96,7 +96,10 @@ pub(crate) struct ChangesView {
     /// The cursor's row on each tab, in `TABS` order.
     cursor: [usize; 3],
     in_preview: bool,
-    scroll: usize,
+    /// The preview's first line: a row, and a line inside it once it wraps.
+    scroll: (usize, usize),
+    /// The preview's width at the last paint, which decides where rows wrap.
+    preview_w: AtomicUsize,
     /// Paths taken out of the commit; every other changed file is in it.
     left_out: HashSet<String>,
     open_folders: HashSet<String>,
@@ -175,7 +178,8 @@ impl ChangesView {
             tab: Tab::Uncommitted,
             cursor: [0; 3],
             in_preview: false,
-            scroll: 0,
+            scroll: (0, 0),
+            preview_w: AtomicUsize::new(usize::MAX),
             left_out: HashSet::new(),
             open_folders: HashSet::new(),
             tree: Vec::new(),
@@ -291,7 +295,10 @@ impl ChangesView {
             self.seek(path.as_deref());
         }
         self.tab = tab;
-        self.scroll = self.scroll.min(self.preview_rows().saturating_sub(1));
+        let last = self.preview_rows().saturating_sub(1);
+        if self.scroll.0 > last {
+            self.scroll = (last, 0);
+        }
     }
 
     /// The files a commit would take.
@@ -314,7 +321,7 @@ impl ChangesView {
     fn show_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.in_preview = false;
-        self.scroll = 0;
+        self.scroll = (0, 0);
         self.failed = None;
     }
 
@@ -326,18 +333,75 @@ impl ChangesView {
         }
     }
 
+    fn gutter(&self) -> usize {
+        self.file().map_or(1, |f| gutter_digits(&f.diff.rows))
+    }
+
+    /// The preview's row `at` in lines of at most `w` columns: git's words
+    /// after a failed commit, else the diff of the file under the cursor.
+    fn preview_row(&self, at: usize, digits: usize, w: usize) -> Option<Vec<TLine>> {
+        if let Some(words) = &self.failed {
+            let line = match at {
+                0 => TLine::line(TextStyle::ERROR, "Git refused the commit"),
+                _ => TLine::plain(clean(words.lines().nth(at - 1)?)),
+            };
+            return Some(line.wrap(w));
+        }
+        let file = self.file()?;
+        if at == 0 {
+            let word = match file.untracked {
+                true => "not tracked yet",
+                false => status_word(file.diff.status),
+            };
+            let room = w.saturating_sub(word.len() + 3);
+            let head = format!("{} ({word})", fit_path(file.path(), room));
+            return Some(vec![TLine::head(head)]);
+        }
+        match &file.note {
+            Some(note) if at == 1 => Some(TLine::meta(clean(note)).wrap(w)),
+            note => {
+                let row = file.diff.rows.get(at - 1 - usize::from(note.is_some()))?;
+                Some(row_lines(row, false, digits, w))
+            }
+        }
+    }
+
+    /// Scroll by lines on screen, so no part of a wrapped row is out of reach.
+    fn scroll_by(&mut self, by: isize) {
+        let (digits, w) = (self.gutter(), self.preview_w.load(Atomic::Relaxed));
+        let tall = |at| {
+            self.preview_row(at, digits, w)
+                .map_or(0, |lines| lines.len())
+        };
+        let (mut row, mut line) = self.scroll;
+        for _ in 0..by.unsigned_abs() {
+            if by > 0 && line + 1 < tall(row) {
+                line += 1;
+            } else if by > 0 && tall(row + 1) > 0 {
+                (row, line) = (row + 1, 0);
+            } else if by < 0 && line > 0 {
+                line -= 1;
+            } else if by < 0 && row > 0 {
+                row -= 1;
+                line = tall(row).saturating_sub(1);
+            } else {
+                break;
+            }
+        }
+        self.scroll = (row, line);
+    }
+
     pub(super) fn step(&mut self, by: isize) {
         let moved = |at: usize, len: usize| {
             (at as isize + by).clamp(0, len.saturating_sub(1) as isize) as usize
         };
         if self.in_preview {
-            self.scroll = moved(self.scroll, self.preview_rows());
-            return;
+            return self.scroll_by(by);
         }
         let to = moved(self.at(), self.rows());
         if to != self.at() {
             self.set_at(to);
-            self.scroll = 0;
+            self.scroll = (0, 0);
             self.failed = None;
         }
     }
@@ -531,7 +595,7 @@ pub(crate) fn land(view: &mut View, landed: Landed) {
                         } else {
                             changes.failed = Some(e.to_string());
                         }
-                        changes.scroll = 0;
+                        changes.scroll = (0, 0);
                     }
                 }
             }
@@ -826,36 +890,16 @@ fn tabs_line(changes: &ChangesView) -> TLine {
     TLine::of(&cells)
 }
 
-/// The preview's rows from the scroll down: a failed commit's words, else the
-/// diff of the file under the cursor.
+/// The preview's lines from the scroll down.
 fn preview(changes: &ChangesView, h: usize, w: usize) -> Vec<TLine> {
-    let from = changes.scroll;
-    let mut lines: Vec<TLine> = Vec::new();
-    if let Some(words) = &changes.failed {
-        lines.push(TLine::line(TextStyle::ERROR, "Git refused the commit"));
-        lines.extend(words.lines().map(|l| TLine::plain(clean(l))));
-        let shown = lines.into_iter().skip(from);
-        return shown.flat_map(|l| l.wrap(w)).take(h).collect();
-    }
-    let Some(file) = changes.file() else {
-        return lines;
-    };
-    let word = match file.untracked {
-        true => "not tracked yet",
-        false => status_word(file.diff.status),
-    };
-    let room = w.saturating_sub(word.len() + 3);
-    let head = format!("{} ({word})", fit_path(file.path(), room));
-    lines.push(TLine::head(head));
-    lines.extend(file.note.as_ref().map(|n| TLine::meta(clean(n))));
-    let heads = lines.len();
-    let mut shown: Vec<TLine> = lines.into_iter().skip(from).take(h).collect();
-    let rows = file.diff.rows.iter().skip(from.saturating_sub(heads));
-    let room = h.saturating_sub(shown.len());
-    let digits = gutter_digits(&file.diff.rows);
-    let lines = rows.flat_map(|r| row_lines(r, false, digits, w));
-    shown.extend(lines.take(room));
-    shown
+    changes.preview_w.store(w, Atomic::Relaxed);
+    let (digits, (row, line)) = (changes.gutter(), changes.scroll);
+    (row..)
+        .map_while(|at| changes.preview_row(at, digits, w))
+        .flatten()
+        .skip(line)
+        .take(h)
+        .collect()
 }
 
 /// The part of the commit line that keeps its cursor in view.
@@ -1182,6 +1226,17 @@ mod tests {
         assert!(text.contains("esc back to the list"), "{text}");
         keys(&mut view, b"\x1b");
         assert_eq!(row_style(&mut view), cursor_style(&view.theme));
+
+        // A wrapped row scrolls line by line, so its end is always in reach.
+        let mut view = opened(Shot::Diff);
+        view.term = (24, 70);
+        screen(&mut view);
+        keys(&mut view, b"jjjjjjjjjjj");
+        let text = screen(&mut view);
+        assert!(text.contains("is kept."), "{text}");
+        assert!(!text.contains("or for a week"), "{text}");
+        keys(&mut view, b"k");
+        assert!(screen(&mut view).contains("or for a week"));
     }
 
     #[test]
