@@ -613,6 +613,15 @@ pub(crate) fn r_blueprint(
             skips.push(json!({"id": id, "reason": no_project_reason(&id)}));
             continue;
         }
+        if let Some(full) = entries
+            .iter()
+            .find(|entry| crate::lead_checkin::s_str(entry, "id") == Some(id.as_str()))
+        {
+            if let Some(reason) = crate::backlog::audience::scoping_refusal(full, "target start") {
+                skips.push(json!({"id": id, "reason": reason}));
+                continue;
+            }
+        }
         match crate::backlog_ready::effective_command_with_floor(row, floor) {
             Ok((command, _)) if command.as_deref() == Some("/blueprint") => candidates.push(id),
             Ok((command, _)) if command.as_deref() == Some("/target") => target_ready.push(id),
@@ -759,6 +768,15 @@ pub(crate) fn r_blueprint(
         if projectless(row) {
             skips.push(json!({"id": id, "reason": no_project_reason(id)}));
             continue;
+        }
+        if let Some(full) = entries
+            .iter()
+            .find(|entry| crate::lead_checkin::s_str(entry, "id") == Some(id))
+        {
+            if let Some(reason) = crate::backlog::audience::scoping_refusal(full, "target start") {
+                skips.push(json!({"id": id, "reason": reason}));
+                continue;
+            }
         }
         match other_owned.get(id) {
             Some(owner) => {
