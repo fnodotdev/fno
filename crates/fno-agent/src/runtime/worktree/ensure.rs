@@ -469,9 +469,20 @@ fn heal_half_checkout(wt: &Path, err: &mut String) -> Result<(), String> {
              inspect it with git status\n"
         ));
     }
+    // A cut-off file reads like an edit, so the line names every file that
+    // differs from HEAD for the operator to judge.
+    let differ = stdout_of(&["diff", "--name-only", "HEAD"])
+        .map(|s| {
+            String::from_utf8_lossy(&s)
+                .lines()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
     err.push_str(&format!(
         "worktree ensure: {wt_s} had an empty index under HEAD (interrupted checkout); \
-         rebuilt it from HEAD and restored the missing files\n"
+         rebuilt it from HEAD and restored the missing files; differing from HEAD: {}\n",
+        if differ.is_empty() { "none" } else { &differ }
     ));
     Ok(())
 }

@@ -261,6 +261,7 @@ fn keeps_an_edit_made_under_an_empty_index_and_refuses_a_held_lock() {
     std::fs::remove_file(&lock).expect("lock removes");
     let (code, _, err) = fx.ensure(&["--name", "lane-e"]);
     assert_eq!(code, 0, "{err}");
+    assert!(err.contains("differing from HEAD: README.md"), "{err}");
     assert_eq!(
         std::fs::read_to_string(wt.join("README.md")).expect("readme reads"),
         "edited\n"
