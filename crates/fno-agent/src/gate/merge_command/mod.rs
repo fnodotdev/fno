@@ -1175,17 +1175,6 @@ fn resolve_durable_grant(pr: i64, repo: &Path) -> (String, String) {
     (state, reason)
 }
 
-/// The pr-head receipt for the status POST: the head_probe read answers in
-/// process, so no authorized-merge child hop sits between the merge flow and
-/// the head. The read never fails at a spawn seam; an unread PR answers a
-/// receipt whose head is null, which the call site reads as "no head".
-fn pr_head_receipt(repo: &Path, pr: i64) -> Result<Value, CommandErr> {
-    Ok(crate::gate::authorized_merge::head_probe::receipt(&json!({
-        "pr": pr,
-        "cwd": repo.to_string_lossy(),
-    })))
-}
-
 fn resolve_pr_worktree(pr: i64, repo: &Path) -> Result<PathBuf, String> {
     // The pr-worktree leg answers in process: one fno-agent launch per merge
     // cost 10-20s wall under load, and a failed launch read as a held merge.
@@ -1548,9 +1537,11 @@ pub(crate) fn merge_lock_is_free(cwd: &Path) -> bool {
 
 fn acquire_flow_claim(cwd: &Path, pr: i64) -> LockOutcome {
     let key = format!("merge-flow:{}:{pr}", lock_repo_root(cwd).display());
-    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let attempt = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let holder = format!("pr-flow:pr{pr}:pid{}:{attempt}", std::process::id());
+    let holder = format!(
+        "pr-flow:pr{pr}:pid{}:{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    );
     match crate::claims::acquire(
         &key,
         &holder,

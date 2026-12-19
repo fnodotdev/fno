@@ -58,14 +58,6 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
     let (state, reason) = resolve_durable_grant(1320, dir.path());
     assert_eq!(state, "absent");
     assert_eq!(reason, "no graph-linked node carries this PR");
-    // Cut 3: the pr-head receipt rides the head_probe read in process. The
-    // fixture carries no origin, so the read answers a receipt that carries
-    // a head field, never a child-spawn error.
-    assert_eq!(
-        pr_head_receipt(dir.path(), 1320).map(|receipt| receipt.get("head").is_some()),
-        Ok(true),
-        "the pr-head receipt must answer in process without a child hop"
-    );
     // Cut 4: the pr-worktree resolve rides the worktree read in process. The
     // tempdir carries no origin, so the gh read refuses; the refusal names
     // the read it ran, never the child seam.
@@ -103,9 +95,15 @@ fn one_flow_per_pr_releases_on_drop() {
         }
         LockOutcome::Acquired(_) => panic!("duplicate flow admitted"),
     }
-    assert!(matches!(acquire_flow_claim(dir.path(), 8), LockOutcome::Acquired(_)));
+    assert!(matches!(
+        acquire_flow_claim(dir.path(), 8),
+        LockOutcome::Acquired(_)
+    ));
     drop(first);
-    assert!(matches!(acquire_flow_claim(dir.path(), 7), LockOutcome::Acquired(_)));
+    assert!(matches!(
+        acquire_flow_claim(dir.path(), 7),
+        LockOutcome::Acquired(_)
+    ));
 }
 
 #[test]
@@ -113,9 +111,18 @@ fn dead_flow_holder_is_taken_over() {
     let dir = tempfile::tempdir().unwrap();
     let _root = SandboxClaimRoot::at(dir.path());
     let key = format!("merge-flow:{}:7", lock_repo_root(dir.path()).display());
-    let old = crate::claims::acquire(&key, "dead-flow", crate::claims::AcquireOpts {
-        pid: Some(99_999_999), root: configured_claim_root(), ..Default::default()
-    });
+    let old = crate::claims::acquire(
+        &key,
+        "dead-flow",
+        crate::claims::AcquireOpts {
+            pid: Some(u32::MAX),
+            root: configured_claim_root(),
+            ..Default::default()
+        },
+    );
     assert!(matches!(old, crate::claims::AcquireOutcome::Acquired(_)));
-    assert!(matches!(acquire_flow_claim(dir.path(), 7), LockOutcome::Acquired(_)));
+    assert!(matches!(
+        acquire_flow_claim(dir.path(), 7),
+        LockOutcome::Acquired(_)
+    ));
 }
