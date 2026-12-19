@@ -38,6 +38,7 @@ pub struct AddArgs {
     pub blocked_by: Option<String>,
     pub parent: Option<String>,
     pub no_epic: Option<String>,
+    pub machine_filing: bool,
     pub type_: String,
     pub project: Option<String>,
     pub cwd: Option<String>,
@@ -142,6 +143,7 @@ fn flag_bool(arg: &str) -> Option<&'static str> {
         "--blocks-everything" => Some("--blocks-everything"),
         "--unscoped" => Some("--unscoped"),
         "--force-domain" => Some("--force-domain"),
+        "--machine-filing" => Some("--machine-filing"),
         _ => None,
     }
 }
@@ -164,6 +166,7 @@ pub fn parse(tail: &[String]) -> ParsedAdd {
             "--blocks-everything" => {
                 args.blocks_everything = true;
             }
+            "--machine-filing" => args.machine_filing = true,
             "--unscoped" => {
                 args.unscoped = true;
             }
@@ -1740,10 +1743,10 @@ pub(crate) fn create_node(
         };
 
         let mut filing_resolution = None;
-        if args.no_epic.is_none()
-            && args.parent.is_none()
-            && super::rank_cli::agent_harness_writing_rank().is_some()
-        {
+        if requires_epic_answer(
+            args,
+            super::rank_cli::agent_harness_writing_rank().is_some(),
+        ) {
             let provisional = serde_json::json!({"id": "", "title": args.title,
                 "type": args.type_, "project": project_id, "domain": args.domain});
             let resolution = autolink::resolve(&provisional, rows, None);
@@ -3452,12 +3455,17 @@ fn idea_create(idea: &IdeaArgs) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn requires_epic_answer(args: &AddArgs, agent: bool) -> bool {
+    agent && !args.machine_filing && args.no_epic.is_none() && args.parent.is_none()
+}
+
 pub(crate) fn machine_filing_args(why: &str) -> Vec<String> {
     vec![
         "--audience".into(),
         "internal".into(),
         "--why".into(),
         why.into(),
+        "--machine-filing".into(),
         "--separate".into(),
     ]
 }

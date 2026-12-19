@@ -354,7 +354,17 @@ fn idea_prechecks_refuse_a_bad_audience_before_any_prior_work_read() {
     let mut machine = vec!["machine finding".to_string()];
     machine.extend(machine_filing_args("repair the observed failure"));
     match parse_idea(&machine) {
-        ParsedIdea::Args(args) => assert!(check_filing_flags(&args.add).is_ok()),
+        ParsedIdea::Args(args) => {
+            assert!(check_filing_flags(&args.add).is_ok());
+            assert!(!requires_epic_answer(&args.add, true));
+            assert!(args.add.no_epic.is_none(), "machine orphans stay visible");
+            let ordinary = AddArgs {
+                machine_filing: false,
+                ..args.add
+            };
+            assert!(requires_epic_answer(&ordinary, true));
+            assert!(!requires_epic_answer(&ordinary, false));
+        }
         _ => panic!("machine filing facts must parse"),
     }
     let bad = parse(&["--audience", "user"]);
