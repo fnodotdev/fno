@@ -587,11 +587,6 @@ pub(crate) fn cached_status_in(
         Ok(lock) => lock,
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
-    if _lock.is_none() {
-        let (code, out, lines) =
-            super::status_payload(&probe, cwd, pr, None, &slug, Some(&pulls), hold_state);
-        return (code, out, lines, probe.calls.load(Ordering::SeqCst));
-    }
     let prior = read_row(&dir, &key)
         .and_then(|row| row.get("output").cloned())
         .filter(|v| v.is_object());
