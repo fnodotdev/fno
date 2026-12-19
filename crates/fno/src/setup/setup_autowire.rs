@@ -134,12 +134,13 @@ const SUBPROCESS_TIMEOUT_SECS: u64 = 120;
 const CODEX_TIMEOUT_SECS: u64 = 600;
 
 fn run_capped(argv: &[&str], timeout_secs: u64) -> Result<String, String> {
-    let mut cmd = std_command(argv[0]);
+    let program = argv.first().copied().unwrap_or_default();
+    let mut cmd = std_command(program);
     if let Some(rest) = argv.get(1..) {
         cmd.args(rest);
     }
     let bounded =
-        output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{}: {e}", argv[0]))?;
+        output_with_timeout(&mut cmd, timeout_secs).map_err(|e| format!("{program}: {e}"))?;
     if bounded.timed_out {
         return Err(format!(
             "timed out after {timeout_secs}s: {}",
@@ -554,10 +555,14 @@ pub fn pi_wire(
     ]) {
         if let Ok(s) = serde_json::from_str::<PiStatus>(out.trim()) {
             // An install whose skills do not resolve runs again once a tree
-            // can supply them.
-            let fixable = tree.is_some() && s.skills.starts_with("unresolved");
-            if s.installed && !fixable {
-                return Outcome::Already(String::new());
+            // can supply them, and says so until then.
+            let unresolved = s.skills.starts_with("unresolved");
+            if s.installed && !(unresolved && tree.is_some()) {
+                return Outcome::Already(if unresolved {
+                    format!("skills: {}", s.skills)
+                } else {
+                    String::new()
+                });
             }
         }
     }

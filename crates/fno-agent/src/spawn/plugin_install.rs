@@ -3006,7 +3006,7 @@ fn run_pi_arm(harness: &str, status: bool, json: bool, extension_src: Option<&st
     let skills = match crate::provider::plugin_root() {
         Some(root) if root.join("skills").is_dir() => format!("{}/skills", root.display()),
         Some(root) => format!("unresolved: {} names no skills dir", root.display()),
-        None => "unresolved: no fno plugin tree yet; install the Claude plugin, then run \
+        None => "unresolved: no fno plugin tree yet; install Claude Code, then run \
                  `fno config setup run --only harness-wiring`"
             .to_string(),
     };
@@ -3311,7 +3311,7 @@ fn prime_plugin_root_pointer_at(stage: &Path, ptr: &Path) {
     if let Some(parent) = ptr.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(ptr, format!("{}\n", stage.display()));
+    std::fs::write(ptr, format!("{}\n", stage.display())).ok();
 }
 
 /// Persist a plugin root a caller hands in by env hint, so a later pi session

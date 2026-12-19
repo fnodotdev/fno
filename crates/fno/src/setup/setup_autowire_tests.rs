@@ -341,15 +341,15 @@ fn auto_wire_pure_contracts_hold() {
     ));
     assert_eq!(
         pi_wire("pi", agents, Some("/e.ts"), None, &no_skills),
-        Outcome::Already(String::new())
+        Outcome::Already("skills: unresolved: none".into())
     );
     let pi_seen = pi_seen.into_inner();
     assert_eq!(
-        pi_seen[1],
-        "env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install pi --extension-src /e.ts --json"
+        pi_seen.get(1).map(String::as_str),
+        Some("env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install pi --extension-src /e.ts --json")
     );
     assert_eq!(
-        pi_seen[3],
-        "fno-agent plugin-install omp --extension-src /e.ts --json"
+        pi_seen.get(3).map(String::as_str),
+        Some("fno-agent plugin-install omp --extension-src /e.ts --json")
     );
 }
