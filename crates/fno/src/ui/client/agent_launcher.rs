@@ -27,6 +27,7 @@ pub(crate) mod projects;
 mod refusal;
 pub(crate) mod sets;
 pub(crate) mod shell_box;
+pub(crate) mod source_picker;
 pub(crate) mod will_run;
 
 /// A picker's rows paint inside the card, so its popup anchor is never read.
