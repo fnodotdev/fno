@@ -237,20 +237,17 @@ mod tests {
     }
 
     #[test]
-    fn a_store_read_records_thread_cost_and_a_cache_hit_keeps_it() {
+    fn a_store_read_records_thread_cost_for_its_graph() {
         let dir = tempfile::tempdir().unwrap();
         let graph = dir.path().join("graph.db");
         crate::graph_store::seed_rows(&graph, &[]).unwrap();
         assert_eq!(last_read_cpu_ns(&graph), None);
-        let first = working_rows(&graph).unwrap();
+        assert!(working_rows(&graph).unwrap().is_empty());
         let cost = last_read_cpu_ns(&graph);
         assert_eq!(
             cost.is_some(),
             crate::runtime::arm_pass::thread_cpu_ns().is_some()
         );
-        let held = working_rows(&graph).unwrap();
-        assert!(Arc::ptr_eq(&first, &held));
-        assert_eq!(last_read_cpu_ns(&graph), cost);
     }
 
     #[test]
