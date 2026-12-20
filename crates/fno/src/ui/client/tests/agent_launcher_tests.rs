@@ -105,6 +105,49 @@ fn type_message(v: &mut View, text: &str) {
         let _ = super::agent_launcher::launcher_keys(v, &bytes, &mut sock).await;
     });
 }
+
+#[test]
+fn empty_claude_composer_shows_and_launches_a_pane() {
+    let mut v = view_with_launcher();
+    v.launcher_catalog = catalog(&[("claude", true, true), ("codex", true, true)]);
+    sync_catalog(&mut v);
+    let launcher = v.launcher.as_mut().unwrap();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "claude")
+        .unwrap();
+    let request = launcher.draft.request(1);
+    assert_eq!(request.substrate, "pane");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "pane in active tab"
+    );
+    let argv = crate::dispatch_launch::launch_spawn_argv("fno", &request, "s");
+    assert!(argv.windows(2).any(|pair| pair == ["--as", "pane"]));
+    launcher.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
+    launcher.draft.placement_explicit = true;
+    assert_eq!(launcher.draft.request(2).substrate, "thread");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "split right"
+    );
+    assert!(super::agent_launcher::prepare_for(&v, 2, false)
+        .unwrap_err()
+        .contains("needs a pane"));
+    let launcher = v.launcher.as_mut().unwrap();
+    launcher.draft.message = "hello".into();
+    assert_ne!(launcher.draft.request(2).substrate, "pane");
+    launcher.draft.message.clear();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "codex")
+        .unwrap();
+    assert_ne!(launcher.draft.request(3).substrate, "pane");
+}
 #[allow(clippy::indexing_slicing)]
 #[test]
 fn dock_lifecycle_rows() {
@@ -789,6 +832,7 @@ fn chips_carry_values_not_axis_names() {
     assert_eq!(l.chip_label(Focus::Effort, &v.launcher_catalog), "default");
     // A non-default placement rides its own chip.
     let mut l = l.clone();
+    l.draft.message = "go".into();
     l.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
     assert_eq!(
         l.chip_label(Focus::Opens, &v.launcher_catalog),
@@ -1241,6 +1285,7 @@ fn where_picker_lists_local_and_the_placement_rows() {
     );
     // Committing a split records the placement. The client picks no index.
     let mut l = v.launcher.take().unwrap();
+    l.draft.message = "go".into();
     super::agent_launcher::apply_picker_action(
         &mut l,
         &v.launcher_catalog,
@@ -2558,6 +2603,10 @@ fn composer_complete_sigils_commit_through_chip_actions() {
     assert!(l.picker.is_none());
     assert_eq!(l.draft.model_row.as_deref(), Some("opus"));
     assert!(l.draft.message.is_empty(), "the sigil never lands");
+    assert!(
+        !l.draft.placement_explicit,
+        "a saved default is not a placement pick"
+    );
     // AC2: `:wor` Enter runs the worktree box's own toggle.
     let before = v.launcher.as_ref().unwrap().draft.worktree;
     press(&mut v, b":wor\r");
