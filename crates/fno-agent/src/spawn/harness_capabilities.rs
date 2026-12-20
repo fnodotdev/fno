@@ -392,9 +392,10 @@ pub struct HarnessCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_flags: Option<Vec<String>>,
     /// The composer's `+` attach row: the form the first message carries a
-    /// file or an image in. Absent means the row is not offered.
+    /// file or an image in. Absent means the row is not offered. Not the
+    /// session-attach feature (`features.attach`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attach: Option<AttachForms>,
+    pub composer_attach: Option<AttachForms>,
     /// The composer read-back (pane send --harness <name>): the marker that
     /// names the composer as still holding the payload, the markers that
     /// report it queued, the keys that clear a resident payload, and the

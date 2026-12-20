@@ -1,6 +1,6 @@
 //! The `+` list's attach row: a file or an image rides the first message in
 //! the form the harness's own UI gives it, read off the capability table's
-//! `attach` key. An attachment is a pill (`attach <path>`), so the card's
+//! `composer_attach` key. An attachment is a pill (`attach <path>`), so the card's
 //! paint, Backspace removal and value capture need nothing new; only the
 //! request build maps it.
 
@@ -31,7 +31,7 @@ impl Forms {
     pub(crate) fn parse(caps: &toml::Value) -> Self {
         caps.clone()
             .try_into::<Row>()
-            .map(|r| r.attach)
+            .map(|r| r.composer_attach)
             .unwrap_or_default()
     }
 }
@@ -40,7 +40,7 @@ impl Forms {
 #[derive(serde::Deserialize)]
 struct Row {
     #[serde(default)]
-    attach: Forms,
+    composer_attach: Forms,
 }
 
 /// Why an attachment cannot ride the launch; the draft survives each.
