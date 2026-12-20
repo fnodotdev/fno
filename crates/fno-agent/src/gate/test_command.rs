@@ -804,8 +804,26 @@ fn parse_command_flags(args: &[String]) -> ParsedFlags {
     ParsedFlags { stream, log, rest }
 }
 
+/// `fno doctor test --help`: which arguments go to which suite.
+const TEST_HELP: &str = "fno doctor test - run a test suite and print a short summary.
+
+Usage:
+  fno doctor test [pytest args...]          the Python suite (pytest)
+  fno doctor test crates/<name> [cargo args...]
+                                            that crate's Rust tests, the same door as `rust`
+  fno doctor test rust [cargo args...]      the Rust suite (cargo test or nextest)
+  fno doctor test smoke | --census-deferred the smoke and census doors
+
+A path under crates/ goes to cargo. A crates/ path beside a Python path, two crates, or a path below a crate root (crates/<name>/src/...) refuses; select tests with --lib <module>:: or --test <file stem>. Every other argument goes to pytest.
+Flags: --stream (inherit stdio), --log <path> (write the full output there).
+";
+
 /// The command entry: `fno-agent test <argv>`.
 pub fn run_test_command(args: &[String]) -> i32 {
+    if matches!(args, [a] if a == "--help" || a == "-h") {
+        print!("{TEST_HELP}");
+        return 0;
+    }
     let flags = parse_command_flags(args);
     let rest = flags.rest;
     // Scope statement, every RUN, pass or fail: a green run here is pytest's

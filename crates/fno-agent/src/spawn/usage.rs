@@ -226,7 +226,7 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "spawn-axes" => Some("fno agent axes - Spawn billing axes (route, account, model) over a stdin payload."),
         "spawn-gate" => Some("fno agent gate - The one spawn gate: stdin JSON payload in, admitted or refused out."),
         "spawn-overlay" => Some("fno agent overlay - Harness-keyed spawn-defaults resolver over a stdin payload."),
-        "test-run" => Some("fno agent test-run - The native test-suite process-group owner. `fno doctor test crates/<name> [cargo args]` runs that crate's Rust tests (same door as `fno doctor test rust`); every other path goes to pytest; a crates/ path beside a Python path refuses."),
+        "test-run" => Some("fno agent test-run - The native test-suite process-group owner."),
         "transcript" => Some("fno agent registry transcript - Send or receive a session-transcript bundle between machines."),
         "verify-evidence" => Some("fno agent verify-evidence - Verify child-promise event evidence."),
         "worked-nodes" => Some("fno agent worked-nodes - The worked-overlay join over a stdin rows payload."),

@@ -228,7 +228,7 @@ const AUDIT: &[Node] = &[
     command("stale-escalate", &["stale-escalate"], "Reconcile the stale-row question to the measured fleet."),
     command("friction-escalate", &["friction-escalate"], "Reconcile one watchdog-friction question to the fleet."),
     moved("incident", &["incident"], &[&["fleet-incident"]], "The durable fleet incident breaker."),
-    command("test-run", &["test-run"], "The native test-suite process-group owner. `fno doctor test crates/<name> [cargo args]` runs that crate's Rust tests (same door as `fno doctor test rust`); every other path goes to pytest; a crates/ path beside a Python path refuses."),
+    command("test-run", &["test-run"], "The native test-suite process-group owner."),
     moved("restart", &["restart"], &[&["session", "restart"]], "Restart running fno processes onto fresh binaries."),
     command("harness", &["harness"], "Instruments over the harness capability table."),
     command(
