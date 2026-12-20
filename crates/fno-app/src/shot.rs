@@ -95,8 +95,7 @@ pub fn run(opts: ShotOptions) -> i32 {
         // below never becomes key (focus: false), so the user's key
         // window is untouched through the whole run.
         // SAFETY: plain read on this process's own NSApplication.
-        let app: *mut AnyObject =
-            unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         // SAFETY: plain setter on this process's own NSApplication; the
         // value 1 is NSApplicationActivationPolicyAccessory, so the
         // process never activates and no Dock icon appears.
@@ -128,71 +127,76 @@ pub fn run(opts: ShotOptions) -> i32 {
             )
         });
         cx.spawn(async move |cx| {
-            let handle = match open.await {
-                Ok(handle) => handle,
-                Err(error) => {
-                    eprintln!("fno-app --shot: the window did not open: {error}");
-                    cx.update(|cx| quit_shot(cx, 1));
-                    return;
-                }
-            };
-            let w = cx.update(|cx| {
-                // SAFETY: NSApp enumeration over this process's own windows only.
-                let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
-                    eprintln!("fno-app --shot: the shot window did not open");
-                    remove_pin_dir(&pin_dir());
-                    cx.quit();
-                    std::process::exit(1);
-                };
-                // SAFETY: plain read of the window's own alpha claim.
-                let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
-                eprintln!(
-                    "fno-app --shot: window birth alpha={alpha_after} occlusion={occl}"
-                );
-                if (alpha_after - 0.01).abs() > 0.001 {
-                    eprintln!(
-                        "fno-app --shot: window alpha read back as {alpha_after}, expected about 0.01"
-                    );
-                    remove_pin_dir(&pin_dir());
-                    cx.quit();
-                    std::process::exit(1);
-                }
-                w
-            });
-            // The board feeds land after the first paint. Poll the
-            // board's settled flag, refresh once the feeds land, then
-            // capture. The display link keeps running (the window stays
-            // composited at visible occlusion), so the refresh presents
-            // for real. The optional tap posts after the settle so the
-            // fold it opens presents before the capture.
-            if !settle_then_tap(cx, &handle, w, tap, ui, keys.as_deref()).await {
-                eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
-                remove_pin_dir(&pin_dir());
-                cx.update(|app| app.quit());
-                std::process::exit(1);
-            }
-            // Hold mode: leave the near-invisible composited window up
-            // for a foreign capturer, skip the raise and the capture.
-            // A foreign capture during hold reads one-percent precision
-            // (the raise is skipped): enough for layout, never for a
-            // color proof. Diagnostics only; the shot door never sets it.
-            let code = if hold {
-                eprintln!("fno-app --shot: hold mode: the capture is skipped");
-                std::thread::sleep(std::time::Duration::from_secs(8));
-                0
-            } else {
-                // This instant is the shot's only visible window, a few
-                // frames longer than the capture tool's runtime.
-                capture_raised(cx, &handle, w, &out).await
-            };
-            if code != 0 {
-                eprintln!("fno-app --shot: the capture failed");
-            }
-            cx.update(|app| quit_shot(app, code));
+            finish_shot(cx, open, hold, tap, ui, keys.as_deref(), &out).await;
         })
         .detach();
     });
     0
+}
+
+async fn finish_shot(
+    cx: &mut gpui::AsyncApp,
+    open: gpui::Task<gpui::Result<gpui::WindowHandle<crate::window::Root>>>,
+    hold: bool,
+    tap: Option<(f64, f64)>,
+    ui: Option<crate::UiShot>,
+    keys: Option<&str>,
+    out: &std::path::Path,
+) {
+    let handle = match open.await {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("fno-app --shot: the window did not open: {error}");
+            cx.update(|cx| quit_shot(cx, 1));
+            return;
+        }
+    };
+    let w = cx.update(|cx| {
+        // SAFETY: NSApp enumeration over this process's own windows only.
+        let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
+            eprintln!("fno-app --shot: the shot window did not open");
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        };
+        // SAFETY: plain read of the window's own alpha claim.
+        let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
+        eprintln!("fno-app --shot: window birth alpha={alpha_after} occlusion={occl}");
+        if (alpha_after - 0.01).abs() > 0.001 {
+            eprintln!(
+                "fno-app --shot: window alpha read back as {alpha_after}, expected about 0.01"
+            );
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        }
+        w
+    });
+    // The board feeds land after the first paint. Poll the board's settled flag,
+    // refresh once the feeds land, then capture. The display link keeps running
+    // at visible occlusion so the refresh presents for real. The optional tap
+    // posts after the settle so the fold it opens presents before the capture.
+    if !settle_then_tap(cx, &handle, w, tap, ui, keys).await {
+        eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
+        remove_pin_dir(&pin_dir());
+        cx.update(|app| app.quit());
+        std::process::exit(1);
+    }
+    // Hold mode leaves the near-invisible composited window up for a foreign
+    // capturer, skips the raise and capture, and reads one-percent precision.
+    let code = if hold {
+        eprintln!("fno-app --shot: hold mode: the capture is skipped");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        0
+    } else {
+        // This is the shot's only visible window, a few frames longer than the
+        // capture tool's runtime.
+        capture_raised(cx, &handle, w, out).await
+    };
+    if code != 0 {
+        eprintln!("fno-app --shot: the capture failed");
+    }
+    cx.update(|app| quit_shot(app, code));
 }
 
 /// End the shot with `code`: the pin dir goes first. A quit ends the
