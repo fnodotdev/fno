@@ -816,12 +816,12 @@ fn config_set_split(
 }
 
 /// The most the whole auto-wire child may run. Each subprocess it spawns is
-/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), and the
-/// fullest PATH shape makes 15 such calls, so 40 minutes covers the worst
-/// legal run; a longer one is a wedge that outlived its own bound, and the
+/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), the codex one
+/// at 600s, and the fullest PATH shape makes 17 calls, so 45 minutes covers
+/// the worst legal run; a longer one is a wedge that outlived its own bound, and the
 /// parent stops the child's whole group and keeps the finished lines
 /// (one real pair ran 2h53m this way).
-const AUTO_WIRE_TIMEOUT_SECS: u64 = 2400;
+const AUTO_WIRE_TIMEOUT_SECS: u64 = 2700;
 /// A local config write through the sibling binary; generous for a file
 /// edit, so a stuck sibling still cannot park the step.
 const CONFIG_SET_TIMEOUT_SECS: u64 = 60;

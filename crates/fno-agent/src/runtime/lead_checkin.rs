@@ -1663,13 +1663,41 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
             "blueprint_target_ready".into(),
             bp.value["target_ready"].clone(),
         );
+        let tail = de::parse::<de::BlueprintTail>(&bp.value);
         data.insert(
             "blueprint_plan_ready".into(),
-            de::parse::<de::BlueprintTail>(&bp.value)
-                .plan_ready
-                .unwrap_or(Value::Null),
+            tail.plan_ready.unwrap_or(Value::Null),
         );
-        data.insert("blueprint_skips".into(), bp.value["skips"].clone());
+        let skips = &tail.skips;
+        let mut missing = Map::new();
+        let mut samples = Vec::new();
+        for skip in skips {
+            let reason = s_str(skip, "reason").unwrap_or("");
+            let mut codes = Vec::new();
+            for (needle, field) in [
+                ("--done-means is required", "done_means"),
+                ("--audience is required", "audience"),
+                ("--audience customers needs its persona", "persona"),
+            ] {
+                if reason.contains(needle) {
+                    let count = missing.entry(field.to_string()).or_insert(json!(0));
+                    *count = json!(count.as_u64().unwrap_or(0) + 1);
+                    codes.push(field);
+                }
+            }
+            if samples.len() < 10 {
+                let id = s_str(skip, "id")
+                    .unwrap_or("")
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                samples.push(json!({"id": id, "reason": if codes.is_empty() { "other".to_string() } else { codes.join(",") }}));
+            }
+        }
+        data.insert(
+            "blueprint_skips".into(),
+            json!({"total": skips.len(), "missing_fields": missing, "samples": samples}),
+        );
         // The idle-scope attention reads these; deliberately NOT diff keys
         // (NUMERIC_DIFF_KEYS), so every historical baseline stays measurable.
         data.insert(

@@ -1785,7 +1785,11 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let ask_scope: String = if node_scope.as_deref() == Some("ask") {
         "audience?".to_string()
     } else {
-        match crate::backlog::audience::parse_audience(node_scope.as_deref(), &project_id) {
+        match crate::backlog::audience::parse_audience_flag(
+            node_scope.as_deref(),
+            &project_id,
+            "--audience",
+        ) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("ask: refused. {}. Nothing was asked.", e.0);

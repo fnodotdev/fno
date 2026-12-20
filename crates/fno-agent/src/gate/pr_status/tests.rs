@@ -291,6 +291,27 @@ fn composer_replays_the_goldens() {
         let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
+
+    {
+        for (name, expected) in [
+            ("green_settled", "green"),
+            ("pending_mixed", "pending"),
+            ("red_detailed_capped", "red"),
+        ] {
+            let probe = FakeGh::from_fixture(name);
+            let (_, payload) =
+                merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
+            assert_eq!(
+                payload.pointer("/verdict"),
+                Some(&json!(expected)),
+                "{name}"
+            );
+            assert!(payload.get("ready").is_none());
+            assert!(payload.get("merge_decision").is_none());
+        }
+        let probe = FakeGh::refusing(r#"{"resources":{}}"#);
+        assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
+    }
 }
 
 /// The ci-required aggregate is GitHub's own AND of the required set, so a

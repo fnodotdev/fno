@@ -494,6 +494,7 @@ Model-fallback is a deliberate drop, not an oversight. The loop contract is type
 
 ## The megawalk driver (group 2, removed)
 
+<!-- docs-drift-ok -->
 > **Removed 2026-08-03.** The `--driver megawalk` arm and `loop_megawalk.rs` are deleted ([path-census.md](path-census.md)). So are the `/megawalk` skill and the `fno megawalk` commands. The backlog walk today runs through `/fno:target <node>` per node and `/fno:target bg --all-ready` for the ready board. Merge-triggered `fno backlog advance` and the active-backlog daemon ([active-backlog-dispatcher.md](active-backlog-dispatcher.md)) cover the rest. The sections below are the design record.
 
 ### MegawalkQueue
@@ -558,6 +559,7 @@ Two new event kinds join the loop stream. Schema in `events-schema.yaml` only; N
 
 ### Front door (removed)
 
+<!-- docs-drift-ok -->
 The `/megawalk` skill launched `fno agent loop run --driver megawalk` in the background and streamed `.fno/events.jsonl` to show progress. `fno megawalk watch` (`megawalk_tui`) rendered the canonical journal at ~1Hz via a Rich TUI. Both are gone with the driver. There is no separate `megawalk-events.jsonl`. The single `events.jsonl` remains the authoritative loop record.
 
 ---
@@ -568,4 +570,7 @@ The megatron fleet-orchestration driver (`loop_megatron.rs`, the Python megatron
 
 ### Batch-queue deprecation (task 3.2)
 
-The `/batch-queue` command surface was removed (it was deprecated in the step-5 collapse, then dropped in the OSS-launch cleanup). The backlog subsumes it: `fno backlog intake` + `rank`/`blocked_by` + `/fno:target bg --all-ready` express "run these plans in order" with claims and gh-cross-checked closes that the batch queue never had. The exit-12 `fno loop` stub was removed in the same change (zero callers, confirmed by two greps).
+The `/batch-queue` command surface was removed (it was deprecated in the step-5 collapse, then dropped in the OSS-launch cleanup). The backlog subsumes it: `fno backlog intake` + `rank`/`blocked_by` + `/fno:target bg --all-ready` express "run these plans in order" with claims and gh-cross-checked closes that the batch queue never had.
+
+<!-- docs-drift-ok -->
+The exit-12 `fno loop` stub was removed in the same change (zero callers, confirmed by two greps).

@@ -243,3 +243,16 @@ fn vault_cwd_resolves_to_owning_project_not_its_own_name() {
     assert_eq!(questions(&vault.join("internal/agents/0a1b2c3d")), fno_dir);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn a_missing_folder_holds_no_notes_and_any_other_failure_stays_an_error() {
+    let dir = std::env::temp_dir().join(format!("escalation-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(scan(&dir.join("absent")).unwrap().is_empty());
+    std::fs::write(&dir, "a file, not a folder").unwrap();
+    assert!(
+        scan(&dir).is_err(),
+        "a path that is not a folder still errors"
+    );
+    std::fs::remove_file(&dir).unwrap();
+}

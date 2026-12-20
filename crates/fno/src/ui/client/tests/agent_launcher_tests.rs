@@ -105,6 +105,49 @@ fn type_message(v: &mut View, text: &str) {
         let _ = super::agent_launcher::launcher_keys(v, &bytes, &mut sock).await;
     });
 }
+
+#[test]
+fn empty_claude_composer_shows_and_launches_a_pane() {
+    let mut v = view_with_launcher();
+    v.launcher_catalog = catalog(&[("claude", true, true), ("codex", true, true)]);
+    sync_catalog(&mut v);
+    let launcher = v.launcher.as_mut().unwrap();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "claude")
+        .unwrap();
+    let request = launcher.draft.request(1);
+    assert_eq!(request.substrate, "pane");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "pane in active tab"
+    );
+    let argv = crate::dispatch_launch::launch_spawn_argv("fno", &request, "s");
+    assert!(argv.windows(2).any(|pair| pair == ["--as", "pane"]));
+    launcher.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
+    launcher.draft.placement_explicit = true;
+    assert_eq!(launcher.draft.request(2).substrate, "thread");
+    assert_eq!(
+        launcher.chip_label(Focus::Opens, &v.launcher_catalog),
+        "split right"
+    );
+    assert!(super::agent_launcher::prepare_for(&v, 2, false)
+        .unwrap_err()
+        .contains("needs a pane"));
+    let launcher = v.launcher.as_mut().unwrap();
+    launcher.draft.message = "hello".into();
+    assert_ne!(launcher.draft.request(2).substrate, "pane");
+    launcher.draft.message.clear();
+    launcher.draft.harness_idx = launcher
+        .draft
+        .harnesses
+        .iter()
+        .position(|h| h == "codex")
+        .unwrap();
+    assert_ne!(launcher.draft.request(3).substrate, "pane");
+}
 #[allow(clippy::indexing_slicing)]
 #[test]
 fn dock_lifecycle_rows() {
@@ -789,6 +832,7 @@ fn chips_carry_values_not_axis_names() {
     assert_eq!(l.chip_label(Focus::Effort, &v.launcher_catalog), "default");
     // A non-default placement rides its own chip.
     let mut l = l.clone();
+    l.draft.message = "go".into();
     l.draft.placement = super::agent_launcher::Placement::Split(crate::tree::Dir::Right);
     assert_eq!(
         l.chip_label(Focus::Opens, &v.launcher_catalog),
@@ -1241,6 +1285,7 @@ fn where_picker_lists_local_and_the_placement_rows() {
     );
     // Committing a split records the placement. The client picks no index.
     let mut l = v.launcher.take().unwrap();
+    l.draft.message = "go".into();
     super::agent_launcher::apply_picker_action(
         &mut l,
         &v.launcher_catalog,
@@ -2558,6 +2603,10 @@ fn composer_complete_sigils_commit_through_chip_actions() {
     assert!(l.picker.is_none());
     assert_eq!(l.draft.model_row.as_deref(), Some("opus"));
     assert!(l.draft.message.is_empty(), "the sigil never lands");
+    assert!(
+        !l.draft.placement_explicit,
+        "a saved default is not a placement pick"
+    );
     // AC2: `:wor` Enter runs the worktree box's own toggle.
     let before = v.launcher.as_ref().unwrap().draft.worktree;
     press(&mut v, b":wor\r");
@@ -2767,4 +2816,264 @@ fn composer_sets_save_as_set_replaces_a_name_and_names_a_missing_harness() {
     let l = v.launcher.as_ref().unwrap();
     assert_eq!(l.draft.effort, "high");
     assert!(l.sets.notice.as_deref().unwrap().contains("gone"));
+}
+
+mod source_picker_cases {
+    use super::super::agent_launcher::source_picker::{
+        land, PullRequest, SourceRead, SourceTab, Worktree,
+    };
+    use super::super::agent_launcher::{apply_picker_action, picker_rows, PickerAction};
+    use super::*;
+    use crate::popup::PopupRow;
+
+    fn pr(number: u64, head: &str, cross: bool) -> PullRequest {
+        PullRequest {
+            number,
+            title: format!("title {number}"),
+            head_ref: head.into(),
+            head_oid: "a".repeat(40),
+            cross_repository: cross,
+        }
+    }
+
+    /// A git project with an idle branch, an occupied branch, an open PR, a
+    /// fork PR sharing the occupied branch's short name, and a claimed node.
+    fn fixture() -> View {
+        let mut v = view_with_launcher();
+        let mut cat = catalog(&[("claude", true, true)]).unwrap();
+        if let CatalogOutcome::Ok(_, _, facts) = &mut cat {
+            *facts = git_facts("external");
+            for f in facts.iter_mut() {
+                f.branches = vec!["main".into(), "idle".into(), "busy".into()];
+            }
+        }
+        v.launcher_catalog = Some(cat);
+        sync_catalog(&mut v);
+        let cwd = v.launcher.as_ref().unwrap().draft.cwd_for_tests();
+        let read = SourceRead {
+            prs: Ok(vec![
+                pr(11, "idle", false),
+                pr(12, "busy", true),
+                pr(13, "busy", false),
+            ]),
+            worktrees: vec![
+                Worktree {
+                    path: format!("{cwd}/wt/busy"),
+                    branch: Some("busy".into()),
+                },
+                Worktree {
+                    path: format!("{cwd}/wt/idle"),
+                    branch: Some("idle".into()),
+                },
+            ],
+            agents: vec![("worker-a".into(), format!("{cwd}/wt/busy/src"))],
+            claims: vec![("x-9".into(), "target-session:1".into())],
+            unchecked: false,
+        };
+        let l = v.launcher.as_mut().unwrap();
+        l.source.cwd = cwd;
+        l.source.read = Some(read);
+        v
+    }
+
+    fn entries(v: &View, tab: SourceTab) -> Vec<(String, String, bool)> {
+        let mut l = v.launcher.clone().unwrap();
+        l.source.tab = tab;
+        let (rows, _) = picker_rows(&l, Focus::Branch, &v.launcher_catalog, &v.backlog);
+        rows.into_iter()
+            .filter_map(|r| match r {
+                PopupRow::Entry {
+                    label,
+                    hint,
+                    enabled,
+                    ..
+                } => Some((label, hint, enabled)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_tab_lists_its_own_rows_and_greys_what_is_in_use() {
+        let v = fixture();
+        let branches = entries(&v, SourceTab::Branch);
+        assert!(branches.contains(&("idle".into(), String::new(), true)));
+        assert!(branches.contains(&("busy".into(), "in use by worker-a".into(), false)));
+        let prs = entries(&v, SourceTab::Pr);
+        assert_eq!(prs.len(), 3);
+        let [free, fork, busy] = prs.as_slice() else {
+            panic!("three PR rows: {prs:?}");
+        };
+        assert!(free.2, "idle's PR is free: {prs:?}");
+        // The fork's local name is pr-12, so the same-named branch's agent
+        // does not occupy it; the same-repo PR on `busy` is occupied.
+        assert!(fork.2 && fork.1 == "fork busy", "{prs:?}");
+        assert!(!busy.2 && busy.1 == "in use by worker-a", "{prs:?}");
+    }
+
+    #[test]
+    fn a_failed_occupancy_read_says_so_and_keeps_rows_pickable() {
+        let mut v = fixture();
+        v.launcher
+            .as_mut()
+            .unwrap()
+            .source
+            .read
+            .as_mut()
+            .unwrap()
+            .unchecked = true;
+        for tab in [SourceTab::Pr, SourceTab::Branch, SourceTab::Node] {
+            let rows = entries(&v, tab);
+            assert_eq!(
+                rows.first().map(|r| r.0.as_str()),
+                Some("could not check what is in use"),
+                "{tab:?}"
+            );
+            // The fixture has no backlog cards, so only PR and Branch hold rows.
+            if tab != SourceTab::Node {
+                assert!(rows.iter().skip(1).any(|r| r.2), "{tab:?}: {rows:?}");
+            }
+        }
+    }
+
+    /// Enter on a draft with a PR picked: nothing may reach the wire, and the
+    /// refusal names the fix. The PR's head would otherwise be cut fresh from
+    /// origin/main on the remote host or in place.
+    fn refused_pr_launch(
+        configure: impl FnOnce(&mut super::super::agent_launcher::Launcher),
+    ) -> String {
+        let guard = crate::model_catalog::state_env_lock();
+        let (mut v, _fx) = pill_view(&guard);
+        let l = v.launcher.as_mut().unwrap();
+        l.draft.message = "go".into();
+        l.draft.pr = Some(pr(11, "idle", false));
+        l.draft.branch = Some("idle".into());
+        configure(l);
+        let mut sock: Vec<u8> = Vec::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let _ = super::super::agent_launcher::launcher_keys(&mut v, b"\r", &mut sock).await;
+        });
+        assert!(sock.is_empty(), "a refused PR launch sends nothing");
+        match &v.launcher.as_ref().unwrap().phase {
+            Phase::Refused { reason, .. } => reason.clone(),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pr_pick_refuses_a_remote_host_and_an_unticked_worktree_box() {
+        let remote = refused_pr_launch(|l| {
+            l.draft.worktree = Some(true);
+            l.draft.host = Some("box".into());
+        });
+        assert!(remote.contains("this machine only"), "{remote}");
+        let in_place = refused_pr_launch(|l| l.draft.worktree = Some(false));
+        assert!(in_place.contains("needs a worktree"), "{in_place}");
+    }
+
+    /// Enter on a launch with a plainly picked branch, with the client's
+    /// admit channel wired: returns whether the card is checking and whether
+    /// any bytes reached the wire.
+    fn branch_launch(host: Option<&str>) -> (bool, bool) {
+        let guard = crate::model_catalog::state_env_lock();
+        let (mut v, _fx) = pill_view(&guard);
+        let (session, _wire) = wire_fixture_at(200);
+        v.session = session;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        v.admit_tx = Some(tx);
+        let l = v.launcher.as_mut().unwrap();
+        l.draft.message = "go".into();
+        l.draft.branch = Some("idle".into());
+        l.draft.worktree = Some(true);
+        l.draft.host = host.map(str::to_string);
+        let mut sock: Vec<u8> = Vec::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let _ = super::super::agent_launcher::launcher_keys(&mut v, b"\r", &mut sock).await;
+        });
+        (v.launcher.as_ref().unwrap().checking, !sock.is_empty())
+    }
+
+    #[test]
+    fn a_local_branch_pick_checks_before_sending_and_a_remote_one_sends_at_once() {
+        assert_eq!(branch_launch(None), (true, false));
+        assert_eq!(branch_launch(Some("box")), (false, true));
+    }
+
+    #[test]
+    fn a_stale_lookup_never_fills_another_project() {
+        let mut v = fixture();
+        land(
+            &mut v,
+            "/elsewhere",
+            SourceRead {
+                prs: Ok(vec![]),
+                worktrees: vec![],
+                agents: vec![],
+                claims: vec![],
+                unchecked: false,
+            },
+        );
+        let l = v.launcher.as_ref().unwrap();
+        assert_eq!(
+            l.source.read.as_ref().unwrap().prs.as_ref().unwrap().len(),
+            3
+        );
+        let mut l = v.launcher.clone().unwrap();
+        l.source.cwd = "/other".into();
+        assert!(l.source.read_for(&l.draft.cwd_for_tests()).is_none());
+    }
+
+    #[test]
+    fn picking_a_pr_a_branch_or_a_node_replaces_the_previous_source() {
+        let mut v = fixture();
+        let cat = v.launcher_catalog.clone();
+        let l = v.launcher.as_mut().unwrap();
+        apply_picker_action(
+            l,
+            &cat,
+            PickerAction::PickPr(pr(12, "busy", true)),
+            Focus::Branch,
+        );
+        let req = l.draft.request(1);
+        assert_eq!(l.draft.branch.as_deref(), Some("pr-12"));
+        assert_eq!(l.draft.worktree, Some(true));
+        assert_eq!(req.node, None);
+
+        apply_picker_action(l, &cat, PickerAction::PickNode("x-5".into()), Focus::Branch);
+        assert!(l.draft.pr.is_none() && l.draft.branch.is_none());
+        assert_eq!(
+            l.draft.request(2).node.as_deref(),
+            Some("x-5"),
+            "bound whatever the message says"
+        );
+
+        apply_picker_action(
+            l,
+            &cat,
+            PickerAction::SetBranch("idle".into()),
+            Focus::Branch,
+        );
+        assert_eq!(l.draft.branch.as_deref(), Some("idle"));
+        assert!(l.draft.source_node.is_none() && l.draft.pr.is_none());
+        assert_eq!(l.draft.request(3).node, None);
+    }
+
+    #[test]
+    fn a_project_change_drops_a_selection_tied_to_the_old_project() {
+        let mut v = fixture();
+        let cat = v.launcher_catalog.clone();
+        let l = v.launcher.as_mut().unwrap();
+        l.draft.projects.push("/second".into());
+        apply_picker_action(
+            l,
+            &cat,
+            PickerAction::PickPr(pr(11, "idle", false)),
+            Focus::Branch,
+        );
+        apply_picker_action(l, &cat, PickerAction::SetProject(1), Focus::Project);
+        assert!(l.draft.pr.is_none() && l.draft.branch.is_none());
+        assert!(l.source.read.is_none() && l.source.want);
+    }
 }

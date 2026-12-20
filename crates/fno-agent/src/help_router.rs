@@ -308,7 +308,16 @@ fn deliver_off_session(
         let target = resolve_recipient(to, node, from, evidence, ladder_pos, cwd);
         match target {
             Target::Session(sid) => {
-                let body = route_body(run, class, turn_key, text, node, reason, evidence);
+                let body = route_body(
+                    run,
+                    harness_session,
+                    class,
+                    turn_key,
+                    text,
+                    node,
+                    reason,
+                    evidence,
+                );
                 let (delivered, leg) = wake(&sid, &body);
                 // A durable receipt is the bus: queued, not failed. The
                 // DND the recipient armed only delays a bus poll, so the
@@ -398,11 +407,12 @@ fn hold_for_sweep(
 const LADDER_TOP: u64 = 2;
 
 /// The mail body: the route text, the node, and the evidence receipt, so
-/// the recipient can act without opening the row. The last line is the
-/// read proof: it lands in the recipient's transcript with the mail, where
-/// the sweep looks for it.
+/// the recipient can act without opening the row. The read proof lands in
+/// the recipient transcript, and the last line names the asking session.
+#[allow(clippy::too_many_arguments)]
 fn route_body(
     run: &str,
+    harness_session: Option<&str>,
     class: HelpClass,
     turn_key: &str,
     text: &str,
@@ -423,8 +433,11 @@ fn route_body(
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
         body.push_str(&format!("\nevidence: {ev}"));
     }
+    let session = harness_session
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("none");
     body.push_str(&format!(
-        "\nread-proof: {}",
+        "\nread-proof: {}\nasker: {session}",
         read_proof(run, class, turn_key)
     ));
     body
@@ -813,7 +826,17 @@ fn climb(
                 return; // no durable climb row: a double climb beats a silent one
             }
             let text = "a help climbed the ladder. Its last holder never read it by its next beat; a ruling is owed.";
-            let body = route_body(run, key.class, key.turn, text, key.node, "", None);
+            let asker = holder_session(key.node).filter(|id| id != to_sid);
+            let body = route_body(
+                run,
+                asker.as_deref(),
+                key.class,
+                key.turn,
+                text,
+                key.node,
+                "",
+                None,
+            );
             let _ = wake(&sid, &body);
         }
         // The question files first: a row that says it climbed while nothing
