@@ -253,7 +253,7 @@ fn an_http_error_reads_like_gh_stderr() {
 
 #[test]
 fn wire_answers_parse_chunked_and_sized_bodies() {
-    let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nETag: \"x\"\r\n\r\n5\r\nhello\r\n3;e=1\r\n wor\r\n0\r\n\r\n";
+    let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nETag: \"x\"\r\n\r\n5\r\nhello\r\n4;e=1\r\n wor\r\n0\r\n\r\n";
     let parsed = parse_response(chunked).unwrap();
     assert_eq!((parsed.status, parsed.body.as_str()), (200, "hello wor"));
     assert_eq!(header(&parsed, "etag"), Some("\"x\""));

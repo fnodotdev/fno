@@ -26,6 +26,8 @@ use std::time::Duration;
 const HOST: &str = "api.github.com";
 const PAGE_CAP: usize = 50;
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+/// gh's own flag, not fno's machine-output request: `-J` is no gh spelling.
+const GH_JSON: &str = "--json";
 const PR_VIEW_FIELDS: [&str; 3] = ["headRefName", "headRefOid", "state"];
 
 pub(crate) struct Request {
@@ -457,7 +459,7 @@ fn parse_pr_view(args: &[String]) -> Option<Call> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--json" => {
+            flag if flag == GH_JSON => {
                 let named: Vec<String> = it.next()?.split(',').map(str::to_string).collect();
                 if named.iter().any(|f| !PR_VIEW_FIELDS.contains(&f.as_str())) {
                     return None;
