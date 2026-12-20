@@ -420,16 +420,38 @@ pub fn run(args: &[String]) -> i32 {
     // not on the bus. Before erroring, recover the sender off THIS session's
     // transcript, where the injected <fno_mail id=...> envelope already
     // carries `from`, and reply to that handle by identity.
-    match resolve_live_sender(&to_msg) {
-        Some(live_sender) => reply_ladder(
-            &live_sender,
-            false,
-            parsed.sender_session.as_deref(),
-            &body_text,
-            parsed.from_project.as_deref(),
-            &to_msg,
-            mail_origin,
-        ),
+    live_reply(&parsed, &body_text, &to_msg, mail_origin)
+}
+
+fn live_reply(parsed: &ReplyArgs, body_text: &str, to_msg: &str, mail_origin: Option<&str>) -> i32 {
+    match resolve_live_sender(to_msg) {
+        Some(live_sender) => {
+            let target = if live_sender == crate::help_router::SENDER {
+                match stored_help_asker(to_msg) {
+                    Some(asker) => asker,
+                    None => {
+                        return floor_to(
+                            &live_sender,
+                            body_text,
+                            parsed.from_project.as_deref(),
+                            to_msg,
+                            mail_origin,
+                        )
+                    }
+                }
+            } else {
+                live_sender
+            };
+            reply_ladder(
+                &target,
+                false,
+                parsed.sender_session.as_deref(),
+                body_text,
+                parsed.from_project.as_deref(),
+                to_msg,
+                mail_origin,
+            )
+        }
         // AC1-ERR / LD4: the name lane cannot invent a target from nothing.
         // An id absent from BOTH the bus and the transcript is genuinely
         // unknown: hard error, never a silent self-note.
@@ -438,6 +460,39 @@ pub fn run(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct HelpMailBody {
+    body: Option<String>,
+}
+
+fn stored_help_asker(msg_id: &str) -> Option<String> {
+    let query = crate::chats::ShowQuery {
+        thread: false,
+        json: true,
+        all: true,
+        limit: 1,
+        caller: None,
+    };
+    crate::chats::show_at(
+        &crate::chats::chats_dir(),
+        &crate::chats::index_path(),
+        msg_id,
+        &query,
+    )
+    .ok()
+    .and_then(|text| serde_json::from_str::<HelpMailBody>(&text).ok())
+    .and_then(|row| row.body.as_deref().and_then(help_asker))
+}
+
+fn help_asker(body: &str) -> Option<String> {
+    crate::mail_header::strip_reply_trailer(body)
+        .lines()
+        .last()?
+        .strip_prefix("asker: ")
+        .filter(|id| is_full_session_id(id))
+        .map(str::to_string)
 }
 
 /// The directed lanes (to_kind name/session/node). A stored sender predating
@@ -473,13 +528,22 @@ fn directed_lane_reply(
     } else if is_system_sender(&target) {
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
-        return floor_to(
-            &target,
-            body_text,
-            parsed.from_project.as_deref(),
-            to_msg,
-            origin,
-        );
+        let asker = if target == crate::help_router::SENDER {
+            str_field("body").and_then(|body| help_asker(&body))
+        } else {
+            None
+        };
+        if let Some(asker) = asker {
+            target = asker;
+        } else {
+            return floor_to(
+                &target,
+                body_text,
+                parsed.from_project.as_deref(),
+                to_msg,
+                origin,
+            );
+        }
     } else if to_kind == "session" {
         // A session-addressed record without full sender provenance may use
         // its stored sender only when current discovery proves that token
@@ -705,6 +769,17 @@ fn resolve_live_sender(msg_id: &str) -> Option<String> {
         // JSON-escaped transcript both resolve.
         let normalized = crate::mail_header::decoded_transcript(&text);
         if let Some(sender) = sender_from_transcript_text(&normalized, msg_id, Some(&session_id)) {
+            if sender == crate::help_router::SENDER {
+                if let Some(asker) = crate::mail_header::delivered_headers(&normalized)
+                    .into_iter()
+                    .find(|header| {
+                        header.line_start && header.id == msg_id && header.sender == sender
+                    })
+                    .and_then(|header| help_asker(&header.body))
+                {
+                    return Some(asker);
+                }
+            }
             return Some(sender);
         }
     }
