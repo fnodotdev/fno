@@ -31,6 +31,16 @@ struct AttestationRow {
 fn default_events_path() -> PathBuf {
     crate::scratch::fno_state_root().join("events.jsonl")
 }
+/// Every mode folds `review_attestation` rows. Only the display line also
+/// reads `review_posted` (for the review URL). The store holds millions of
+/// rows, so each read asks the type index for these and nothing else.
+const ATTESTATION_TYPES: &[&str] = &["review_attestation"];
+const SUMMARY_TYPES: &[&str] = &["review_attestation", "review_posted"];
+
+fn events_text_of(events_path: &Path, types: &[&str]) -> Result<String, String> {
+    crate::loopcheck::event_lines_of(events_path, types).map(|lines| lines.join("\n"))
+}
+
 /// Prefix sha match on the shorter side, minimum 7 hex chars, the tolerance
 /// `attestation_in_scope` callers use when a display surface hands a short
 /// sha. Shorter than 7 demands exact equality.
@@ -259,8 +269,8 @@ fn evidence_response(events_path: &Path, stdin_text: Option<&str>) -> (String, i
     };
     // SQL authority: the store's committed rows are the ledger, the same read
     // the display line makes. Unreadable = error, never a silent empty ledger.
-    let events_text = match crate::loopcheck::event_lines(events_path) {
-        Ok(lines) => lines.join("\n"),
+    let events_text = match events_text_of(events_path, ATTESTATION_TYPES) {
+        Ok(text) => text,
         Err(e) => return (error_json(&format!("events ledger unreadable: {e}")), 2),
     };
     (evidence(&events_text, &items).to_string(), 0)
@@ -281,8 +291,8 @@ fn declared_round_response(
     branch: &str,
     head: &str,
 ) -> (String, i32) {
-    let events_text = match crate::loopcheck::event_lines(events_path) {
-        Ok(lines) => lines.join("\n"),
+    let events_text = match events_text_of(events_path, ATTESTATION_TYPES) {
+        Ok(text) => text,
         Err(_) => return (String::new(), 0),
     };
     match declared_round(flags, &events_text, branch, head) {
@@ -350,8 +360,13 @@ pub fn run_review_summary(args: &[String]) -> i32 {
     }
     // SQL authority: the store's committed rows are the ledger; a missing or
     // unreadable store is the same deliberate silence a missing file was.
-    let events_text = match crate::loopcheck::event_lines(&events_path) {
-        Ok(lines) => lines.join("\n"),
+    let types = if parsed.ledger {
+        ATTESTATION_TYPES
+    } else {
+        SUMMARY_TYPES
+    };
+    let events_text = match events_text_of(&events_path, types) {
+        Ok(text) => text,
         Err(_) => return 0,
     };
     if parsed.ledger {
