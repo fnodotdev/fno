@@ -1,6 +1,6 @@
 //! The codex arm of `fno-agent plugin-install`: converge Codex onto one
 //! footnote plugin identity, `fno@fno` from the `fno` marketplace, on the dev
-//! channel (the filtered stage) or the release channel (GitHub `stable`).
+//! channel (the filtered stage) or the release channel (the release tag the GitHub catalog pins).
 //!
 //! A switch is a transaction. The candidate is first proven in a throwaway
 //! CODEX_HOME. The live state is then snapshotted, and a failure after the
@@ -22,8 +22,13 @@ pub const PLUGIN_ID: &str = "fno@fno";
 /// resolver, and this joins a directory.
 const PLUGIN_DIR: &str = "fno";
 const RELEASE_SOURCE: &str = "fnodotdev/fno";
-/// The bare repo's default branch is slow to clone and can time out.
-const RELEASE_REF: &str = "stable";
+/// The release marketplace is added sparse: Codex clones only the catalog,
+/// and `plugin add` then clones the plugin at the ref the catalog pins.
+const RELEASE_SPARSE: &str = ".agents/plugins";
+const CATALOG_PATH: &str = ".agents/plugins/marketplace.json";
+const RELEASE_REMEDY: &str = "fno config plugin install codex --release";
+/// The code `codex_runner` reports for a call killed at its limit.
+const TIMED_OUT: i32 = 124;
 const LEGACY_DEV_MARKETPLACE: &str = "footnote-dev";
 /// `footnote` is the marketplace name before the rename to `fno`. Sorted: the
 /// quarantine walks them in this order.
@@ -93,11 +98,30 @@ pub struct Ran {
 /// Runs one argv with `CODEX_HOME` set to the given home. Tests pass a fake.
 pub type Runner<'a> = &'a mut dyn FnMut(&[String], &Path) -> Ran;
 
-/// The real runner: the named binary under a 120s wall-clock budget.
+/// Wall-clock seconds one codex call may take: a list reads local state, a
+/// plugin add clones the plugin, the rest touch the network once.
+fn call_limit(argv: &[String]) -> u64 {
+    let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["codex", "plugin", "marketplace", "list", ..] | ["codex", "plugin", "list", ..] => 30,
+        ["codex", "plugin", "add", ..] => 240,
+        _ => 120,
+    }
+}
+
+/// The real runner: the named binary under `call_limit` seconds.
 pub fn codex_runner(argv: &[String], home: &Path) -> Ran {
+    let limit = call_limit(argv);
+    let started = std::time::Instant::now();
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]).env("CODEX_HOME", home);
-    match crate::bounded_cmd::output_with_timeout_result(cmd, 120) {
+    match crate::bounded_cmd::output_with_timeout_result(cmd, limit) {
+        // A call killed at its limit has no exit code.
+        Ok(out) if out.status.code().is_none() && started.elapsed().as_secs() >= limit => Ran {
+            code: TIMED_OUT,
+            stdout: String::new(),
+            stderr: format!("timed out after {limit}s"),
+        },
         Ok(out) => Ran {
             code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -122,6 +146,38 @@ fn run(r: Runner, stage: &str, argv: &[&str], home: &Path) -> Res<String> {
         return Err(ConvergeError::new(stage, detail));
     }
     Ok(out.stdout)
+}
+
+fn timed_out(e: &ConvergeError) -> bool {
+    e.detail.contains("timed out after")
+}
+
+/// A list that timed out leaves the install as it was: the refresh is
+/// skipped, not failed.
+pub fn skipped_under_load(e: &ConvergeError) -> bool {
+    matches!(
+        e.stage.as_str(),
+        "marketplace-list" | "plugin-list" | "candidate-plugin-list"
+    ) && timed_out(e)
+}
+
+/// The one line a failed release door prints; a timeout names the command
+/// that finishes the install.
+fn release_failure(e: &ConvergeError) -> String {
+    if timed_out(e) {
+        format!("{e}; finish it with `{RELEASE_REMEDY}`")
+    } else {
+        e.to_string()
+    }
+}
+
+/// `collect`, retried once when a list timed out: a rollback must not give
+/// up on one slow read.
+fn collect_retry(r: Runner, home: &Path) -> Res<State> {
+    match collect(r, home) {
+        Err(e) if timed_out(&e) => collect(r, home),
+        done => done,
+    }
 }
 
 // --- state -------------------------------------------------------------------
@@ -310,13 +366,74 @@ impl Want<'_> {
     }
 }
 
-fn marketplace_add_argv<'a>(source: &'a str, git_ref: Option<&'a str>) -> Vec<&'a str> {
+fn marketplace_add_argv<'a>(
+    source: &'a str,
+    git_ref: Option<&'a str>,
+    sparse: &[&'a str],
+) -> Vec<&'a str> {
     let mut argv = vec!["codex", "plugin", "marketplace", "add", source];
     if let Some(r) = git_ref {
         argv.extend(["--ref", r]);
     }
+    for path in sparse {
+        argv.extend(["--sparse", path]);
+    }
     argv.push("--json");
     argv
+}
+
+/// The release marketplace holds the catalog only, so it is added sparse.
+fn release_sparse(want: Want) -> &'static [&'static str] {
+    match want {
+        Want::Release => &[RELEASE_SPARSE],
+        Want::Local(_) => &[],
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Catalog {
+    plugins: Vec<CatalogPlugin>,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogPlugin {
+    name: String,
+    source: CatalogSource,
+}
+
+#[derive(serde::Deserialize)]
+struct CatalogSource {
+    #[serde(rename = "ref")]
+    git_ref: String,
+}
+
+/// The version a release marketplace root pins: the `fno` entry's ref in its
+/// catalog, without the leading `v`.
+fn catalog_version(root: &Path) -> Res<String> {
+    const STAGE: &str = "release-catalog";
+    let raw = fs::read_to_string(root.join(CATALOG_PATH))
+        .map_err(|e| ConvergeError::new(STAGE, e.to_string()))?;
+    let catalog: Catalog =
+        serde_json::from_str(&raw).map_err(|e| ConvergeError::new(STAGE, e.to_string()))?;
+    let pinned = catalog
+        .plugins
+        .into_iter()
+        .find(|p| p.name == PLUGIN_DIR)
+        .ok_or_else(|| ConvergeError::new(STAGE, "the catalog has no fno plugin"))?;
+    let version = pinned.source.git_ref.trim_start_matches('v');
+    if version.is_empty() {
+        return Err(ConvergeError::new(STAGE, "the catalog pins no version"));
+    }
+    Ok(version.to_string())
+}
+
+/// What a marketplace root says the plugin's version is. Release roots are
+/// sparse, so they name it in the catalog; the dev stage holds the manifest.
+fn root_version(want: Want, root: &Path) -> Res<String> {
+    match want {
+        Want::Release => catalog_version(root),
+        Want::Local(_) => manifest_version(root),
+    }
 }
 
 fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
@@ -454,11 +571,11 @@ fn restore_bytes(path: &Path, payload: Option<&[u8]>, stage: &str) -> Res<()> {
     restored.map_err(|e| ConvergeError::new(stage, e.to_string()))
 }
 
-fn write_marker(home: &Path, channel: &str, source: &str, git_ref: Option<&str>) -> Res<()> {
+fn write_marker(home: &Path, channel: &str, source: &str) -> Res<()> {
     let payload = json!({
         "channel": channel,
         "marketplace": MARKETPLACE,
-        "ref": git_ref,
+        "ref": Value::Null,
         "source": source,
     });
     write_atomic(&marker_path(home), format!("{payload}\n").as_bytes())
@@ -672,6 +789,38 @@ fn config_key(market: &Marketplace, owned_config: &toml::Table) -> String {
         .map_or_else(|| market.name.clone(), |(key, _)| key.clone())
 }
 
+/// The ref and sparse paths a marketplace was added with.
+#[derive(serde::Deserialize)]
+struct AddFlags {
+    #[serde(rename = "ref")]
+    git_ref: Option<String>,
+    sparse_paths: Option<Vec<String>>,
+}
+
+/// The `--ref` and `--sparse` a marketplace was added with. Codex records
+/// both in its `config.toml` row; a release marker from before that carries
+/// the ref alone.
+fn previous_add_flags(snapshot: &Snapshot, market: &Marketplace) -> (Option<String>, Vec<String>) {
+    let key = config_key(market, &snapshot.config.marketplaces);
+    let row: Option<AddFlags> = snapshot
+        .config
+        .marketplaces
+        .get(&key)
+        .and_then(|row| row.clone().try_into().ok());
+    let (row_ref, sparse) = match row {
+        Some(f) => (f.git_ref, f.sparse_paths.unwrap_or_default()),
+        None => (None, Vec::new()),
+    };
+    let git_ref = row_ref.or_else(|| {
+        if !same_release_source(&market.source_type, &market.source) {
+            return None;
+        }
+        let marker: AddFlags = serde_json::from_slice(snapshot.marker.as_deref()?).ok()?;
+        marker.git_ref
+    });
+    (git_ref, sparse)
+}
+
 /// Every footnote-owned registration, sorted, so two states compare equal
 /// exactly when the owned part of Codex is the same.
 fn fingerprint(state: &State) -> Vec<Vec<String>> {
@@ -742,7 +891,7 @@ fn restore_snapshot(
     quarantines: &[Quarantine],
 ) -> Res<()> {
     let expected = fingerprint(&snapshot.state);
-    let current = collect(r, home)?;
+    let current = collect_retry(r, home)?;
     let config_saved =
         !snapshot.config.marketplaces.is_empty() || !snapshot.config.plugins.is_empty();
     if fingerprint(&current) == expected {
@@ -750,7 +899,7 @@ fn restore_snapshot(
             restore_owned_config(home, &snapshot.config)?;
         }
         restore_owned_files(home, snapshot, quarantines)?;
-        if fingerprint(&collect(r, home)?) != expected {
+        if fingerprint(&collect_retry(r, home)?) != expected {
             return Err(ConvergeError::new(
                 "rollback-final-verify",
                 "owned state changed during rollback",
@@ -773,7 +922,7 @@ fn restore_snapshot(
         run(r, "rollback-plugin-remove", &argv, home)?;
     }
     let owned_config = read_owned_config(home)?.marketplaces;
-    let mut keys: Vec<String> = collect(r, home)?
+    let mut keys: Vec<String> = collect_retry(r, home)?
         .marketplaces
         .iter()
         .filter(|m| owned_marketplace(&m.name))
@@ -798,14 +947,9 @@ fn restore_snapshot(
         .iter()
         .filter(|m| owned_marketplace(&m.name))
     {
-        let argv = [
-            "codex",
-            "plugin",
-            "marketplace",
-            "add",
-            market.source.as_str(),
-            "--json",
-        ];
+        let (git_ref, sparse) = previous_add_flags(snapshot, market);
+        let sparse: Vec<&str> = sparse.iter().map(String::as_str).collect();
+        let argv = marketplace_add_argv(market.source.as_str(), git_ref.as_deref(), &sparse);
         run(r, "rollback-marketplace-add", &argv, home)?;
     }
     // A legacy identity Codex can no longer re-add is restored through its
@@ -845,7 +989,7 @@ fn restore_snapshot(
         }
     }
     restore_owned_files(home, snapshot, quarantines)?;
-    let found = fingerprint(&collect(r, home)?);
+    let found = fingerprint(&collect_retry(r, home)?);
     if found != expected {
         let mut detail = format!("expected state={expected:?}; found={found:?}");
         if let Some(e) = legacy_error {
@@ -864,12 +1008,7 @@ struct Candidate {
 }
 
 /// Prove Codex can parse and install the candidate without touching live state.
-fn validate_candidate(
-    r: Runner,
-    want: Want,
-    source: &str,
-    git_ref: Option<&str>,
-) -> Res<Candidate> {
+fn validate_candidate(r: Runner, want: Want, source: &str) -> Res<Candidate> {
     let scratch = tempfile::Builder::new()
         .prefix("fno-codex-candidate-")
         .tempdir()
@@ -878,7 +1017,7 @@ fn validate_candidate(
     run(
         r,
         "candidate-marketplace-add",
-        &marketplace_add_argv(source, git_ref),
+        &marketplace_add_argv(source, None, release_sparse(want)),
         home,
     )?;
     let listed = run(
@@ -951,8 +1090,16 @@ fn validate_candidate(
         ));
     }
     let cache = version_cache(home, &version);
-    let digest = payload_digest(Path::new(&market.root))?;
-    if !cache.is_dir() || digest != payload_digest(&cache)? {
+    let root = Path::new(&market.root);
+    let digest = payload_digest(&cache)?;
+    let pinned = root_version(want, root)?;
+    // A release root is sparse, so the cache is checked against the pin; the
+    // dev root holds the plugin and is compared byte for byte.
+    let agrees = match want {
+        Want::Release => pinned == version && manifest_version(&cache)? == version,
+        Want::Local(_) => digest == payload_digest(root)?,
+    };
+    if !cache.is_dir() || !agrees {
         return Err(ConvergeError::new(
             "candidate-final-verify",
             "candidate cache payload differs from source",
@@ -965,7 +1112,8 @@ fn validate_candidate(
 
 /// The advisory plugin verdict `fno doctor` and the spawn gate read. It is
 /// independent of CLI freshness. The dev channel compares the cache with the
-/// local root its marker records; release compares with the marketplace root.
+/// local root its marker records; release reads the version its sparse
+/// marketplace catalog pins and checks the cache against it.
 pub fn inspect(r: Runner, home: &Path) -> Value {
     if let Ok(raw) = fs::read_to_string(receipt_path(home)) {
         let (detail, channel) = match serde_json::from_str::<Value>(&raw) {
@@ -1101,8 +1249,8 @@ pub fn inspect(r: Runner, home: &Path) -> Value {
         Want::Local(&local)
     };
     let market = state.marketplaces.iter().find(|m| m.name == MARKETPLACE);
-    let ref_ok =
-        channel != "release" || marker.get("ref").and_then(Value::as_str) == Some(RELEASE_REF);
+    // A release marker pins no ref; any ref is a machine still on the old branch.
+    let ref_ok = channel != "release" || text(&marker, "ref").is_empty();
     if !want.matches(&selected.source_type, &selected.marketplace_source)
         || !market.is_some_and(|m| want.matches(&m.source_type, &m.source))
         || !ref_ok
@@ -1113,7 +1261,7 @@ pub fn inspect(r: Runner, home: &Path) -> Value {
         Some(m) if channel == "release" && !m.root.is_empty() => PathBuf::from(&m.root),
         _ => local.clone(),
     };
-    let source_version = match manifest_version(&canonical) {
+    let source_version = match root_version(want, &canonical) {
         Ok(v) => v,
         Err(e) => {
             let extra = json!({"detail": e.to_string()});
@@ -1132,17 +1280,44 @@ pub fn inspect(r: Runner, home: &Path) -> Value {
     if !cache.is_dir() {
         return verdict(&mut base, "missing", "cache-missing", json!({}));
     }
-    let (source_digest, cache_digest) = match (payload_digest(&canonical), payload_digest(&cache)) {
-        (Ok(s), Ok(c)) => (s, c),
-        (Err(e), _) | (_, Err(e)) => {
-            let extra = json!({"detail": e.to_string()});
-            return verdict(&mut base, "unknown", "digest-unreadable", extra);
+    let unreadable = |base: &mut Value, e: ConvergeError| {
+        verdict(
+            base,
+            "unknown",
+            "digest-unreadable",
+            json!({"detail": e.to_string()}),
+        )
+    };
+    let digests = if channel == "release" {
+        // A release root is sparse: the cache is read against the pinned version.
+        match (manifest_version(&cache), payload_digest(&cache)) {
+            (Ok(v), Ok(cache_digest)) if v == source_version => {
+                json!({"cache_digest": cache_digest})
+            }
+            (Ok(_), Ok(cache_digest)) => {
+                return verdict(
+                    &mut base,
+                    "stale",
+                    "payload-drift",
+                    json!({"cache_digest": cache_digest}),
+                )
+            }
+            (Err(e), _) | (_, Err(e)) => return unreadable(&mut base, e),
+        }
+    } else {
+        match (payload_digest(&canonical), payload_digest(&cache)) {
+            (Ok(s), Ok(c)) if s == c => json!({"source_digest": s, "cache_digest": c}),
+            (Ok(s), Ok(c)) => {
+                return verdict(
+                    &mut base,
+                    "stale",
+                    "payload-drift",
+                    json!({"source_digest": s, "cache_digest": c}),
+                )
+            }
+            (Err(e), _) | (_, Err(e)) => return unreadable(&mut base, e),
         }
     };
-    let digests = json!({"source_digest": source_digest, "cache_digest": cache_digest});
-    if source_digest != cache_digest {
-        return verdict(&mut base, "stale", "payload-drift", digests);
-    }
     let mut fresh = verdict(&mut base, "fresh", "", digests);
     fresh["issue"] = Value::Null;
     fresh
@@ -1236,17 +1411,12 @@ pub struct Request<'a> {
 }
 
 pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, ConvergeError> {
-    let (version, market_source, git_ref, local) = match (req.channel, req.source) {
-        ("release", _) => (
-            String::new(),
-            RELEASE_SOURCE.to_string(),
-            Some(RELEASE_REF),
-            None,
-        ),
+    let (version, market_source, local) = match (req.channel, req.source) {
+        ("release", _) => (String::new(), RELEASE_SOURCE.to_string(), None),
         ("dev", Some(source)) => {
             let version = manifest_version(source)?;
             let root = resolved(source);
-            (version, root.display().to_string(), None, Some(root))
+            (version, root.display().to_string(), Some(root))
         }
         ("dev", None) => {
             return Err(ConvergeError::new(
@@ -1297,17 +1467,15 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         .marketplaces
         .iter()
         .find(|m| m.name == MARKETPLACE && keyed(m) == MARKETPLACE);
-    // The marker is the only record of a prior ref.
+    // The marker is the only record of a prior ref. A release marketplace
+    // pins none: any ref, or no marker, is a machine to move.
     let marker: Option<Map<String, Value>> = snapshot
         .marker
         .as_deref()
         .and_then(|b| serde_json::from_slice::<Value>(b).ok())
         .and_then(|v| v.as_object().cloned());
-    let marker_ref = marker
-        .as_ref()
-        .and_then(|m| m.get("ref"))
-        .and_then(Value::as_str);
-    let ref_ok = git_ref.is_none() || (marker.is_some() && marker_ref == git_ref);
+    let marker_ref = marker.as_ref().map(|m| text(m, "ref"));
+    let ref_ok = local.is_some() || marker_ref.as_deref() == Some("");
     let market_ok = market.is_some_and(|m| want.matches(&m.source_type, &m.source)) && ref_ok;
     let mut legacy_markets: Vec<String> = state
         .marketplaces
@@ -1333,7 +1501,7 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         text(m, "channel") == req.channel
             && text(m, "marketplace") == MARKETPLACE
             && text(m, "source") == market_source
-            && m.get("ref").and_then(Value::as_str) == git_ref
+            && text(m, "ref").is_empty()
     });
     let legacy_cache = LEGACY_MARKETPLACES
         .iter()
@@ -1357,7 +1525,7 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         });
     }
     let candidate = if req.validate_candidate {
-        Some(validate_candidate(r, want, &market_source, git_ref)?)
+        Some(validate_candidate(r, want, &market_source)?)
     } else {
         None
     };
@@ -1434,11 +1602,10 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
                 run(
                     r,
                     "marketplace-add",
-                    &marketplace_add_argv(&market_source, git_ref),
+                    &marketplace_add_argv(&market_source, None, release_sparse(want)),
                     home,
                 )?;
-            }
-            if git_ref.is_some() {
+            } else if local.is_none() {
                 changed = true;
                 let argv = [
                     "codex",
@@ -1513,10 +1680,10 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
             ));
         };
         if candidate.is_some() || req.refresh {
-            let canonical = local
+            let root = local
                 .clone()
                 .unwrap_or_else(|| PathBuf::from(&final_market.root));
-            let final_version = manifest_version(&canonical)?;
+            let final_version = root_version(want, &root)?;
             let cache = version_cache(home, &plugin.version);
             if !cache.is_dir() {
                 return Err(ConvergeError::new(
@@ -1533,8 +1700,12 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
                     ),
                 ));
             }
-            let digest = payload_digest(&canonical)?;
-            if digest != payload_digest(&cache)? {
+            let digest = payload_digest(&cache)?;
+            let cache_agrees = match want {
+                Want::Release => manifest_version(&cache)? == final_version,
+                Want::Local(_) => digest == payload_digest(&root)?,
+            };
+            if !cache_agrees {
                 return Err(ConvergeError::new(
                     "final-verify",
                     "cache payload differs after refresh",
@@ -1551,7 +1722,7 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
             }
         }
         changed = true;
-        write_marker(home, req.channel, &market_source, git_ref)?;
+        write_marker(home, req.channel, &market_source)?;
         let written = read_marker(home).map_err(|e| {
             e.unwrap_or_else(|| {
                 ConvergeError::new("desired-channel-marker", "marker missing after write")
@@ -1560,16 +1731,13 @@ pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, Conv
         let readback = (
             text(&written, "channel"),
             text(&written, "source"),
-            written
-                .get("ref")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            text(&written, "ref"),
         );
         if readback
             != (
                 req.channel.to_string(),
                 market_source.clone(),
-                git_ref.map(str::to_string),
+                String::new(),
             )
         {
             return Err(ConvergeError::new(
@@ -1691,10 +1859,11 @@ pub fn run_release(json: bool) -> i32 {
             0
         }
         Err(e) => {
+            let line = release_failure(&e);
             if json {
-                report("failed", e.to_string());
+                report("failed", line.clone());
             }
-            eprintln!("plugin install codex FAILED: {e}");
+            eprintln!("plugin install codex FAILED: {line}");
             1
         }
     }
@@ -1719,7 +1888,14 @@ pub fn run_dev(stage: &Path, force: bool) -> Result<String, String> {
                 done.plugin_id, done.version, done.action
             )
         })
-        .map_err(|e| format!("codex arm: {e}"))
+        .or_else(|e| {
+            if skipped_under_load(&e) {
+                return Ok(format!(
+                    "skipped under load; the installed plugin is unchanged; rerun `{DEV_REMEDY}`"
+                ));
+            }
+            Err(format!("codex arm: {e}"))
+        })
 }
 
 #[cfg(test)]

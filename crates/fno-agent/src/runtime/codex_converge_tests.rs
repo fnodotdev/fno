@@ -1,6 +1,8 @@
 //! Contracts for the codex converge engine, against a fake Codex that keeps
 //! one registry per CODEX_HOME and copies real payloads into its cache, so
-//! candidate validation and the digest checks run for real.
+//! candidate validation and the digest checks run for real. The release
+//! checkout is sparse, as a `--sparse .agents/plugins` add leaves it: the
+//! catalog pins a version and `plugin add` clones the plugin from the pin.
 
 use super::*;
 use std::collections::HashMap;
@@ -12,8 +14,12 @@ struct Registry {
 }
 
 struct Fake {
-    /// What `marketplace add fnodotdev/fno` checks out.
+    /// What `marketplace add fnodotdev/fno` checks out: the catalog only.
     release_root: PathBuf,
+    /// What `marketplace add fnodotdev/fno --ref stable` checks out.
+    stable_root: PathBuf,
+    /// Fail as a call killed at its limit, not as exit 17.
+    fail_as_timeout: bool,
     homes: HashMap<PathBuf, Registry>,
     calls: Vec<(PathBuf, Vec<String>)>,
     /// Fail this argv (joined by spaces) in a live home, this many times.
@@ -49,7 +55,9 @@ fn copy_tree(from: &Path, to: &Path) {
 impl Fake {
     fn new(tmp: &Path) -> Fake {
         Fake {
-            release_root: plugin_source(&tmp.join("release-checkout"), "0.4.0"),
+            release_root: catalog_source(&tmp.join("release-checkout"), "v0.4.0"),
+            stable_root: plugin_source(&tmp.join("stable-checkout"), "0.4.5"),
+            fail_as_timeout: false,
             homes: HashMap::new(),
             calls: Vec::new(),
             fail: None,
@@ -75,6 +83,9 @@ impl Fake {
         if let Some((target, left)) = &mut self.fail {
             if *left > 0 && *target == joined && home == self.live {
                 *left -= 1;
+                if self.fail_as_timeout {
+                    return ran(TIMED_OUT, json!({}), "timed out after 30s");
+                }
                 return ran(17, json!({}), "injected failure");
             }
         }
@@ -86,7 +97,11 @@ impl Fake {
             };
         }
         let a: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let release_root = self.release_root.clone();
+        let release_root = if joined.contains("--ref stable") {
+            self.stable_root.clone()
+        } else {
+            self.release_root.clone()
+        };
         let drop_source = self.drop_market_source && home == self.live;
         let reg = self.homes.entry(home.to_path_buf()).or_default();
         match a.as_slice() {
@@ -109,7 +124,7 @@ impl Fake {
                     .iter()
                     .find(|row| row["name"] == *m)
                     .map(|row| PathBuf::from(row["root"].as_str().unwrap()));
-                let version = root.map(|r| manifest_version(&r).unwrap());
+                let version = root.and_then(|r| manifest_version(&r).ok());
                 ran(
                     0,
                     json!({"available": [{"pluginId": PLUGIN_ID, "version": version}]}),
@@ -135,7 +150,14 @@ impl Fake {
                     "root": root.display().to_string(),
                     "marketplaceSource": {"sourceType": kind, "source": src},
                 }));
-                config_marketplace(home, name, Some((kind, src)));
+                let flag = |name: &str| {
+                    a.windows(2)
+                        .filter(|w| w[0] == name)
+                        .map(|w| w[1])
+                        .collect::<Vec<_>>()
+                };
+                let git_ref = flag("--ref").first().copied();
+                config_marketplace(home, name, Some((kind, src, git_ref, flag("--sparse"))));
                 ran(0, json!({}), "")
             }
             // Codex removes by config key: the listed name, unless the
@@ -166,9 +188,17 @@ impl Fake {
                     return ran(1, json!({}), "no such marketplace");
                 };
                 let root = PathBuf::from(market["root"].as_str().unwrap());
-                let version = manifest_version(&root).unwrap();
+                let (version, cache) = match manifest_version(&root) {
+                    Ok(version) => (version.clone(), root.clone()),
+                    // A sparse root: clone the plugin at the catalog's pin.
+                    Err(_) => {
+                        let version = catalog_version(&root).unwrap();
+                        let clone = root.with_file_name(format!("plugin-{version}"));
+                        (version.clone(), plugin_source(&clone, &version))
+                    }
+                };
                 copy_tree(
-                    &root,
+                    &cache,
                     &cache_dir(home, market_name).join(PLUGIN_DIR).join(&version),
                 );
                 let mut row = json!({
@@ -208,7 +238,11 @@ fn row_key(row: &Value) -> &str {
 
 /// Keep `config.toml`'s marketplace table in step with the registry, as
 /// Codex does.
-fn config_marketplace(home: &Path, key: &str, source: Option<(&str, &str)>) {
+fn config_marketplace(
+    home: &Path,
+    key: &str,
+    source: Option<(&str, &str, Option<&str>, Vec<&str>)>,
+) {
     let path = home.join("config.toml");
     let mut doc: toml::Table = fs::read_to_string(&path)
         .map(|t| t.parse().unwrap())
@@ -219,10 +253,16 @@ fn config_marketplace(home: &Path, key: &str, source: Option<(&str, &str)>) {
         .as_table_mut()
         .unwrap();
     match source {
-        Some((kind, src)) => {
+        Some((kind, src, git_ref, sparse)) => {
             let mut row = toml::Table::new();
             row.insert("source_type".into(), kind.into());
             row.insert("source".into(), src.into());
+            if let Some(r) = git_ref {
+                row.insert("ref".into(), r.into());
+            }
+            if !sparse.is_empty() {
+                row.insert("sparse_paths".into(), sparse.into());
+            }
             table.insert(key.into(), toml::Value::Table(row));
         }
         None => {
@@ -231,6 +271,17 @@ fn config_marketplace(home: &Path, key: &str, source: Option<(&str, &str)>) {
     }
     fs::create_dir_all(home).unwrap();
     fs::write(&path, toml::to_string(&doc).unwrap()).unwrap();
+}
+
+/// A sparse release checkout: the catalog pinning `fno` to a tag, no plugin.
+fn catalog_source(root: &Path, tag: &str) -> PathBuf {
+    fs::create_dir_all(root.join(".agents/plugins")).unwrap();
+    fs::write(
+        root.join(CATALOG_PATH),
+        json!({"name": "fno", "plugins": [{"name": "fno", "source": {"ref": tag}}]}).to_string(),
+    )
+    .unwrap();
+    root.to_path_buf()
 }
 
 fn plugin_source(root: &Path, version: &str) -> PathBuf {
@@ -372,6 +423,164 @@ fn a_failed_rollback_is_persisted_and_named_first() {
         "installed"
     );
     assert!(!receipt_path(&fake.live).exists());
+}
+
+/// A machine on the retired `stable` branch: marketplace added with `--ref
+/// stable`, plugin 0.4.5, and the marker the old converge wrote.
+fn stable_machine(fake: &mut Fake, config: &str) {
+    let live = fake.live.clone();
+    fs::create_dir_all(&live).unwrap();
+    fs::write(live.join("config.toml"), config).unwrap();
+    for argv in [
+        vec![
+            "codex",
+            "plugin",
+            "marketplace",
+            "add",
+            RELEASE_SOURCE,
+            "--ref",
+            "stable",
+            "--json",
+        ],
+        vec!["codex", "plugin", "add", PLUGIN_ID, "--json"],
+    ] {
+        let argv: Vec<String> = argv.into_iter().map(String::from).collect();
+        assert_eq!(fake.call(&argv, &live).code, 0);
+    }
+    let marker = json!({"channel": "release", "marketplace": MARKETPLACE,
+        "ref": "stable", "source": RELEASE_SOURCE});
+    write_atomic(&marker_path(&live), format!("{marker}\n").as_bytes()).unwrap();
+    fake.calls.clear();
+}
+
+#[test]
+fn a_release_install_adds_sparse_and_ends_at_the_catalog_pin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let done = converge_with(&mut fake, "release", None, false).unwrap();
+    assert_eq!((done.action, done.version.as_str()), ("installed", "0.4.0"));
+    let live = fake.live_calls();
+    assert!(live.contains(
+        &"codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins --json".to_string()
+    ));
+    assert!(
+        !live
+            .iter()
+            .any(|c| c.contains("--ref") || c.contains("upgrade")),
+        "{live:?}"
+    );
+    assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+
+    // The catalog moves to another version: the install reads stale.
+    catalog_source(&fake.release_root, "v0.5.0");
+    let verdict = inspect_with(&mut fake);
+    assert_eq!(
+        (verdict["status"].as_str(), verdict["issue"].as_str()),
+        (Some("stale"), Some("version-mismatch"))
+    );
+
+    // A refresh keeps the marketplace, so it upgrades, then installs the new pin.
+    fake.calls.clear();
+    let done = converge_with(&mut fake, "release", None, true).unwrap();
+    assert_eq!(done.version, "0.5.0");
+    assert!(fake.live_calls().iter().any(|c| c.contains("upgrade")));
+    assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+}
+
+#[test]
+fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let config = "[model]\nname = \"keep\"\n";
+    stable_machine(&mut fake, config);
+    let verdict = inspect_with(&mut fake);
+    assert_eq!(verdict["status"], "stale");
+    let before = fingerprint(&fake.homes[&fake.live].clone().into_state());
+
+    fake.fail = Some(("codex plugin add fno@fno --json".into(), 1));
+    fake.fail_as_timeout = true;
+    let err = converge_with(&mut fake, "release", None, false).unwrap_err();
+    assert_eq!(err.stage, "plugin-add");
+    assert!(release_failure(&err).contains(RELEASE_REMEDY));
+    let live = fake.live_calls();
+    assert!(
+        live.contains(
+            &"codex plugin marketplace add fnodotdev/fno --ref stable --json".to_string()
+        ),
+        "{live:?}"
+    );
+    assert_eq!(
+        fingerprint(&fake.homes[&fake.live].clone().into_state()),
+        before
+    );
+    assert!(fs::read_to_string(marker_path(&fake.live))
+        .unwrap()
+        .contains("stable"));
+
+    fake.calls.clear();
+    let done = converge_with(&mut fake, "release", None, false).unwrap();
+    assert_eq!(done.version, "0.4.0");
+    let live = fake.live_calls();
+    assert!(live.iter().any(|c| c.contains("marketplace remove fno")));
+    assert!(!live.iter().any(|c| c.contains("upgrade")), "{live:?}");
+    let doc: toml::Table = fs::read_to_string(fake.live.join("config.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(doc["model"]["name"].as_str(), Some("keep"));
+    assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+}
+
+#[test]
+fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    let marker = fs::read(marker_path(&fake.live)).unwrap();
+    let config = fs::read(fake.live.join("config.toml")).unwrap();
+
+    fake.fail_as_timeout = true;
+    fake.fail = Some(("codex plugin marketplace list --json".into(), 1));
+    let err = converge_with(&mut fake, "dev", Some(&stage), true).unwrap_err();
+    assert!(skipped_under_load(&err), "{err}");
+    assert!(!receipt_path(&fake.live).exists());
+    assert_eq!(fs::read(marker_path(&fake.live)).unwrap(), marker);
+    assert_eq!(fs::read(fake.live.join("config.toml")).unwrap(), config);
+
+    // The switch fails after a change; the rollback's first list times out and is read again.
+    fake.fail_as_timeout = false;
+    fake.fail = Some(("codex plugin add fno@fno --json".into(), 1));
+    let mut slow_once = true;
+    let home = fake.live.clone();
+    let req = Request {
+        channel: "release",
+        refresh: false,
+        source: None,
+        validate_candidate: true,
+    };
+    let err = converge(
+        &mut |argv: &[String], h: &Path| {
+            let rollback_list = slow_once
+                && h == home
+                && argv.join(" ") == "codex plugin list --json"
+                && fake.live_calls().iter().any(|c| c.contains("plugin add"));
+            if rollback_list {
+                slow_once = false;
+                return Ran {
+                    code: TIMED_OUT,
+                    stdout: String::new(),
+                    stderr: "timed out after 30s".into(),
+                };
+            }
+            fake.call(argv, h)
+        },
+        &home,
+        &req,
+    )
+    .unwrap_err();
+    assert_eq!(err.stage, "plugin-add");
+    assert!(!receipt_path(&home).exists());
 }
 
 #[test]
