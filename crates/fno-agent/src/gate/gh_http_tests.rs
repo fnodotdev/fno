@@ -216,12 +216,7 @@ fn unserved_shapes_and_unsent_requests_fall_back_to_the_spawn() {
         &["api", "repos/o/r/pulls/7"][..],
     ] {
         assert!(
-            serve_with(
-                &gh(args, &cwd),
-                5,
-                OVERRIDE.lock().unwrap().as_ref().unwrap().as_ref()
-            )
-            .is_none(),
+            serve_with(&gh(args, &cwd), 5, t.0.as_ref()).is_none(),
             "{args:?}"
         );
     }

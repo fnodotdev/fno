@@ -45,9 +45,18 @@ pub(crate) struct Response {
 /// Why a request produced no response. `Unavailable` happened before any
 /// byte of the request left the process, so the spawn can still serve it.
 /// `Failed` happened after the send: the call may have taken effect.
+#[derive(Debug)]
 pub(crate) enum Fault {
     Unavailable(String),
     Failed(String),
+}
+
+impl Fault {
+    fn into_message(self) -> String {
+        match self {
+            Fault::Unavailable(why) | Fault::Failed(why) => why,
+        }
+    }
 }
 
 pub(crate) trait Transport: Send + Sync {
@@ -152,7 +161,7 @@ fn serve_with(cmd: &Command, secs: u64, transport: &dyn Transport) -> Option<Out
     }
     Some(match render(&call, &pages) {
         Ok(stdout) => finished(0, stdout, String::new()),
-        Err(why) => finished(1, String::new(), format!("gh: {why}\n")),
+        Err(fault) => finished(1, String::new(), format!("gh: {}\n", fault.into_message())),
     })
 }
 
@@ -237,7 +246,8 @@ fn http_failure(call: &Call, response: &Response, channel: &str) -> Output {
         } else {
             "core"
         };
-        let _ = crate::gh_budget::record_refusal_real(crate::gh_budget::now_ms(), kind, channel);
+        crate::gh_budget::record_refusal_real(crate::gh_budget::now_ms(), kind, channel)
+            .unwrap_or(());
     }
     let stdout = if call.include {
         with_head(response)
@@ -261,13 +271,16 @@ fn with_head(response: &Response) -> String {
     text
 }
 
-fn render(call: &Call, pages: &[Response]) -> Result<String, String> {
-    let first = pages.first().ok_or("no response")?;
+fn render(call: &Call, pages: &[Response]) -> Result<String, Fault> {
+    let failed = |why: String| Fault::Failed(why);
+    let first = pages
+        .first()
+        .ok_or_else(|| failed("no response".to_string()))?;
     match &call.shape {
         Shape::PrMerge => Ok(String::new()),
         Shape::PrView(fields) => {
             let pr: Value = serde_json::from_str(&first.body)
-                .map_err(|e| format!("pull request read was not JSON: {e}"))?;
+                .map_err(|e| failed(format!("pull request read was not JSON: {e}")))?;
             let mut out = Map::new();
             for field in fields {
                 let value = match field.as_str() {
@@ -293,7 +306,7 @@ fn render(call: &Call, pages: &[Response]) -> Result<String, String> {
             for page in pages {
                 all.push(
                     serde_json::from_str::<Value>(&page.body)
-                        .map_err(|e| format!("page was not JSON: {e}"))?,
+                        .map_err(|e| failed(format!("page was not JSON: {e}")))?,
                 );
             }
             Ok(Value::Array(all).to_string())
@@ -301,7 +314,7 @@ fn render(call: &Call, pages: &[Response]) -> Result<String, String> {
         Shape::Api => match &call.jq {
             Some(expr) => {
                 let value: Value = serde_json::from_str(&first.body)
-                    .map_err(|e| format!("response was not JSON: {e}"))?;
+                    .map_err(|e| failed(format!("response was not JSON: {e}")))?;
                 Ok(format!("{}\n", jq_get(&value, expr)))
             }
             None if call.include => Ok(with_head(first)),
@@ -349,7 +362,7 @@ fn next_link(response: &Response) -> Option<String> {
 fn parse(args: &[String]) -> Option<Call> {
     let rest = args.get(2..).unwrap_or_default();
     match (args.first()?.as_str(), args.get(1).map(String::as_str)) {
-        ("api", _) => parse_api(&args[1..]),
+        ("api", _) => parse_api(args.get(1..)?),
         ("pr", Some("view")) => parse_pr_view(rest),
         ("pr", Some("merge")) => parse_pr_merge(rest),
         _ => None,
@@ -483,9 +496,8 @@ impl Transport for HttpsTransport {
     }
 
     fn send(&self, request: &Request, secs: u64) -> Result<Response, Fault> {
-        let unavailable = |why: String| Fault::Unavailable(why);
         let bound = Duration::from_secs(secs.max(1));
-        let tcp = connect().map_err(unavailable)?;
+        let tcp = connect()?;
         tcp.set_read_timeout(Some(bound))
             .and_then(|()| tcp.set_write_timeout(Some(bound)))
             .map_err(|e| Fault::Unavailable(e.to_string()))?;
@@ -517,7 +529,7 @@ impl Transport for HttpsTransport {
                 _ => return Err(Fault::Failed(format!("read from {HOST}: {e}"))),
             }
         }
-        parse_response(&raw).map_err(Fault::Failed)
+        parse_response(&raw)
     }
 }
 
@@ -554,20 +566,25 @@ fn wire(request: &Request) -> Vec<u8> {
     bytes
 }
 
-fn connect() -> Result<TcpStream, String> {
+fn connect() -> Result<TcpStream, Fault> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = send.send(
+        send.send(
             (HOST, 443u16)
                 .to_socket_addrs()
                 .map(|addrs| addrs.collect::<Vec<_>>()),
-        );
+        )
+        .unwrap_or(());
     });
     let addrs = match receive.recv_timeout(CONNECT_WAIT) {
         Ok(Ok(addrs)) if !addrs.is_empty() => addrs,
-        Ok(Ok(_)) => return Err(format!("resolve {HOST}: no address")),
-        Ok(Err(e)) => return Err(format!("resolve {HOST}: {e}")),
-        Err(_) => return Err(format!("resolve {HOST}: no answer in 10s")),
+        Ok(Ok(_)) => return Err(Fault::Unavailable(format!("resolve {HOST}: no address"))),
+        Ok(Err(e)) => return Err(Fault::Unavailable(format!("resolve {HOST}: {e}"))),
+        Err(_) => {
+            return Err(Fault::Unavailable(format!(
+                "resolve {HOST}: no answer in 10s"
+            )))
+        }
     };
     let mut failures = Vec::new();
     for addr in addrs {
@@ -576,22 +593,23 @@ fn connect() -> Result<TcpStream, String> {
             Err(e) => failures.push(format!("connect {addr}: {e}")),
         }
     }
-    Err(failures.join("; "))
+    Err(Fault::Unavailable(failures.join("; ")))
 }
 
-fn parse_response(raw: &[u8]) -> Result<Response, String> {
+fn parse_response(raw: &[u8]) -> Result<Response, Fault> {
+    let failed = |why: String| Fault::Failed(why);
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or("the answer had no header block")?;
-    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        .ok_or_else(|| failed("the answer had no header block".to_string()))?;
+    let head = String::from_utf8_lossy(raw.get(..split).unwrap_or_default()).into_owned();
     let mut lines = head.lines();
     let status_line = lines.next().unwrap_or_default();
     let mut words = status_line.splitn(3, ' ');
     let status = words
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| format!("unreadable status line {status_line:?}"))?;
+        .ok_or_else(|| failed(format!("unreadable status line {status_line:?}")))?;
     let reason = words.next().unwrap_or_default().to_string();
     let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
@@ -603,12 +621,12 @@ fn parse_response(raw: &[u8]) -> Result<Response, String> {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     };
-    let rest = &raw[split + 4..];
+    let rest = raw.get(split + 4..).unwrap_or_default();
     let body = if lookup("transfer-encoding").is_some_and(|v| v.to_lowercase().contains("chunked"))
     {
-        dechunk(rest).ok_or("the chunked body was cut short")?
+        dechunk(rest).ok_or_else(|| failed("the chunked body was cut short".to_string()))?
     } else if let Some(len) = lookup("content-length").and_then(|v| v.parse::<usize>().ok()) {
-        rest[..len.min(rest.len())].to_vec()
+        rest.iter().take(len).copied().collect()
     } else {
         rest.to_vec()
     };
@@ -624,17 +642,14 @@ fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     loop {
         let eol = rest.windows(2).position(|w| w == b"\r\n")?;
-        let size_text = std::str::from_utf8(&rest[..eol]).ok()?;
+        let size_text = std::str::from_utf8(rest.get(..eol)?).ok()?;
         let size = usize::from_str_radix(size_text.split(';').next()?.trim(), 16).ok()?;
-        rest = &rest[eol + 2..];
+        rest = rest.get(eol + 2..)?;
         if size == 0 {
             return Some(body);
         }
-        if rest.len() < size + 2 {
-            return None;
-        }
-        body.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
+        body.extend_from_slice(rest.get(..size)?);
+        rest = rest.get(size + 2..)?;
     }
 }
 
