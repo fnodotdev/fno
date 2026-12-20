@@ -329,10 +329,7 @@ The other 20 are genuine code change, measured against each PR's true base.
 
 An earlier pass measured 63% and was wrong. Merged PRs' three-dot diff against the current `origin/main` is empty, and the hash of the empty string equals itself. Twelve transitions were matching an absence against an absence. So a carry requires a positive match between two SUCCESSFULLY COMPUTED identities. An empty three-dot diff yields no identity at all. `freshness_two_absent_identities_never_match` is the standing guard.
 
-What the rule does deliver is rebase-invariance.
-It fires at the mandatory pre-merge rebase, where losing an attestation costs most.
-That is what makes the `github_app` tightening survivable.
-It is not "five re-reviews become one".
+What the rule does deliver is rebase-invariance. It can preserve an attestation across a rebase. That is what makes the `github_app` tightening survivable. It is not "five re-reviews become one".
 
 **An unused-import removal still costs a full re-review.**
 `fix(tracker): drop unused json import (ruff F401)` changes a `.py` file.
@@ -575,7 +572,7 @@ A bare `gh pr merge` from an agent tool call used to be a fourth reader of the s
 
 ### The GitHub status is a projection, not a latch
 
-The local `review_coverage` event is the computed verdict. The `fno/review-coverage` commit status is its GitHub projection. When an existing status disagrees with the verdict, `fno pr status` republishes it. Polling is silent after one correction. An absent context remains pending, so the status reader never becomes the first writer. Both stale directions are defects. PR 966 stayed green after its computed count became zero. PR 1003 stayed red after fresh covered evidence existed. The Rust publisher retries unreadable override-label queries. It protects an existing `coverage-override` description and otherwise posts the computed verdict instead of preserving stale state.
+The local `review_coverage` event is the computed verdict. The `fno/review-coverage` commit status is its GitHub projection. When an existing status disagrees with the verdict, `fno do pr status` republishes it. Polling is silent after one correction. An absent context remains pending, so the status reader never becomes the first writer. Both stale directions are defects. PR 966 stayed green after its computed count became zero. PR 1003 stayed red after fresh covered evidence existed. The Rust publisher retries unreadable override-label queries. It protects an existing `coverage-override` description and otherwise posts the computed verdict instead of preserving stale state.
 
 ### Zero rows vs a frozen streak: the discriminator
 
@@ -583,7 +580,7 @@ Two symptoms read alike and are different defects. Count `loop_check` rows in th
 
 ## The bot identity: posting a verdict GitHub can count
 
-Every local review verdict lands in one place: `fno event emit -t review_attestation`. The script `skills/review/scripts/emit-attestation.sh` ends in that call. The same emit now also mirrors the verdict to GitHub under a second identity: `config.review.bot_identity`. A clean pass can then carry `APPROVED`.
+Every local review verdict lands in one place: `fno doctor event emit -t review_attestation`. The script `skills/review/scripts/emit-attestation.sh` ends in that call. The same emit now also mirrors the verdict to GitHub under a second identity: `config.review.bot_identity`. A clean pass can then carry `APPROVED`.
 
 GitHub refuses an approving review from the PR author. With one account authoring and reviewing, `reviewDecision` reads empty. No number of review objects changes that.
 

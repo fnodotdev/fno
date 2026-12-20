@@ -958,12 +958,7 @@ or backfill required.
 
 ### verify_provenance evidence path
 
-The bundled binary's `fno agent loop verify-evidence` command exposes three sub-commands
-(`child-promise`, `has-nonclaude`, `receipt`); the per-agent `event` sub-command and
-its `subagent_spawn` / `subagent_complete` pair verifier were removed for cause
-(production sigma dispatch goes through the raw Task tool and never reached the
-wrapper). See `crates/fno-agent/tests/verify_evidence_parity.rs` for the
-contract tests against golden output captured before the bash oracle was deleted.
+The bundled binary's `fno agent loop verify-evidence` command exposes three sub-commands: `child-promise`, `has-nonclaude`, and `receipt`. The per-agent `event` sub-command and its pair verifier were removed. Production sigma dispatch uses the raw Task tool and never reached the wrapper. See `crates/fno-agent/src/gate/verify_evidence.rs` for the implementation and its tests.
 
 ## Failover hardening (Plan A)
 
@@ -1167,8 +1162,9 @@ Nothing advances a cursor today. The round-robin advance had no caller, so it wa
 | Surface | How combo is supplied |
 |---------|-----------------------|
 | `/target` skill | `/fno:target combo my-stack "feature"` (positional 2-token modifier) |
-| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) |
+| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) | <!-- docs-drift-ok -->
 
+<!-- docs-drift-ok -->
 (The `/megawalk` skill and `fno megawalk` combo rows are gone with the retired megawalk surface.)
 
 All paths terminate in setting `TARGET_COMBO=<name>` in the environment of spawned subprocesses.

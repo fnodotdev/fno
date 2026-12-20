@@ -81,6 +81,7 @@ It is a DRY RUN by default; `--apply` is the only path that writes.
 Bare `fno backlog retro run` reports the pending count on every one of its callers (the SessionStart reconcile throttle, `/fno:ship pr check`, `/fno:ship pr merged`, direct CLI) but never applies. Neither does `fno backlog groom`.
 
 **The harvest is manual by design, and that is the trade, not an oversight.**
+<!-- docs-drift-ok -->
 This paragraph used to rest on a false claim: "there is no `fno backlog delete`, so every filed node is permanent".
 The command is `fno backlog remove`, and it has always existed.
 The 23 surplus nodes another project believed un-file-able were removable the whole time.

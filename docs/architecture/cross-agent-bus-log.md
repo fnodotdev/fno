@@ -1,6 +1,6 @@
 # Cross-agent bus log
 
-> **Superseded.** This document records the Group 3/4 bus-epic substrate, where the markdown thread was the durable-first write and `fno inbox` / `fno agent send` were the messaging commands. The canon is now flipped (the `messages.jsonl` log is the durable-first write; the markdown is a derived render, regenerable with `fno agent mail admin rebuild-render`) and messaging is one namespace, `fno agent mail` (`fno inbox` and `fno agent send` are retired). The command names and write-order below are historical; the log + cursor substrate itself carries forward unchanged.
+> **Superseded.** This document records the Group 3/4 bus substrate. Its markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno agent mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
 
 The wire contract (envelope, versions, threads, addresses, delivery states, the log and the lanes) is `crates/fno-mail/SPEC.md`. Where this page and that spec differ, the spec wins.
 
@@ -8,6 +8,7 @@ This document describes the canonical message-bus substrate shipped in Group 3 o
 
 ## Problem
 
+<!-- docs-drift-ok -->
 Before this work, agent-to-agent messages and the cross-project inbox were two stores. `fno agent send`/`ask` wrote per-recipient markdown thread files via the inbox store, and "what A and B said" was scattered across per-recipient directories with provider-specific shapes. There was no single, provider-neutral, append-only transcript and no cursor model for "messages to me since I last looked."
 
 ## The substrate
@@ -80,10 +81,12 @@ Read/unread is a per-consumer cursor file keyed by the last-seen message-id, nev
 
 ## Read surface
 
+<!-- docs-drift-ok -->
 `fno agent inbox [--name X] [--json]` is the cursor-filtered view ("my inbox" is a view over the one log, not a physical file). `fno agent ack <msg-id> [--name X]` advances the cursor; it refuses an id absent from the retained log (writing it would leave a cursor `scan_unread` can't find, silently re-surfacing all mail).
 
 ## Project-destination addressing (anycast)
 
+<!-- docs-drift-ok -->
 Project/cwd is demoted from address to resolver. `fno agent send --to-project X <msg>` (and `ask --to-project`) resolves over the registry cwd->project mapping, with `config.inbox.peers.<name>.project` as an optional hint that degrades to empty (never raises) on a malformed config. The rule (`resolve_to_project`):
 
 - exactly one live peer -> deliver live (the envelope records the resolved recipient);
@@ -150,8 +153,12 @@ The codex head-8 refusal and the `--force` guard both sit ABOVE every lane that 
 
 A send routes through `write_durable_thread` in `mail_cli/send/mod.rs`. That includes `--to-project`, the project anycast. It appends one canonical envelope to the bus on every write. A failed append warns loudly on stderr.
 
-**Rollout / stale install:** A stale installed `fno` can still expose the removed `fno inbox send` command during Group 4. A fresh install removes it and points to `fno agent send`. `fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno doctor update` to pick up the cutover.
+<!-- docs-drift-ok -->
+**Rollout / stale install:** A stale installed `fno` still exposed the removed `fno inbox send` command during Group 4. A fresh install removed it and pointed to `fno agent send`.
 
+`fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno doctor update` to pick up the cutover.
+
+<!-- docs-drift-ok -->
 The legacy copy command `fno agent mail migrate-bus` copied old markdown threads into the canonical log once. It is retired, because every thread now lands on the bus first.
 
 ## What is NOT in this group
@@ -160,12 +167,14 @@ The markdown render and its triage drain are gone. The bus delivers, the chats s
 
 ## Addressed delivery (Group 1)
 
+<!-- docs-drift-ok -->
 Same-project by-name delivery was the unfinished half of the bus: `fno agent send <name>` mirrored an envelope addressed `to == <name>`, but the loop-boundary nudge only drained `to == project`, so a worker never surfaced mail addressed to it by name. This group closes that on the existing global bus (the deliberate "Option A" choice over a per-project file; the design doc in the maintainers' vault records the Execution Decision Revision for why per-project was revisited).
 
 **Envelope enrichment (additive).** Three optional fields join the envelope, omitted when unset so pre-existing lines serialize byte-identically and old lines still parse (pinned by a byte-identical test):
 
 - `from_session` - the sender's session id, the audit/robustness key for sender-exclusion on a broadcast.
 - `from_model` - the sender's model, reserved for the render. No truthful source exists in `AgentEntry` today, so no producer sets it yet; the field is forward-compat room, not fabricated.
+<!-- docs-drift-ok -->
 - `to_kind` - the addressing discriminator: `name | session | project | fleet`. `fno agent send <name>` sets `name`. The `--to-project` durable path sets `project`. A fleet announcement sets `fleet`.
 
 **Sender-exclusion.** `scan_unread(name, *, exclude_from=...)` drops messages whose `from`/`from_session` is in `exclude_from`. By-name reads pass nothing (a direct address is never a self-echo). The load-bearing exclusion key is the sender name (always present). `from_session` is secondary. The project-broadcast read that used this exclusion is gone. No writer ever produced a `to_kind: project` row (measured 2026-09-13: 0 of 4609 bus lines). Fleet announcements (below) are addressed to `fleet:<scope>`, which no session handle equals, so `scan_unread` cannot return one by construction.
@@ -203,10 +212,10 @@ One announcement is ONE `kind: "announce"` envelope on the shared bus. It is app
 | :--- | :--- |
 | Envelope + locked writer + rotation (`chats bus-append`, `chats stage`) | `crates/fno-agent/src/runtime/chats.rs`, `crates/fno-agent/src/backlog/announce.rs` |
 | Reader: rows, unread scan, control sets, cursors (`chats bus-read`) | `crates/fno-agent/src/runtime/chats.rs`, `crates/fno-agent/src/runtime/mail_control_drain.rs` |
-| Loop-boundary addressed drain + self-name resolver | `cli/src/fno/agents/nudge.py` |
-| `bus_dir` resolver | `cli/src/fno/paths.py`, `config.paths.bus_dir`, `crates/fno-agent/src/eval/intel.rs` |
-| `--to-project` resolver + dispatch | `cli/src/fno/agents/dispatch.py` |
-| `inbox` / `ack` / `send --to-project` commands | `cli/src/fno/agents/cli.py` |
+| Loop-boundary addressed drain + self-name resolver | `crates/fno-agent/src/runtime/mail_cli/drain_self.rs` |
+| `bus_dir` resolver | `crates/fno-agent/src/paths.rs`, `config.paths.bus_dir`, `crates/fno-agent/src/eval/intel.rs` |
+| `--to-project` resolver + dispatch | `crates/fno-agent/src/runtime/mail_cli/send/engine.rs` |
+| `inbox` / `ack` / `send --to-project` commands | `crates/fno-agent/src/runtime/mail_cli/unread.rs`, `crates/fno-agent/src/runtime/mail_cli/ack.rs`, `crates/fno-agent/src/runtime/mail_cli/send/mod.rs` |
 | peer-project hint reader | `crates/fno-agent/src/runtime/inbox_peers.rs` |
 
 See also [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md) (the addressing authority).

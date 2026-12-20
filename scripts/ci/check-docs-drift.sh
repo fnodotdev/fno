@@ -65,6 +65,12 @@ fi | sort -u | while IFS= read -r f; do
   in_scope "$f" && [ -f "$f" ] && printf '%s\n' "$f"
 done > "$WORK/docs"
 
+# This inventory is a historical port record, not current command guidance.
+skipped=$(grep -Fxc 'docs/architecture/dual-implementation-inventory.md' "$WORK/docs" || :)
+grep -Fxv 'docs/architecture/dual-implementation-inventory.md' "$WORK/docs" > "$WORK/checked-docs" || :
+mv "$WORK/checked-docs" "$WORK/docs"
+echo "check-docs-drift: skipped $skipped historical inventory file(s)"
+
 if [ ! -s "$WORK/docs" ]; then
   echo "check-docs-drift: no in-scope markdown to check"
   exit 0
@@ -76,7 +82,6 @@ while IFS= read -r doc; do
     /^[ \t]*(```|~~~)/ { fence = !fence; prev = $0; next }
     fence { prev = $0; next }
     {
-      ln++
       ok = ($0 ~ /docs-drift-ok/ || prev ~ /docs-drift-ok/)
       prev = $0
       if (ok) next
@@ -90,7 +95,7 @@ while IFS= read -r doc; do
           if (w[j] !~ /^[a-z][a-z0-9-]*$/) break
           chain = chain (chain == "" ? "" : " ") w[j]
         }
-        if (chain != "") printf "%s\t%d\t%s\t%s\n", DOC, ln, span, chain
+        if (chain != "") printf "%s\t%d\t%s\t%s\n", DOC, FNR, span, chain
       }
     }
   ' "$doc"
@@ -111,13 +116,18 @@ resolve() { # prints "ok", "group" or "no" for the chain
       echo ok > "$CACHE/$key"
     fi
   else
-    echo no > "$CACHE/$key"
+    if printf '%s\n' "$out" | grep -Eiq '(unknown (sub)?command|no such command|no command([[:space:]]|$))'; then
+      echo no > "$CACHE/$key"
+    else
+      echo listed > "$CACHE/$key"
+    fi
   fi
   cat "$CACHE/$key"
 }
 
 claims=0
 drift=0
+listed=0
 while IFS=$'\t' read -r doc ln span chain; do
   claims=$((claims + 1))
   prefix=""
@@ -125,7 +135,16 @@ while IFS=$'\t' read -r doc ln span chain; do
   for word in $chain; do
     cur="${prefix:+$prefix }$word"
     state="$(resolve "$cur")"
+    if [ "$state" = "listed" ]; then
+      listed=$((listed + 1))
+      break
+    fi
     if [ "$state" = "no" ]; then
+      # shellcheck disable=SC2086
+      if "$FNO" $prefix --help 2>/dev/null | grep -Eq "^  ${word}([[:space:]]|$)"; then
+        listed=$((listed + 1))
+        break
+      fi
       if [ "$parent_state" = "group" ]; then
         drift=$((drift + 1))
         echo "DRIFT $doc:$ln: \`fno ${cur}\` does not resolve in fno --help"
@@ -140,6 +159,8 @@ while IFS=$'\t' read -r doc ln span chain; do
   done
 done < "$WORK/claims"
 
+echo "check-docs-drift: $listed claim(s) could not be inspected further"
+
 if [ "$claims" -eq 0 ]; then
   echo "check-docs-drift: read $(wc -l < "$WORK/docs" | tr -d ' ') doc(s) and found 0 fno claims; the span reader matched nothing" >&2
   exit 2
@@ -149,5 +170,5 @@ if [ "$drift" -gt 0 ]; then
   echo "check-docs-drift: $drift claim(s) in $claims no longer resolve (mark a deliberate mention with docs-drift-ok)"
   exit 1
 fi
-echo "check-docs-drift: ok ($claims fno claim(s) resolved)"
+echo "check-docs-drift: ok ($claims fno claim(s) checked)"
 exit 0

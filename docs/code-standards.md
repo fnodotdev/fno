@@ -399,7 +399,10 @@ Autonomous loops (target) complete on a `<promise>` tag in the output. This is t
 3. The promise is the agent's claim of completion, not the authority - a premature promise blocks (loop-check names the failing read) and the loop continues
 4. The promise text should summarize what was accomplished
 
-There are no completion gates to set. The gate machinery (gate booleans in `target-state.md`, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse. Nothing the agent writes to a local file is a precondition of `<promise>`; completion is decided by external reads plus a budget ceiling. See [architecture/control-plane-loop.md](architecture/control-plane-loop.md).
+<!-- docs-drift-ok -->
+There are no completion gates to set. The gate machinery (gate booleans in `target-state.md`, the `fno gate` surface, `gate_reality_map.yaml`, phase verifiers) was deleted in the control-plane collapse.
+
+Nothing the agent writes to a local file is a precondition of `<promise>`. Completion is decided by external reads plus a budget ceiling. See [architecture/control-plane-loop.md](architecture/control-plane-loop.md).
 
 ### Termination
 

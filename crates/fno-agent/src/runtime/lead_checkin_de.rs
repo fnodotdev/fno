@@ -465,6 +465,8 @@ pub(crate) struct PostureReading {
 pub(crate) struct BlueprintTail {
     #[serde(default)]
     pub(crate) plan_ready: Option<Value>,
+    #[serde(default)]
+    pub(crate) skips: Vec<Value>,
 }
 
 /// The team reading, as the render reads it. `anomalies` rows are a union:

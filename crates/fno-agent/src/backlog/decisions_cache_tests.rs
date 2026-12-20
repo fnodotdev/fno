@@ -72,7 +72,7 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
     // The branch is structural: scheme-shaped subjects answer with no
     // entries, and the function delegates everything else. Assert the
     // skip arm directly through a colon subject on the law lane.
-    let entries = entries_for(Some("pr-hold:o/r#7"), Some("law"));
+    let entries = entries_for(Some("pr-hold:o/r#7"), None);
     assert!(
         entries.is_none(),
         "scheme subject on the law lane skips the read"
@@ -84,6 +84,30 @@ fn scheme_subjects_skip_the_graph_read_but_node_ids_keep_it() {
         let entries = entries_for(Some("no-such-subject-shape"), Some("law"));
         assert!(entries.is_some(), "colon-free subject keeps the soft read");
     }
+}
+
+#[test]
+fn exact_hold_subject_keeps_node_expiry_reads_without_unrelated_reads() {
+    let rows = vec![json!({
+        "subject": "pr-hold:o/r#8",
+        "lane": "coord",
+        "expiry_ref": {"kind": "node", "node_id": "x-0001"}
+    })];
+    assert!(!super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("pr-hold:o/r#7"),
+        None
+    ));
+    assert!(super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("  PR-HOLD:O/R#8  "),
+        None
+    ));
+    assert!(super::super::decisions_cli::any_row_reads_graph(
+        &rows,
+        Some("node-alias"),
+        None
+    ));
 }
 
 #[test]

@@ -236,14 +236,15 @@ use watch_lease::{CODEX_UNROUTABLE_REFUSAL, EMIT_FAILED_REFUSAL};
 
 /// The fno binary every loop-check surface shells, resolved through the same
 /// env seam the hint and fidelity probes use (`FNO_LOOPCHECK_FNO_BIN`,
-/// default `fno`). One resolver so a stubbed test and a live gate cannot
+/// default the sibling front door). One resolver so a stubbed test and a live gate cannot
 /// disagree about which binary answered. Under `cfg!(test)` an unset var
 /// answers a path that cannot exec (`scrape::declared_fno`): a lib unit
 /// test gets only the porcelain it declared.
 pub(crate) fn loopcheck_fno_bin() -> String {
-    crate::scrape::declared_fno(
-        std::env::var_os("FNO_LOOPCHECK_FNO_BIN").map(|v| v.to_string_lossy().into_owned()),
-    )
+    std::env::var_os("FNO_LOOPCHECK_FNO_BIN")
+        .unwrap_or_else(crate::scrape::fno_bin)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `$HOME/.fno/events.jsonl`, the global-log fallback every direct-dispatch

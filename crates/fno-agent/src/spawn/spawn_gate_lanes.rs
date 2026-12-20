@@ -1138,7 +1138,6 @@ pub(crate) fn check_account_quota_lock(
     account: &str,
     warnings: &mut Vec<String>,
 ) -> Result<(), crate::spawn_gate::Refusal> {
-    use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
     if account.is_empty() || account == "default" {
         return Ok(());
     }
@@ -1154,15 +1153,19 @@ pub(crate) fn check_account_quota_lock(
     warnings.push(format!(
         "spawn-gate: account {account} is rate-limited until {when}; refusing; no worker launched"
     ));
-    Err(Refusal::with_receipt(
-        EXIT_PROVIDER_CAP,
+    Err(quota_lock_refusal(account, resets_at))
+}
+
+pub(crate) fn quota_lock_refusal(account: &str, resets_at: f64) -> crate::spawn_gate::Refusal {
+    crate::spawn_gate::Refusal::with_receipt(
+        crate::spawn_gate::EXIT_PROVIDER_CAP,
         serde_json::json!({
             "status": "refused",
             "reason": "provider_quota_lock",
             "account": account,
             "resets_at": resets_at,
         }),
-    ))
+    )
 }
 
 /// The auth wall beside the quota lock: a spawn naming an account whose
@@ -1385,7 +1388,6 @@ pub(crate) fn check_lane_meter(
     use crate::accounts::state::{
         parse_snapshot, parse_usage, DEFAULT_THRESHOLD_PCT, DEFAULT_USAGE_TTL_SECONDS,
     };
-    use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
     if !crate::accounts::usage::LANE_VENDORS.contains(&provider) {
         return Ok(());
     }
@@ -1406,26 +1408,35 @@ pub(crate) fn check_lane_meter(
     let Some(window) = meter_binding_window(&snap, now, DEFAULT_THRESHOLD_PCT) else {
         return Ok(());
     };
-    let resets = window.resets_at.map(chrono_like_iso);
     warnings.push(format!(
         "spawn-gate: provider lane {provider} {} window is {:.0}% used; refusing; no worker launched",
         window.label, window.used_pct
     ));
-    Err(Refusal::with_receipt(
-        EXIT_PROVIDER_CAP,
+    Err(meter_refusal(provider, window, snap.probed_at))
+}
+
+/// The meter arm's refusal: the receipt whose verdict line the eval runner
+/// reads back to hold a seat.
+pub(crate) fn meter_refusal(
+    provider: &str,
+    window: &crate::accounts::state::Window,
+    read_at: f64,
+) -> crate::spawn_gate::Refusal {
+    crate::spawn_gate::Refusal::with_receipt(
+        crate::spawn_gate::EXIT_PROVIDER_CAP,
         serde_json::json!({
             "status": "refused",
             "reason": "provider_meter_low",
             "provider": provider,
             "window": window.label,
             "used_pct": window.used_pct,
-            "threshold_pct": DEFAULT_THRESHOLD_PCT,
+            "threshold_pct": crate::accounts::state::DEFAULT_THRESHOLD_PCT,
             "resets_at": window.resets_at,
-            "resets_at_iso": resets,
-            "read_at": snap.probed_at,
+            "resets_at_iso": window.resets_at.map(chrono_like_iso),
+            "read_at": read_at,
             "remedy": "read fno config accounts usage --refresh; dispatch resumes when the window resets",
         }),
-    ))
+    )
 }
 
 fn runtime_state_payload(config_cwd: &Path) -> Value {
