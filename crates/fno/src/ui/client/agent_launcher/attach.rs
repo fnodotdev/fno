@@ -16,23 +16,53 @@ const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 /// One harness's attach forms: `mention` appends ` @<path>` to the message,
 /// `path` appends the bare path, a `--flag` rides argv as `<flag> <path>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Forms {
+    #[serde(default)]
     pub file: Option<String>,
+    #[serde(default)]
     pub image: Option<String>,
 }
 
 impl Forms {
+    /// The row's `attach` table, typed. An absent or malformed table offers
+    /// no attach row; fno-agent's strict parse refuses a malformed one first.
     pub(crate) fn parse(caps: &toml::Value) -> Self {
-        let form = |key: &str| {
-            caps.get("attach")
-                .and_then(|a| a.get(key))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        };
-        Self {
-            file: form("file"),
-            image: form("image"),
+        caps.clone()
+            .try_into::<Row>()
+            .map(|r| r.attach)
+            .unwrap_or_default()
+    }
+}
+
+/// The one key of a capability row this module reads.
+#[derive(serde::Deserialize)]
+struct Row {
+    #[serde(default)]
+    attach: Forms,
+}
+
+/// Why an attachment cannot ride the launch; the draft survives each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AttachError {
+    NoPath,
+    Remote,
+    NotFound(String),
+    NoForm { harness: String, kind: &'static str },
+    UnknownForm { harness: String, form: String },
+}
+
+impl std::fmt::Display for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPath => f.write_str("attach needs a path; type one after the pill"),
+            Self::Remote => f.write_str("attachments need a local launch; drop the attach pill"),
+            Self::NotFound(p) => write!(f, "attachment not found: {p}"),
+            Self::NoForm { harness, kind } => write!(f, "{harness} takes no {kind} attachments"),
+            Self::UnknownForm { harness, form } => {
+                write!(f, "{harness}: unknown attach form {form:?}")
+            }
         }
     }
 }
@@ -79,26 +109,29 @@ pub(crate) fn apply(
     remote: bool,
     message: &mut String,
     flags: &mut Vec<String>,
-) -> Result<(), String> {
+) -> Result<(), AttachError> {
     for (pill, value) in pills {
         if pill != PILL {
             continue;
         }
         let Some(typed) = value.as_deref().filter(|v| !v.is_empty()) else {
-            return Err("attach needs a path; type one after the pill".to_string());
+            return Err(AttachError::NoPath);
         };
         if remote {
-            return Err("attachments need a local launch; drop the attach pill".to_string());
+            return Err(AttachError::Remote);
         }
         let path = resolve(typed, cwd);
         if !path.is_file() {
-            return Err(format!("attachment not found: {typed}"));
+            return Err(AttachError::NotFound(typed.to_string()));
         }
         let image = is_image(&path);
         let form = if image { &forms.image } else { &forms.file };
         let kind = if image { "image" } else { "file" };
         let Some(form) = form.as_deref() else {
-            return Err(format!("{harness} takes no {kind} attachments"));
+            return Err(AttachError::NoForm {
+                harness: harness.to_string(),
+                kind,
+            });
         };
         let abs = path.to_string_lossy().into_owned();
         match form {
@@ -108,7 +141,12 @@ pub(crate) fn apply(
                 flags.push(flag.to_string());
                 flags.push(abs);
             }
-            other => return Err(format!("{harness}: unknown attach form {other:?}")),
+            other => {
+                return Err(AttachError::UnknownForm {
+                    harness: harness.to_string(),
+                    form: other.to_string(),
+                })
+            }
         }
     }
     Ok(())
@@ -210,7 +248,7 @@ mod tests {
             &mut flags,
         )
         .unwrap_err();
-        assert_eq!(err, "attachment not found: /no/such/file.txt");
+        assert_eq!(err.to_string(), "attachment not found: /no/such/file.txt");
 
         let (_dir, path) = png();
         let pills = vec![(PILL.to_string(), Some(path))];
@@ -224,6 +262,6 @@ mod tests {
             &mut flags,
         )
         .unwrap_err();
-        assert_eq!(err, "pi takes no image attachments");
+        assert_eq!(err.to_string(), "pi takes no image attachments");
     }
 }

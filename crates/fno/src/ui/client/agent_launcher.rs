@@ -1426,7 +1426,8 @@ pub(crate) fn prepare_for(
         l.draft.host.is_some(),
         &mut message,
         &mut extra_flags,
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     crate::dispatch_launch::validate_extra_flags(&extra_flags)?;
     // The launch check: a provider-pinned pick whose key does not resolve
     // (env var, then api_key_file) refuses pre-wire naming the env var.
