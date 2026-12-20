@@ -551,6 +551,7 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
     // The switch fails after a change; the rollback's first list times out and is read again.
     fake.fail_as_timeout = false;
     fake.fail = Some(("codex plugin add fno@fno --json".into(), 1));
+    fake.calls.clear();
     let mut slow_once = true;
     let home = fake.live.clone();
     let req = Request {
@@ -580,6 +581,7 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
     )
     .unwrap_err();
     assert_eq!(err.stage, "plugin-add");
+    assert!(!slow_once, "the rollback list timed out and was read again");
     assert!(!receipt_path(&home).exists());
 }
 

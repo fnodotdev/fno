@@ -1836,7 +1836,8 @@ pub fn run_release(json: bool) -> i32 {
     }
     let req = Request {
         channel: "release",
-        refresh: false,
+        // A stale install keeps its marketplace, so only a refresh moves it.
+        refresh: verdict["status"] == "stale",
         source: None,
         validate_candidate: true,
     };
