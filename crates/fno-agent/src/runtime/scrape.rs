@@ -5,9 +5,9 @@
 //! inside-leg hook (foreign CLIs, partial-lifecycle agents) dropped to bare
 //! alive/dead. This module restores a screen-read fallback: for each
 //! registry row that is mux-hosted AND hook-less, the daemon reads the pane's
-//! rendered screen through the mux script API (`fno mux pane ls/read --json`,
-//! the same one-shot control commands scripts use - no mux proto change, no
-//! fno-agent<->fno crate dependency in either direction), evaluates the
+//! rendered screen through the in-process mux control client
+//! (`runtime::mux_client`: the `PaneLs` and `PaneRead` commands
+//! `fno mux pane ls/read` send, with no `fno` launch), evaluates the
 //! provider's detection manifest ([`crate::manifest`]) against it, and stores
 //! the verdict as [`state::ScreenStateReport`] on the row.
 //!
@@ -26,9 +26,7 @@
 //! so the badge degrades to liveness rather than pinning a stale state; a
 //! dead daemon's last verdict ages out via the reader-side TTL.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::BTreeMap;
-use std::process::Command;
 
 use serde_json::json;
 
@@ -224,91 +222,41 @@ fn is_executable_file(p: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// One row of `fno mux pane ls --json`: the pane id, its OSC title, and the
-/// registry identity the mux joined to it.
+/// One pane listing row: the pane id, its OSC title, and the registry
+/// identity the mux joined to it.
 pub(crate) struct PaneLsRow {
     pub pane_id: u64,
     pub title: Option<String>,
     pub fno_id: Option<String>,
 }
 
-/// `fno mux pane ls --server <s> --json` -> one row per pane. `session: None`
-/// resolves the ambient/default server (the lead-checkin prompt reader reads
-/// the shared fleet server without naming it). `None` comes back when the
-/// server is unreachable (no server, skewed binary, bad output) - the caller
-/// treats that as "no panes", which clears verdicts: panes live in the server
-/// process, so an unanswerable server has no live panes to badge.
-///
-/// ponytail: no subprocess timeout - the mux CLI bounds its own socket
-/// reads/writes, so a wedged server errors instead of hanging; a hung
-/// FNO_BIN stalls only this sweep thread (the in-flight gate skips further
-/// sweeps rather than piling them up).
-pub(crate) fn mux_pane_ls(bin: &std::ffi::OsStr, session: Option<&str>) -> Option<Vec<PaneLsRow>> {
-    // One socket round trip, no `fno` launch; the subprocess below answers
-    // only when the client could not (dir unset, server unreachable).
-    if let Some(panes) = crate::runtime::mux_client::pane_ls(session) {
-        return Some(
-            panes
-                .into_iter()
-                .map(|p| PaneLsRow {
-                    pane_id: p.pane_id,
-                    title: p.title,
-                    fno_id: p.fno_id.filter(|s| !s.is_empty()),
-                })
-                .collect(),
-        );
-    }
-    let mut cmd = Command::new(bin);
-    cmd.arg("mux").arg("pane").arg("ls");
-    if let Some(session) = session {
-        cmd.arg("--server").arg(session);
-    }
-    cmd.arg("--json");
-    let out = cmd.output_bounded(LOCAL_SECS).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let panes: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).ok()?;
+/// The server's pane listing, one row per pane, through the in-process
+/// control client (no `fno` launch). `session: None` resolves the
+/// ambient/default server (the lead-checkin prompt reader reads the shared
+/// fleet server without naming it). `None` comes back when the server is
+/// unreachable or `FNO_MUX_DIR` is unset - the caller treats that as "no
+/// panes", which clears verdicts: panes live in the server process, so an
+/// unanswerable server has no live panes to badge. There is no `fno mux`
+/// fallback: a server the socket cannot reach is one the CLI cannot reach
+/// either, and every sweep would pay a launch to learn that again.
+pub(crate) fn mux_pane_ls(session: Option<&str>) -> Option<Vec<PaneLsRow>> {
+    let panes = crate::runtime::mux_client::pane_ls(session)?;
     Some(
         panes
-            .iter()
-            .filter_map(|p| {
-                Some(PaneLsRow {
-                    pane_id: p.get("pane_id")?.as_u64()?,
-                    title: p.get("title").and_then(|t| t.as_str()).map(String::from),
-                    fno_id: p
-                        .get("fno_id")
-                        .and_then(|t| t.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(String::from),
-                })
+            .into_iter()
+            .map(|p| PaneLsRow {
+                pane_id: p.pane_id,
+                title: p.title,
+                fno_id: p.fno_id.filter(|s| !s.is_empty()),
             })
             .collect(),
     )
 }
 
-/// `fno mux pane read <pane> [--server <s>] --json` -> the pane's rendered
-/// grid text. `None` on any failure (dead pane, unreachable server).
-pub(crate) fn mux_pane_read(
-    bin: &std::ffi::OsStr,
-    session: Option<&str>,
-    pane: u64,
-) -> Option<String> {
-    if let Some(text) = crate::runtime::mux_client::pane_read(session, pane) {
-        return Some(text);
-    }
-    let mut cmd = Command::new(bin);
-    cmd.arg("mux").arg("pane").arg("read").arg(pane.to_string());
-    if let Some(session) = session {
-        cmd.arg("--server").arg(session);
-    }
-    cmd.arg("--json");
-    let out = cmd.output_bounded(LOCAL_SECS).ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let reply: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    reply.get("text")?.as_str().map(String::from)
+/// The pane's rendered grid text through the in-process control client.
+/// `None` on any failure (dead pane, unreachable server, unset dir).
+pub(crate) fn mux_pane_read(session: Option<&str>, pane: u64) -> Option<String> {
+    crate::runtime::mux_client::pane_read(session, pane)
 }
 
 /// What the locked write should do for one row, re-checked under the registry
@@ -344,7 +292,7 @@ fn write_disposition(e: &state::RegistryEntry, expect_ref: &(String, u64)) -> Wr
 
 /// One sweep pass: load -> filter -> read screens -> evaluate -> batch the
 /// changed rows into one locked registry write. Synchronous by design (file
-/// IO + subprocesses); the daemon runs it under `spawn_blocking` off the
+/// IO + socket round trips); the daemon runs it under `spawn_blocking` off the
 /// idle tick, gated so at most one sweep is in flight.
 ///
 /// `notify_on_blocked` (config.mux.notify_on_blocked) fires one OS
@@ -358,7 +306,6 @@ pub fn scrape_sweep(home: &AgentsHome, emitter: &EventEmitter, notify_on_blocked
     if targets.is_empty() {
         return;
     }
-    let bin = fno_bin();
     let override_dir = home.manifests_dir();
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -397,14 +344,14 @@ pub fn scrape_sweep(home: &AgentsHome, emitter: &EventEmitter, notify_on_blocked
         };
         let panes = sessions
             .entry(t.session.clone())
-            .or_insert_with(|| mux_pane_ls(&bin, Some(&t.session)));
+            .or_insert_with(|| mux_pane_ls(Some(&t.session)));
         let evidence = panes
             .as_ref()
             .and_then(|p| p.iter().find(|r| r.pane_id == t.pane_id))
             .map(|row| {
                 (
                     row.title.clone(),
-                    mux_pane_read(&bin, Some(&t.session), t.pane_id),
+                    mux_pane_read(Some(&t.session), t.pane_id),
                 )
             });
         let decision = match evidence {

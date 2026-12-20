@@ -1140,3 +1140,38 @@ fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pane_liveness_reads_the_listing_and_an_unread_mux_never_reads_dead() {
+    let listing = |ids: &[u64]| -> Option<Vec<fno_proto::PaneInfo>> {
+        Some(
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "pane_id": id, "squad_id": 1, "tab_id": 1, "cwd": "/w",
+                        "child_pid": null, "title": null
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(pane_alive_in(listing(&[3, 7]), 7), Ok(true));
+    assert_eq!(pane_alive_in(listing(&[3]), 7), Ok(false));
+    assert_eq!(
+        pane_alive_in(listing(&[]), 7),
+        Err(()),
+        "an empty listing proves nothing"
+    );
+    assert_eq!(pane_alive_in(None, 7), Err(()));
+
+    // With FNO_MUX_DIR unset the in-process client answers nothing, so the
+    // probe stays undecidable and the caller keeps the row.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let _mux = crate::claims::EnvVarGuard::unset("FNO_MUX_DIR");
+    assert_eq!(mux_pane_alive("main", 7), Err(()));
+}

@@ -13,8 +13,7 @@ use crate::harness::Harness;
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -33,10 +32,6 @@ const UNKNOWN_RESET_HOLD_S: i64 = 5 * 3600;
 /// the lane cap by 2 for the 5-hour window that follows the recorded one,
 /// so the refilled pool is not drained flat again the moment it unlocks.
 const QUOTA_PENALTY_WINDOW_S: f64 = 5.0 * 3600.0;
-
-/// Pane-probe wall-clock budget: the shared mux subprocess bound
-/// (mux_spawn._MUX_SUBPROCESS_TIMEOUT_S).
-const PANE_PROBE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The coerced per-provider lane caps. The legacy `max_lanes` spelling is
 /// lifted to `provider_limits` by the config loader and is not read here;
@@ -241,92 +236,25 @@ fn built_in_subagents(provider: &str) -> Option<i64> {
 }
 
 // ---------------------------------------------------------------------------
-// Pane liveness: one seam crossing, through the pane owner's own command
+// Pane liveness: one control round trip to the pane owner's server
 // ---------------------------------------------------------------------------
 
 /// Exact pane liveness for a registry row's mux ref: `Ok(true/false)` decided,
-/// `Err(())` when the mux could not answer (the caller refuses — unreadable is
-/// not absent). Shells `fno mux pane wait` the way `mux_spawn._mux_pane_alive`
-/// does: exit 12 = the pane exited, 0/11 = alive; anything else is ambiguous,
-/// and the authoritative pane listing decides. An EMPTY listing is
-/// undecidable, never "gone": only a listing naming at least one OTHER pane
-/// proves the server answered with real content.
+/// `Err(())` when the mux could not answer (the caller refuses: unreadable is
+/// not absent). One in-process `PaneLs` round trip, no `fno` launch: the
+/// server keeps a pane in its listing until the pane is reaped, which is the
+/// same fact `pane wait --timeout 0` answered. An EMPTY listing is
+/// undecidable, never "gone": only a listing naming at least one pane proves
+/// the server answered with real content. An unset `FNO_MUX_DIR` or a server
+/// that does not answer is undecidable too.
 pub(crate) fn mux_pane_alive(session: &str, pane_id: u64) -> Result<bool, ()> {
-    let code = match pane_probe_code(session, pane_id) {
-        Some(code) => code,
-        None => return Err(()),
-    };
-    match code {
-        12 => return Ok(false),
-        0 | 11 => return Ok(true),
-        _ => {}
-    }
-    // Ambiguous exit: ask the listing. A listing that cannot be read or names
-    // no pane at all is undecidable (None), never a death.
-    let out = match run_with_budget(
-        Command::new(crate::scrape::fno_bin())
-            .args(["mux", "pane", "ls", "--server", session, "--json"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    ) {
-        Some(out) => out,
-        None => return Err(()),
-    };
-    if !out.status.success() {
-        return Err(());
-    }
-    let rows: Value = match serde_json::from_slice(&out.stdout) {
-        Ok(rows) => rows,
-        Err(_) => return Err(()),
-    };
-    let rows = match rows.as_array() {
-        Some(rows) if !rows.is_empty() => rows,
-        _ => return Err(()),
-    };
-    Ok(!rows
-        .iter()
-        .any(|r| r.get("pane_id").and_then(Value::as_u64) == Some(pane_id)))
+    pane_alive_in(crate::runtime::mux_client::pane_ls(Some(session)), pane_id)
 }
 
-/// Run `fno mux pane wait` under the probe budget. `None` = the probe never
-/// answered (spawn failure or deadline miss), which is undecidable.
-fn pane_probe_code(session: &str, pane_id: u64) -> Option<i32> {
-    let pane_id = pane_id.to_string();
-    let mut cmd = Command::new(crate::scrape::fno_bin());
-    cmd.args([
-        "mux",
-        "pane",
-        "wait",
-        "--server",
-        session,
-        &pane_id,
-        "--timeout",
-        "0",
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    run_with_budget(&mut cmd).map(|out| out.status.code().unwrap_or(-1))
-}
-
-/// Spawn a child, bound its whole run to `PANE_PROBE_BUDGET`, and reap it.
-fn run_with_budget(cmd: &mut Command) -> Option<std::process::Output> {
-    let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + PANE_PROBE_BUDGET;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+fn pane_alive_in(panes: Option<Vec<fno_proto::PaneInfo>>, pane_id: u64) -> Result<bool, ()> {
+    match panes {
+        Some(panes) if !panes.is_empty() => Ok(panes.iter().any(|p| p.pane_id == pane_id)),
+        _ => Err(()),
     }
 }
 
