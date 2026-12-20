@@ -63,8 +63,8 @@ impl Fault {
 }
 
 pub(crate) trait Transport: Send + Sync {
-    /// The user's token, `secs` bounding any process the lookup needs.
-    fn token(&self, secs: u64) -> Option<String>;
+    /// The user's token, read without launching a process.
+    fn token(&self) -> Option<String>;
     /// The installation token for a read argv, when the App sees the repo.
     fn app_token(&self, args: &[String], cwd: &Path) -> Option<String>;
     fn send(&self, request: &Request, secs: u64) -> Result<Response, Fault>;
@@ -129,7 +129,7 @@ fn serve_with(cmd: &Command, secs: u64, transport: &dyn Transport) -> Option<Out
     if path.contains('{') {
         return None;
     }
-    let (token, channel) = pick_token(cmd, &args, &cwd, transport, secs, &call)?;
+    let (token, channel) = pick_token(cmd, &args, &cwd, transport, &call)?;
     let mut pages: Vec<Response> = Vec::new();
     let mut target = format!("/{path}");
     for _ in 0..PAGE_CAP {
@@ -176,7 +176,6 @@ fn pick_token(
     args: &[String],
     cwd: &Path,
     transport: &dyn Transport,
-    secs: u64,
     call: &Call,
 ) -> Option<(String, &'static str)> {
     let placed = cmd.get_envs().find_map(|(key, value)| {
@@ -192,7 +191,7 @@ fn pick_token(
             return Some((token, "app"));
         }
     }
-    transport.token(secs).map(|token| (token, "user"))
+    transport.token().map(|token| (token, "user"))
 }
 
 fn finished(code: i32, stdout: String, stderr: String) -> Output {
@@ -510,9 +509,9 @@ fn parse_pr_merge(args: &[String]) -> Option<Call> {
 struct HttpsTransport;
 
 impl Transport for HttpsTransport {
-    fn token(&self, secs: u64) -> Option<String> {
+    fn token(&self) -> Option<String> {
         static TOKEN: OnceLock<Option<String>> = OnceLock::new();
-        TOKEN.get_or_init(|| read_user_token(secs)).clone()
+        TOKEN.get_or_init(read_user_token).clone()
     }
 
     fn app_token(&self, args: &[String], cwd: &Path) -> Option<String> {
@@ -680,29 +679,33 @@ fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
 /// GH_TOKEN, GITHUB_TOKEN, then one bounded `gh auth token`. Resolved once per process: the
 /// one launch a machine without a token variable pays, where the merge flow once paid one
 /// per read.
-/// A stand-in `gh` answers `auth token` with whatever it prints. Only a
-/// bare run of word characters is a token; anything else sends the call to
-/// that `gh`.
-fn token_shaped(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
-fn read_user_token(secs: u64) -> Option<String> {
+/// GH_TOKEN, GITHUB_TOKEN, then a token gh keeps in hosts.yml. Never a
+/// `gh auth token` launch: the launch is the cost this door removes, and a
+/// stand-in `gh` on PATH would see an extra call. A keychain install exports
+/// `GH_TOKEN` once to use the door.
+fn read_user_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(token) = std::env::var(key).ok().filter(|t| !t.trim().is_empty()) {
             return Some(token.trim().to_string());
         }
     }
-    let mut cmd = Command::new("gh");
-    cmd.args(["auth", "token"])
-        .stdin(std::process::Stdio::null());
-    crate::bounded_cmd::output_with_timeout(cmd, secs.max(5))
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|token| token_shaped(token))
+    let dir = std::env::var_os("GH_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(|d| Path::new(&d).join("gh")))
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config/gh")))?;
+    let text = std::fs::read_to_string(dir.join("hosts.yml")).ok()?;
+    let mut in_github = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            in_github = line.trim_end() == "github.com:";
+        } else if in_github {
+            if let Some(value) = line.trim().strip_prefix("oauth_token:") {
+                let token = value.trim().trim_matches(|c| c == '"' || c == '\'');
+                return (!token.is_empty()).then(|| token.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

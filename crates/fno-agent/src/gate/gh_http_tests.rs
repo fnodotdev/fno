@@ -12,7 +12,7 @@ struct Fake {
 }
 
 impl Transport for Fake {
-    fn token(&self, _secs: u64) -> Option<String> {
+    fn token(&self) -> Option<String> {
         Some("user-token".to_string())
     }
     fn app_token(&self, _args: &[String], _cwd: &Path) -> Option<String> {
