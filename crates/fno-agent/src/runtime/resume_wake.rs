@@ -790,7 +790,7 @@ where
         // re-created above (the relaunch's own mechanical proof), and a
         // fresh roster row publishes its pid a beat after its state.
         if plan.mechanism == "bg-resume" {
-            let roster = crate::claude_roster::read_all_agents();
+            let roster = crate::claude_roster::read_all_agents_fresh();
             if let Some(row) = roster.find(&plan.short_id) {
                 if row.has_live_process(roster.carries_pids())
                     || row.state.as_deref() == Some("working")

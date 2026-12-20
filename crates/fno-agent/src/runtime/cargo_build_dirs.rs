@@ -1877,7 +1877,7 @@ pub fn reclaim_idle_trees(root: &Path, apply: bool, now: SystemTime) -> IdleTree
             crate::state::load_registry(&home.registry_json())
                 .map_err(|_| "registry-unread".to_string())
         });
-    let roster = crate::claude_roster::read_all_agents_union();
+    let roster = crate::claude_roster::read_all_agents_union_fresh();
     let grace_secs = crate::agents_config::retire_grace_secs(root) as i64;
     idle_trees_with(
         root,

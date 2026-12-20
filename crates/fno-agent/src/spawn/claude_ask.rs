@@ -2732,7 +2732,7 @@ fn answer_thread_prompt(
     // A key typed at a worker with no prompt showing becomes a stray turn,
     // so the agents listing must name the wait (the same predicate the
     // prompt-wait watch reads).
-    let showing = crate::claude_roster::read_all_agents_union()
+    let showing = crate::claude_roster::read_all_agents_union_fresh()
         .find(&short)
         .and_then(|row| row.waiting_for.clone())
         .map(|w| w.to_ascii_lowercase().contains("permission"))

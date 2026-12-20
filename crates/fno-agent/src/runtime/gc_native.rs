@@ -126,11 +126,11 @@ pub(crate) fn apply_active_surface_removal(e: &RegistryEntry) -> CascadeOutcome 
     // the rm handler: the pre-check, the removal and the post-read must see
     // the same listing generation, and a claude arm without a snapshot is a
     // panic the caller cannot recover from.
-    let snapshot = crate::claude_roster::read_all_agents_union();
+    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
     cascade_harness_session_result_with(
         e,
         Some(&snapshot),
-        &crate::claude_roster::read_all_agents_union,
+        &crate::claude_roster::read_all_agents_union_fresh,
         &|short_id| {
             let dir = crate::claude_roster::removal_config_dir(
                 &snapshot,
