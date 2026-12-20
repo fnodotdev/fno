@@ -56,6 +56,7 @@ fn reentry_mechanism_answers_the_plan_mechanism() {
     crate::state::update_registry(&home.registry_json(), |registry| {
         registry.entries.push(crate::state::RegistryEntry {
             name: "12345678".into(),
+            harness: Some("claude".into()),
             harness_session_id: Some(uuid.into()),
             ..Default::default()
         });
