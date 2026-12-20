@@ -13,6 +13,7 @@
 
 #![cfg_attr(test, allow(dead_code))]
 
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -225,11 +226,36 @@ fn observe(response: &Response) {
 }
 
 fn message_of(response: &Response) -> String {
-    serde_json::from_str::<Value>(&response.body)
+    #[derive(Deserialize)]
+    struct Body {
+        #[serde(default)]
+        message: String,
+    }
+    serde_json::from_str::<Body>(&response.body)
         .ok()
-        .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
+        .map(|b| b.message)
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| response.reason.clone())
+}
+
+#[derive(Deserialize, Default)]
+struct PullHead {
+    #[serde(default, rename = "ref")]
+    name: String,
+    #[serde(default)]
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct PullFacts {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    merged: bool,
+    #[serde(default)]
+    merged_at: Option<String>,
+    #[serde(default)]
+    head: PullHead,
 }
 
 fn http_failure(call: &Call, response: &Response, channel: &str) -> Output {
@@ -279,25 +305,21 @@ fn render(call: &Call, pages: &[Response]) -> Result<String, Fault> {
     match &call.shape {
         Shape::PrMerge => Ok(String::new()),
         Shape::PrView(fields) => {
-            let pr: Value = serde_json::from_str(&first.body)
+            let pr: PullFacts = serde_json::from_str(&first.body)
                 .map_err(|e| failed(format!("pull request read was not JSON: {e}")))?;
+            let state = if pr.merged || pr.merged_at.is_some() {
+                "MERGED".to_string()
+            } else {
+                pr.state.to_uppercase()
+            };
             let mut out = Map::new();
             for field in fields {
                 let value = match field.as_str() {
-                    "headRefName" => pr.pointer("/head/ref").cloned(),
-                    "headRefOid" => pr.pointer("/head/sha").cloned(),
-                    _ => {
-                        let merged = pr.get("merged").and_then(Value::as_bool) == Some(true)
-                            || pr.get("merged_at").is_some_and(|v| !v.is_null());
-                        let state = pr.get("state").and_then(Value::as_str);
-                        Some(json!(if merged {
-                            "MERGED".to_string()
-                        } else {
-                            state.unwrap_or_default().to_uppercase()
-                        }))
-                    }
+                    "headRefName" => json!(pr.head.name),
+                    "headRefOid" => json!(pr.head.sha),
+                    _ => json!(state),
                 };
-                out.insert(field.clone(), value.unwrap_or(Value::Null));
+                out.insert(field.clone(), value);
             }
             Ok(format!("{}\n", Value::Object(out)))
         }
