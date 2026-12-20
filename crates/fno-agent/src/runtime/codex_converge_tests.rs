@@ -152,8 +152,10 @@ impl Fake {
                 }));
                 let flag = |name: &str| {
                     a.windows(2)
-                        .filter(|w| w[0] == name)
-                        .map(|w| w[1])
+                        .filter_map(|w| match w {
+                            [k, v] if *k == name => Some(*v),
+                            _ => None,
+                        })
                         .collect::<Vec<_>>()
                 };
                 let git_ref = flag("--ref").first().copied();
@@ -494,7 +496,7 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
     let config = "[model]\nname = \"keep\"\n";
     stable_machine(&mut fake, config);
     let verdict = inspect_with(&mut fake);
-    assert_eq!(verdict["status"], "stale");
+    assert_eq!(verdict.pointer("/status"), Some(&json!("stale")));
     let before = fingerprint(&fake.homes[&fake.live].clone().into_state());
 
     fake.fail = Some(("codex plugin add fno@fno --json".into(), 1));
@@ -523,11 +525,8 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
     let live = fake.live_calls();
     assert!(live.iter().any(|c| c.contains("marketplace remove fno")));
     assert!(!live.iter().any(|c| c.contains("upgrade")), "{live:?}");
-    let doc: toml::Table = fs::read_to_string(fake.live.join("config.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(doc["model"]["name"].as_str(), Some("keep"));
+    let kept = fs::read_to_string(fake.live.join("config.toml")).unwrap();
+    assert!(kept.contains("[model]\nname = \"keep\""), "{kept}");
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
 }
 

@@ -1837,7 +1837,7 @@ pub fn run_release(json: bool) -> i32 {
     let req = Request {
         channel: "release",
         // A stale install keeps its marketplace, so only a refresh moves it.
-        refresh: verdict["status"] == "stale",
+        refresh: verdict.pointer("/status").and_then(Value::as_str) == Some("stale"),
         source: None,
         validate_candidate: true,
     };
