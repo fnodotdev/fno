@@ -1,3 +1,5 @@
+#![allow(clippy::indexing_slicing)]
+
 use super::*;
 
 fn scratch_home(dir: &Path) -> (AgentsHome, PathBuf) {
