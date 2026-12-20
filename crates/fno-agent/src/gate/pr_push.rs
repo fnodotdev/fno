@@ -105,18 +105,16 @@ pub(crate) fn run_labeled(
     }
 }
 
-/// A `gh api` read through [`crate::gate::gh_curl`] when it can answer,
-/// else the gh spawn. Only the bare `gh` name qualifies: a caller that names
+/// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
+/// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
 /// another binary (a test's staged fake) always gets that binary.
-fn read_gh(gh_bin: &str, args: &[&str], cwd: &Path) -> Result<(bool, String, String), String> {
-    if gh_bin == "gh" {
-        let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
-        let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
-        if let Some(answer) = crate::gate::gh_curl::get(cwd, &literal, READ_TIMEOUT) {
-            return Ok(answer);
-        }
+fn curl_read(gh_bin: &str, args: &[&str], cwd: &Path) -> Option<(bool, String, String)> {
+    if gh_bin != "gh" {
+        return None;
     }
-    run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)
+    let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
+    let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
+    crate::gate::gh_curl::get(cwd, &literal, READ_TIMEOUT)
 }
 
 /// Process-wide memo of each cwd's resolved `owner/repo`, so a heal tick
@@ -197,7 +195,10 @@ pub(crate) fn gh_api(
             if let Some(door_path) = door_path(cwd, path) {
                 let (ok, body, err) =
                     crate::gh_etag::conditional_api_get(cwd, &door_path, |args| {
-                        let (ok, out, err) = read_gh(gh_bin, args, cwd)?;
+                        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+                            Some(answer) => answer,
+                            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+                        };
                         Ok((ok, out.into_bytes(), err))
                     })?;
                 if ok {
@@ -211,7 +212,10 @@ pub(crate) fn gh_api(
         }
         let mut args: Vec<&str> = vec!["api", "--allow-escape-sequences", path];
         args.extend_from_slice(extra);
-        let (ok, out, err) = read_gh(gh_bin, &args, cwd)?;
+        let (ok, out, err) = match curl_read(gh_bin, &args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?,
+        };
         if ok {
             return Ok(out);
         }
@@ -276,7 +280,10 @@ pub(crate) fn gh_api_pages_conditional(
             .map_err(|e| format!("gh api {path} pages unserializable: {e}"))
     };
     let spawn = |args: &[&str]| -> Result<(bool, Vec<u8>, String), String> {
-        let (ok, out, err) = read_gh(gh_bin, args, cwd)?;
+        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+        };
         Ok((ok, out.into_bytes(), err))
     };
     let (ok, raw, err) =
