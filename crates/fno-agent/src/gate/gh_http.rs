@@ -680,6 +680,16 @@ fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
 /// GH_TOKEN, GITHUB_TOKEN, then one bounded `gh auth token`. Resolved once per process: the
 /// one launch a machine without a token variable pays, where the merge flow once paid one
 /// per read.
+/// A stand-in `gh` answers `auth token` with whatever it prints. Only a
+/// bare run of word characters is a token; anything else sends the call to
+/// that `gh`.
+fn token_shaped(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 fn read_user_token(secs: u64) -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(token) = std::env::var(key).ok().filter(|t| !t.trim().is_empty()) {
@@ -692,7 +702,7 @@ fn read_user_token(secs: u64) -> Option<String> {
     crate::bounded_cmd::output_with_timeout(cmd, secs.max(5))
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|token| !token.is_empty())
+        .filter(|token| token_shaped(token))
 }
 
 #[cfg(test)]

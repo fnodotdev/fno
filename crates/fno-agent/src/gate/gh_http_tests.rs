@@ -109,13 +109,11 @@ fn merge_flow_reads_and_writes_launch_no_gh() {
     init_repo(work.path());
     let stub = tempfile::tempdir().unwrap();
     let launches = stub.path().join("launches");
-    let script = stub.path().join("gh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\necho x >> '{}'\nexit 9\n", launches.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::write_exec_stub(
+        stub.path(),
+        "gh",
+        &format!("#!/bin/sh\necho x >> '{}'\nexit 9\n", launches.display()),
+    );
     let path = format!(
         "{}:{}",
         stub.path().display(),
