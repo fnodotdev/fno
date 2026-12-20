@@ -510,7 +510,8 @@ pub(crate) fn codex_output_is_error(text: &str) -> bool {
 }
 
 /// True when the output carries at least one `exit_code` and every one is 0.
-/// A clean exit is never a refusal, whatever the text prints.
+/// A clean exit clears usage text only: a piped command (`fno x | tail`)
+/// exits 0 after a real refusal, so callers must not clear other buckets.
 pub(crate) fn codex_output_exited_clean(text: &str) -> bool {
     static EXIT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = EXIT.get_or_init(|| {
