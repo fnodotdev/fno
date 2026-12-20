@@ -94,7 +94,11 @@ fn typed_read_prints_what_the_full_read_prints_in_every_mode() {
     let full = crate::loopcheck::event_lines(&journal)
         .expect("full read")
         .join("\n");
-    let typed = |types: &[&str]| events_text_of(&journal, types).expect("typed read");
+    let typed = |types: &[&str]| {
+        crate::loopcheck::event_lines_of(&journal, types)
+            .expect("typed read")
+            .join("\n")
+    };
     assert!(typed(ATTESTATION_TYPES)
         .lines()
         .all(|l| l.contains("review_attestation")));
