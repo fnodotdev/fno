@@ -1400,7 +1400,7 @@ fn keeper_handshake(
     let reply = loop {
         // Parse whatever whole frames are already buffered.
         let mut answered = None;
-        loop {
+        'frames: loop {
             match keeper_decode(&buf) {
                 KeeperRead::NeedMore => break,
                 KeeperRead::Frame(tag, payload, used) => {
@@ -1421,6 +1421,7 @@ fn keeper_handshake(
                                 None => return Err("identify reply carries no version".into()),
                             }
                             answered = Some(value);
+                            break 'frames;
                         }
                         KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
                         KEEPER_TAG_EXITED => {
@@ -1465,7 +1466,23 @@ fn keeper_handshake(
     // Phase 2: the ring replay follows the reply in one burst; drain until
     // `quiet` of silence, but never past the deadline even when the child
     // prints without pause.
-    loop {
+    'drain: loop {
+        'frames: loop {
+            match keeper_decode(&buf) {
+                KeeperRead::NeedMore => break 'frames,
+                KeeperRead::Frame(tag, payload, used) => {
+                    buf.drain(..used);
+                    match tag {
+                        KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
+                        KEEPER_TAG_EXITED => {
+                            buf.extend_from_slice(&keeper_encode(tag, &payload));
+                            break 'drain;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let Some(left) = time_left() else {
             return Err(expired());
         };
@@ -1483,22 +1500,6 @@ fn keeper_handshake(
             Ok(n) => n,
         };
         buf.extend_from_slice(&read_buf[..n]);
-        'frames: loop {
-            match keeper_decode(&buf) {
-                KeeperRead::NeedMore => break,
-                KeeperRead::Frame(tag, payload, used) => {
-                    buf.drain(..used);
-                    match tag {
-                        KEEPER_TAG_OUTPUT => ring.extend_from_slice(&payload),
-                        KEEPER_TAG_EXITED => {
-                            buf.extend_from_slice(&keeper_encode(tag, &payload));
-                            break 'frames;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
     }
     // The reader thread inherits this fd; it needs clean blocking reads.
     // `buf` may hold a PARTIAL frame the quiet window cut in half: it must
@@ -2482,18 +2483,11 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 5];
             stream.read_exact(&mut request).unwrap();
-            stream
-                .write_all(&keeper_encode(
-                    KEEPER_TAG_IDENTIFY_REPLY,
-                    br#"{"v":1,"child_pid":123}"#,
-                ))
-                .unwrap();
-            stream
-                .write_all(&keeper_encode(KEEPER_TAG_OUTPUT, b"bad flag"))
-                .unwrap();
-            stream
-                .write_all(&keeper_encode(KEEPER_TAG_EXITED, &12i32.to_le_bytes()))
-                .unwrap();
+            let mut frames =
+                keeper_encode(KEEPER_TAG_IDENTIFY_REPLY, br#"{"v":1,"child_pid":123}"#);
+            frames.extend_from_slice(&keeper_encode(KEEPER_TAG_OUTPUT, b"bad flag"));
+            frames.extend_from_slice(&keeper_encode(KEEPER_TAG_EXITED, &12i32.to_le_bytes()));
+            stream.write_all(&frames).unwrap();
         });
         let Some((stream, _, ring, seed)) =
             keeper_handshake(&path, std::time::Duration::from_millis(100), true).unwrap()
