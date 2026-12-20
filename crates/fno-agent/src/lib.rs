@@ -141,7 +141,7 @@ pub use gate::{
     bank_pr, body_holds, canonical_check, chokepoint, chokepoint_events, ci_cadence, ci_front,
     ci_tier, ci_tier_cmd, delivery_completion, disposition_gate, distress, docs_front, docs_gate,
     effect_gate, effect_map, escalation, evidence, finalize, finalize_run_summary, fleet_incident,
-    flight_gate, gate_probes, gh_budget, gh_cache, gh_etag, gh_incident, gh_login, gh_poller,
+    flight_gate, gate_probes, gh_budget, gh_cache, gh_etag, gh_http, gh_incident, gh_login, gh_poller,
     gh_spend, github_app, green_carry, hold_label, incident_claim, install_verify, kill_criteria,
     look_hold, loop_readiness, loopcheck, main_ci, main_ci_proof, main_ci_transition, main_revert,
     merge_close, merge_command, merge_freeze, merge_gates, merge_grant, merge_hold, merge_posture,

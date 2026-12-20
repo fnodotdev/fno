@@ -1084,6 +1084,11 @@ fn output_within(cmd: std::process::Command, secs: u64) -> std::io::Result<std::
     if let Some(line) = admit_command(&cmd) {
         return Ok(refused_output(line));
     }
+    // A shape the in-process transport serves never launches gh: a launch
+    // costs seconds on a loaded machine, a request costs milliseconds.
+    if let Some(out) = crate::gh_http::serve(&cmd, secs) {
+        return Ok(out);
+    }
     let mut out = crate::pr_status::quota::dispatch_helper(cmd).output_bounded_unadmitted(secs)?;
     if !out.status.success() {
         out.stderr = name_anonymous_failure(&String::from_utf8_lossy(&out.stderr)).into_bytes();
