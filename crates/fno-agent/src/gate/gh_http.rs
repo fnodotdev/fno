@@ -537,11 +537,14 @@ fn wire(request: &Request) -> Vec<u8> {
     for (key, value) in &request.headers {
         head.push_str(&format!("{key}: {value}\r\n"));
     }
-    if let Some(body) = &request.body {
-        head.push_str(&format!(
+    match &request.body {
+        Some(body) => head.push_str(&format!(
             "Content-Type: application/json\r\nContent-Length: {}\r\n",
             body.len()
-        ));
+        )),
+        // GitHub answers 411 to a bodiless write that names no length.
+        None if request.method != "GET" => head.push_str("Content-Length: 0\r\n"),
+        None => {}
     }
     head.push_str("\r\n");
     let mut bytes = head.into_bytes();
