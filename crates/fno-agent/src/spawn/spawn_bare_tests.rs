@@ -568,7 +568,7 @@ fn seed_fence_warning_names_the_corrected_form() {
     let line = seed_fence_warning(&toks(&["do", "X"]));
     assert!(line.contains("harness argv"), "{line}");
     assert!(
-        line.contains("fno agent spawn --name <name> do X"),
+        line.contains("fno agent spawn --name <name> 'do X'"),
         "{line}"
     );
 }
