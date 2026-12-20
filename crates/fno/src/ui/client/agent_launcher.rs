@@ -18,6 +18,7 @@ use crate::clipboard::on_path;
 use crate::popup::{Anchor, NavDir, Popup, PopupRow};
 use crate::proto::agent_launch::{AgentLaunchRequest, AgentLaunchUpdate, LaunchState};
 
+pub(crate) mod attach;
 mod bang;
 pub(crate) use placement::Placement;
 pub(crate) mod card;
@@ -80,6 +81,8 @@ pub(crate) struct HarnessChoice {
     /// not installed on the capturing machine); a list of `--flag <value>`
     /// spellings.
     pub launch_flags: Option<Vec<String>>,
+    /// The capability table's attach forms; empty offers no attach row.
+    pub attach: attach::Forms,
 }
 
 impl HarnessChoice {
@@ -840,7 +843,8 @@ fn pill_argv(pills: &[(String, Option<String>)]) -> Result<Vec<String>, String> 
     for (flag, value) in pills {
         // The force pill is visual only: the request's force field carries
         // the override (journaled server-side), never a bare door flag.
-        if flag == "--force" {
+        // An attach pill maps at request build (`attach::apply`).
+        if flag == "--force" || flag == attach::PILL {
             continue;
         }
         flags.push(flag.clone());
@@ -903,6 +907,7 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
         efforts: strs(&["low", "medium", "high"]),
         permission_modes: strs(&["auto", "plan", "ask"]),
         launch_flags: None,
+        attach: attach::Forms::default(),
     };
     view.launcher_catalog = Some(CatalogOutcome::Ok(
         vec![harness("claude", &["opus", "sonnet", "haiku"]), {
@@ -1399,20 +1404,30 @@ pub(crate) fn prepare_for(
     }
     // The pills join extra_flags in order, one argv element per flag and
     // one per value, through the same validate the wire door runs.
-    let extra_flags = pill_argv(&l.draft.pills)?;
-    crate::dispatch_launch::validate_extra_flags(&extra_flags)?;
+    let mut extra_flags = pill_argv(&l.draft.pills)?;
     // The catalog stays the authority on availability: an unavailable
     // (not-installed or non-native) selection refuses pre-wire with its own
     // reason, draft intact.
     let selected = l.draft.harness();
-    match &view.launcher_catalog {
+    let forms = match &view.launcher_catalog {
         Some(CatalogOutcome::Ok(rows, _, _)) => match rows.iter().find(|r| r.name == selected) {
             Some(r) if !r.selectable() => return Err(r.reason()),
-            Some(_) => {}
+            Some(r) => r.attach.clone(),
             None => return Err(format!("harness {selected:?} is not in the catalog")),
         },
         _ => return Err("harness catalog unavailable; cannot launch".to_string()),
-    }
+    };
+    let mut message = l.draft.message.clone();
+    attach::apply(
+        &l.draft.pills,
+        &forms,
+        &selected,
+        &l.draft.cwd(),
+        l.draft.host.is_some(),
+        &mut message,
+        &mut extra_flags,
+    )?;
+    crate::dispatch_launch::validate_extra_flags(&extra_flags)?;
     // The launch check: a provider-pinned pick whose key does not resolve
     // (env var, then api_key_file) refuses pre-wire naming the env var.
     // The draft stays intact; rows with no key_env are not checked, and
@@ -1488,6 +1503,7 @@ pub(crate) fn prepare_for(
         .open_as(l.squad, l.draft.effective_placement())
         .map_err(|e| e.to_string())?;
     request.extra_flags = extra_flags;
+    request.message = message;
     request.worktree = worktree;
     request.branch = branch;
     request.force = l.draft.pills.iter().any(|(f, _)| f == "--force");
@@ -2849,6 +2865,7 @@ fn capability_rows() -> Result<Vec<HarnessChoice>, CatalogUnavailable> {
                 efforts,
                 permission_modes,
                 launch_flags,
+                attach: attach::Forms::parse(caps),
             }
         })
         .collect();
@@ -4040,6 +4057,7 @@ pub(crate) fn picker_rows(
                 return (rows, actions);
             };
             let harness = l.draft.harness();
+            attach::push_row(&mut rows, &mut actions, catalog_rows, &harness);
             // The runtime capture wins when it holds rows for this harness:
             // fresh from the installed binary's own --help, descriptions
             // beside each flag. An empty capture (binary absent, help
@@ -4860,7 +4878,7 @@ pub(crate) fn wrapped_cursor(message: &str, cursor_chars: usize, width: usize) -
 /// The footer key rule, per state: the whole grammar, one line, never
 /// replaced by the lifecycle line under it.
 impl Launcher {
-    fn keybar(&self) -> String {
+    pub(crate) fn keybar(&self) -> String {
         if matches!(self.phase, Phase::Unknown { .. } | Phase::Submitting { .. }) {
             return "^o detail \u{b7} esc cancel".to_string();
         }
@@ -4873,6 +4891,15 @@ impl Launcher {
         // Shell mode runs instead of launching: the bar names its own keys.
         if self.shell {
             return "\u{21b5} run \u{b7} \u{232b} back to \u{276f} \u{b7} ^j newline \u{b7} esc close"
+                .to_string();
+        }
+        // The open Branch picker's arrows switch its tabs, so the bar names them.
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.field == Focus::Branch)
+        {
+            return "\u{2190}/\u{2192} PR \u{b7} Branch \u{b7} Node \u{b7} \u{21b5} pick \u{b7} esc close"
                 .to_string();
         }
         // One grammar for the whole chip row: Tab moves, Enter opens the

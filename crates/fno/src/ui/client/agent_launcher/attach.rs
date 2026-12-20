@@ -1,0 +1,229 @@
+//! The `+` list's attach row: a file or an image rides the first message in
+//! the form the harness's own UI gives it, read off the capability table's
+//! `attach` key. An attachment is a pill (`attach <path>`), so the card's
+//! paint, Backspace removal and value capture need nothing new; only the
+//! request build maps it.
+
+use std::path::{Path, PathBuf};
+
+use super::{push_entry, HarnessChoice, PickerAction};
+use crate::popup::PopupRow;
+
+/// The pill an attachment rides. Never a launch flag: `pill_argv` skips it.
+pub(crate) const PILL: &str = "attach";
+
+const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// One harness's attach forms: `mention` appends ` @<path>` to the message,
+/// `path` appends the bare path, a `--flag` rides argv as `<flag> <path>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Forms {
+    pub file: Option<String>,
+    pub image: Option<String>,
+}
+
+impl Forms {
+    pub(crate) fn parse(caps: &toml::Value) -> Self {
+        let form = |key: &str| {
+            caps.get("attach")
+                .and_then(|a| a.get(key))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        };
+        Self {
+            file: form("file"),
+            image: form("image"),
+        }
+    }
+}
+
+/// The attach row, first in the flags group. A harness with no forms shows
+/// it disabled with the reason.
+pub(crate) fn push_row(
+    rows: &mut Vec<PopupRow>,
+    actions: &mut Vec<Option<PickerAction>>,
+    catalog_rows: &[HarnessChoice],
+    harness: &str,
+) {
+    let offered = catalog_rows
+        .iter()
+        .find(|r| r.name == harness)
+        .is_some_and(|r| r.attach.file.is_some() || r.attach.image.is_some());
+    let hint = if offered {
+        "add to the first message".to_string()
+    } else {
+        format!("{harness} takes no attachments")
+    };
+    push_entry(
+        rows,
+        actions,
+        "\u{2022}",
+        "attach <file or image>",
+        &hint,
+        offered,
+        offered.then(|| PickerAction::AddPill {
+            flag: PILL.to_string(),
+            picks_value: true,
+        }),
+    );
+}
+
+/// Map every attach pill onto the request: the message gains its mentions
+/// and paths, `flags` gains its argv pairs. A missing file, a remote launch,
+/// or a harness with no form for the kind refuses with the reason.
+pub(crate) fn apply(
+    pills: &[(String, Option<String>)],
+    forms: &Forms,
+    harness: &str,
+    cwd: &str,
+    remote: bool,
+    message: &mut String,
+    flags: &mut Vec<String>,
+) -> Result<(), String> {
+    for (pill, value) in pills {
+        if pill != PILL {
+            continue;
+        }
+        let Some(typed) = value.as_deref().filter(|v| !v.is_empty()) else {
+            return Err("attach needs a path; type one after the pill".to_string());
+        };
+        if remote {
+            return Err("attachments need a local launch; drop the attach pill".to_string());
+        }
+        let path = resolve(typed, cwd);
+        if !path.is_file() {
+            return Err(format!("attachment not found: {typed}"));
+        }
+        let image = is_image(&path);
+        let form = if image { &forms.image } else { &forms.file };
+        let kind = if image { "image" } else { "file" };
+        let Some(form) = form.as_deref() else {
+            return Err(format!("{harness} takes no {kind} attachments"));
+        };
+        let abs = path.to_string_lossy().into_owned();
+        match form {
+            "mention" => push_word(message, &format!("@{abs}")),
+            "path" => push_word(message, &abs),
+            flag if flag.starts_with("--") => {
+                flags.push(flag.to_string());
+                flags.push(abs);
+            }
+            other => return Err(format!("{harness}: unknown attach form {other:?}")),
+        }
+    }
+    Ok(())
+}
+
+fn push_word(message: &mut String, word: &str) {
+    if !message.is_empty() && !message.ends_with(char::is_whitespace) {
+        message.push(' ');
+    }
+    message.push_str(word);
+}
+
+fn resolve(typed: &str, cwd: &str) -> PathBuf {
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let expanded = match (typed.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(typed),
+    };
+    if expanded.is_absolute() {
+        expanded
+    } else {
+        Path::new(cwd).join(expanded)
+    }
+}
+
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forms(file: &str, image: &str) -> Forms {
+        Forms {
+            file: Some(file.to_string()),
+            image: Some(image.to_string()),
+        }
+    }
+
+    fn png() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        std::fs::write(&path, b"png").unwrap();
+        (dir, path.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn attach_claude_image_rides_the_message_as_a_mention() {
+        let (_dir, path) = png();
+        let pills = vec![(PILL.to_string(), Some(path.clone()))];
+        let (mut message, mut flags) = ("look".to_string(), Vec::new());
+        apply(
+            &pills,
+            &forms("mention", "mention"),
+            "claude",
+            "/",
+            false,
+            &mut message,
+            &mut flags,
+        )
+        .unwrap();
+        assert_eq!(message, format!("look @{path}"));
+        assert!(flags.is_empty());
+    }
+
+    #[test]
+    fn attach_codex_image_rides_its_image_flag_relative_to_cwd() {
+        let (dir, path) = png();
+        let pills = vec![(PILL.to_string(), Some("shot.png".to_string()))];
+        let (mut message, mut flags) = (String::new(), Vec::new());
+        apply(
+            &pills,
+            &forms("path", "--image"),
+            "codex",
+            &dir.path().to_string_lossy(),
+            false,
+            &mut message,
+            &mut flags,
+        )
+        .unwrap();
+        assert_eq!(flags, vec!["--image".to_string(), path]);
+        assert!(message.is_empty());
+    }
+
+    #[test]
+    fn attach_refuses_a_missing_file_and_a_harness_without_forms() {
+        let pills = vec![(PILL.to_string(), Some("/no/such/file.txt".to_string()))];
+        let (mut message, mut flags) = (String::new(), Vec::new());
+        let err = apply(
+            &pills,
+            &forms("mention", "mention"),
+            "claude",
+            "/",
+            false,
+            &mut message,
+            &mut flags,
+        )
+        .unwrap_err();
+        assert_eq!(err, "attachment not found: /no/such/file.txt");
+
+        let (_dir, path) = png();
+        let pills = vec![(PILL.to_string(), Some(path))];
+        let err = apply(
+            &pills,
+            &Forms::default(),
+            "pi",
+            "/",
+            false,
+            &mut message,
+            &mut flags,
+        )
+        .unwrap_err();
+        assert_eq!(err, "pi takes no image attachments");
+    }
+}

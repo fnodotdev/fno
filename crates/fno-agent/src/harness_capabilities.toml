@@ -71,6 +71,12 @@ launch_flags = [
   "--system-prompt <prompt>",
   "--verbose",
 ]
+# The composer's `+` attach row: how the first message carries a file or an
+# image. `mention` appends ` @<abs path>` (the form claude's own `@` picker
+# inserts; measured 2026-12-20: an `@`-mentioned png in a `-p` prompt was read
+# as the image). `path` appends the bare path. A `--flag` rides argv as
+# `<flag> <abs path>`. A row without the table offers no attach row.
+attach = { file = "mention", image = "mention" }
 resume = "native-session"
 autonomous_pane = false
 route_on_pane = true
@@ -308,6 +314,8 @@ launch_flags = [
   "--no-alt-screen",
   "--no-daemon",
 ]
+# codex's `@` search inserts a bare path; an image rides its `--image` flag.
+attach = { file = "path", image = "--image" }
 resume = "native-thread"
 # A codex thread lives on the SHARED `codex app-server daemon`, which owns it.
 # So it survives mux death AND daemon-lane death: neither process
