@@ -10189,7 +10189,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
+   "doc": "Seconds of merge-flow work before its next pre-effect stage boundary trips held, naming the stage. Lock waiting and architect judgment time have separate bounds and do not spend this ceiling. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
    "edit": "editor"
   },
   {

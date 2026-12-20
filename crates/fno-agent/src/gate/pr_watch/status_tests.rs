@@ -1,0 +1,53 @@
+use super::*;
+use serde_json::json;
+
+fn end(cut: &[&str], ran: &[&str]) -> EndRec {
+    let phase_s: serde_json::Map<String, Value> = ran
+        .iter()
+        .map(|arm| (arm.to_string(), json!(4.0)))
+        .collect();
+    EndRec::from_value(None, &json!({ "cut": cut, "phase_s": phase_s }))
+}
+
+#[test]
+fn a_fleet_tail_streak_counts_runs_and_a_lane_cut_stays_named_beside_it() {
+    let ends = vec![
+        end(&["watchdog"], &[]),
+        end(&[], &[]),
+        end(&["watchdog"], &[]),
+        end(&["watchdog"], &[]),
+    ];
+    assert_eq!(
+        cut_streak(&ends, "watchdog"),
+        3,
+        "the off-cadence tick is no run, so it neither counts nor breaks the streak"
+    );
+    let ends = vec![
+        end(&["watchdog"], &[]),
+        end(&[], &["watchdog"]),
+        end(&["watchdog"], &[]),
+    ];
+    assert_eq!(
+        cut_streak(&ends, "watchdog"),
+        1,
+        "a run that finished resets the count"
+    );
+    assert_eq!(cut_streak(&ends, "stranded"), 0);
+
+    let lane = vec!["pr_watch_merge cut: slice spent".to_string()];
+    let streak = vec![("watchdog cut: 30s".to_string(), FLEET_TAIL_CUT_STREAK)];
+    let CutReport::Unhealthy { detail, pr_lane } = cut_report(lane, streak) else {
+        panic!("a lane cut reads unhealthy");
+    };
+    assert!(pr_lane, "the lane cut keeps the late-settle claim");
+    assert!(detail.contains("pr_watch_merge cut"), "{detail}");
+    assert!(
+        detail.contains("watchdog cut: 30s (3 runs in a row)"),
+        "{detail}"
+    );
+    let one_tail_cut = vec![("stranded cut: x".to_string(), 1)];
+    assert_eq!(
+        cut_report(Vec::new(), one_tail_cut),
+        CutReport::Tail(Some("stranded cut: x".to_string()))
+    );
+}

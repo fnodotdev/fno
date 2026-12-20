@@ -40,6 +40,14 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
         Some("progressing")
     );
     assert_eq!(stranded_cut_token(0, STRANDED_WEDGE_CUTS), None);
+    // A paused sweep names the roots that landed, any that failed, and the
+    // root the next run starts at.
+    assert_eq!(
+        stranded_pause_note(&["/roots/fno".to_string()], &[], 3, "/roots/fno-web"),
+        "walked 1 of 3 root(s) inside the slice (/roots/fno); the next run starts at /roots/fno-web"
+    );
+    let note = stranded_pause_note(&[], &["/roots/a".to_string()], 2, "/roots/b");
+    assert!(note.contains("(no root); failed: /roots/a;"), "{note}");
     // The merge queue follows the same rule: a handled row is progress, and a
     // budget row is a deferral, not work handled.
     assert_eq!(merge_cut_token(&QueueCounts::default()), None);

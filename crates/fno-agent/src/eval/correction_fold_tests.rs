@@ -150,6 +150,49 @@ fn ac1_an_exit_code_refusal_stamps_command_and_bucket_and_a_plain_failure_lands_
 }
 
 #[test]
+fn a_help_call_lands_no_refusal_row_and_the_helpers_read_call_and_exit() {
+    let tool_row = json!({"type": "assistant", "uuid": "a-h", "timestamp": stamp(NOW + 2),
+        "requestId": "req_1",
+        "message": {"id": "msg_h", "model": "claude-opus-5-5",
+            "content": [{"type": "tool_use", "id": "toolH", "name": "Bash",
+                "input": {"command": "fno do pr create --help"}}]}})
+    .to_string();
+    let result_row = json!({"type": "user", "uuid": "r-h", "timestamp": stamp(NOW + 3),
+        "message": {"role": "user", "content": [{"type": "tool_result",
+            "tool_use_id": "toolH", "is_error": true,
+            "content": "Exit code 2\nUsage: fno do pr create [flags]"}]}})
+    .to_string();
+    let fx = fixture(&[assistant("a1", NOW + 1, "Checking."), tool_row, result_row]);
+    pass(&fx, MAX_ROWS_PER_TICK, NOW);
+    let got = rows(&fx);
+    assert!(got.is_empty(), "a --help call is never a refusal: {got:?}");
+    assert!(is_help_call("fno do pr create --help"));
+    assert!(!is_help_call("grep -h pattern file"));
+    assert!(is_help_call("fno do pr create --help | head"));
+    assert!(!is_help_call("fno a --help; fno b"));
+    assert!(!is_help_call("fno a --help && fno b"));
+    assert!(!is_help_call("fno a --help || fno b"));
+    assert!(!is_help_call("fno a --help\nfno b"));
+    assert!(!is_help_call("fno do pr create --title help"));
+    assert!(crate::session_activity::codex_output_exited_clean(
+        r#"{"exit_code": 0, "output": "Usage: fno do pr create [flags]"}"#
+    ));
+    assert!(!crate::session_activity::codex_output_exited_clean(
+        r#"{"exit_code": 2, "output": "Usage: x"}"#
+    ));
+    assert!(!crate::session_activity::codex_output_exited_clean(
+        "Usage: no exit code at all"
+    ));
+    // A clean exit clears only the usage bucket: a piped refusal exits 0.
+    let piped = |out: &str| {
+        let text = format!(r#"{{"exit_code": 0, "output": "{out}"}}"#);
+        crate::session_activity::codex_output_exited_clean(&text)
+            && crate::refusal_rate::buckets_of(&text).any(|b| b == "gate_refusal")
+    };
+    assert!(piped("spawn-gate: refused"));
+}
+
+#[test]
 fn ac3_ac5_a_refold_holds_one_row_and_an_old_turn_reads_backfilled() {
     let fx = fixture(&[
         assistant("a1", NOW + 1, "I will use main."),

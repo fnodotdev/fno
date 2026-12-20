@@ -115,7 +115,7 @@ impl Blocker {
 }
 
 /// Advisory evidence that never changes whether the merge may proceed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Warning {
     pub code: String,
     pub detail: String,
@@ -444,7 +444,7 @@ impl ProbeOutcome {
 }
 
 /// What one guarded fetch of the PR says.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
 pub struct PrFacts {
     pub number: u64,
     pub head_sha: String,
@@ -716,7 +716,14 @@ fn decide_observed<P: Probes>(
     observed_head: &mut Option<String>,
 ) -> Result<Authorized, Outcome> {
     let mut warnings = Vec::new();
-    decide_with_warnings(probes, request, observed_head, &mut warnings).map_err(|outcome| {
+    decide_with_warnings(
+        probes,
+        request,
+        observed_head,
+        &mut warnings,
+        JudgmentPolicy::Run,
+    )
+    .map_err(|outcome| {
         // A merge attempt that ends without merging frees the
         // slot it took in an earlier attempt, instead of starving the
         // queue until the TTL. The three slot-machinery holds keep the
@@ -752,11 +759,18 @@ fn release_self_slot_on_err<P: Probes>(probes: &P, request: &Request) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JudgmentPolicy {
+    Run,
+    Defer,
+}
+
 fn decide_with_warnings<P: Probes>(
     probes: &P,
     request: &Request,
     observed_head: &mut Option<String>,
     warnings: &mut Vec<Warning>,
+    judgment_policy: JudgmentPolicy,
 ) -> Result<Authorized, Outcome> {
     let cwd = request.cwd.as_path();
     let facts = probes
@@ -915,9 +929,21 @@ fn decide_with_warnings<P: Probes>(
             warnings: Vec::new(),
         });
     }
-    let architect =
-        probes.architect_evidence(cwd, &facts, request.effect != Effect::Preview, warnings);
-    if request.effect != Effect::Preview {
+    let stored_architect = probes.architect_evidence(cwd, &facts, false, warnings);
+    let reader_needed = judgment_policy == JudgmentPolicy::Run
+        && request.effect != Effect::Preview
+        && stored_architect.as_ref().is_some_and(|blocker| {
+            matches!(
+                blocker.code.as_str(),
+                "architect_not_run" | "architect_unavailable"
+            )
+        });
+    let architect = if reader_needed {
+        probes.architect_evidence(cwd, &facts, true, warnings)
+    } else {
+        stored_architect
+    };
+    if request.effect != Effect::Preview && (reader_needed || checks.verdict == "unknown") {
         checks = probes.checks_read(cwd, facts.number);
         let (evidence, hold) = decision_warnings(probes, request, &facts, &checks);
         *warnings = evidence;
@@ -929,7 +955,9 @@ fn decide_with_warnings<P: Probes>(
         }
     }
     if let Some(blocker) = architect {
-        if crate::merge_architect::holds(&blocker) {
+        if crate::merge_architect::holds(&blocker)
+            && !(judgment_policy == JudgmentPolicy::Defer && blocker.code == "architect_not_run")
+        {
             return Err(Outcome::Held {
                 reason: blocker.detail,
                 warnings: Vec::new(),
@@ -1173,7 +1201,9 @@ fn decide_with_warnings<P: Probes>(
     // The reader can wait minutes. Recheck live authority and cached
     // exceptions after that wait, before authorizing any side effect.
     if let Some(blocker) = probes.architect_evidence(cwd, &facts, false, warnings) {
-        if crate::merge_architect::holds(&blocker) {
+        if crate::merge_architect::holds(&blocker)
+            && !(judgment_policy == JudgmentPolicy::Defer && blocker.code == "architect_not_run")
+        {
             return Err(Outcome::Held {
                 reason: blocker.detail,
                 warnings: Vec::new(),
@@ -2797,19 +2827,16 @@ refusing to assume no review is running"
 
     fn checks_read(&self, cwd: &Path, pr: u64) -> ChecksRead {
         let _step = step_timer::step("checks_read");
-        // One owner: the CI verdict answers in process through the status
-        // door. A preview ask never re-enters here (supplied facts win), so
-        // the decision reads the same payload it would have spawned for.
-        let payload = status_read_payload(cwd, pr);
-        let (_code, stdout, _stderr) = crate::pr_status::cache::run_door("status-read", &payload);
-        let checks = parse_checks_read(stdout.as_bytes());
-        // The green carry: a pending read at a head that only merged main in
-        // since a recorded green consults that green. Every probe miss keeps
-        // the pending verdict.
-        let head = serde_json::from_slice::<Value>(stdout.as_bytes())
-            .ok()
-            .and_then(|v| v.get("head").and_then(Value::as_str).map(str::to_owned));
-        crate::green_carry::carried_checks(cwd, pr, head.as_deref(), checks)
+        let Some(slug) = crate::pr_status::cache::git_slug(cwd) else {
+            return parse_checks_read(b"");
+        };
+        match crate::pr_status::merge_checks_payload(&RunGhProbe(self), cwd, &slug, pr) {
+            Ok((head, payload)) => {
+                let checks = parse_checks_read(payload.to_string().as_bytes());
+                crate::green_carry::carried_checks(cwd, pr, Some(&head), checks)
+            }
+            Err(_) => parse_checks_read(b""),
+        }
     }
 
     fn evals_gate_expected(&self, cwd: &Path, facts: &PrFacts) -> bool {
@@ -2994,17 +3021,6 @@ fn verdict_word(v: &Value) -> String {
         verdict
     }
     .to_string()
-}
-
-/// The status-read request `checks_read` issues through the status door.
-/// `deadline_s` bounds the door's live read; absent or zero reads unbounded
-/// there, which is why the bound must ride every request the gate sends.
-fn status_read_payload(cwd: &Path, pr: u64) -> Value {
-    serde_json::json!({
-        "cwd": cwd.display().to_string(),
-        "pr": pr,
-        "deadline_s": crate::agents_config::merge_gh_read_secs(cwd),
-    })
 }
 
 /// Parse one `fno do pr status` stdout into both facts the door needs. An
@@ -3982,6 +3998,67 @@ pub fn run_authorized_merge_capture(args: &[String]) -> (i32, String, String) {
         Ok(request) => request,
         Err(message) => return (2, String::new(), format!("authorized-merge: {message}\n")),
     };
+    #[derive(serde::Deserialize, Default)]
+    struct JudgmentOp {
+        op: Option<String>,
+        facts: Option<PrFacts>,
+        warnings: Option<Vec<Warning>>,
+    }
+    let judgment_op: JudgmentOp = crate::lenient_de::parse(&payload);
+    if judgment_op.op.as_deref() == Some("merge-preflight") {
+        let mut warnings = Vec::new();
+        let result = decide_with_warnings(
+            &RealProbes,
+            &request,
+            &mut None,
+            &mut warnings,
+            JudgmentPolicy::Defer,
+        );
+        let receipt = match result {
+            Ok(authorized) => json!({
+                "outcome": if authorized.warnings.iter().any(|w| w.code == "architect_not_run") { "judgment_needed" } else { "authorized" },
+                "detail": "no stored judgment at this head; run the merge again if the head changed",
+                "facts": authorized.facts,
+                "warnings": authorized.warnings,
+                "observed_head": authorized.head,
+            }),
+            Err(outcome) => {
+                if !outcome.keeps_slot() {
+                    release_self_slot_on_err(&RealProbes, &request);
+                }
+                outcome.with_warnings(warnings).to_json()
+            }
+        };
+        return (0, format!("{receipt}\n"), String::new());
+    }
+    if judgment_op.op.as_deref() == Some("merge-judgment") {
+        let Some(facts) = judgment_op.facts else {
+            return (2, String::new(), "merge-judgment: missing facts".into());
+        };
+        let live = RealProbes.pr_facts(&request.cwd, Some(facts.number));
+        if !matches!(live, Ok(ref current) if current.head_sha == facts.head_sha && current.state == "OPEN")
+        {
+            return (
+                2,
+                String::new(),
+                "merge-judgment: PR head or state changed".into(),
+            );
+        }
+        let warnings: Vec<Warning> = judgment_op
+            .warnings
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|warning| warning.code != "architect_not_run")
+            .collect();
+        let blocker = RealProbes.architect_evidence(&request.cwd, &facts, true, &warnings);
+        let receipt = match blocker {
+            Some(blocker) if crate::merge_architect::holds(&blocker) => {
+                json!({"outcome": "held", "detail": blocker.detail})
+            }
+            _ => json!({"outcome": "judged"}),
+        };
+        return (0, format!("{receipt}\n"), String::new());
+    }
     // The merges hold: the one merge primitive refuses like the spawn gate
     // does, naming the breaker generation and reason, before any probe or
     // queue work. Reads stay reads: preview and decide-only asks answer

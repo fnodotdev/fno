@@ -58,13 +58,8 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
 fn scoping_refusal_reports_all_missing_fields_together() {
     let row = serde_json::json!({"id": "x-missing"});
     let msg = scoping_refusal(&row, "target start").unwrap();
-    assert!(msg.contains("done_means=<text>"), "{msg}");
-    assert!(
-        msg.contains("audience=internal|customer:<persona>"),
-        "{msg}"
-    );
-    assert!(!msg.contains("audience=internal|customers|"), "{msg}");
-    assert_eq!(msg.matches(" is not scoped:").count(), 1, "{msg}");
+    assert_eq!(msg.matches("fno backlog update").count(), 1, "{msg}");
+    assert!(msg.ends_with("fno backlog update x-missing 'done_means=<text>' audience=internal 'why=<reason for this audience>'"), "{msg}");
 }
 
 #[test]
@@ -175,4 +170,13 @@ fn flat_frontmatter_normalizes_to_the_skills_shape_once() {
     normalize_persona_frontmatter(&laid);
     assert_eq!(std::fs::read_to_string(&laid).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_refusal_names_the_flag_the_door_parses() {
+    let err = parse_audience_flag(None, "fno", "--audience")
+        .unwrap_err()
+        .0;
+    assert!(err.contains("--audience is required"), "{err}");
+    assert!(!err.contains("--scope"), "{err}");
 }

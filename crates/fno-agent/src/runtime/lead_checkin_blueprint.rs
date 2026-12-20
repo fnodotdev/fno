@@ -971,7 +971,11 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
         ));
     }
     lines.extend(crate::lead_checkin_batch::render_lines(&ids("batch")));
-    for skip in ids("skips") {
+    let skips = ids("skips");
+    if !skips.is_empty() {
+        lines.push(format!("  {} skips", skips.len()));
+    }
+    for skip in skips {
         lines.push(format!(
             "  skip {} : {}",
             dash(skip.get("id")),
