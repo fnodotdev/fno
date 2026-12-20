@@ -909,8 +909,13 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
         launch_flags: None,
         attach: attach::Forms::default(),
     };
+    let mut claude = harness("claude", &["opus", "sonnet", "haiku"]);
+    claude.attach = attach::Forms {
+        file: Some("mention".into()),
+        image: Some("mention".into()),
+    };
     view.launcher_catalog = Some(CatalogOutcome::Ok(
-        vec![harness("claude", &["opus", "sonnet", "haiku"]), {
+        vec![claude, {
             let mut codex = harness("codex", &["gpt-6-sol", "gpt-6-luna"]);
             codex.permission_modes = strs(&[
                 "full-auto",
@@ -967,7 +972,7 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
     if show == 4 {
         open_complete(l, &view.launcher_catalog, &view.backlog, '+');
         if let Some(mut picker) = l.picker.take() {
-            picker.filter = "op".to_string();
+            picker.filter = "at".to_string();
             rebuild_picker(l, picker);
         }
         return;
