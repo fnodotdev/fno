@@ -185,7 +185,7 @@ fn boundary_refuses_spawn_owned_flag_after_the_prompt() {
         panic!("the owned flag post-prompt refuses");
     };
     assert!(
-        err.contains("--name other w msg"),
+        err.contains("--name other 'w msg'"),
         "the corrected line moves the flag before the prompt: {err}"
     );
     // The corrected line never repeats the moved tokens after the fence:
@@ -267,7 +267,10 @@ fn boundary_refusal_keeps_the_explicit_fence_payload() {
     ])) else {
         panic!("the owned pair post-prompt refuses");
     };
-    assert!(err.contains("--cwd /tmp w msg -- --model big"), "{err}");
+    assert!(
+        err.contains("--cwd /tmp --name w msg -- --model big"),
+        "{err}"
+    );
     // One fence, never two: the payload rides behind the single `--`.
     assert!(!err.contains("-- -- --"), "{err}");
     // A kept passthrough pair in the argv region rides the same fence.
@@ -276,7 +279,33 @@ fn boundary_refusal_keeps_the_explicit_fence_payload() {
     else {
         panic!("the owned flag refuses");
     };
-    assert!(err.contains("--name x w msg -- --resume abc"), "{err}");
+    assert!(err.contains("--name x 'w msg' -- --resume abc"), "{err}");
+}
+
+#[test]
+fn boundary_refusal_line_parses_on_the_next_run() {
+    // `spawn t-x prompt --route r --no-wait`: the corrected line names the
+    // agent under --name, carries one prompt, and prints no empty fence.
+    let crate::spawn_bare::Boundary::Refuse(err) =
+        boundary_rewrite(&toks(&["t-x", "prompt", "--route", "r", "--no-wait"]))
+    else {
+        panic!("the owned flags post-prompt refuse");
+    };
+    let line = err
+        .split("fno agent spawn ")
+        .nth(1)
+        .expect("corrected line");
+    assert!(!line.split(' ').any(|t| t == "--"), "{err}");
+    assert_eq!(line, "--route r --no-wait --name t-x prompt");
+    // Feeding the printed line back is accepted: no second refusal.
+    let fed = line.split(' ').map(str::to_string).collect::<Vec<String>>();
+    assert!(
+        !matches!(
+            boundary_rewrite(&fed),
+            crate::spawn_bare::Boundary::Refuse(_)
+        ),
+        "{line}"
+    );
 }
 
 #[test]
