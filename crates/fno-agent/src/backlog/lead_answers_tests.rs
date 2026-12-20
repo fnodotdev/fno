@@ -34,6 +34,7 @@ fn held_lines_name_the_last_check_and_survive_an_unreadable_cache() {
     assert!(row_line(2), "{lines:?}");
     a_due_question_lists_once_per_window_and_other_scopes_keep_their_record();
     a_re_scoped_lead_still_sees_its_open_questions();
+    a_question_the_store_closed_leaves_held();
 }
 
 fn a_due_question_lists_once_per_window_and_other_scopes_keep_their_record() {
@@ -151,29 +152,45 @@ fn a_re_scoped_lead_still_sees_its_open_questions() {
         open_page("q-other01", "lead-x,lead-y"),
     ];
     let widened = format!("{old_team},lead-w");
-    let rows = held_from_pages(&pages, &widened, &[], 0);
+    let rows = held_from_pages(&pages, &widened, &[], &HashSet::new(), 0);
     let ids: Vec<&str> = rows
         .iter()
         .filter_map(|r| r["question_id"].as_str())
         .collect();
     assert_eq!(ids, ["q-63c90fdc", "q-499a7db0"], "{rows:?}");
-    let own = held_from_pages(&pages, "lead-x,lead-y", &[], 0);
+    let own = held_from_pages(&pages, "lead-x,lead-y", &[], &HashSet::new(), 0);
     let own_ids: Vec<&str> = own
         .iter()
         .filter_map(|r| r["question_id"].as_str())
         .collect();
     assert_eq!(own_ids, ["q-other01"], "{own:?}");
-    let narrower = held_from_pages(&pages, "lead-x", &[], 0);
+    let narrower = held_from_pages(&pages, "lead-x", &[], &HashSet::new(), 0);
     assert!(
         narrower.is_empty(),
         "a page team wider than the scope stays off: {narrower:?}"
     );
     let mut partly = pages.clone();
     partly.push(open_page("q-partly1", "lead-a,lead-z"));
-    let rows = held_from_pages(&partly, &widened, &[], 0);
+    let rows = held_from_pages(&partly, &widened, &[], &HashSet::new(), 0);
     assert_eq!(
         rows.len(),
         2,
         "a page with a node outside the scope stays off: {rows:?}"
     );
+}
+
+/// A page still reads `status: open` after the store closed its question;
+/// held counts the open one and drops the closed one.
+fn a_question_the_store_closed_leaves_held() {
+    let pages = vec![
+        open_page("q-0pen0001", "lead-a"),
+        open_page("q-c1053d01", "lead-a"),
+    ];
+    let closed = HashSet::from(["q-c1053d01".to_string()]);
+    let rows = held_from_pages(&pages, "lead-a", &[], &closed, 0);
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r["question_id"].as_str())
+        .collect();
+    assert_eq!(ids, ["q-0pen0001"], "{rows:?}");
 }
