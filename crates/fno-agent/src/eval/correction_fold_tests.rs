@@ -150,7 +150,7 @@ fn ac1_an_exit_code_refusal_stamps_command_and_bucket_and_a_plain_failure_lands_
 }
 
 #[test]
-fn a_help_call_lands_no_refusal_row_even_when_it_errored() {
+fn a_help_call_lands_no_refusal_row_and_the_helpers_read_call_and_exit() {
     let tool_row = json!({"type": "assistant", "uuid": "a-h", "timestamp": stamp(NOW + 2),
         "requestId": "req_1",
         "message": {"id": "msg_h", "model": "claude-opus-5-5",
@@ -166,10 +166,6 @@ fn a_help_call_lands_no_refusal_row_even_when_it_errored() {
     pass(&fx, MAX_ROWS_PER_TICK, NOW);
     let got = rows(&fx);
     assert!(got.is_empty(), "a --help call is never a refusal: {got:?}");
-}
-
-#[test]
-fn help_and_clean_exit_helpers_read_the_call_and_the_output() {
     assert!(is_help_call("fno do pr create --help"));
     assert!(!is_help_call("grep -h pattern file"));
     assert!(is_help_call("fno do pr create --help | head"));
