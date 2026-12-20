@@ -195,6 +195,22 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if matches!(resolved.tail, [flag] if flag == "--help" || flag == "-h") {
+        let usage = match resolved.legacy {
+            "comment" => Some("fno backlog note comment <id> [text] [--list]"),
+            "relatedness" => Some("fno backlog link relatedness <build|get> [options]"),
+            "epic" => Some("fno backlog link epic status <epic> [--json] [--verify-merges]"),
+            "audience-backfill" => {
+                Some("fno backlog triage audience-backfill [--apply] [--persona-retired <slug>]")
+            }
+            "decide-reindex" => Some("fno backlog admin decide-reindex"),
+            _ => None,
+        };
+        if let Some(usage) = usage {
+            println!("Usage: {usage}");
+            return 0;
+        }
+    }
     // The ported tracker-owned commands own graph state: under an external
     // backend they refuse before any read or write. Help still answers.
     if matches!(

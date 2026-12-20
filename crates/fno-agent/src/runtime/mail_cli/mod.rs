@@ -22,7 +22,7 @@ pub mod you_pairs;
 pub fn run(rest: &[String]) -> i32 {
     let first = rest.first().map(String::as_str);
     if rest.is_empty() || first == Some("--help") || first == Some("-h") {
-        print_help();
+        print_help(None);
         return if rest.is_empty() { 2 } else { 0 };
     }
     let help_asked = rest[1..]
@@ -68,7 +68,7 @@ pub fn run(rest: &[String]) -> i32 {
                     | "drain-self"
             ) =>
         {
-            print_help();
+            print_help(Some(cmd));
             0
         }
         "hold" | "dnd" => hold::run_hold(&rest[1..]),
@@ -222,8 +222,9 @@ Options:
   --help           Show this message and exit.
 ";
 
-fn print_help() {
-    println!("fno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
+fn print_help(command: Option<&str>) {
+    let path = command.unwrap_or("<command>");
+    println!("Usage: fno-agent mail {path} [args]\n\nfno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
     println!("  hold [--minutes N | --for N] [--status] [--off]   alias: dnd");
     println!("  hold-release --handle KEY [--poll-s S]");
     println!("  backfill [--all | --since T --until T] [--apply] [--root DIR]... [--live PATH]");

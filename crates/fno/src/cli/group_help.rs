@@ -140,10 +140,10 @@ pub fn root(all: bool) -> String {
 fn basic_help(words: &[&str]) -> Option<String> {
     match words {
         [command @ ("version" | "uninstall"), "--help" | "-h"] => {
-            return Some(format!(
-                "Usage: fno {command} [options]\n\n{}",
-                crate::cli_args::render_path_help(&[*command])
-            ));
+            return Some(crate::cli_args::render_path_help(&[*command]));
+        }
+        ["doctor", "harness", "--help" | "-h"] => {
+            return Some("Usage: fno doctor harness <harness> [options]\n\nProbe a harness and report its readiness.\n".into());
         }
         ["doctor", "intel", "--help" | "-h"] => {
             return Some(
@@ -236,6 +236,9 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                 crate::mux_cli::PANE_RUN_WORKER_HELP
             ));
         }
+        ["mux", command @ ("serve" | "where"), "--help" | "-h"] => {
+            return Some(crate::cli_args::render_path_help(&["mux", command]));
+        }
         ["mux", path @ .., "help", "--help" | "-h"] => {
             let mut full = vec!["mux"];
             full.extend_from_slice(path);
@@ -244,6 +247,14 @@ pub fn classify(args: &[OsString]) -> Option<String> {
                     "Usage: fno {} help [command]\n\nPrint help for a command.\n",
                     full.join(" ")
                 ));
+            }
+        }
+        ["mux", path @ .., "--help" | "-h"] if path.len() >= 2 => {
+            let mut full = vec!["mux"];
+            full.extend_from_slice(path);
+            let body = crate::cli_args::render_path_help(&full);
+            if !body.is_empty() {
+                return Some(body);
             }
         }
         _ => {}
