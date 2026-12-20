@@ -186,7 +186,7 @@ fn a_question_the_store_closed_leaves_held() {
         open_page("q-0pen0001", "lead-a"),
         open_page("q-c1053d01", "lead-a"),
     ];
-    let closed = HashSet::from(["q-c1053d01".to_string()]);
+    let closed = HashSet::from(["q-c1053d01@host1".to_string()]);
     let rows = held_from_pages(&pages, "lead-a", &[], &closed, 0);
     let ids: Vec<&str> = rows
         .iter()

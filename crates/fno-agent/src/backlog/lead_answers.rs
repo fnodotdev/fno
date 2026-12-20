@@ -641,10 +641,6 @@ fn held_rows_for(scope: &str) -> Result<Vec<Value>, HeldReadError> {
     let home = crate::paths::AgentsHome::from_env();
     let (_, closed) =
         crate::question_intake::question_rows(&crate::provider_cap::questions_path(&home));
-    let closed: HashSet<String> = closed
-        .iter()
-        .map(|id| crate::numbers::canonical(id).to_string())
-        .collect();
     Ok(held_from_pages(&pages, scope, &items, &closed, now as i64))
 }
 
@@ -697,7 +693,7 @@ fn team_within(team: &str, scope: &str) -> bool {
 /// (the words the escalation reader uses). A page with no cached item reads
 /// as due, so a missing join never hides a question. A page keeps
 /// `status: open` until a sweep rewrites it, so `closed` (the store's closed
-/// ids, host suffix stripped) drops a question the store already closed.
+/// ids, `q-<hex>@<host>`) drops a question the store already closed.
 pub(crate) fn held_from_pages(
     pages: &[(String, String)],
     scope: &str,
@@ -705,12 +701,16 @@ pub(crate) fn held_from_pages(
     closed: &HashSet<String>,
     now: i64,
 ) -> Vec<Value> {
+    let closed: HashSet<&str> = closed
+        .iter()
+        .map(|id| crate::numbers::canonical(id))
+        .collect();
     let mut rows: Vec<(u64, Value)> = Vec::new();
     for (stem, text) in pages {
         let Some((front, _)) = crate::attention_file::parse_page(text) else {
             continue;
         };
-        if front.status != "open" || closed.contains(&front.question_id) {
+        if front.status != "open" || closed.contains(front.question_id.as_str()) {
             continue;
         }
         if !crate::attention_arm::stem_names_id(stem, &front.question_id) {
