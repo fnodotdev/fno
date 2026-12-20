@@ -16,8 +16,6 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-
 /// The parsed request: the literal path, whether gh would print the
 /// response head (`-i`), and the conditional header value.
 #[derive(Debug, PartialEq)]
@@ -119,12 +117,11 @@ fn token(args: &[String], cwd: &Path) -> Option<String> {
     }
     static USER: OnceLock<Option<String>> = OnceLock::new();
     USER.get_or_init(|| {
-        let out = Command::new("gh")
-            .args(["auth", "token"])
+        let mut cmd = Command::new("gh");
+        cmd.args(["auth", "token"])
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
+            .stderr(Stdio::null());
+        let out = crate::gh_budget::output(cmd).ok()?;
         let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !token.is_empty()).then_some(token)
     })
