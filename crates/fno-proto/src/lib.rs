@@ -18,6 +18,9 @@
 
 #![allow(rustdoc::broken_intra_doc_links)]
 
+#[cfg(feature = "async")]
+pub mod session_link;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
