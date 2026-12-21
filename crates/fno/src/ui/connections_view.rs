@@ -323,6 +323,24 @@ fn glm_base_url() -> String {
         .expect("model_reach.toml carries the zai anthropic endpoint")
 }
 
+fn glm_key_argv(w: &Wizard, item: &str) -> Vec<String> {
+    vec![
+        "config".into(),
+        "accounts".into(),
+        "add".into(),
+        w.id.clone(),
+        "--harness".into(),
+        "claude".into(),
+        "--auth".into(),
+        "api_key".into(),
+        "--force".into(),
+        "--env".into(),
+        format!("ANTHROPIC_BASE_URL={}", glm_base_url()),
+        "--env".into(),
+        format!("ANTHROPIC_API_KEY=${{KEYCHAIN:{item}}}"),
+    ]
+}
+
 fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, String> {
     if !cfg!(target_os = "macos") {
         return Err("this machine has no Keychain".to_string());
@@ -1633,21 +1651,7 @@ impl ConnectionsView {
                 return ConnIntent::Redraw;
             }
         };
-        ConnIntent::Run(vec![
-            "config".into(),
-            "accounts".into(),
-            "add".into(),
-            w.id,
-            "--harness".into(),
-            "claude".into(),
-            "--auth".into(),
-            "api_key".into(),
-            "--force".into(),
-            "--env".into(),
-            format!("ANTHROPIC_BASE_URL={}", glm_base_url()),
-            "--env".into(),
-            format!("ANTHROPIC_API_KEY=${{KEYCHAIN:{item}}}"),
-        ])
+        ConnIntent::Run(glm_key_argv(&w, &item))
     }
 
     fn move_sel(&mut self, delta: isize) -> ConnIntent {
@@ -3807,25 +3811,27 @@ mod tests {
 
     #[test]
     fn api_key_wizard_builds_add_command_with_glm_preset() {
-        let mut v = ready_view();
-        open_add(&mut v);
-        type_str(&mut v, "glm2");
-        v.on_key(b'\r'); // id -> kind
-        v.on_key(b'\t'); // Claude -> ClaudeIsolated
-        v.on_key(b'\t'); // ClaudeIsolated -> Codex
-        v.on_key(b'\t'); // Codex -> api-key glm
-        v.on_key(b'\r'); // -> api key step
-        type_str(&mut v, "sk-abc");
-        let intent = v.on_key(b'\r');
-        match intent {
-            ConnIntent::Run(argv) => {
-                assert_eq!(argv[0..3], ["config", "accounts", "add"]);
-                assert!(argv.contains(&"api_key".to_string()));
-                assert!(argv.iter().any(|a| a.contains("ANTHROPIC_BASE_URL=")));
-                assert!(argv.iter().any(|a| a == "ANTHROPIC_API_KEY=sk-abc"));
-            }
-            other => panic!("expected Run, got {other:?}"),
-        }
+        let wizard = Wizard {
+            step: WizardStep::ApiKey,
+            id: "glm-account".into(),
+            kind: AddKind::ApiKeyGlm,
+            dir: String::new(),
+            api_key: "sk-abc".into(),
+            query: String::new(),
+            pick: 0,
+            provider: None,
+            model: String::new(),
+            local: None,
+            base_url: String::new(),
+        };
+        let argv = glm_key_argv(&wizard, "fno-glm-account-ANTHROPIC_API_KEY");
+        assert_eq!(argv[0..3], ["config", "accounts", "add"]);
+        assert!(argv.contains(&"api_key".to_string()));
+        assert!(argv.iter().any(|a| a.contains("ANTHROPIC_BASE_URL=")));
+        assert!(argv
+            .iter()
+            .any(|a| a == "ANTHROPIC_API_KEY=${KEYCHAIN:fno-glm-account-ANTHROPIC_API_KEY}"));
+        assert!(!argv.iter().any(|arg| arg.contains(&wizard.api_key)));
     }
 
     // ── Task 1.5: Order tab (reorder / activate / remove / new) ─────────────
