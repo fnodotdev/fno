@@ -160,6 +160,23 @@ fn inline_spans(para: &str, role: TextStyle) -> Vec<TSeg> {
     out
 }
 
+/// A chat list preview: the message's first body line, painted without its
+/// markdown marks, then cut to twelve words. The summary is the fallback.
+fn chat_preview(row: &Value) -> String {
+    let body = text_of(row, "body");
+    let text = if body.trim().is_empty() {
+        text_of(row, "summary")
+    } else {
+        body.trim().lines().next().unwrap_or_default()
+    };
+    TLine::of(&inline_spans(text, TextStyle::Meta))
+        .text
+        .split_whitespace()
+        .take(12)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 const BODY_INDENT: &str = "  ";
 
 /// The width a right-side bubble wraps to, so it reads as its own column.
@@ -937,22 +954,7 @@ impl MessagesBoard {
                 let chat_id = text_of(t, "chat_id");
                 let rows_of = t.get("rows").and_then(Value::as_array);
                 let last_row = rows_of.and_then(|rs| rs.last());
-                let last = last_row
-                    .map(|r| {
-                        let body = text_of(r, "body");
-                        let text = if body.trim().is_empty() {
-                            text_of(r, "summary")
-                        } else {
-                            body.trim().lines().next().unwrap_or_default()
-                        };
-                        TLine::of(&inline_spans(text, TextStyle::Meta))
-                            .text
-                            .split_whitespace()
-                            .take(12)
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-                    .unwrap_or_default();
+                let last = last_row.map(chat_preview).unwrap_or_default();
                 let ts = last_row.map(|r| text_of(r, "ts")).unwrap_or("");
                 let unread =
                     !chat_id.is_empty() && marks.get(chat_id).map(String::as_str) < Some(ts);
