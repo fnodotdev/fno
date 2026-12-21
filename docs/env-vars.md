@@ -351,6 +351,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_WORKTREE_POLICY` | rs | Overrides the resolved worktree policy from env, above every config layer; the dispatcher sets it to never for a spawn into an undeclared repo. |
 | `GEMINI_SANDBOX` | rs | unclear: crates/fno-agent/src/spawn/gemini_ask.rs:103 |
 | `GEMINI_SESSION_ID` | rs | Gemini's provider session id, used by exact-session loop readiness. |
+| `GH_CONFIG_DIR` | rs | Names the directory that holds gh's `hosts.yml`. The in-process gh door reads a token there when no token variable is set, ahead of $XDG_CONFIG_HOME/gh and ~/.config/gh (crates/fno-agent/src/gate/gh_http.rs). |
 | `GH_HOST` | rs | A set value names another GitHub host. The in-process gh door speaks api.github.com only, so every call stays on the gh spawn (crates/fno-agent/src/gate/gh_http.rs). |
 | `GH_TOKEN` | rs | A token env in the process: gh_login reads None so nothing keys a shared row on a token that may be some other account entirely. |
 | `GITHUB_ACTIONS` | rs | Folds the smoke step headers into ::group:: in CI: crates/fno-agent/src/gate/test_smoke.rs |
@@ -417,7 +418,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `WORKTREE_STATUS_REGISTRY` | rs | Path of the worktree status registry file; tests pin it. Read in crates/fno-agent/src/runtime/worktree/status.rs. |
 | `XDG_BIN_HOME` | rs | Where Astral's installer put uv; `fno uninstall` removes a fno-installed uv and uvx there, else from ~/.local/bin. |
 | `XDG_CACHE_HOME` | rs | Non-macOS cache class base; the cache home default resolves to `/fno` when set, else `~/.cache/fno` (fno_proto::homes class-home resolver; paths_cli delegates). |
-| `XDG_CONFIG_HOME` | rs | Relocates OpenCode's config dir ($XDG_CONFIG_HOME/opencode) ahead of the ~/.config/opencode default; unset reads the default. |
+| `XDG_CONFIG_HOME` | rs | Relocates OpenCode's config dir ($XDG_CONFIG_HOME/opencode) ahead of the ~/.config/opencode default; unset reads the default. The in-process gh door also reads $XDG_CONFIG_HOME/gh/hosts.yml for a token. |
 | `XDG_DATA_HOME` | rs | Relocates the XDG data dir where the opencode session store is read and where the update census resolves the uv tool dir default; unset reads ~/.local/share. |
 | `XDG_RUNTIME_DIR` | rs | Runtime dir base (mcp sidecar); the session-state entry also parents its 0700 turn-pin rendezvous dir here when set (session_state.rs). |
 | `XDG_STATE_HOME` | rs | Roots the sidecar log at `<state-home>/fno/sidecar.log` when set (default `~/.local/state`); read by the lazy-start in `crates/fno-agent/src/runtime/mcp/client.rs` (`state_log_path`). |
