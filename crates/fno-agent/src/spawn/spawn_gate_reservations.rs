@@ -136,6 +136,7 @@ mod tests {
     /// first-come rule.
     #[test]
     fn provider_cap_refusal_names_its_reservations_and_the_rule() {
+        let _env_pin = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_AGENT_HOME", "FNO_CLAIMS_ROOT", "FNO_SPAWN_GATE"]);
         let _g = claims::test_env_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -167,18 +168,6 @@ mod tests {
             },
         );
 
-        match prior_claims_root {
-            Some(value) => std::env::set_var("FNO_CLAIMS_ROOT", value),
-            None => std::env::remove_var("FNO_CLAIMS_ROOT"),
-        }
-        match prior_agents_home {
-            Some(value) => std::env::set_var("FNO_AGENT_HOME", value),
-            None => std::env::remove_var("FNO_AGENT_HOME"),
-        }
-        match prior_spawn_gate {
-            Some(value) => std::env::set_var("FNO_SPAWN_GATE", value),
-            None => std::env::remove_var("FNO_SPAWN_GATE"),
-        }
         let refusal = got.expect_err("lane 2/2 must refuse a stranger");
         assert_eq!(refusal.exit_code, EXIT_PROVIDER_CAP);
         // The refusal is ONE line: the verdict names the reason, the figures
@@ -210,6 +199,7 @@ mod tests {
     /// spawn borrowing its name releases nothing.
     #[test]
     fn release_redeemed_reservation_spares_a_live_workers_own_claim() {
+        let _env_pin = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
         let _g = claims::test_env_lock()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -238,7 +228,6 @@ mod tests {
             matches!(state, claims::ClaimState::Live),
             "a live worker's claim survives a name-borrowing spawn: {state:?}"
         );
-        std::env::remove_var("FNO_CLAIMS_ROOT");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

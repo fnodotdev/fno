@@ -67,6 +67,7 @@ fn write_stop_claim(
 /// no `claims` key.
 #[tokio::test]
 async fn a_stopped_false_response_releases_nothing() {
+    let _env_pin = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_SPACES_DIR"]);
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -100,8 +101,6 @@ async fn a_stopped_false_response_releases_nothing() {
             .is_some(),
         "the claim must stay held"
     );
-    std::env::remove_var("FNO_CLAIMS_ROOT");
-    std::env::remove_var("FNO_SPACES_DIR");
     std::fs::remove_dir_all(home.root()).ok();
 }
 
@@ -109,6 +108,7 @@ async fn a_stopped_false_response_releases_nothing() {
 /// provably-dead claim and rides the receipt on the response under `claims`.
 #[tokio::test]
 async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
+    let _env_pin = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT", "FNO_SPACES_DIR"]);
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -151,7 +151,5 @@ async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
             .is_some(),
         "the dead claim is gone"
     );
-    std::env::remove_var("FNO_CLAIMS_ROOT");
-    std::env::remove_var("FNO_SPACES_DIR");
     std::fs::remove_dir_all(home.root()).ok();
 }

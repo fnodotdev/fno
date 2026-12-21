@@ -510,6 +510,7 @@ async fn non_zero_child_exit_surfaces_exit_code_and_stderr() {
 
 #[test]
 fn release_session_claim_drops_owned_lockfile() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
     let td = tempfile::tempdir().unwrap();
     let _guard = crate::claims::test_env_lock()
         .lock()
@@ -526,12 +527,12 @@ fn release_session_claim_drops_owned_lockfile() {
     );
     release_session_claim(&claim);
     let (state, _) = crate::claims::status("session:uuid-rel", None);
-    std::env::remove_var("FNO_CLAIMS_ROOT");
     assert_eq!(state, crate::claims::ClaimState::Free);
 }
 
 #[test]
 fn reacquire_pins_pid_liveness_to_the_worker_process() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
     // the re-acquire pins PID-liveness to THIS worker via a
     // same-holder idempotent re-acquire; the record's pid becomes the
     // worker's own process id.
@@ -555,7 +556,6 @@ fn reacquire_pins_pid_liveness_to_the_worker_process() {
     );
     reacquire_session_claim_self_pid(&claim);
     let (_, rec) = crate::claims::status("session:uuid-re", None);
-    std::env::remove_var("FNO_CLAIMS_ROOT");
     let rec = rec.expect("claim survives reanchor");
     assert_eq!(rec.pid, Some(std::process::id() as i32));
     assert_eq!(rec.holder, "stream:sw7");

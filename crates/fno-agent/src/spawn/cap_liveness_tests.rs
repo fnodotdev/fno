@@ -57,6 +57,7 @@ fn write_reg(dir: &tempfile::TempDir, entries: &[RegistryEntry]) -> std::path::P
 
 #[test]
 fn a_fresh_session_report_makes_a_pidless_native_row_an_occupant() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAUDE_DAEMON_DIR", "FNO_CLAIMS_ROOT"]);
     let _g = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -88,12 +89,11 @@ fn a_fresh_session_report_makes_a_pidless_native_row_an_occupant() {
     let rows = live_rows(&reg, &mut warnings);
     assert_eq!(rows.len(), 2, "{warnings:?}");
     assert_eq!(crate::spawn_gate::slot_count(&reg, &mut warnings), 2);
-    std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
-    std::env::remove_var("FNO_CLAIMS_ROOT");
 }
 
 #[test]
 fn a_stale_report_drops_the_occupant() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAUDE_DAEMON_DIR", "FNO_CLAIMS_ROOT"]);
     let _g = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -104,12 +104,11 @@ fn a_stale_report_drops_the_occupant() {
     let mut warnings = Vec::new();
     let rows = live_rows(&reg, &mut warnings);
     assert_eq!(rows.len(), 0, "{warnings:?}");
-    std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
-    std::env::remove_var("FNO_CLAIMS_ROOT");
 }
 
 #[test]
 fn a_working_row_with_no_report_stamp_keeps_its_slot_until_the_leg_ages_out() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAUDE_DAEMON_DIR", "FNO_CLAIMS_ROOT"]);
     let _g = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -128,8 +127,6 @@ fn a_working_row_with_no_report_stamp_keeps_its_slot_until_the_leg_ages_out() {
     let rows = live_rows(&reg, &mut warnings);
     assert_eq!(rows.len(), 1, "{warnings:?}");
     assert_eq!(rows.first().map(|r| r.name.as_str()), Some("t-working"));
-    std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
-    std::env::remove_var("FNO_CLAIMS_ROOT");
 }
 
 /// Every way a live-status row drops lands in its own count, a dropped
@@ -139,6 +136,7 @@ fn a_working_row_with_no_report_stamp_keeps_its_slot_until_the_leg_ages_out() {
 /// the only witness that drops one, and the other is the control.
 #[test]
 fn the_tally_counts_each_dropped_row_under_one_reason() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAUDE_DAEMON_DIR", "FNO_CLAIMS_ROOT"]);
     let _g = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -244,8 +242,6 @@ fn the_tally_counts_each_dropped_row_under_one_reason() {
         warnings.iter().any(|w| w.contains("usage-blocked")),
         "{warnings:?}"
     );
-    std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
-    std::env::remove_var("FNO_CLAIMS_ROOT");
 }
 
 #[test]

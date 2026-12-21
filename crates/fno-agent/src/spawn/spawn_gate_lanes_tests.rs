@@ -278,6 +278,7 @@ fn an_idle_leads_seats_lend_until_a_lead_under_its_share_asks() {
 /// other providers do not.
 #[test]
 fn provider_count_counts_live_rows_of_the_provider_only() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
     let _guard = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -308,7 +309,6 @@ fn provider_count_counts_live_rows_of_the_provider_only() {
         reading.reserved.is_empty(),
         "no slot claims in the plain fixture"
     );
-    std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -318,6 +318,7 @@ fn provider_count_counts_live_rows_of_the_provider_only() {
 /// one, and a record past its claim window hold nothing.
 #[test]
 fn a_pending_dispatch_record_holds_the_lane() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
     let _guard = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -385,7 +386,6 @@ fn a_pending_dispatch_record_holds_the_lane() {
     let other = provider_live_count(&reg, "codex", None, &mut warnings).unwrap();
     assert_eq!(other.count, 1);
     assert_eq!(other.launches, vec!["w-other-lane".to_string()]);
-    std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -428,6 +428,7 @@ fn stage_watch_home(dir: &Path) -> (PathBuf, impl Fn(&str, &str, i64) -> String)
 /// the parked row's own reservation is deduped, not counted back.
 #[test]
 fn provider_count_parks_a_worker_waiting_on_ci_watch() {
+    let _env = crate::spawn::spawn_gate::tests::EnvPin::take(&["FNO_CLAIMS_ROOT"]);
     let _guard = claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -466,7 +467,6 @@ fn provider_count_parks_a_worker_waiting_on_ci_watch() {
     std::fs::write(dir.join("agents").join("events.jsonl"), format!("{turn}\n")).unwrap();
     let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
     assert!(reading.parked.is_empty(), "{:?}", reading.parked);
-    std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
