@@ -563,4 +563,4 @@ pub fn run_detect(args: &[String]) -> i32 {
 
 #[cfg(test)]
 #[path = "scrape_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -313,7 +313,7 @@ fn decide_no_match_holds_engine_never_guesses() {
 /// command, and `PaneLs` / `PaneRead` answer from files the test rewrites
 /// between sweeps. The thread ends when `stop` is set and one more
 /// connection wakes the accept.
-fn serve_fake_mux(
+pub(crate) fn serve_fake_mux(
     sock: &std::path::Path,
     ls: std::path::PathBuf,
     read: std::path::PathBuf,
