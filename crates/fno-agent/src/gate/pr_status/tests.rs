@@ -801,3 +801,33 @@ fn a_hold_only_red_reports_code_green_and_the_hold() {
     let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
     assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
 }
+
+#[test]
+fn rerun_recovery_reads_each_earlier_attempt_by_number() {
+    struct AttemptGh(std::sync::Mutex<Vec<String>>);
+    impl GhProbe for AttemptGh {
+        fn run_gh(&self, _cwd: &Path, args: &[String]) -> GhReply {
+            let path = args.get(1).cloned().unwrap_or_default();
+            self.0.lock().unwrap().push(path.clone());
+            let body = if path.ends_with("/runs/7/attempts/1") {
+                json!({"run_attempt": 1, "conclusion": "failure"})
+            } else if path.ends_with("/runs/7/attempts/1/jobs?per_page=100") {
+                json!({"jobs": [{"name": "cargo test", "conclusion": "failure"}]})
+            } else {
+                return Ok((false, String::new(), "gh: Not Found (HTTP 404)".into()));
+            };
+            Ok((true, body.to_string(), String::new()))
+        }
+    }
+    let gh = AttemptGh(std::sync::Mutex::new(Vec::new()));
+    let runs = [json!({"id": 7, "conclusion": "success", "run_attempt": 2})];
+    let fact = seams::rerun_recovery(&gh, Path::new("."), "o/r", "abc", Some(&runs[..]), None);
+    assert_eq!(fact, json!({"recovered": true, "failed": ["cargo test"]}));
+    assert_eq!(
+        *gh.0.lock().unwrap(),
+        [
+            "repos/o/r/actions/runs/7/attempts/1",
+            "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
+        ]
+    );
+}
