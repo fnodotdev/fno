@@ -647,6 +647,11 @@ fn apply_sets(
         } else {
             field
         };
+        if field == "done_means" {
+            return Err(PatchRefusal::refused(format!(
+                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+            )));
+        }
         let policy = policy_for(field).ok_or_else(|| {
             PatchRefusal::refused(format!(
                 "refused: {id} unknown field '{field}'. Settable fields: {}",

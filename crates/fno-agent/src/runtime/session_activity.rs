@@ -509,6 +509,18 @@ pub(crate) fn codex_output_is_error(text: &str) -> bool {
     re.captures_iter(text).any(|c| c[1].parse::<i64>() != Ok(0))
 }
 
+/// True when the output carries at least one `exit_code` and every one is 0.
+/// A clean exit clears usage text only: a piped command (`fno x | tail`)
+/// exits 0 after a real refusal, so callers must not clear other buckets.
+pub(crate) fn codex_output_exited_clean(text: &str) -> bool {
+    static EXIT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = EXIT.get_or_init(|| {
+        regex::Regex::new(r#"\\?"exit_code\\?":\s*(-?\d+)"#).expect("valid pattern")
+    });
+    let mut codes = re.captures_iter(text).peekable();
+    codes.peek().is_some() && codes.all(|c| c[1].parse::<i64>() == Ok(0))
+}
+
 /// The cumulative token total of a codex `token_count` row, `None` for any
 /// other row and when `info` is null (a null never wins).
 pub(crate) fn codex_token_total(row: &Value) -> Option<Tokens> {

@@ -60,6 +60,7 @@ fn a_spent_ceiling_trips_and_its_lines_stream_live_to_the_sink() {
         Some("held"),
         "the trip receipt reads held: {receipt}"
     );
+    assert_eq!(receipt.pointer("/stage_seconds"), Some(&json!({})));
     let reason = receipt.get("reason").and_then(Value::as_str).unwrap_or("");
     assert!(
         reason.contains("ceiling"),
@@ -92,6 +93,57 @@ fn ceiling_message_names_finished_stage_times() {
     let reason = ceiling.tripped("decide").expect("ceiling spent");
     assert!(reason.contains("worktree resolve: 0.250s"), "{reason}");
     assert!(reason.contains("merge lock wait: 0.500s"), "{reason}");
+    let mut flow = FlowResult::new();
+    record_stage_times(&mut flow, &ceiling);
+    assert_eq!(emit_ceiling_trip(&mut flow, 7, &reason), 2);
+    let receipt = flow.receipt.unwrap();
+    assert_eq!(
+        receipt.pointer("/stage_seconds/worktree resolve"),
+        Some(&json!(0.25))
+    );
+    assert_eq!(
+        receipt.pointer("/stage_seconds/merge lock wait"),
+        Some(&json!(0.5))
+    );
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        ceiling.record("decide", Duration::from_millis(2500));
+        let mut flow = FlowResult::new();
+        record_stage_times(&mut flow, &ceiling);
+        let decision =
+            json!({"outcome":"authorized", "step_seconds":[{"name":"coverage", "seconds":1.5}]});
+        emit_authorized_outcome(&mut flow, 7, &decision, "squash");
+        let receipt = flow.receipt.unwrap();
+        assert_eq!(receipt.pointer("/stage_seconds/decide"), Some(&json!(2.5)));
+        assert_eq!(
+            receipt.pointer("/step_seconds/0/seconds"),
+            Some(&json!(1.5))
+        );
+        let printed: Value = serde_json::from_str(flow.lines.last().unwrap().1.trim()).unwrap();
+        assert_eq!(printed, receipt);
+    }
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        ceiling.start = Instant::now() - Duration::from_secs(75);
+        ceiling.excluded = Duration::from_secs(70);
+        assert!(!ceiling.spent());
+        let budget = ceiling.clamp(Duration::from_secs(120));
+        assert!(budget >= Duration::from_secs(114));
+        assert!(budget <= Duration::from_secs(115));
+    }
+    {
+        let mut ceiling = FlowCeiling::start(120);
+        let earlier_wait = Duration::from_secs(70);
+        ceiling.excluded = earlier_wait + Duration::from_secs(12);
+        ceiling.record_work("decide", Duration::from_secs(20), earlier_wait);
+        let mut flow = FlowResult::new();
+        record_stage_times(&mut flow, &ceiling);
+        emit(&mut flow, 7, "held", "fixture", "none", false, None);
+        assert_eq!(
+            flow.receipt.unwrap().pointer("/stage_seconds/decide"),
+            Some(&json!(8.0))
+        );
+    }
 }
 
 // The ceiling read ladder (flag > env > config > default, env 0 genuine) is
