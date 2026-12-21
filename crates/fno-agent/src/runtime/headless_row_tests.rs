@@ -57,6 +57,26 @@ fn an_unwatched_spawn_stamp_keeps_the_row_off_the_sideline() {
 }
 
 #[test]
+fn a_spawn_stamp_never_rewrites_a_live_interactive_row_that_shares_the_name() {
+    let home = tmp_home("live-name");
+    {
+        let mut reg = state::Registry::default();
+        reg.entries.push(live_claude_row("t-thread"));
+        let json = serde_json::to_string(&reg).unwrap();
+        std::fs::write(home.registry_json(), json).unwrap();
+    }
+    stamp_spawn(&home, "t-thread", "claude", "/w", 42, false);
+    stamp_exit(&home, "t-thread", Some(0));
+    let reg = state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(reg.entries.len(), 1);
+    let row = &reg.entries[0];
+    assert!(!row.is_headless_once());
+    assert_eq!(row.status, AgentStatus::Live);
+    assert_eq!(row.pid, None);
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
 fn exit_stamp_refuses_a_row_without_the_headless_stamp() {
     let home = tmp_home("interactive-guard");
     {

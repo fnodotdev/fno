@@ -19,8 +19,16 @@ use crate::AgentStatus;
 /// asked to watch keeps its sideline place.
 pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid: u32, watch: bool) {
     let start = crate::process_probe::process_start_time(pid);
+    let mut held_by_live_row = false;
     let updated = state::update_registry(&home.registry_json(), |reg| {
         if let Some(entry) = row_named(&mut reg.entries, name) {
+            // The claude one-shot lane runs no name-collision check, so a live
+            // interactive row can hold this name. Stamping it would rewrite
+            // that agent as a one-shot, and its exit stamp would retire it.
+            if !entry.is_headless_once() && state::is_non_terminal(entry.status) {
+                held_by_live_row = true;
+                return;
+            }
             entry.substrate = Some("headless".to_string());
             entry.watch = watch;
             entry.pid = Some(pid);
@@ -49,6 +57,8 @@ pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid:
     });
     if let Err(error) = updated {
         eprintln!("headless row stamp skipped (spawn): {error}");
+    } else if held_by_live_row {
+        eprintln!("headless row stamp skipped (spawn): a live row already holds the name {name}");
     }
 }
 
