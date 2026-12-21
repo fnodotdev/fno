@@ -132,16 +132,26 @@ fn env_for_api_key(
         let (provider, model) = crate::spawn_route::parse_target(route)
             .ok_or_else(|| refuse("malformed provider/model"))?;
         let ctx = RouteCtx::Peer(provider.clone());
-        return match crate::provider_route::claude_route(
+        let mut resolved = match crate::provider_route::claude_route(
             route_cwd,
             &provider,
             &model,
             &ctx,
             src.env_get,
         ) {
-            ClaudeRoute::Routed { env, .. } => Ok(env),
-            ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
+            ClaudeRoute::Routed { env, .. } => env,
+            ClaudeRoute::Skipped { .. } => return Err(refuse("route unavailable")),
         };
+        for (key, raw) in record.env.iter().flatten() {
+            let value = resolve_env_value(raw, src).map_err(|e| {
+                unavailable(format!(
+                    "Cannot resolve env value for key '{key}': {}",
+                    e.message
+                ))
+            })?;
+            resolved.insert(key.clone(), value);
+        }
+        return Ok(resolved);
     }
     let mut resolved = BTreeMap::new();
     for (key, raw) in record.env.iter().flatten() {
