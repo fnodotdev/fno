@@ -315,6 +315,7 @@ pub mod subscribe;
 pub mod succession_txn;
 pub mod supervisor;
 pub mod sync_canonical;
+pub(crate) mod sync_future;
 pub mod synthetic_tail;
 pub mod system_sender;
 pub mod task_context;
