@@ -1507,15 +1507,20 @@ fn stamp_row_words(params: &mut Value, claimed: bool) {
             harness.as_deref(),
             std::env::var("CLAUDE_CODE_ENTRYPOINT").ok().as_deref(),
         );
-    // A row a person asked to watch keeps its sideline place.
+    // A row a person asked to watch keeps its sideline place. A headless
+    // lane keeps every row but takes the watch opt-in off its claude child,
+    // so the substrate word with no opt-in names an unwatched run.
+    let show_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
+    let unwatched_headless =
+        !show_row && std::env::var("FNO_AGENT_SUBSTRATE").ok().as_deref() == Some("headless");
     let watch_row = crate::claude_ask::watch_row_run(
         agent_self,
         harness.as_deref(),
-        std::env::var(crate::claude_ask::SHOW_ROW_ENV)
-            .ok()
-            .as_deref()
-            == Some("1"),
-        no_row,
+        show_row,
+        no_row || unwatched_headless,
     );
     // A print run typed by hand files as headless, so its row stays off the
     // sideline: nobody types into it, and it prints in the shell that started

@@ -22,7 +22,7 @@ fn live_claude_row(name: &str) -> RegistryEntry {
 #[test]
 fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
     let home = tmp_home("roundtrip");
-    stamp_spawn(&home, "t-once", "claude", "/w", 42);
+    stamp_spawn(&home, "t-once", "claude", "/w", 42, true);
     let reg = state::load_registry(&home.registry_json()).unwrap();
     let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
     assert_eq!(row.substrate.as_deref(), Some("headless"));
@@ -35,6 +35,24 @@ fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
     let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
     assert_eq!(row.status, AgentStatus::Exited);
     assert_eq!(row.result, Some(HeadlessResult::Failed));
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn an_unwatched_spawn_stamp_keeps_the_row_off_the_sideline() {
+    let home = tmp_home("unwatched");
+    stamp_spawn(&home, "t-quiet", "claude", "/w", 42, false);
+    let watch_of = |home: &AgentsHome| {
+        let reg = state::load_registry(&home.registry_json()).unwrap();
+        let row = reg.entries.iter().find(|e| e.name == "t-quiet").unwrap();
+        (row.is_headless_once(), row.watch, row.pid)
+    };
+    assert_eq!(watch_of(&home), (true, false, Some(42)));
+    // A repeat of the name is a new run: its own opt-in decides the place.
+    stamp_spawn(&home, "t-quiet", "claude", "/w", 43, true);
+    assert_eq!(watch_of(&home), (true, true, Some(43)));
+    stamp_spawn(&home, "t-quiet", "claude", "/w", 44, false);
+    assert_eq!(watch_of(&home), (true, false, Some(44)));
     std::fs::remove_dir_all(home.root()).ok();
 }
 
