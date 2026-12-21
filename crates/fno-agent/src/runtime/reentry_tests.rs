@@ -657,6 +657,35 @@ fn resume_replays_only_the_recorded_mode() {
 
 #[test]
 fn revive_rows() {
+    let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+    for state in ["working", "stopped"] {
+        let mut job = ClaudeAgentRow::new("436aaa74", Some(state));
+        job.session_id = Some(session.into());
+        let mut entry = row("arlo");
+        entry.harness_session_id = Some(session.into());
+        entry.short_id = "9dd72851".into();
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::at(dir.path())
+            .with_listing(ClaudeAgentsSnapshot::known(vec![job]))
+            .with_live_sessions(vec![]);
+        let plan = resolve_reentry_with(
+            &reg(vec![entry]),
+            "arlo",
+            ReentryTransition::Revive,
+            None,
+            &binding_ok,
+            &home,
+            None,
+        )
+        .unwrap();
+        if state == "working" {
+            assert_eq!(plan.argv, vec!["claude", "attach", "436aaa74"]);
+        } else {
+            assert_eq!(plan.mechanism, "respawn");
+            assert_eq!(plan.argv.last().unwrap(), "436aaa74");
+        }
+    }
+
     // fno's rows decide an unread listing. A finished row resumes, and
     // the old unconditional refusal survives only for a row fno cannot
     // decide - a bg resume of a session that is in fact live still

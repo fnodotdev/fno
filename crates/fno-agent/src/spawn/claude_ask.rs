@@ -392,11 +392,18 @@ impl ClaudeHome {
     /// What `claude agents --json --all`, read under `config_dir`, says
     /// about one job. The listing is the only source of job state; the files
     /// under `jobs/` are Claude's own.
-    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
-        let snapshot = match &self.listing {
+    pub(crate) fn agents_snapshot(
+        &self,
+        config_dir: Option<&Path>,
+    ) -> crate::claude_roster::ClaudeAgentsSnapshot {
+        match &self.listing {
             Some(listing) => listing.clone(),
             None => crate::claude_roster::read_all_agents_in(config_dir),
-        };
+        }
+    }
+
+    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
+        let snapshot = self.agents_snapshot(config_dir);
         if let Some(row) = snapshot.find(short_id) {
             return JobListing::Listed(row.state.clone());
         }

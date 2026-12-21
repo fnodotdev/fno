@@ -114,6 +114,20 @@ impl ClaudeAgentsSnapshot {
         }
     }
 
+    pub fn job_for_session(&self, session_id: &str) -> Option<&ClaudeAgentRow> {
+        if session_id.is_empty() {
+            return None;
+        }
+        let rows = match self {
+            Self::Known { rows, .. } | Self::Unknown { rows, .. } => rows,
+        };
+        let mut matches = rows
+            .iter()
+            .filter(|row| row.session_id.as_deref() == Some(session_id));
+        let job = matches.next()?;
+        matches.next().is_none().then_some(job)
+    }
+
     pub fn find(&self, short_id: &str) -> Option<&ClaudeAgentRow> {
         match self {
             Self::Known { rows, .. } | Self::Unknown { rows, .. } => {
