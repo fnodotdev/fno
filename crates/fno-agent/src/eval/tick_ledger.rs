@@ -393,6 +393,14 @@ pub fn tick_data(
         "interval_s": interval_s,
     });
     let obj = data.as_object_mut().expect("literal is an object");
+    if let Some(launches) = crate::runtime::arm_pass::current_launches().or_else(|| {
+        crate::runtime::arm_pass::rows()
+            .into_iter()
+            .find(|row| row.name == arm)
+            .map(|row| row.launches)
+    }) {
+        obj.insert("launches".into(), Value::from(launches));
+    }
     match skip_reason {
         Some(reason) => obj.insert("skip_reason".into(), Value::String(reason.to_string())),
         None => obj.insert("skip_reason".into(), Value::Null),
