@@ -656,7 +656,7 @@ fn resume_replays_only_the_recorded_mode() {
 }
 
 #[test]
-fn revive_rows() {
+fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
     let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
     for state in ["working", "stopped"] {
         let mut job = ClaudeAgentRow::new("436aaa74", Some(state));

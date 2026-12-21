@@ -97,6 +97,13 @@ pub(crate) fn rebind(
                 (Vec::new(), Some(holder))
             }
         };
+    let listed_job = (harness.as_harness() == Harness::Claude)
+        .then(|| crate::claude_roster::read_all_agents_union())
+        .and_then(|snapshot| {
+            snapshot
+                .job_for_session(new_session)
+                .map(|row| row.short_id.clone())
+        });
     let manifest_only = row_moved_to.is_some();
     crate::lead_state::set_manifest_fields(
         &root,
@@ -105,9 +112,24 @@ pub(crate) fn rebind(
         Some(&old),
     )?;
     if let Some(holder) = &row_moved_to {
-        stamp_moved_lineage(&home, &harness, new_session, &old, holder);
+        stamp_moved_lineage(
+            &home,
+            &harness,
+            new_session,
+            &old,
+            holder,
+            listed_job.as_deref(),
+        );
     } else {
-        move_registry_row(&home, &harness, &old, new_session, &folded).map_err(|e| {
+        move_registry_row(
+            &home,
+            &harness,
+            &old,
+            new_session,
+            &folded,
+            listed_job.as_deref(),
+        )
+        .map_err(|e| {
             format!(
                 "registry move failed after the manifest rewrite: {e}; the manifest now \
                  names {new_session} but the row still names {old}"
@@ -208,6 +230,7 @@ fn move_registry_row(
     old: &str,
     new_session: &str,
     retiring: &[String],
+    job: Option<&str>,
 ) -> Result<(), String> {
     let path = home.registry_json();
     let retire: std::collections::BTreeSet<String> = retiring.iter().cloned().collect();
@@ -217,6 +240,7 @@ fn move_registry_row(
         // aliases, then remove it. An alias keeps mail and resolve_agent
         // answering the label the backgrounded session registered under.
         let mut folded_aliases: Vec<String> = Vec::new();
+        let mut transcript = None;
         for name in retiring {
             let Some(pos) = reg.entries.iter().position(|e| &e.name == name) else {
                 continue;
@@ -230,7 +254,11 @@ fn move_registry_row(
                     "stray row {name} gained a role under the lock; rerun the rebind"
                 ));
             }
-            folded_aliases.push(reg.entries.remove(pos).name);
+            let stray = reg.entries.remove(pos);
+            if stray.harness_session_id.as_deref() == Some(new_session) {
+                transcript = stray.transcript_path;
+            }
+            folded_aliases.push(stray.name);
         }
         let mut holder = Vec::new();
         for (i, e) in reg.entries.iter().enumerate() {
@@ -254,6 +282,9 @@ fn move_registry_row(
                 }
             }
             row.harness_session_id = Some(new_session.to_string());
+            if transcript.is_some() {
+                row.transcript_path = transcript;
+            }
             if harness.as_harness() == Harness::Claude && row.mux.is_none() {
                 let lead = new_session
                     .split('-')
@@ -261,8 +292,8 @@ fn move_registry_row(
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let stale = old.split('-').next().unwrap_or("").to_ascii_lowercase();
-                if row.short_id.is_empty() || row.short_id == stale {
-                    row.short_id = lead;
+                if job.is_some() || row.short_id.is_empty() || row.short_id == stale {
+                    row.short_id = job.unwrap_or(&lead).to_string();
                 }
             }
         }
@@ -315,6 +346,7 @@ fn stamp_moved_lineage(
     new_session: &str,
     old: &str,
     holder_name: &str,
+    job: Option<&str>,
 ) {
     let path = home.registry_json();
     // Best-effort by design: lineage is provenance, not authority, and the
@@ -329,8 +361,9 @@ fn stamp_moved_lineage(
                     row.predecessor_session_ids.push(old.to_string());
                     if harness.as_harness() == Harness::Claude && row.mux.is_none() {
                         let stale = old.split('-').next().unwrap_or("").to_ascii_lowercase();
-                        if row.short_id.is_empty() || row.short_id == stale {
-                            row.short_id = new_session
+                        if job.is_some() || row.short_id.is_empty() || row.short_id == stale {
+                            row.short_id = job
+                                .unwrap_or(new_session)
                                 .split('-')
                                 .next()
                                 .unwrap_or("")

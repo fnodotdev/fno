@@ -16,6 +16,44 @@ use std::path::{Path, PathBuf};
 
 use crate::state::{update_registry, RegistryEntry, StateError};
 
+pub(crate) fn follow_job_session(
+    entries: &mut [RegistryEntry],
+    job: &str,
+    session: &str,
+    transcript: Option<&str>,
+) -> Option<usize> {
+    if job.is_empty() || session.is_empty() {
+        return None;
+    }
+    let mut candidates = entries.iter().enumerate().filter(|(_, e)| {
+        e.harness_kind() == crate::harness::Harness::Claude && e.mux.is_none() && e.short_id == job
+    });
+    let index = candidates.next()?.0;
+    if candidates.next().is_some()
+        || entries.iter().enumerate().any(|(i, e)| {
+            i != index
+                && e.harness_kind() == crate::harness::Harness::Claude
+                && (e.harness_session_id.as_deref() == Some(session)
+                    || e.claude_session_uuid.as_deref() == Some(session))
+        })
+    {
+        return None;
+    }
+    let row = &mut entries[index];
+    if let Some(old) = row.harness_session_id.clone().filter(|old| old != session) {
+        if !row.apply_succession(&old, session) {
+            return None;
+        }
+    } else {
+        row.harness_session_id = Some(session.to_string());
+    }
+    row.claude_session_uuid = Some(session.to_string());
+    if let Some(path) = transcript {
+        row.transcript_path = Some(path.to_string());
+    }
+    Some(index)
+}
+
 /// The single-writer claim holder for an adopted session: `pty:<short_id>`. The
 /// claimed RESOURCE is `session:<uuid>` (the durable session identity); the holder
 /// string names WHO holds it. Matches the daemon's interactive-claim holder.

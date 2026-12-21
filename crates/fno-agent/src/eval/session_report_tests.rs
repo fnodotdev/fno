@@ -534,3 +534,37 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
             .is_none());
     }
 }
+
+#[test]
+fn a_resume_report_under_a_kept_job_moves_the_row() {
+    let (_dir, home) = temp_home("kept-job");
+    let old = "436aaa74-bc68-4ab0-90ca-546b54edf4e4";
+    let new = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+    seed_registry(
+        &home,
+        json!({"name":"arlo", "cwd":"/repo", "created_at":"2026-12-20T00:00:00Z", "harness":"claude", "status":"live", "short_id":"436aaa74", "harness_session_id":old, "claude_session_uuid":old}),
+    );
+    for source in ["startup", "resume"] {
+        let params = report_params(
+            "claude",
+            new,
+            json!({"source":source, "job_short":"436aaa74", "transcript_path":format!("/repo/{new}.jsonl")}),
+        );
+        handle_session_report(&home, &emitter(&home), &req(params));
+        let rows = read_rows(&home);
+        assert_eq!(rows.len(), 1);
+        let e = &rows[0];
+        assert_eq!(e.short_id, "436aaa74");
+        assert_eq!(
+            e.harness_session_id.as_deref(),
+            Some(if source == "startup" { old } else { new })
+        );
+        if source == "resume" {
+            assert!(e.predecessor_session_ids.contains(&old.to_string()));
+            assert_eq!(
+                e.transcript_path.as_deref(),
+                Some(format!("/repo/{new}.jsonl").as_str())
+            );
+        }
+    }
+}

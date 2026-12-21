@@ -575,7 +575,7 @@ fno-me, no launch record); resolved without adopting a row",
             if log_path.is_some() {
                 row.log_path = log_path.clone();
             }
-            if !short_id.is_empty() {
+            if row.short_id.is_empty() && !short_id.is_empty() {
                 row.short_id = short_id.clone();
             }
             // A refresh stamps adopted only under the law too: a row a bare
