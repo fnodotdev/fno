@@ -473,17 +473,10 @@ fn resolve_reentry_inner(
         JobListing::Unread
     } else {
         let root = binding.clone().and_then(|b| b.ok().flatten());
-        let snapshot = claude_home.agents_snapshot(root.as_deref().map(Path::new));
-        if let Some(job) = snapshot.job_for_session(&session_id) {
-            short_id = job.short_id.clone();
-        }
-        match snapshot.find(&short_id) {
-            Some(job) => JobListing::Listed(job.state.clone()),
-            None if snapshot.is_known() && snapshot.warning_text().is_empty() => {
-                JobListing::Unlisted
-            }
-            None => JobListing::Unread,
-        }
+        let (job, listing) =
+            claude_home.resolve_job(&session_id, &short_id, root.as_deref().map(Path::new));
+        short_id = job;
+        listing
     };
     // fno's rows decide a revive; the vendor listing is a check. An Unread
     // listing refused unconditionally, so a cold `claude agents` daemon hung

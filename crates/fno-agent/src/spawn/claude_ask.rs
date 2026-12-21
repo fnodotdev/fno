@@ -322,6 +322,19 @@ pub enum JobListing {
 }
 
 impl JobListing {
+    fn from_snapshot(
+        snapshot: &crate::claude_roster::ClaudeAgentsSnapshot,
+        short_id: &str,
+    ) -> Self {
+        if let Some(row) = snapshot.find(short_id) {
+            Self::Listed(row.state.clone())
+        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+            Self::Unlisted
+        } else {
+            Self::Unread
+        }
+    }
+
     /// Listed in a state that is not done, stopped or failed.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Listed(Some(state))
@@ -392,7 +405,7 @@ impl ClaudeHome {
     /// What `claude agents --json --all`, read under `config_dir`, says
     /// about one job. The listing is the only source of job state; the files
     /// under `jobs/` are Claude's own.
-    pub(crate) fn agents_snapshot(
+    fn agents_snapshot(
         &self,
         config_dir: Option<&Path>,
     ) -> crate::claude_roster::ClaudeAgentsSnapshot {
@@ -402,16 +415,25 @@ impl ClaudeHome {
         }
     }
 
-    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
+    pub(crate) fn resolve_job(
+        &self,
+        session_id: &str,
+        fallback: &str,
+        config_dir: Option<&Path>,
+    ) -> (String, JobListing) {
         let snapshot = self.agents_snapshot(config_dir);
-        if let Some(row) = snapshot.find(short_id) {
-            return JobListing::Listed(row.state.clone());
-        }
-        if snapshot.is_known() && snapshot.warning_text().is_empty() {
-            JobListing::Unlisted
-        } else {
-            JobListing::Unread
-        }
+        let short = snapshot
+            .job_for_session(session_id)
+            .map(|job| job.short_id.as_str())
+            .unwrap_or(fallback);
+        (
+            short.to_string(),
+            JobListing::from_snapshot(&snapshot, short),
+        )
+    }
+
+    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
+        JobListing::from_snapshot(&self.agents_snapshot(config_dir), short_id)
     }
 
     /// Add account roots AFTER `at`. HOME's root stays first and is never
