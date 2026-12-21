@@ -160,7 +160,6 @@ resolver	crates/fno-agent/src/gate/merge_architect_tests.rs	fn live_calibration(
 resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_homes_answer_the_platform_default_with_no_pins() {
 resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_home_template_config_answers_the_platform_default() {
 resolver	crates/fno-agent/src/runtime/board_render_arm.rs	fn run_render_pass_within(deadline: Duration) -> Result<(), (i32, String)> {
-resolver	crates/fno-agent/src/runtime/daemon/trust_sweep_tests.rs	fn the_daemon_answers_a_parked_codex_trust_modal_and_journals_it() {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn pinned_home(dir: &Path) -> AgentsHome {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn build_curve_fixture(tag: &str) -> PathBuf {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn inputs(dir: &Path, home: AgentsHome, budget: Option<u64>) -> Inputs {
