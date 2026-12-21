@@ -911,8 +911,6 @@ fn advance_member_args(member: &DrainMember) -> Vec<String> {
     }
 }
 
-/// Dispatch ONE territory member by shelling K1's converge core, recording each
-/// dispatched child in `pending` for later reconcile. Epic members run
 fn idle_dispatch_valid(held: Option<&(i64, std::time::Instant)>, version: Option<i64>) -> bool {
     held.zip(version).is_some_and(|((held, at), version)| {
         *held == version && at.elapsed() < Duration::from_secs(180)
@@ -934,6 +932,8 @@ fn idle_dispatch_version(
         .flatten()
 }
 
+/// Dispatch ONE territory member by shelling K1's converge core, recording each
+/// dispatched child in `pending` for later reconcile. Epic members run
 /// `advance --epic <id> --continuation` (Retire on deactivated/all-done);
 /// project members run `advance --loose --project <id>` (never retire - a
 /// loose territory has no mission lifecycle).
