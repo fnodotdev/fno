@@ -622,6 +622,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
         let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
         let worktree = home.root().join("worktree");
         std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join("shot.png"), b"png").unwrap();
         let req = Request::new(
             1,
             "agent.spawn",
@@ -636,6 +637,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                 "harness_args": [
                     "-c", "sandbox_workspace_write.network_access=true",
                     "--add-dir", "/tmp/x",
+                    "--image=shot.png",
                 ],
             }),
         );
@@ -685,6 +687,11 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                 .any(|root| root == "/tmp/x"),
             "the add-dir rides the state-root grant: {turn}"
         );
+        assert_eq!(
+            turn["params"]["input"][1],
+            json!({"type": "localImage", "path": worktree.join("shot.png").to_string_lossy()}),
+            "--image rides the seed turn, resolved against the cwd: {turn}"
+        );
 
         // The row keeps the raw tokens so startup recovery re-parses them.
         let registry = load_registry_offloaded(home.registry_json())
@@ -700,6 +707,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                     "sandbox_workspace_write.network_access=true".to_string(),
                     "--add-dir".to_string(),
                     "/tmp/x".to_string(),
+                    "--image=shot.png".to_string(),
                 ][..]
             ),
             "the row stores the fenced tokens verbatim"
