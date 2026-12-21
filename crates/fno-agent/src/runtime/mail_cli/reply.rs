@@ -497,8 +497,10 @@ fn help_asker(body: &str) -> Option<String> {
     lines
         .windows(2)
         .rev()
-        .filter(|pair| pair[0].starts_with("read-proof: "))
-        .find_map(|pair| pair[1].strip_prefix("asker: "))
+        .find_map(|pair| match pair {
+            [proof, asker] if proof.starts_with("read-proof: ") => asker.strip_prefix("asker: "),
+            _ => None,
+        })
         .filter(|id| is_full_session_id(id))
         .map(str::to_string)
 }
