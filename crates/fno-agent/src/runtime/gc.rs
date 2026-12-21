@@ -728,15 +728,12 @@ fn names_mux_server(args: &str) -> bool {
 }
 
 /// The socket name a mux server argv binds: the token after `--server` or
-/// `--session`, else the default session the listing names `main`.
-fn mux_server_session(args: &str) -> &str {
+/// `--session`. `None` when argv names none: the env (`FNO_SERVER`,
+/// `FNO_SESSION`) may have chosen it, so the name is unknown and never guessed.
+fn mux_server_session(args: &str) -> Option<&str> {
     let mut tokens = args.split_whitespace();
-    while let Some(t) = tokens.next() {
-        if matches!(t, "--server" | "--session") {
-            return tokens.next().unwrap_or("main");
-        }
-    }
-    "main"
+    tokens.find(|t| matches!(*t, "--server" | "--session"))?;
+    tokens.next()
 }
 
 /// Mux servers init inherited that serve nobody. A server always sits at ppid
@@ -767,7 +764,7 @@ pub fn idle_mux_servers<'a>(
                 && sessions.iter().any(|s| {
                     s.state == "live"
                         && ((s.pid == Some(row.pid) && s.clients == Some(0) && s.panes == Some(0))
-                            || (s.session == mux_server_session(&row.args)
+                            || (mux_server_session(&row.args) == Some(s.session.as_str())
                                 && s.pid.is_some_and(|p| p != row.pid)))
                 })
         })
@@ -2165,9 +2162,18 @@ mod tests {
         assert!(idle_mux_servers(&table, floor, &[], &[other_socket]).is_empty());
         assert_eq!(
             mux_server_session("/x/fno mux server --server work"),
-            "work"
+            Some("work")
         );
-        assert_eq!(mux_server_session("/x/fno mux server"), "main");
+        // no named socket in argv (env may have chosen it): kept, never guessed as main.
+        let unnamed = ProcRow {
+            args: "/x/fno mux server".into(),
+            ..server(10, 86_400)
+        };
+        let main_row = MuxSessionRead {
+            session: "main".into(),
+            ..live(20, 0, 0)
+        };
+        assert!(idle_mux_servers(&[unnamed], floor, &[], &[main_row]).is_empty());
         // `mux ls` and other `--server` carriers are not servers.
         assert!(!names_mux_server("/x/fno mux ls --json"));
         assert!(!names_mux_server("/x/fno --server default"));
