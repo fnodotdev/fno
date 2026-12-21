@@ -57,7 +57,7 @@ The daemon starts with libmalloc's nano zone off. That zone serves blocks of 256
 
 The daemon also reads its own footprint, lifetime peak and RSS at every 5 s fleet tick (`crates/fno-agent/src/runtime/daemon_memory.rs`). When footprint or peak rises 64 MiB or more between two ticks, it writes a `daemon_memory_step` row. A fresh daemon first fires one fleet arm per tick, so during warm-up the row's `first_fired` names the arm behind the step. After warm-up, read the rows beside the journal rows the arms wrote in the same 5 s window. The row's `over` field names the first reading past the bound: footprint 512 MiB, peak 1 GiB, RSS 1.5 GiB.
 
-The daemon's graph snapshot shares one `Arc` across background reads at the same store version. A content write invalidates it immediately; claim-only changes may remain held for the 180-second background window. Reads that include archived rows reuse a derived snapshot tied to the working snapshot's identity. This avoids rebuilding the whole graph for each background arm. RSS also includes clean resident malloc pages after allocation bursts, so read it beside physical footprint and the `daemon_memory_step` events when diagnosing growth.
+The daemon's graph snapshot shares one `Arc` across background reads at the same store version. A content write invalidates it immediately. Claim-only changes can remain held for the 180-second background window. Reads that include archived rows reuse a derived snapshot tied to the working snapshot's identity. This avoids rebuilding the whole graph for each background arm. When you diagnose growth, read RSS beside physical footprint and the `daemon_memory_step` events. RSS also includes clean resident malloc pages after allocation bursts.
 
 ## Orphaned cargo test binaries
 
