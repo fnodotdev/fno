@@ -448,7 +448,7 @@ pub(crate) fn handle_session_report(
     if let Err(e) = state::update_registry(&home.registry_json(), |r| {
         if harness.as_harness() == Harness::Claude && source.as_deref() == Some("resume") {
             if let Some(job) = job_short.as_deref().filter(|job| !job.is_empty()) {
-                crate::claude_adopt::follow_job_session(
+                let _ = crate::claude_adopt::follow_job_session(
                     &mut r.entries,
                     job,
                     &session_id,
