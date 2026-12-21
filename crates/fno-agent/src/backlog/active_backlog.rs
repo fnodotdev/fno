@@ -913,6 +913,27 @@ fn advance_member_args(member: &DrainMember) -> Vec<String> {
 
 /// Dispatch ONE territory member by shelling K1's converge core, recording each
 /// dispatched child in `pending` for later reconcile. Epic members run
+fn idle_dispatch_valid(held: Option<&(i64, std::time::Instant)>, version: Option<i64>) -> bool {
+    held.zip(version).is_some_and(|((held, at), version)| {
+        *held == version && at.elapsed() < Duration::from_secs(180)
+    })
+}
+
+fn idle_dispatch_version(
+    receipt: &AdvanceEpicReceipt,
+    before: Option<i64>,
+    after: Option<i64>,
+) -> Option<i64> {
+    (receipt.children.is_empty()
+        && receipt.error.is_none()
+        && !receipt.held
+        && !receipt.deactivated
+        && !receipt.all_done
+        && before == after)
+        .then_some(before)
+        .flatten()
+}
+
 /// `advance --epic <id> --continuation` (Retire on deactivated/all-done);
 /// project members run `advance --loose --project <id>` (never retire - a
 /// loose territory has no mission lifecycle).
@@ -968,11 +989,7 @@ fn dispatch_member(
     let graph = crate::paths_cli::graph_json(&cfg.cwd);
     let version = crate::backlog::api_version(&graph).ok();
     let key = (member.id.clone(), member.epic);
-    if version.is_some_and(|version| {
-        breaker.idle_dispatches.get(&key).is_some_and(|(held, at)| {
-            *held == version && at.elapsed() < Duration::from_secs(180)
-        })
-    }) {
+    if idle_dispatch_valid(breaker.idle_dispatches.get(&key), version) {
         let _ = journal.append(
             "active_backlog_skip",
             json!({"reason": "unchanged-store", "mission": cfg.mission, "member": member.id}),
@@ -990,12 +1007,11 @@ fn dispatch_member(
         // and the bounded call consumes what it is handed.
         let mut cmd = fno_cmd(&cfg.fno_bin);
         cmd.args([
-                // The `backlog advance` argv literal at this indentation is the
-                // seam marker the autonomous-dispatch census greps. Keep the
-                // elements multi-line; `--json` stays last.
-                "backlog",
-                "advance",
-            ])
+            // The `backlog advance` argv literal at this indentation is the
+            // seam marker the autonomous-dispatch census greps. Keep the
+            // elements multi-line; `--json` stays last.
+            "backlog", "advance",
+        ])
         .args(target_args.clone())
         .args(["--source", "ab"])
         .arg("--json")
@@ -1052,18 +1068,12 @@ fn dispatch_member(
     };
     // Only an empty, successful drain is reusable. Capacity refusals and
     // failures must retry; expiry covers clock-driven readiness without writes.
-    if receipt.children.is_empty()
-        && receipt.error.is_none()
-        && !receipt.held
-        && !receipt.deactivated
-        && !receipt.all_done
-        && version.is_some()
-        && crate::backlog::api_version(&graph).ok() == version
+    if let Some(version) =
+        idle_dispatch_version(&receipt, version, crate::backlog::api_version(&graph).ok())
     {
-        breaker.idle_dispatches.insert(
-            key,
-            (version.unwrap(), std::time::Instant::now()),
-        );
+        breaker
+            .idle_dispatches
+            .insert(key, (version, std::time::Instant::now()));
     }
     let mut facts = facts_from_receipt(&receipt);
     if member.epic && (receipt.deactivated || receipt.all_done) {
@@ -2535,6 +2545,24 @@ mod tests {
 
     #[test]
     fn breaker_trips_at_limit() {
+        let now = std::time::Instant::now();
+        assert!(idle_dispatch_valid(Some(&(7, now)), Some(7)));
+        assert!(!idle_dispatch_valid(Some(&(7, now)), Some(8)));
+        assert!(!idle_dispatch_valid(Some(&(7, now)), None));
+        assert!(!idle_dispatch_valid(
+            Some(&(7, now - Duration::from_secs(180))),
+            Some(7)
+        ));
+        let mut receipt = AdvanceEpicReceipt::default();
+        assert_eq!(idle_dispatch_version(&receipt, Some(7), Some(7)), Some(7));
+        assert_eq!(idle_dispatch_version(&receipt, Some(7), Some(8)), None);
+        assert_eq!(idle_dispatch_version(&receipt, None, None), None);
+        receipt.error = Some("capacity".to_string());
+        assert_eq!(idle_dispatch_version(&receipt, Some(7), Some(7)), None);
+        receipt.error = None;
+        receipt.held = true;
+        assert_eq!(idle_dispatch_version(&receipt, Some(7), Some(7)), None);
+
         let mut b = CircuitBreaker::new(3);
         assert!(!b.record_failure("n1"));
         assert_eq!(b.consecutive_failures("n1"), 1);
