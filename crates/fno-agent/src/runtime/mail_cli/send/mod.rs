@@ -288,8 +288,14 @@ fn receipt_door(args: &[&str]) -> Result<String, String> {
         .chain(args.iter().map(|s| s.to_string()))
         .collect();
     let captured = run_self_captured(argv, "", 10.0);
-    if captured.spawn_failed || captured.timed_out {
-        return Err("mail-receipt door failed".to_string());
+    if captured.spawn_failed {
+        return Err(format!(
+            "mail-receipt spawn failed: check executable {} and its permissions",
+            agents_binary()
+        ));
+    }
+    if captured.timed_out {
+        return Err("mail-receipt timed out after 10s: run fno agent internal mail receipt --help to check the renderer".to_string());
     }
     if captured.status != Some(0) {
         return Err(format!(
