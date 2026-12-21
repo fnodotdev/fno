@@ -116,6 +116,7 @@ fn the_head_comes_from_the_pr_and_a_cwd_on_another_head_refuses() {
         "the flag names the head over the cwd"
     );
     assert!(pick_head(None, Some(main), PrHead::Unread(7)).is_err());
+    assert!(pick_head(None, Some(main), PrHead::NoNode("x-15".into())).is_err());
     assert_eq!(
         pick_head(None, Some(main), PrHead::NoPr).as_deref(),
         Ok(main),

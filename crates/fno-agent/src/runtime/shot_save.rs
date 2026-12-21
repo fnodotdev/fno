@@ -35,6 +35,9 @@ struct ParsedShot<'a> {
 
 /// What the node's primary PR says about the head its shots show.
 enum PrHead {
+    /// The graph holds no node by that exact id: a slug or display number
+    /// would otherwise read as a node with no PR and fall back to the cwd.
+    NoNode(String),
     /// The node records no PR: the cwd checkout is the only head there is.
     NoPr,
     /// The node names a PR whose head the gh read did not answer.
@@ -76,6 +79,10 @@ fn pick_head(flag: Option<&str>, cwd_head: Option<&str>, pr: PrHead) -> Result<S
         )),
         (PrHead::NoPr, Some(cwd)) => Ok(cwd.to_string()),
         (PrHead::NoPr, None) => Err("cannot read HEAD; pass --head=<sha>".to_string()),
+        (PrHead::NoNode(id), _) => Err(format!(
+            "no backlog node has the exact id {id}; name the node by its id, or pass \
+             --head=<sha> naming the head the shots show"
+        )),
     }
 }
 
@@ -91,11 +98,10 @@ fn cwd_head(cwd: &Path) -> Option<String> {
 /// The node's primary PR and its head oid, read in the repo its url names.
 fn node_pr_head(cwd: &Path, node_id: &str) -> PrHead {
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
-    let Some(pr) = crate::backlog::api::node(&store, node_id)
-        .ok()
-        .flatten()
-        .and_then(|n| n.primary_pr)
-    else {
+    let Some(node) = crate::backlog::api::node(&store, node_id).ok().flatten() else {
+        return PrHead::NoNode(node_id.to_string());
+    };
+    let Some(pr) = node.primary_pr else {
         return PrHead::NoPr;
     };
     let Some(number) = pr.number.filter(|n| *n > 0).map(i64::unsigned_abs) else {
