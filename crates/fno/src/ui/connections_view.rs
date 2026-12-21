@@ -312,11 +312,22 @@ fn glm_base_url() -> String {
         .expect("model_reach.toml carries the zai anthropic endpoint")
 }
 
+fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, String> {
+    if !cfg!(target_os = "macos") {
+        return Err("this machine has no Keychain".to_string());
+    }
+    let item = format!("fno-{account_id}-{env}");
+    #[cfg(target_os = "macos")]
+    security_framework::passwords::set_generic_password(&item, "fno", key.as_bytes())
+        .map_err(|e| format!("Keychain write failed: {e}"))?;
+    Ok(item)
+}
+
 impl ConnectionsView {
     /// `accounts add` for a catalog provider's key: the opencode harness,
     /// the catalog's first key env, and a route that names the provider so
     /// the card groups the row. The route model is the catalog's first id.
-    fn catalog_key_argv(&self, w: &Wizard, provider: &str) -> Vec<String> {
+    fn catalog_key_argv(&self, w: &Wizard, provider: &str) -> Result<Vec<String>, String> {
         let cp = self.catalog.as_ref().and_then(|c| c.get(provider));
         let env = cp
             .and_then(|cp| cp.env.first().cloned())
@@ -324,7 +335,8 @@ impl ConnectionsView {
         let model = cp
             .and_then(|cp| cp.model_ids().into_iter().next())
             .unwrap_or_default();
-        vec![
+        let item = write_api_key(&w.id, &env, &w.api_key)?;
+        Ok(vec![
             "config".into(),
             "accounts".into(),
             "add".into(),
@@ -336,8 +348,8 @@ impl ConnectionsView {
             "--route".into(),
             format!("{provider}/{model}"),
             "--env".into(),
-            format!("{env}={}", w.api_key),
-        ]
+            format!("{env}=${{KEYCHAIN:{item}}}"),
+        ])
     }
 }
 
@@ -1440,8 +1452,23 @@ impl ConnectionsView {
         self.acting = true;
         self.notice = None;
         if let Some(provider) = w.provider.as_deref() {
-            return ConnIntent::Run(self.catalog_key_argv(&w, provider));
+            return match self.catalog_key_argv(&w, provider) {
+                Ok(argv) => ConnIntent::Run(argv),
+                Err(e) => {
+                    self.notice = Some(format!("could not save API key: {e}"));
+                    self.acting = false;
+                    ConnIntent::Redraw
+                }
+            };
         }
+        let item = match write_api_key(&w.id, "ANTHROPIC_API_KEY", &w.api_key) {
+            Ok(item) => item,
+            Err(e) => {
+                self.notice = Some(format!("could not save API key: {e}"));
+                self.acting = false;
+                return ConnIntent::Redraw;
+            }
+        };
         ConnIntent::Run(vec![
             "config".into(),
             "accounts".into(),
@@ -1454,7 +1481,7 @@ impl ConnectionsView {
             "--env".into(),
             format!("ANTHROPIC_BASE_URL={}", glm_base_url()),
             "--env".into(),
-            format!("ANTHROPIC_API_KEY={}", w.api_key),
+            format!("ANTHROPIC_API_KEY=${{KEYCHAIN:{item}}}"),
         ])
     }
 
@@ -1881,7 +1908,11 @@ impl ConnectionsView {
         }
         if w.step == WizardStep::ApiKey {
             self.cursor_row.set(Some(out.len()));
-            out.push(field(true, "api key", &w.api_key));
+            out.push(field(
+                true,
+                "api key",
+                &"•".repeat(w.api_key.chars().count()),
+            ));
         }
         if w.step == WizardStep::BaseUrl {
             self.cursor_row.set(Some(out.len()));
@@ -2041,13 +2072,14 @@ fn pad_block(mut lines: Vec<String>) -> Vec<String> {
 
 /// The providers the Accounts tab always lists, in this order, as
 /// `(key, title)`. A provider with no saved credential still shows.
-const PROVIDERS: [(&str, &str); 7] = [
+const PROVIDERS: [(&str, &str); 8] = [
     ("anthropic", "Anthropic"),
     ("openai", "OpenAI"),
     ("zai", "zai"),
     ("bedrock", "Amazon Bedrock"),
     ("deepseek", "DeepSeek"),
-    ("opencode", "OpenCode"),
+    ("opencode", "OpenCode Zen"),
+    ("opencode-go", "OpenCode Go"),
     ("llama", "Llama"),
 ];
 
@@ -2064,6 +2096,7 @@ fn provider_key(a: &Account) -> String {
         })
         .to_ascii_lowercase();
     [
+        ("opencode-go", "opencode-go"),
         ("z.ai", "zai"),
         ("bigmodel", "zai"),
         ("deepseek", "deepseek"),
@@ -2098,6 +2131,7 @@ fn system_default_harness(key: &str) -> Option<&'static str> {
     match key {
         "anthropic" => Some("claude"),
         "openai" => Some("codex"),
+        "opencode-go" | "opencode" => Some("opencode"),
         _ => None,
     }
 }
@@ -2600,17 +2634,14 @@ pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> A
         Ok(Err(e)) => {
             return ActionResult {
                 ok: false,
-                msg: format!("{}: spawn failed: {e}", argv.join(" ")),
+                msg: format!("account action could not start: {e}"),
                 pane: None,
             }
         }
         Err(_) => {
             return ActionResult {
                 ok: false,
-                msg: format!(
-                    "{}: timed out (try the command in a terminal)",
-                    argv.join(" ")
-                ),
+                msg: "account action timed out and was stopped".to_string(),
                 pane: None,
             }
         }
@@ -2620,12 +2651,12 @@ pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> A
 
 /// The notice for a finished command. A success keeps a closing `warning:`
 /// line, and a refusal that needs a login names the mux's own door.
-fn action_result(argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
-    let (cmd, tail) = (argv.join(" "), stderr_tail(stderr));
+fn action_result(_argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
+    let tail = stderr_tail(stderr);
     if ok {
         let msg = match tail.starts_with("warning:") {
-            true => format!("{cmd} ok: {tail}"),
-            false => format!("{cmd} ok"),
+            true => format!("account action completed with warning: {tail}"),
+            false => "account action completed".to_string(),
         };
         return ActionResult {
             ok,
@@ -2639,7 +2670,7 @@ fn action_result(argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
     };
     ActionResult {
         ok,
-        msg: format!("{cmd} failed: {reason}"),
+        msg: format!("account action failed: {reason}"),
         pane: None,
     }
 }

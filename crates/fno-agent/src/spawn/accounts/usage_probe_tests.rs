@@ -28,6 +28,14 @@ impl Host for FakeHost {
     fn security(&self, _args: &[String]) -> Result<store::SecurityRun, store::StoreError> {
         Err(store::StoreError::Store("unused".to_string()))
     }
+    fn set_keychain_password(
+        &self,
+        _service: &str,
+        _account: &str,
+        _password: &[u8],
+    ) -> Result<(), store::StoreError> {
+        Err(store::StoreError::Store("unused".to_string()))
+    }
     fn processes(&self) -> Vec<store::ProcInfo> {
         Vec::new()
     }

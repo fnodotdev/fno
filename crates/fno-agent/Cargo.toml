@@ -105,6 +105,7 @@ tokio-tungstenite = "0.29"
 # Drive (Wave 4): split the WS stream into independent read/write halves and
 # drive the Sink/Stream traits.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
 # trace command (Python-only port): ISO8601 `--since` parsing with datetime-aware
 # comparison matching Python's `datetime.fromisoformat`. Parsing only -- no
 # system clock needed, so the `clock` default feature is dropped.
@@ -149,6 +150,9 @@ snow = { version = "0.10", default-features = false, features = ["std", "use-cha
 # The pairing offer prints as a terminal QR. Default features off drop the
 # image stack; the unicode renderer needs none of them.
 qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
