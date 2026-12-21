@@ -743,6 +743,22 @@ fn revive_rows() {
     codex.harness = Some("codex".into());
     codex.status = crate::AgentStatus::Exited;
     codex.harness_session_id = Some("aaaabbbb-cccc-dddd-eeee-ffff00001111".into());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    let uuid = "12345678-cccc-dddd-eeee-ffff00001111";
+    crate::wake_name::record_at(
+        &dir.path().join("wake_names.json"),
+        uuid,
+        &crate::wake_name::Carried::named("t-recorded"),
+        1,
+    )
+    .unwrap();
+    let mut short = row("12345678");
+    short.harness_session_id = Some(uuid.into());
+    assert_eq!(
+        wake_spawn_name(&reg(vec![short]), &path, uuid),
+        "t-recorded"
+    );
     let named = reg(vec![orphaned, codex]);
     let reg_path = std::path::Path::new("/nonexistent/fno/wake-test/registry.json");
     assert_eq!(
