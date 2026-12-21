@@ -166,6 +166,7 @@ fn run_capture_within(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", prog.to_string_lossy()))?;
+    crate::runtime::arm_pass::note_launch();
     // The pipes drain on threads while the deadline polls: a child whose
     // output fills a pipe buffer must never block on write, or the deadline
     // would kill a healthy call that only needed its reader.
