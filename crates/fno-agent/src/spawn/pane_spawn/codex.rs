@@ -467,47 +467,19 @@ fn capture_baseline(ctx: &PaneContext) -> Option<HashSet<String>> {
 /// realpath matches. Every `Err` is "the daemon could not answer" and rides
 /// the same `'static str` vocabulary the inject lane uses.
 fn discover_loaded_for_cwd(cwd: &Path) -> Result<HashSet<String>, &'static str> {
-    let run = || -> Result<HashSet<String>, &'static str> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| "io-error")?;
-        runtime
-            .block_on(crate::codex_inject::discover_loaded_threads())
+    let cwd = cwd.to_path_buf();
+    crate::runtime::sync_future::run(async move {
+        crate::codex_inject::discover_loaded_threads()
+            .await
             .map(|threads| {
                 threads
                     .into_iter()
-                    .filter(|thread| same_cwd(&thread.cwd, cwd))
+                    .filter(|thread| same_cwd(&thread.cwd, &cwd))
                     .map(|thread| thread.session_id)
                     .collect()
             })
-    };
-    if tokio::runtime::Handle::try_current().is_ok() {
-        // A caller inside a runtime gets a helper thread, mirroring
-        // codex_inject's own sync wrappers. The path clones in: threads
-        // need 'static.
-        let owned = cwd.to_path_buf();
-        return std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            match runtime {
-                Ok(rt) => rt
-                    .block_on(crate::codex_inject::discover_loaded_threads())
-                    .map(|threads| {
-                        threads
-                            .into_iter()
-                            .filter(|thread| same_cwd(&thread.cwd, &owned))
-                            .map(|thread| thread.session_id)
-                            .collect()
-                    }),
-                Err(_) => Err("io-error"),
-            }
-        })
-        .join()
-        .map_err(|_| "io-error")?;
-    }
-    run()
+    })
+    .ok_or("io-error")?
 }
 
 /// realpath-normalized cwd compare; raw compare is the fallback when either

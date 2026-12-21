@@ -18,9 +18,11 @@
 //! defeats the ~1h idle auto-suspend window -- is the Phase-0 spike's job, not a
 //! code-shape concern. Nothing in this module asserts it.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -214,8 +216,129 @@ struct ClaudeCommandOutput {
     stderr: Vec<u8>,
 }
 
+/// The ambient roster, served from this process's copy when it is under
+/// `ROSTER_MAX_AGE` old. A caller that acts on the read at once (a
+/// removal, a poll for a new row, a key typed at a prompt) takes
+/// [`read_all_agents_fresh`].
 pub fn read_all_agents() -> ClaudeAgentsSnapshot {
-    read_all_agents_with(run_all_agents_command)
+    served(None, || read_all_agents_with(run_all_agents_command))
+}
+
+/// The ambient roster, read now. The result still refreshes the shared copy.
+pub fn read_all_agents_fresh() -> ClaudeAgentsSnapshot {
+    fresh(None, || read_all_agents_with(run_all_agents_command))
+}
+
+/// How long one roster read serves later callers in the same process: a
+/// third of the served liveness cadence. Each read starts one `claude` per
+/// account root, and on macOS every start waits on a policy assessment.
+const ROSTER_MAX_AGE: Duration = Duration::from_secs(20);
+
+static ROSTER_CACHE: LazyLock<RosterCache> = LazyLock::new(RosterCache::default);
+
+fn served(
+    root: Option<&Path>,
+    read: impl FnOnce() -> ClaudeAgentsSnapshot,
+) -> ClaudeAgentsSnapshot {
+    // Unit tests stub `claude` per test; a shared copy would carry one
+    // test's roster into the next.
+    if cfg!(test) {
+        return read();
+    }
+    ROSTER_CACHE.read(root, Instant::now(), ROSTER_MAX_AGE, read)
+}
+
+fn fresh(root: Option<&Path>, read: impl FnOnce() -> ClaudeAgentsSnapshot) -> ClaudeAgentsSnapshot {
+    let started = Instant::now();
+    let snapshot = read();
+    if !cfg!(test) {
+        ROSTER_CACHE.store(root, started, &snapshot);
+    }
+    snapshot
+}
+
+/// One roster copy per account root for the whole process, with single
+/// flight: a caller inside the max age takes the last `Known` read, and a
+/// caller that arrives while a read runs waits for that read. An `Unknown`
+/// read is never served, so the next caller reads again.
+#[derive(Default)]
+struct RosterCache {
+    slots: Mutex<HashMap<Option<PathBuf>, RosterSlot>>,
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct RosterSlot {
+    last: Option<(Instant, ClaudeAgentsSnapshot)>,
+    in_flight: bool,
+}
+
+impl RosterCache {
+    fn read(
+        &self,
+        root: Option<&Path>,
+        now: Instant,
+        max_age: Duration,
+        read: impl FnOnce() -> ClaudeAgentsSnapshot,
+    ) -> ClaudeAgentsSnapshot {
+        let key = root.map(Path::to_path_buf);
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let slot = slots.entry(key.clone()).or_default();
+            if let Some((at, snapshot)) = &slot.last {
+                if now.saturating_duration_since(*at) < max_age {
+                    return snapshot.clone();
+                }
+            }
+            if !slot.in_flight {
+                slot.in_flight = true;
+                break;
+            }
+            slots = self
+                .settled
+                .wait(slots)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(slots);
+        let lease = Lease { cache: self, key };
+        let snapshot = read();
+        self.store(lease.key.as_deref(), now, &snapshot);
+        drop(lease);
+        snapshot
+    }
+
+    /// Keep a `Known` read as the root's copy unless a newer read already
+    /// landed. An `Unknown` read drops the copy.
+    fn store(&self, root: Option<&Path>, at: Instant, snapshot: &ClaudeAgentsSnapshot) {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = slots.entry(root.map(Path::to_path_buf)).or_default();
+        if slot.last.as_ref().is_some_and(|(prior, _)| *prior > at) {
+            return;
+        }
+        slot.last = snapshot.is_known().then(|| (at, snapshot.clone()));
+    }
+}
+
+/// Clears a root's in-flight mark when its read ends, by return or by
+/// panic, and wakes the waiters, so no waiter is left behind.
+struct Lease<'a> {
+    cache: &'a RosterCache,
+    key: Option<PathBuf>,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut slots = self
+            .cache
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = slots.get_mut(&self.key) {
+            slot.in_flight = false;
+        }
+        drop(slots);
+        self.cache.settled.notify_all();
+    }
 }
 
 /// Read `claude agents --json --all` under one account root. `None` preserves
@@ -642,7 +765,7 @@ pub fn removal_config_dir_for_short_id(
     if isolated_account_dirs().is_empty() {
         return Ok(None);
     }
-    removal_config_dir(&read_all_agents_union(), short_id, None)
+    removal_config_dir(&read_all_agents_union_fresh(), short_id, None)
 }
 
 /// Parse `[[providers.records]]` / `[[accounts.records]]` entries carrying an
@@ -685,12 +808,36 @@ pub fn parse_isolated_config_dirs(
 /// The snapshot reads `Known` only when EVERY root's read parsed - a root
 /// that failed leaves the whole union `Unknown`, because absence from a
 /// partial union is a WRONG-ROOT absence and must never read as removal
-/// evidence.
+/// evidence. Each root is served from the process copy as
+/// [`read_all_agents`] is.
 pub fn read_all_agents_union() -> ClaudeAgentsSnapshot {
+    union_of(read_all_agents(), |dir| {
+        served(Some(dir), || read_isolated_root(dir))
+    })
+}
+
+/// The union read now, for a caller that acts on absence or on its own
+/// change: a removal, a stop, a revival, a poll for a relaunched row.
+pub fn read_all_agents_union_fresh() -> ClaudeAgentsSnapshot {
+    union_of(read_all_agents_fresh(), |dir| {
+        fresh(Some(dir), || read_isolated_root(dir))
+    })
+}
+
+fn read_isolated_root(dir: &Path) -> ClaudeAgentsSnapshot {
+    match run_all_agents_command_in(Some(dir)) {
+        Ok(output) => parse_all_agents(&output.stdout),
+        Err(reason) => ClaudeAgentsSnapshot::unknown(&reason),
+    }
+}
+
+fn union_of(
+    ambient: ClaudeAgentsSnapshot,
+    read_root: impl Fn(&Path) -> ClaudeAgentsSnapshot,
+) -> ClaudeAgentsSnapshot {
     let mut rows: Vec<ClaudeAgentRow> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut all_known = true;
-    let ambient = read_all_agents();
     match &ambient {
         ClaudeAgentsSnapshot::Known { rows: parsed, .. } => rows.extend(parsed.iter().cloned()),
         ClaudeAgentsSnapshot::Unknown {
@@ -703,12 +850,7 @@ pub fn read_all_agents_union() -> ClaudeAgentsSnapshot {
         }
     }
     for (account, dir) in isolated_account_dirs() {
-        let output = run_all_agents_command_in(Some(&dir));
-        let snapshot = match output {
-            Ok(output) => parse_all_agents(&output.stdout),
-            Err(reason) => ClaudeAgentsSnapshot::unknown(&reason),
-        };
-        match snapshot {
+        match read_root(dir.as_path()) {
             ClaudeAgentsSnapshot::Known {
                 rows: parsed,
                 warnings: w,
@@ -1570,5 +1712,97 @@ config_dir = "dir-c"
             !with_pin.iter().any(|(id, _)| id == "alt-home"),
             "a pinned FNO_CONFIG is the only source, so the home layer drops out"
         );
+    }
+
+    fn counted<'a>(
+        starts: &'a std::sync::atomic::AtomicUsize,
+        snapshot: ClaudeAgentsSnapshot,
+    ) -> impl FnOnce() -> ClaudeAgentsSnapshot + 'a {
+        move || {
+            starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            snapshot
+        }
+    }
+
+    fn one_row() -> ClaudeAgentsSnapshot {
+        ClaudeAgentsSnapshot::known(vec![ClaudeAgentRow::new("aaaa1111", Some("working"))])
+    }
+
+    #[test]
+    fn roster_reads_five_seconds_apart_start_claude_once_per_root() {
+        let cache = RosterCache::default();
+        let starts = std::sync::atomic::AtomicUsize::new(0);
+        let t0 = Instant::now();
+        let alt = Path::new("/accounts/alt");
+        for at in [t0, t0 + Duration::from_secs(5)] {
+            for root in [None, Some(alt)] {
+                let read = cache.read(root, at, ROSTER_MAX_AGE, counted(&starts, one_row()));
+                assert_eq!(read, one_row());
+            }
+        }
+        assert_eq!(
+            starts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "one claude start per account root"
+        );
+        cache.read(
+            None,
+            t0 + ROSTER_MAX_AGE,
+            ROSTER_MAX_AGE,
+            counted(&starts, one_row()),
+        );
+        assert_eq!(
+            starts.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "a copy at the max age reads again"
+        );
+    }
+
+    #[test]
+    fn a_caller_during_a_roster_read_waits_and_takes_that_read() {
+        let cache = RosterCache::default();
+        let starts = std::sync::atomic::AtomicUsize::new(0);
+        let now = Instant::now();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (cache, starts) = (&cache, &starts);
+        std::thread::scope(|s| {
+            let first = s.spawn(move || {
+                cache.read(None, now, ROSTER_MAX_AGE, move || {
+                    starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    one_row()
+                })
+            });
+            started_rx.recv().unwrap();
+            let second = s.spawn(move || {
+                let other = ClaudeAgentsSnapshot::unknown("a second read started");
+                cache.read(None, now, ROSTER_MAX_AGE, counted(starts, other))
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                !second.is_finished(),
+                "the second caller waits for the read in flight"
+            );
+            release_tx.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), one_row());
+            assert_eq!(second.join().unwrap(), one_row());
+        });
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_unknown_roster_read_is_never_served() {
+        let cache = RosterCache::default();
+        let starts = std::sync::atomic::AtomicUsize::new(0);
+        let now = Instant::now();
+        let failed = ClaudeAgentsSnapshot::unknown("claude agents --json --all timed out");
+        let read = cache.read(None, now, ROSTER_MAX_AGE, counted(&starts, failed.clone()));
+        assert_eq!(read, failed);
+        let later = now + Duration::from_secs(1);
+        let read = cache.read(None, later, ROSTER_MAX_AGE, counted(&starts, one_row()));
+        assert_eq!(read, one_row(), "the next caller reads again");
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

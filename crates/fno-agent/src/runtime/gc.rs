@@ -708,6 +708,65 @@ fn is_claude_spare(args: &str) -> bool {
         .any(|a| a == "--bg-spare" || a == "--bg-pty-host")
 }
 
+/// One live session of `fno mux ls --json`, reduced to what the mux-server
+/// reap reads. Only the `pid`, `clients` and `panes` of a `live` row decide.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct MuxSessionRead {
+    pub state: String,
+    pub pid: Option<u32>,
+    pub clients: Option<u32>,
+    pub panes: Option<u32>,
+}
+
+/// True when argv is a mux server: the `mux server` token pair (a bare
+/// `--server` flag also rides on clients and `mux ls`, so it names nothing).
+fn names_mux_server(args: &str) -> bool {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    tokens.windows(2).any(|w| matches!(w, ["mux", "server"]))
+}
+
+/// Mux servers init inherited that serve nobody. A server always sits at ppid
+/// 1, so the process table cannot say it is abandoned: the server's own
+/// answer does. Reapable only when a `live` session row carrying this pid
+/// reports zero attached clients AND zero panes (a pane is a keeper-held
+/// child a person can reattach to), past the age floor, not registry-live.
+/// A server with no session row, an unreadable listing, or a non-live state is
+/// kept: absence of evidence never licenses the kill.
+pub fn idle_mux_servers<'a>(
+    table: &'a [ProcRow],
+    older_than: Duration,
+    live_pids: &[u32],
+    sessions: &[MuxSessionRead],
+) -> Vec<&'a ProcRow> {
+    table
+        .iter()
+        .filter(|row| {
+            row.ppid == 1
+                && row.age_secs >= older_than.as_secs()
+                && !live_pids.contains(&row.pid)
+                && row.pid != std::process::id()
+                && names_mux_server(&row.args)
+                && sessions.iter().any(|s| {
+                    s.state == "live"
+                        && s.pid == Some(row.pid)
+                        && s.clients == Some(0)
+                        && s.panes == Some(0)
+                })
+        })
+        .collect()
+}
+
+/// `fno mux ls --json`, once. `None` on a spawn failure, a non-zero exit or an
+/// unparsable receipt, never an empty list: the caller keeps every server.
+fn read_mux_sessions() -> Option<Vec<MuxSessionRead>> {
+    let out = std::process::Command::new(crate::scrape::fno_bin())
+        .args(["mux", "ls", "--json"])
+        .output_bounded(LOCAL_SECS)
+        .ok()
+        .filter(|o| o.status.success())?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
 /// How many rows of `table` are stdio MCP servers whose PARENT is a live
 /// spare. Pure count, no signal: an MCP child of a live spare may be the
 /// server its session adopts, so it is measured, never reaped here. The
@@ -835,6 +894,18 @@ pub fn orphan_sweep(
             .collect(),
         None => Vec::new(),
     };
+    // The mux-server probe is a process spawn, so it runs only when a mux
+    // server past the floor exists and the registry read held.
+    let has_mux_server = table
+        .iter()
+        .any(|r| r.ppid == 1 && names_mux_server(&r.args));
+    let mux_idle: Vec<&ProcRow> = match live_pids {
+        Some(live) if has_mux_server => read_mux_sessions()
+            .map(|sessions| idle_mux_servers(&table, older_than, live, &sessions))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let candidates: Vec<&ProcRow> = candidates.into_iter().chain(mux_idle).collect();
     let reaped = candidates.iter().filter(|row| terminate(row)).count();
     let _ = emitter.emit(
         ORPHAN_SWEEP_EVENT,
@@ -2024,6 +2095,42 @@ mod tests {
     /// paired with a codegraph path token. A flag that merely contains a
     /// marker string is not the family, and killing on it would end
     /// somebody's foreground command.
+    #[test]
+    fn mux_servers_reap_only_when_idle_past_the_floor() {
+        let server = |pid: u32, age: u64| ProcRow {
+            pid,
+            ppid: 1,
+            age_secs: age,
+            args: "/x/fno mux server --server default".into(),
+        };
+        let live = |pid: u32, clients: u32, panes: u32| MuxSessionRead {
+            state: "live".into(),
+            pid: Some(pid),
+            clients: Some(clients),
+            panes: Some(panes),
+        };
+        let floor = Duration::from_secs(5400);
+        let table = vec![server(10, 86_400), server(11, 86_400), server(12, 86_400)];
+        let sessions = vec![live(10, 0, 0), live(11, 1, 0), live(12, 0, 3)];
+        let ids = |rows: Vec<&ProcRow>| rows.iter().map(|r| r.pid).collect::<Vec<_>>();
+        // no clients and no panes: reaped; an attached client or a held pane: kept.
+        assert_eq!(ids(idle_mux_servers(&table, floor, &[], &sessions)), [10]);
+        // under the age floor, registry-live, no session row, or a wedged row: kept.
+        assert!(idle_mux_servers(&[server(10, 60)], floor, &[], &sessions).is_empty());
+        assert!(idle_mux_servers(&table, floor, &[10], &sessions).is_empty());
+        assert!(idle_mux_servers(&table, floor, &[], &[]).is_empty());
+        let wedged = MuxSessionRead {
+            state: "wedged".into(),
+            pid: Some(10),
+            clients: None,
+            panes: None,
+        };
+        assert!(idle_mux_servers(&table, floor, &[], &[wedged]).is_empty());
+        // `mux ls` and other `--server` carriers are not servers.
+        assert!(!names_mux_server("/x/fno mux ls --json"));
+        assert!(!names_mux_server("/x/fno --server default"));
+    }
+
     #[test]
     fn the_argv_clause_matches_its_families_by_token() {
         assert!(!is_reapable_orphan(

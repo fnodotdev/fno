@@ -153,7 +153,7 @@ pub(crate) fn start(home: &AgentsHome) {
     let Ok(registry) = crate::state::load_registry(&home.registry_json()) else {
         return;
     };
-    let listing = crate::claude_roster::read_all_agents_union();
+    let listing = crate::claude_roster::read_all_agents_union_fresh();
     // An unread listing reads every claude job as unlisted. The claude rows
     // wait as named skip rows; keeper rows need no listing and revive
     // regardless. Stamping done then would skip the claude fleet for good,
@@ -1268,7 +1268,7 @@ pub(crate) fn rerun_failed(home: &AgentsHome) -> i32 {
         );
         return 1;
     };
-    let listing = crate::claude_roster::read_all_agents_union();
+    let listing = crate::claude_roster::read_all_agents_union_fresh();
     // The unread-listing refusal scoped to the claude half: claude rows
     // re-judge to named skip rows while keeper rows still re-judge and
     // revive.

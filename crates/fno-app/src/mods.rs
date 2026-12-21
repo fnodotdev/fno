@@ -329,6 +329,10 @@ impl Page {
         }
     }
 
+    fn can_show_everything_in_use(&self) -> bool {
+        self.read && self.error.is_none() && self.gallery == Gallery::Idle
+    }
+
     /// Store what the plugins thread sent.
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
@@ -909,7 +913,7 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
     }
     if have == order.len() {
         out = out.child(ui::section("Available", &p).px_3());
-        if page.read && page.gallery == Gallery::Idle {
+        if page.can_show_everything_in_use() {
             out = out.child(ui::quiet("Everything installed is in use", &p).px_3());
         }
     }
@@ -1453,6 +1457,19 @@ mod tests {
             page.error.as_ref().map(|error| error.0.as_str()),
             Some("fno config plugins ls --json gave no answer in 1s")
         );
+    }
+
+    #[test]
+    fn everything_in_use_requires_a_successful_installed_read() {
+        let (tx, _rx) = channel();
+        let mut page = Page::new(tx);
+        page.apply(Reply::Installed(Ok(Vec::new())));
+        assert!(page.can_show_everything_in_use());
+
+        page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
+        assert!(page.read);
+        assert!(page.error.is_some());
+        assert!(!page.can_show_everything_in_use());
     }
 
     #[test]

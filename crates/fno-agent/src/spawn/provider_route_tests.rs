@@ -102,6 +102,39 @@ fn anthropic_with_no_record_runs_the_native_lane() {
 }
 
 #[test]
+fn anthropic_refuses_a_model_that_is_no_alias_and_no_id() {
+    let block = toml::Table::new();
+    let skipped = |model: &str| match claude_route_with(
+        Some(&block),
+        Path::new("/nonexistent-fno-cwd"),
+        "anthropic",
+        model,
+        &RouteCtx::Peer("anthropic".to_string()),
+        &|_key: &str| None,
+    ) {
+        ClaudeRoute::Skipped { notices } => notices.join("; "),
+        ClaudeRoute::Routed { .. } => panic!("{model} must refuse before launch"),
+    };
+    let line = skipped("opus-5");
+    assert!(line.contains("model 'opus-5'"), "{line}");
+    assert!(line.contains("--route anthropic,opus;"), "{line}");
+    assert!(skipped("gpt-5").contains("--route anthropic,opus;"));
+    for ok in ["opus[1m]", "fable", "claude-sonnet-5-5"] {
+        assert!(matches!(
+            claude_route_with(
+                Some(&block),
+                Path::new("/nonexistent-fno-cwd"),
+                "anthropic",
+                ok,
+                &RouteCtx::Peer("anthropic".to_string()),
+                &|_key: &str| None,
+            ),
+            ClaudeRoute::Routed { .. }
+        ));
+    }
+}
+
+#[test]
 fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     let env_of = |block: &toml::Table, provider: &str, model: &str| match claude_route_with(
         Some(block),

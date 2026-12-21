@@ -197,8 +197,14 @@ fn target_identity(
         Some((p, m)) => (p, m, None),
         None => {
             let Some(row) = lane_row(route, cwd) else {
+                let bare = route.trim().to_ascii_lowercase();
+                let hint = if crate::model_env_scrub::TIER_ALIASES.contains(&bare.as_str()) {
+                    format!("; a bare model alias needs its provider: --route anthropic,{bare}")
+                } else {
+                    String::new()
+                };
                 return Err(RefusalLine(format!(
-                    "--route takes 'provider,model' or a declared lane name; got {}",
+                    "--route takes 'provider,model' or a declared lane name; got {}{hint}",
                     py_repr(route)
                 )));
             };

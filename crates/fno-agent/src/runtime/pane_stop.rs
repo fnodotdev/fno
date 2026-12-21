@@ -676,7 +676,7 @@ fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
             );
             match answer {
                 SessionHolder::Unmeasured(why) => {
-                    let snapshot = crate::claude_roster::read_all_agents_union();
+                    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
                     match crate::daemon::row_death_reason(e, &snapshot) {
                         Some(reason) => SessionHolder::NotHeld(reason),
                         None => SessionHolder::Unmeasured(format!(

@@ -5,6 +5,14 @@ use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
 #[test]
+fn in_flight_hint_names_the_force_ci_cancel_command() {
+    assert_eq!(
+        in_flight_hint(),
+        "to replace that run with your commit, run fno do pr push --force-ci-cancel."
+    );
+}
+
+#[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
     let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";

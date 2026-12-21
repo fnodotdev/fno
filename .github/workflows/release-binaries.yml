@@ -254,6 +254,9 @@ jobs:
         with:
           name: binary-${{ matrix.target.name }}
           path: fno-agent-${{ matrix.target.name }}.tar.gz
+          # Only the same run's publish and release jobs read this; the
+          # durable copy is the bin-cache or release asset.
+          retention-days: 1
 
   # The cache trim job lives in main-binaries.yml, not here: a reusable
   # workflow's token is capped by what its callers grant (main-binaries pins
