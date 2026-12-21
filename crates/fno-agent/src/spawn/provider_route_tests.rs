@@ -120,7 +120,11 @@ fn anthropic_refuses_a_model_that_is_no_alias_and_no_id() {
     assert!(line.contains("--route anthropic,opus;"), "{line}");
     assert!(skipped("gpt-5").contains("--route anthropic,opus;"));
     let contract = crate::harness_capabilities::HarnessContract::packaged().unwrap();
-    let models = contract.harness["claude"].models.as_ref().unwrap();
+    let models = contract
+        .harness
+        .get("claude")
+        .and_then(|caps| caps.models.as_ref())
+        .expect("the Claude picker has a packaged model list");
     for id in ["claude-opus-5-5", "claude-opus-5-6"] {
         assert!(models.iter().any(|model| model == id), "{id}");
     }
