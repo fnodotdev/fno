@@ -1310,6 +1310,10 @@ fn unknown_flag(other: &str) -> String {
     format!("unknown flag: {other}")
 }
 
+fn in_flight_hint() -> &'static str {
+    "to replace that run with your commit, run fno do pr push --force-ci-cancel."
+}
+
 /// The state-root `push-stamps` folder under `${FNO_HOME:-~/.fno}`,
 /// answered by the layout table. The git-protection hook reads the stamps
 /// this command writes through this same function, so the registration
@@ -2346,9 +2350,10 @@ pub fn run_push(argv: &[String]) -> i32 {
             Ok(Some(flight)) if !flight.red => {
                 eprintln!(
                     "pr-push: a run is in flight on the remote head, nothing pushed: \
-                     check '{}' job {}.",
+                     check '{}' job {}. {}",
                     flight.check,
-                    flight.job.as_deref().unwrap_or("?")
+                    flight.job.as_deref().unwrap_or("?"),
+                    in_flight_hint()
                 );
                 return 2;
             }
@@ -2454,8 +2459,9 @@ pub fn run_push(argv: &[String]) -> i32 {
         PushOutcome::InFlight { check, job } => {
             eprintln!(
                 "pr-push: a run is in flight on the remote head, nothing pushed: \
-                 check '{check}' job {}.",
-                job.as_deref().unwrap_or("?")
+                 check '{check}' job {}. {}",
+                job.as_deref().unwrap_or("?"),
+                in_flight_hint()
             );
             2
         }
