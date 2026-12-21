@@ -83,6 +83,7 @@ use crate::territory;
 pub struct CircuitBreaker {
     failure_limit: u32,
     failures: HashMap<String, u32>,
+    idle_dispatches: HashMap<(String, bool), (i64, std::time::Instant)>,
 }
 
 impl CircuitBreaker {
@@ -92,6 +93,7 @@ impl CircuitBreaker {
         Self {
             failure_limit: failure_limit.max(1),
             failures: HashMap::new(),
+            idle_dispatches: HashMap::new(),
         }
     }
 
@@ -963,6 +965,21 @@ fn dispatch_member(
             },
         );
     }
+    let graph = crate::paths_cli::graph_json(&cfg.cwd);
+    let version = crate::backlog::api_version(&graph).ok();
+    let key = (member.id.clone(), member.epic);
+    if version.is_some_and(|version| {
+        breaker.idle_dispatches.get(&key).is_some_and(|(held, at)| {
+            *held == version && at.elapsed() < Duration::from_secs(180)
+        })
+    }) {
+        let _ = journal.append(
+            "active_backlog_skip",
+            json!({"reason": "unchanged-store", "mission": cfg.mission, "member": member.id}),
+        );
+        return (MissionDispatch::Continue, DispatchFacts::default());
+    }
+    breaker.idle_dispatches.remove(&key);
     // Epic members converge as `advance --epic <id> --continuation`; loose
     // members drain as `advance --loose --project <project>` (the CLI takes no
     // positional beside those flags). --continuation never reactivates the
@@ -1033,6 +1050,21 @@ fn dispatch_member(
             );
         }
     };
+    // Only an empty, successful drain is reusable. Capacity refusals and
+    // failures must retry; expiry covers clock-driven readiness without writes.
+    if receipt.children.is_empty()
+        && receipt.error.is_none()
+        && !receipt.held
+        && !receipt.deactivated
+        && !receipt.all_done
+        && version.is_some()
+        && crate::backlog::api_version(&graph).ok() == version
+    {
+        breaker.idle_dispatches.insert(
+            key,
+            (version.unwrap(), std::time::Instant::now()),
+        );
+    }
     let mut facts = facts_from_receipt(&receipt);
     if member.epic && (receipt.deactivated || receipt.all_done) {
         return (MissionDispatch::Retire, facts);
@@ -1613,7 +1645,19 @@ const TICK_CHILD_CAP: Duration = Duration::from_secs(300);
 /// leaks one subprocess per tick. Extracted for unit-testability.
 async fn output_with_cap(mut cmd: tokio::process::Command, cap: Duration) -> bool {
     cmd.kill_on_drop(true);
-    match tokio::time::timeout(cap, cmd.output()).await {
+    cmd.stdout(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::piped());
+    let child = match cmd.spawn() {
+        Ok(child) => {
+            crate::runtime::arm_pass::note_launch();
+            child
+        }
+        Err(error) => {
+            eprintln!("fanout tick failed to execute: {error}");
+            return false;
+        }
+    };
+    match tokio::time::timeout(cap, child.wait_with_output()).await {
         Ok(Ok(_)) => false,
         // Spawn/exec failure (binary missing, cwd gone, ...) is best-effort like
         // the tick itself, but log it - a swallowed missing-`fno` is undiagnosable.
