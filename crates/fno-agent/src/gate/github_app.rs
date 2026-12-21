@@ -245,6 +245,15 @@ pub(crate) fn token_for_read_argv_in(args: &[String], cwd: &Path) -> Option<Stri
     injection_decision(&cmd)
 }
 
+/// The token [`inject`] would place on a gh read spawned from `cwd`, for a
+/// transport that answers the read without spawning gh.
+pub(crate) fn routed_read_token_in(args: &[String], cwd: &Path) -> Option<String> {
+    if std::env::var("FNO_GITHUB_APP").as_deref() == Ok("0") {
+        return None;
+    }
+    route_around_app_hold(token_for_read_argv_in(args, cwd))
+}
+
 /// True when this argv is a gh READ the installation token may serve: an
 /// `api` GET and the repo-scoped view/list families. Everything else -
 /// writes, identity commands, auth, graphql (always a POST) - is false, and
