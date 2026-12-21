@@ -709,9 +709,11 @@ fn is_claude_spare(args: &str) -> bool {
 }
 
 /// One live session of `fno mux ls --json`, reduced to what the mux-server
-/// reap reads. Only the `pid`, `clients` and `panes` of a `live` row decide.
+/// reap reads. Only the `session`, `pid`, `clients` and `panes` of a `live` row decide.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct MuxSessionRead {
+    #[serde(default)]
+    pub session: String,
     pub state: String,
     pub pid: Option<u32>,
     pub clients: Option<u32>,
@@ -725,13 +727,26 @@ fn names_mux_server(args: &str) -> bool {
     tokens.windows(2).any(|w| matches!(w, ["mux", "server"]))
 }
 
+/// The socket name a mux server argv binds: the token after `--server` or
+/// `--session`. `None` when argv names none: the env (`FNO_SERVER`,
+/// `FNO_SESSION`) may have chosen it, so the name is unknown and never guessed.
+fn mux_server_session(args: &str) -> Option<&str> {
+    let mut tokens = args.split_whitespace();
+    tokens.find(|t| matches!(*t, "--server" | "--session"))?;
+    tokens.next()
+}
+
 /// Mux servers init inherited that serve nobody. A server always sits at ppid
 /// 1, so the process table cannot say it is abandoned: the server's own
 /// answer does. Reapable only when a `live` session row carrying this pid
 /// reports zero attached clients AND zero panes (a pane is a keeper-held
 /// child a person can reattach to), past the age floor, not registry-live.
-/// A server with no session row, an unreadable listing, or a non-live state is
-/// kept: absence of evidence never licenses the kill.
+/// A server that lost its socket never appears in the listing, so the second
+/// arm reads the listing the other way: a `live` row for the server's own
+/// socket name carrying a DIFFERENT pid means another server answers there and
+/// this one is unreachable. A server with no session row, an unreadable
+/// listing, or a non-live state is kept: absence of evidence never licenses
+/// the kill.
 pub fn idle_mux_servers<'a>(
     table: &'a [ProcRow],
     older_than: Duration,
@@ -748,9 +763,9 @@ pub fn idle_mux_servers<'a>(
                 && names_mux_server(&row.args)
                 && sessions.iter().any(|s| {
                     s.state == "live"
-                        && s.pid == Some(row.pid)
-                        && s.clients == Some(0)
-                        && s.panes == Some(0)
+                        && ((s.pid == Some(row.pid) && s.clients == Some(0) && s.panes == Some(0))
+                            || (mux_server_session(&row.args) == Some(s.session.as_str())
+                                && s.pid.is_some_and(|p| p != row.pid)))
                 })
         })
         .collect()
@@ -2101,9 +2116,10 @@ mod tests {
             pid,
             ppid: 1,
             age_secs: age,
-            args: "/x/fno mux server --server default".into(),
+            args: format!("/x/fno mux server --server s{pid}"),
         };
         let live = |pid: u32, clients: u32, panes: u32| MuxSessionRead {
+            session: format!("s{pid}"),
             state: "live".into(),
             pid: Some(pid),
             clients: Some(clients),
@@ -2120,12 +2136,44 @@ mod tests {
         assert!(idle_mux_servers(&table, floor, &[10], &sessions).is_empty());
         assert!(idle_mux_servers(&table, floor, &[], &[]).is_empty());
         let wedged = MuxSessionRead {
+            session: "s10".into(),
             state: "wedged".into(),
             pid: Some(10),
             clients: None,
             panes: None,
         };
         assert!(idle_mux_servers(&table, floor, &[], &[wedged]).is_empty());
+        // two servers on one socket name: only the pid the socket answers keeps;
+        // a held pane or client on the unreachable one does not save it.
+        let shared = |pid: u32| ProcRow {
+            args: "/x/fno mux server --server default".into(),
+            ..server(pid, 86_400)
+        };
+        let table = vec![shared(10), shared(20)];
+        let answers = MuxSessionRead {
+            session: "default".into(),
+            ..live(20, 1, 4)
+        };
+        assert_eq!(ids(idle_mux_servers(&table, floor, &[], &[answers])), [10]);
+        let other_socket = MuxSessionRead {
+            session: "work".into(),
+            ..live(20, 1, 4)
+        };
+        assert!(idle_mux_servers(&table, floor, &[], &[other_socket]).is_empty());
+        assert_eq!(
+            mux_server_session("/x/fno mux server --server work"),
+            Some("work")
+        );
+        // no named socket in argv (env may have chosen it): kept, never guessed as main.
+        let unnamed = ProcRow {
+            args: "/x/fno mux server".into(),
+            ..server(10, 86_400)
+        };
+        let main_row = MuxSessionRead {
+            session: "main".into(),
+            ..live(20, 0, 0)
+        };
+        assert!(idle_mux_servers(&[unnamed], floor, &[], &[main_row]).is_empty());
         // `mux ls` and other `--server` carriers are not servers.
         assert!(!names_mux_server("/x/fno mux ls --json"));
         assert!(!names_mux_server("/x/fno --server default"));
