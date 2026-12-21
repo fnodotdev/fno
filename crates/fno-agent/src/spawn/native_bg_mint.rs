@@ -63,6 +63,23 @@ pub(crate) fn mint_missing_native_bg(
     let heals: Vec<_> = rows
         .iter()
         .filter(|row| row.has_live_process(listing.carries_pids()))
+        .filter(|row| {
+            entries.iter().any(|e| {
+                e.harness_kind() == Harness::Claude
+                    && e.mux.is_none()
+                    && (e.short_id == row.short_id || e.harness_session_id == row.session_id)
+                    && (e.short_id != row.short_id
+                        || e.harness_session_id != row.session_id
+                        || (e.pid.is_none() && row.pid.is_some())
+                        || row.session_id.as_ref().is_some_and(|session| {
+                            e.transcript_path
+                                .as_deref()
+                                .and_then(|p| Path::new(p).file_name())
+                                .and_then(|p| p.to_str())
+                                != Some(format!("{session}.jsonl").as_str())
+                        }))
+            })
+        })
         .filter_map(|row| {
             row.session_id.as_ref().map(|session| {
                 (
