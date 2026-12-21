@@ -1408,8 +1408,8 @@ asymmetry:
 
 ## Add a provider from the Accounts tab
 
-Press `a` on the Accounts tab. A picker opens. Type to search. Popular providers come first, then Local servers, then the rest of the models.dev catalog from A to Z. Each row names the harnesses that can run it.
+Press `a` on the Accounts tab. A picker opens. Type to search. Popular providers come first, then Local servers, then the rest of the models.dev catalog from A to Z.
 
-Anthropic and OpenAI start a login pane. zai asks for a key. Any other catalog provider asks for a name and a key, and `fno` saves an opencode `api_key` account whose route names the provider.
+Anthropic and OpenAI start a login pane. zai asks for a key. Any other catalog provider asks for a name and a key, and `fno` saves an opencode `api_key` account whose route names the provider. The key is masked while you type and stored in the macOS Keychain. The account record stores a `${KEYCHAIN:item}` reference.
 
 A Local server (Ollama, LM Studio, vLLM, llama.cpp, MLX) asks for a base URL instead of a key. `fno` asks the server for its models. An empty list adds nothing. The probe waits up to 2 seconds.
