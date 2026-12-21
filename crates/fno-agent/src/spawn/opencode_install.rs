@@ -359,8 +359,8 @@ fn bracket_names(value: &str) -> Vec<String> {
 /// through. A `tools` allowlist renders as a deny-all `permission` record
 /// (1.x) or `permissions` rule list (2.x) with one allow per mapped tool;
 /// `disallowedTools` renders as deny entries after the allows. A tool name
-/// with no opencode key is dropped and named on stderr; an allowlist that
-/// maps to nothing skips the agent rather than installing it unrestricted.
+/// with no opencode key skips the whole agent rather than weakening its
+/// declared restriction.
 /// `None` means skipped-with-reason (already named on stderr).
 fn agent_file(stem: &str, md: &str, contract: OpencodeContract) -> Option<Vec<u8>> {
     let (front, body) = split_frontmatter(md);
@@ -389,26 +389,30 @@ fn agent_file(stem: &str, md: &str, contract: OpencodeContract) -> Option<Vec<u8
     let denied = field("disallowedTools")
         .filter(|v| v.starts_with('['))
         .map(|v| bracket_names(&v));
-    let map_keys = |names: &[String], stem: &str| -> Vec<&'static str> {
+    let map_keys = |names: &[String], field: &str, stem: &str| -> Option<Vec<&'static str>> {
         let mut seen = std::collections::BTreeSet::new();
-        names
-            .iter()
-            .filter_map(|n| {
-                let key = permission_key(n, contract);
-                if key.is_none() {
-                    eprintln!(
-                        "opencode install: agent {stem}: tool {n} has no opencode permission key; dropped from the record"
-                    );
+        let mut keys = Vec::new();
+        for n in names {
+            match permission_key(n, contract) {
+                Some(key) => {
+                    if seen.insert(key) {
+                        keys.push(key);
+                    }
                 }
-                // Three claude names share one opencode key (Write, Edit and
-                // MultiEdit all map to edit); a repeated key is a duplicate
-                // YAML mapping key, which opencode refuses.
-                key.filter(|k| seen.insert(*k))
-            })
-            .collect()
+                None => {
+                    eprintln!(
+                        "opencode install: agent {stem} skipped: {field} includes unsupported tool {n}; refusing to weaken its restriction"
+                    );
+                    return None;
+                }
+            }
+        }
+        Some(keys)
     };
     if let Some(allow) = &allowed {
-        let keys = map_keys(allow, stem);
+        let Some(keys) = map_keys(allow, "tools", stem) else {
+            return None;
+        };
         if keys.is_empty() {
             eprintln!(
                 "opencode install: agent {stem} skipped: its tools allowlist maps to no opencode permission key"
@@ -435,7 +439,9 @@ fn agent_file(stem: &str, md: &str, contract: OpencodeContract) -> Option<Vec<u8
         }
     }
     if let Some(deny) = &denied {
-        let keys = map_keys(deny, stem);
+        let Some(keys) = map_keys(deny, "disallowedTools", stem) else {
+            return None;
+        };
         if !keys.is_empty() {
             match contract {
                 OpencodeContract::V1 => {
@@ -1185,5 +1191,18 @@ pub fn installed_status() -> serde_json::Value {
                 "contract_changed": contract_changed,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod restriction_translation_tests {
+    use super::{agent_file, OpencodeContract};
+
+    #[test]
+    fn unsupported_declared_tools_skip_the_agent_instead_of_weakening_it() {
+        let allow = "---\nname: verifier\ntools: [Read, UnknownTool]\n---\nbody\n";
+        let deny = "---\nname: archer\ndisallowedTools: [Task, UnknownTool]\n---\nbody\n";
+        assert!(agent_file("verifier", allow, OpencodeContract::V2).is_none());
+        assert!(agent_file("archer", deny, OpencodeContract::V2).is_none());
     }
 }
