@@ -77,6 +77,7 @@ fn flags_parse_and_the_substrate_settles() {
         "high",
         "--permission-mode",
         "read-only:never",
+        "--image=/tmp/shot.png",
     ]
     .into_iter()
     .map(str::to_string)
