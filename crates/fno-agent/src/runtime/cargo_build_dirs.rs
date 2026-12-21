@@ -251,7 +251,7 @@ pub fn restart_wedged_sccache(server_pid: u32) {
     let Some(bin) = sccache_bin() else {
         return;
     };
-    std::thread::spawn(move || {
+    std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         let stopped = std::process::Command::new(&bin)
             .arg("--stop-server")
             .stdin(std::process::Stdio::null())
@@ -260,6 +260,7 @@ pub fn restart_wedged_sccache(server_pid: u32) {
             .spawn()
             .ok()
             .and_then(|mut child| {
+                crate::runtime::arm_pass::note_launch();
                 for _ in 0..100 {
                     match child.try_wait() {
                         Ok(Some(status)) => return Some(status.success()),
@@ -274,9 +275,10 @@ pub fn restart_wedged_sccache(server_pid: u32) {
         if stopped != Some(true) {
             let _ = std::process::Command::new("kill")
                 .args(["-KILL", &server_pid.to_string()])
-                .status();
+                .status()
+                .inspect(|_| crate::runtime::arm_pass::note_launch());
         }
-    });
+    }));
 }
 
 pub(crate) fn expand_home(path: &Path) -> PathBuf {
