@@ -111,8 +111,8 @@ pub(crate) fn apply_request(
     crate::dispatch_launch::validate_extra_flags(&request.extra_flags).map_err(AttachError::Flags)
 }
 
-/// The attach row, first in the flags group. A harness with no forms shows
-/// it disabled with the reason.
+/// The attach row, after the harness's own flags so they stay in view. A
+/// harness with no forms shows it disabled with the reason.
 pub(crate) fn push_row(
     rows: &mut Vec<PopupRow>,
     actions: &mut Vec<Option<PickerAction>>,

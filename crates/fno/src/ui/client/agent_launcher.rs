@@ -4055,7 +4055,6 @@ pub(crate) fn picker_rows(
                 return (rows, actions);
             };
             let harness = l.draft.harness();
-            attach::push_row(&mut rows, &mut actions, catalog_rows, &harness);
             // The runtime capture wins when it holds rows for this harness:
             // fresh from the installed binary's own --help, descriptions
             // beside each flag. An empty capture (binary absent, help
@@ -4112,6 +4111,7 @@ pub(crate) fn picker_rows(
                     );
                 }
             }
+            attach::push_row(&mut rows, &mut actions, catalog_rows, &harness);
             sets::push_save(&mut rows, &mut actions);
         }
         _ => {}
