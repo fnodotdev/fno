@@ -428,6 +428,7 @@ fn run_mux_retire_session(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("mux retire-session failed to start: {error}"))?;
+    crate::runtime::arm_pass::note_launch();
     let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
     loop {
         match child.try_wait() {
