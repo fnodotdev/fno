@@ -167,6 +167,7 @@ pub enum ReadOutcome {
     IdentityFailed(String),
     /// A usage read landed: `(id, cell)` pairs merged into the rows by id.
     Usage(Vec<(String, UsageCell)>),
+    UsageLogins(Vec<(String, UsageCell)>, Vec<(String, String)>),
     /// The live usage read failed: cells keep the cached reading and the
     /// footer names the failure.
     UsageFailed(String),
@@ -219,6 +220,7 @@ pub struct PendingLogin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AccountNavRow {
     Provider(String),
+    OpenCodeLogin(String),
     Account(usize),
     Pending(usize),
 }
@@ -430,6 +432,7 @@ pub struct ConnectionsView {
     /// Selection cursor in the Accounts tab.
     pub acct_sel: usize,
     nav_sel: Option<usize>,
+    opencode_logins: Vec<(String, String)>,
     /// Selection cursor over combos in the Order tab.
     pub combo_sel: usize,
     /// A single in-flight mutation guard (Locked Decision 5): a second action
@@ -506,6 +509,7 @@ impl ConnectionsView {
             combos: Vec::new(),
             acct_sel: 0,
             nav_sel: None,
+            opencode_logins: Vec::new(),
             combo_sel: 0,
             acting: false,
             notice: None,
@@ -587,6 +591,12 @@ impl ConnectionsView {
         let mut rows = Vec::new();
         for key in keys {
             rows.push(AccountNavRow::Provider(key.clone()));
+            if let Some((integration, _)) = self.opencode_logins.iter().find(|(integration, _)| {
+                (integration == "opencode-go" && key == "opencode-go")
+                    || (integration == "opencode" && key == "opencode")
+            }) {
+                rows.push(AccountNavRow::OpenCodeLogin(integration.clone()));
+            }
             rows.extend(
                 self.accounts
                     .iter()
@@ -630,6 +640,15 @@ impl ConnectionsView {
                 AccountNavRow::Provider(provider) => Some(provider.clone()),
                 AccountNavRow::Account(index) => self.accounts.get(*index).map(provider_key),
                 AccountNavRow::Pending(_) => None,
+                AccountNavRow::OpenCodeLogin(_) => None,
+            })
+    }
+
+    fn selected_opencode_login(&self) -> Option<String> {
+        self.nav_sel
+            .and_then(|index| match self.account_nav_rows().get(index)? {
+                AccountNavRow::OpenCodeLogin(integration) => Some(integration.clone()),
+                _ => None,
             })
     }
 
@@ -693,6 +712,14 @@ impl ConnectionsView {
                         a.usage = Some(cell);
                     }
                 }
+            }
+            ReadOutcome::UsageLogins(cells, logins) => {
+                for (id, cell) in cells {
+                    if let Some(account) = self.accounts.iter_mut().find(|a| a.id == id) {
+                        account.usage = Some(cell);
+                    }
+                }
+                self.opencode_logins = logins;
             }
             ReadOutcome::UsageFailed(reason) => {
                 self.notice = Some(format!("usage refresh failed: {reason}"));
@@ -1164,6 +1191,18 @@ impl ConnectionsView {
             } else {
                 ConnIntent::Run(argv)
             };
+        }
+        if let Some(integration) = self.selected_opencode_login() {
+            self.notice = Some(format!("OpenCode login pane opened for {integration}"));
+            return ConnIntent::SpawnLogin(vec![
+                "mux".into(),
+                "pane".into(),
+                "run".into(),
+                "opencode".into(),
+                "auth".into(),
+                "login".into(),
+                integration,
+            ]);
         }
         // A real managed record: re-register (refresh the snapshot).
         let Some(acct) = self.selected_account() else {
@@ -1813,6 +1852,25 @@ impl ConnectionsView {
                     );
                 self.push_spans(out, line);
             }
+            if let Some((integration, label)) =
+                self.opencode_logins.iter().find(|(integration, _)| {
+                    (integration == "opencode-go" && key == "opencode-go")
+                        || (integration == "opencode" && key == "opencode")
+                })
+            {
+                if self.nav_sel == Some(nav_index) {
+                    self.cursor_row.set(Some(out.len()));
+                }
+                nav_index += 1;
+                let mut line = Spans::default();
+                line.add("  [ACTIVE]  ", type_scale::BADGE)
+                    .add("System default", type_scale::NAME)
+                    .add(
+                        &format!("   {label} (r: login in a pane)"),
+                        type_scale::META,
+                    );
+                self.push_spans(out, line);
+            }
             if rows.is_empty() {
                 let mut line = Spans::default();
                 line.add("            no saved account", type_scale::META);
@@ -2305,7 +2363,6 @@ fn system_default_harness(key: &str) -> Option<&'static str> {
     match key {
         "anthropic" => Some("claude"),
         "openai" => Some("codex"),
-        "opencode-go" | "opencode" => Some("opencode"),
         _ => None,
     }
 }
@@ -2562,6 +2619,28 @@ fn fill_from_logins(cells: &mut [(String, UsageCell)], logins_json: &[u8], now: 
     }
 }
 
+fn opencode_login_rows(logins_json: &[u8]) -> Vec<(String, String)> {
+    let Ok(doc) = serde_json::from_slice::<LoginsDoc>(logins_json) else {
+        return Vec::new();
+    };
+    doc.logins
+        .into_iter()
+        .filter(|login| login.rest["provider"].as_str() == Some("opencode"))
+        .filter_map(|login| {
+            let label = login.label?;
+            let source = login.rest["sources"]
+                .as_array()?
+                .iter()
+                .find_map(|source| {
+                    source
+                        .as_str()
+                        .and_then(|source| source.strip_prefix("opencode:"))
+                })?;
+            Some((source.to_string(), label))
+        })
+        .collect()
+}
+
 fn epoch_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2713,17 +2792,19 @@ pub async fn load_all(tx: tokio::sync::mpsc::UnboundedSender<(u64, ReadOutcome)>
                 Some(mut cells) => {
                     // The logins read probes every provider live, so it runs
                     // only when a row has nothing to show.
-                    if cells.iter().any(|(_, cell)| cell.windows.is_empty()) {
-                        let logins = read_json(
-                            &["config", "accounts", "usage", "--logins", "--json"],
-                            USAGE_REFRESH_TIMEOUT,
-                        )
-                        .await;
-                        if let Ok(logins) = &logins {
+                    let logins = read_json(
+                        &["config", "accounts", "usage", "--logins", "--json"],
+                        USAGE_REFRESH_TIMEOUT,
+                    )
+                    .await;
+                    if let Ok(logins) = &logins {
+                        if cells.iter().any(|(_, cell)| cell.windows.is_empty()) {
                             fill_from_logins(&mut cells, logins, epoch_now());
                         }
+                        ReadOutcome::UsageLogins(cells, opencode_login_rows(logins))
+                    } else {
+                        ReadOutcome::Usage(cells)
                     }
-                    ReadOutcome::Usage(cells)
                 }
                 None => ReadOutcome::UsageFailed("unparseable output".into()),
             },
