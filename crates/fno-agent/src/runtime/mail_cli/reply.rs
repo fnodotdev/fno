@@ -486,11 +486,21 @@ fn stored_help_asker(msg_id: &str) -> Option<String> {
     .and_then(|row| row.body.as_deref().and_then(help_asker))
 }
 
+/// The asker the router wrote: the `asker:` line that follows its own
+/// `read-proof:` line. A transcript body runs on to the next header, so a later
+/// record or a trailing field can follow it; the last such pair is the router's.
 fn help_asker(body: &str) -> Option<String> {
-    crate::mail_header::strip_reply_trailer(body)
+    let lines: Vec<&str> = crate::mail_header::strip_reply_trailer(body)
         .lines()
-        .last()?
-        .strip_prefix("asker: ")
+        .map(str::trim_end)
+        .collect();
+    lines
+        .windows(2)
+        .rev()
+        .find_map(|pair| match pair {
+            [proof, asker] if proof.starts_with("read-proof: ") => asker.strip_prefix("asker: "),
+            _ => None,
+        })
         .filter(|id| is_full_session_id(id))
         .map(str::to_string)
 }
