@@ -69,7 +69,7 @@ fn a_spawn_stamp_never_rewrites_a_live_interactive_row_that_shares_the_name() {
     stamp_exit(&home, "t-thread", Some(0));
     let reg = state::load_registry(&home.registry_json()).unwrap();
     assert_eq!(reg.entries.len(), 1);
-    let row = &reg.entries[0];
+    let row = reg.entries.first().unwrap();
     assert!(!row.is_headless_once());
     assert_eq!(row.status, AgentStatus::Live);
     assert_eq!(row.pid, None);
