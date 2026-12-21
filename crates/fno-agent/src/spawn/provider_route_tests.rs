@@ -119,7 +119,16 @@ fn anthropic_refuses_a_model_that_is_no_alias_and_no_id() {
     assert!(line.contains("model 'opus-5'"), "{line}");
     assert!(line.contains("--route anthropic,opus;"), "{line}");
     assert!(skipped("gpt-5").contains("--route anthropic,opus;"));
-    for ok in ["opus[1m]", "fable", "claude-sonnet-5-5"] {
+    let contract = crate::harness_capabilities::HarnessContract::packaged().unwrap();
+    let models = contract
+        .harness
+        .get("claude")
+        .and_then(|caps| caps.models.as_ref())
+        .expect("the Claude picker has a packaged model list");
+    for id in ["claude-opus-5-5", "claude-opus-5-6"] {
+        assert!(models.iter().any(|model| model == id), "{id}");
+    }
+    for ok in models.iter().map(String::as_str).chain(["opus[1m]"]) {
         assert!(matches!(
             claude_route_with(
                 Some(&block),
