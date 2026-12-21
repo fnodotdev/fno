@@ -64,7 +64,11 @@ fn a_quiet_board_with_undelivered_scope_stops_while_waiting() {
         ),
     )
     .unwrap();
-    let gh = write_exec(&bin, "gh", "#!/bin/sh\nprintf '[]\\n'");
+    let gh = write_exec(
+        &bin,
+        "gh",
+        "#!/bin/sh\n[ \"$1\" = auth ] && exit 1\nprintf '[]\\n'",
+    );
     let fno = write_exec(
         dir.path(),
         "fno-drain",

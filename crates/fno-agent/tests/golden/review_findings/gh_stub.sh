@@ -4,6 +4,7 @@
 # Every call logs one space-joined argv line to $FAKE_GH_LOG, with the -f
 # body argument's value written to $FAKE_GH_BODY instead (newlines must
 # survive). Answers come from $FAKE_GH_CASE fixture files.
+[ "$1" = auth ] && exit 1
 log_line=""
 prev=""
 for a in "$@"; do

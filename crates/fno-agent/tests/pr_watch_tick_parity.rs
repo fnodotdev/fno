@@ -24,6 +24,7 @@ mod common;
 
 const GH_STUB: &str = r#"#!/bin/sh
 # Answers the tick's REST reads for one repo: o/r, PRs 7 (open) and 8 (merged).
+[ "$1" = auth ] && exit 1
 args="$*"
 if [ "${PR_WATCH_TEST_GH_DELAY:-0}" -gt 0 ]; then sleep "$PR_WATCH_TEST_GH_DELAY"; fi
 case " $args " in *" -i "*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;; esac
