@@ -61,7 +61,7 @@ fn write_fake_gh(root: &Path, mode: &str) -> PathBuf {
     fs::write(
         &gh,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *--paginate*) echo '{list}' ;;\n  *) echo '{{\"number\":41,\"headRefOid\":\"{FAKE_HEAD}\",\"headRefName\":\"main\",\"url\":\"https://github.com/o/r/pull/41\"}}' ;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n  auth*) exit 1 ;;\n  *--paginate*) echo '{list}' ;;\n  *) echo '{{\"number\":41,\"headRefOid\":\"{FAKE_HEAD}\",\"headRefName\":\"main\",\"url\":\"https://github.com/o/r/pull/41\"}}' ;;\nesac\n"
         ),
     )
     .unwrap();

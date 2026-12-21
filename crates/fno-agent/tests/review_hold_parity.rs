@@ -142,6 +142,7 @@ fn write_fake_gh(root: &Path) -> PathBuf {
     let dir = root.join("fakegh");
     fs::create_dir_all(&dir).unwrap();
     let script = "#!/bin/sh\n\
+         [ \"$1\" = auth ] && exit 1\n\
          case \"$FGH_MODE\" in\n\
          \x20 fail) echo 'gh: api error' >&2; exit 1 ;;\n\
          \x20 closed) echo \"{\\\"headRefName\\\":\\\"feat/a\\\",\\\"headRefOid\\\":\\\"$(git rev-parse HEAD)\\\",\\\"state\\\":\\\"closed\\\",\\\"number\\\":41}\" ;;\n\
