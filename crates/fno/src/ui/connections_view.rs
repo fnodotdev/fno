@@ -345,6 +345,7 @@ impl ConnectionsView {
             "opencode".into(),
             "--auth".into(),
             "api_key".into(),
+            "--force".into(),
             "--route".into(),
             format!("{provider}/{model}"),
             "--env".into(),
@@ -1105,6 +1106,33 @@ impl ConnectionsView {
         let Some(acct) = self.selected_account() else {
             return ConnIntent::Bell;
         };
+        if acct.auth == "api_key" {
+            let id = acct.id.clone();
+            let provider = acct
+                .route
+                .as_deref()
+                .and_then(|route| route.split_once('/'))
+                .map(|(provider, _)| provider.to_string())
+                .filter(|provider| provider != "zai");
+            self.wizard = Some(Wizard {
+                step: WizardStep::ApiKey,
+                id,
+                kind: if provider.is_some() {
+                    AddKind::Provider
+                } else {
+                    AddKind::ApiKeyGlm
+                },
+                dir: String::new(),
+                api_key: String::new(),
+                query: String::new(),
+                pick: 0,
+                provider,
+                local: None,
+                base_url: String::new(),
+            });
+            self.notice = None;
+            return ConnIntent::Redraw;
+        }
         if acct.auth != "managed" {
             self.notice = Some(format!("{} is not a managed account", acct.id));
             return ConnIntent::Redraw;
@@ -1478,6 +1506,7 @@ impl ConnectionsView {
             "claude".into(),
             "--auth".into(),
             "api_key".into(),
+            "--force".into(),
             "--env".into(),
             format!("ANTHROPIC_BASE_URL={}", glm_base_url()),
             "--env".into(),
