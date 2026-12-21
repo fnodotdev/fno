@@ -58,32 +58,73 @@ fn head_flag(rest: &[String]) -> Result<Option<String>, i32> {
     Ok(None)
 }
 
+/// Why no head names the shots.
+#[derive(Debug, PartialEq)]
+enum ShotHeadError {
+    /// The cwd checkout is not on the PR head the shots would be filed under.
+    OffPrHead {
+        pr: u64,
+        cwd: Option<String>,
+        pr_head: String,
+    },
+    PrUnread(u64),
+    NoCwdHead,
+    NoNode(String),
+}
+
+impl std::fmt::Display for ShotHeadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pass = "pass --head=<sha> naming the head the shots show";
+        match self {
+            Self::OffPrHead { pr, cwd, pr_head } => write!(
+                f,
+                "the cwd HEAD {} is not PR #{pr}'s head {}; run from a checkout of the PR \
+                 head, or {pass}",
+                cwd.as_deref()
+                    .map_or("(unreadable)", crate::visual_screen::head12),
+                crate::visual_screen::head12(pr_head),
+            ),
+            Self::PrUnread(pr) => write!(f, "cannot read PR #{pr}'s head; {pass}"),
+            Self::NoCwdHead => write!(f, "cannot read HEAD; {pass}"),
+            Self::NoNode(id) => write!(
+                f,
+                "no backlog node has the exact id {id}; name the node by its id, or {pass}"
+            ),
+        }
+    }
+}
+
 /// The head a shot is named by. The flag wins. Without it the node's PR head
 /// answers, and only when the cwd checkout sits on that head: a shot taken
 /// from another checkout shows another head, and naming it by the PR head
 /// would file the wrong head's evidence under the PR.
-fn pick_head(flag: Option<&str>, cwd_head: Option<&str>, pr: PrHead) -> Result<String, String> {
+fn pick_head(
+    flag: Option<&str>,
+    cwd_head: Option<&str>,
+    pr: PrHead,
+) -> Result<String, ShotHeadError> {
     if let Some(h) = flag {
         return Ok(h.to_string());
     }
     match (pr, cwd_head) {
         (PrHead::Head(_, pr_head), Some(cwd)) if cwd == pr_head => Ok(pr_head),
-        (PrHead::Head(n, pr_head), cwd) => Err(format!(
-            "the cwd HEAD {} is not PR #{n}'s head {}; run from a checkout of the PR \
-             head, or pass --head=<sha> naming the head the shots show",
-            cwd.map_or("(unreadable)", crate::visual_screen::head12),
-            crate::visual_screen::head12(&pr_head),
-        )),
-        (PrHead::Unread(n), _) => Err(format!(
-            "cannot read PR #{n}'s head; pass --head=<sha> naming the head the shots show"
-        )),
+        (PrHead::Head(pr, pr_head), cwd) => Err(ShotHeadError::OffPrHead {
+            pr,
+            cwd: cwd.map(str::to_string),
+            pr_head,
+        }),
+        (PrHead::Unread(pr), _) => Err(ShotHeadError::PrUnread(pr)),
         (PrHead::NoPr, Some(cwd)) => Ok(cwd.to_string()),
-        (PrHead::NoPr, None) => Err("cannot read HEAD; pass --head=<sha>".to_string()),
-        (PrHead::NoNode(id), _) => Err(format!(
-            "no backlog node has the exact id {id}; name the node by its id, or pass \
-             --head=<sha> naming the head the shots show"
-        )),
+        (PrHead::NoPr, None) => Err(ShotHeadError::NoCwdHead),
+        (PrHead::NoNode(id), _) => Err(ShotHeadError::NoNode(id)),
     }
+}
+
+/// The one field shot-save reads off a `pr view` payload.
+#[derive(serde::Deserialize)]
+struct PrHeadView {
+    #[serde(rename = "headRefOid", default)]
+    head_ref_oid: String,
 }
 
 fn cwd_head(cwd: &Path) -> Option<String> {
@@ -117,7 +158,8 @@ fn node_pr_head(cwd: &Path, node_id: &str) -> PrHead {
     )
     .ok()
     .flatten()
-    .and_then(|v| v.get("headRefOid")?.as_str().map(str::to_string))
+    .and_then(|v| serde_json::from_value::<PrHeadView>(v).ok())
+    .map(|view| view.head_ref_oid)
     .filter(|h| !h.is_empty());
     match head {
         Some(h) => PrHead::Head(number, h),

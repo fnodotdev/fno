@@ -98,7 +98,8 @@ fn the_head_comes_from_the_pr_and_a_cwd_on_another_head_refuses() {
     let pr = "074b96bb0b1111111111111111111111111111aa";
     let main = "621e3b23ab041111111111111111111111111111";
     let refused = pick_head(None, Some(main), PrHead::Head(7, pr.to_string()))
-        .expect_err("a cwd off the PR head refuses");
+        .expect_err("a cwd off the PR head refuses")
+        .to_string();
     assert!(
         refused.contains("621e3b23ab04")
             && refused.contains("074b96bb0b11")
