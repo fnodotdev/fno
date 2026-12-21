@@ -688,8 +688,10 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
             "the add-dir rides the state-root grant: {turn}"
         );
         assert_eq!(
-            turn["params"]["input"][1],
-            json!({"type": "localImage", "path": worktree.join("shot.png").to_string_lossy()}),
+            turn.pointer("/params/input/1"),
+            Some(
+                &json!({"type": "localImage", "path": worktree.join("shot.png").to_string_lossy()})
+            ),
             "--image rides the seed turn, resolved against the cwd: {turn}"
         );
 
