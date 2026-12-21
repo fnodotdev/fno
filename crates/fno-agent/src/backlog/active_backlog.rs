@@ -53,7 +53,7 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1601,12 +1601,6 @@ fn fanout_targets_from_dicts(dicts: Value) -> Vec<FanoutTarget> {
     serde_json::from_value(dicts).unwrap_or_default()
 }
 
-/// One project's status-fanout loop: shell `fno doctor event fanout tick` in the
-/// project cwd on the configured cadence, best-effort. Independent of the drain
-/// loops; a tick failure is swallowed and the next tick retries. The supervisor
-/// resolves enablement once per pass and owns it: a new `interval_secs` lands in
-/// the loop's `interval` cell, and removing the project's sinks aborts the loop.
-/// The loop itself never shells the config read. Exits on shutdown.
 /// Cap on a single `fno doctor event fanout tick` child. A legitimately slow tick
 /// (several stalled sinks x (retries+1) x http_timeout + backoff) can reach
 /// minutes; 300s bounds the pathological hang, not normal work.
@@ -1664,68 +1658,72 @@ fn fanout_tick_command(fno_bin: &str, agent: Option<PathBuf>) -> tokio::process:
     }
 }
 
-async fn per_project_fanout_loop(
-    target: FanoutTarget,
+async fn fanout_loop(
+    targets: Arc<std::sync::Mutex<Vec<FanoutTarget>>>,
     fno_bin: String,
-    interval: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
 ) {
-    let project = target.project.clone();
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
-        let interval = Duration::from_secs(interval.load(Ordering::SeqCst).max(1));
-        let mut cmd = fanout_tick_command(&fno_bin, sibling_agent_bin());
-        cmd.current_dir(&target.cwd);
-        // Failure otherwise swallowed (next tick retries; at-least-once cursor
-        // semantics). The kill must NOT be silent - the one line below is required.
-        if output_with_cap(cmd, TICK_CHILD_CAP).await {
-            eprintln!(
-                "fanout tick for {project} exceeded {TICK_CHILD_CAP:?}; killed, retrying next tick"
-            );
+        let current = targets.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let interval = Duration::from_secs(
+            current
+                .iter()
+                .map(|t| t.interval_seconds)
+                .min()
+                .unwrap_or(60)
+                .max(60),
+        );
+        for target in current {
+            if shutdown.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut cmd = fanout_tick_command(&fno_bin, sibling_agent_bin());
+            cmd.current_dir(&target.cwd);
+            if output_with_cap(cmd, TICK_CHILD_CAP).await {
+                eprintln!(
+                    "fanout tick for {} exceeded {TICK_CHILD_CAP:?}; killed, retrying next tick",
+                    target.project
+                );
+            }
         }
         sleep_interruptible(interval, &shutdown).await;
     }
 }
 
-/// One live fanout loop and the interval cell the supervisor updates.
-type FanoutTasks = HashMap<String, (tokio::task::JoinHandle<()>, Arc<AtomicU64>)>;
+type FanoutTasks = HashMap<
+    String,
+    (
+        tokio::task::JoinHandle<()>,
+        Arc<std::sync::Mutex<Vec<FanoutTarget>>>,
+    ),
+>;
 
-/// Reconcile the fanout loops with this pass's targets: stop a loop whose
-/// project left the set, update a live loop's interval, spawn a missing one.
-/// Shared by the normal pass and the paused pass, which differ only in what
-/// they resolve.
 fn spawn_fanout_loops(
     fanout_targets: Vec<FanoutTarget>,
     fno_bin: &str,
     fanout_tasks: &mut FanoutTasks,
     shutdown: Arc<AtomicBool>,
 ) {
-    fanout_tasks.retain(|project, (handle, _)| {
-        let keep = fanout_targets.iter().any(|t| &t.project == project);
-        if !keep {
+    if fanout_targets.is_empty() {
+        for (_, (handle, _)) in fanout_tasks.drain() {
             handle.abort();
         }
-        keep
-    });
-    for ft in fanout_targets {
-        match fanout_tasks.entry(ft.project.clone()) {
-            std::collections::hash_map::Entry::Occupied(slot) => {
-                slot.get().1.store(ft.interval_seconds, Ordering::SeqCst);
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                let interval = Arc::new(AtomicU64::new(ft.interval_seconds));
-                let handle = tokio::spawn(per_project_fanout_loop(
-                    ft,
-                    fno_bin.to_string(),
-                    Arc::clone(&interval),
-                    Arc::clone(&shutdown),
-                ));
-                slot.insert((handle, interval));
-            }
-        }
+        return;
     }
+    if let Some((_, targets)) = fanout_tasks.get("all") {
+        *targets.lock().unwrap_or_else(|e| e.into_inner()) = fanout_targets;
+        return;
+    }
+    let targets = Arc::new(std::sync::Mutex::new(fanout_targets));
+    let handle = tokio::spawn(fanout_loop(
+        Arc::clone(&targets),
+        fno_bin.to_string(),
+        shutdown,
+    ));
+    fanout_tasks.insert("all".to_string(), (handle, targets));
 }
 
 /// Build the per-project loop journal (project events.jsonl fatal, global mirror
@@ -2282,8 +2280,7 @@ mod tests {
         assert_eq!(held_drops, vec![("x-e".to_string(), "q-1".to_string())]);
     }
 
-    /// The supervisor owns fanout enablement: a pass updates a live loop's
-    /// interval, and a project whose sinks were removed has its loop stopped.
+    /// The supervisor updates one shared loop and stops it when no sinks remain.
     #[tokio::test]
     async fn the_supervisor_pass_updates_and_stops_fanout_loops() {
         let parse = |json: &[u8]| -> Vec<FanoutTarget> { serde_json::from_slice(json).unwrap() };
@@ -2294,14 +2291,16 @@ mod tests {
         let first = parse(br#"[{"project":"fno","cwd":"/","interval_seconds":5}]"#);
         assert_eq!(first[0].cwd, "/");
         spawn_fanout_loops(first, bin, &mut tasks, Arc::clone(&shutdown));
-        let second = parse(br#"[{"project":"fno","cwd":"/","interval_seconds":30}]"#);
+        let second = parse(br#"[{"project":"fno","cwd":"/","interval_seconds":30},{"project":"other","cwd":"/","interval_seconds":90}]"#);
         spawn_fanout_loops(second, bin, &mut tasks, Arc::clone(&shutdown));
         assert_eq!(
-            tasks["fno"].1.load(Ordering::SeqCst),
+            tasks["all"].1.lock().unwrap()[0].interval_seconds,
             30,
             "one loop, new interval"
         );
-        let handle = tasks["fno"].0.abort_handle();
+        assert_eq!(tasks.len(), 1, "projects share one loop");
+        assert_eq!(tasks["all"].1.lock().unwrap().len(), 2);
+        let handle = tasks["all"].0.abort_handle();
         spawn_fanout_loops(Vec::new(), bin, &mut tasks, Arc::clone(&shutdown));
         assert!(tasks.is_empty(), "a removed project leaves the set");
         tokio::time::sleep(Duration::from_millis(50)).await;
