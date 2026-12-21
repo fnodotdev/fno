@@ -72,6 +72,7 @@ pub struct Account {
     /// route or a base URL). None reads as the harness default.
     #[serde(default)]
     pub provider: Option<String>,
+    pub model: String,
     /// The email the saved login proved at sign-in. The row masks it.
     #[serde(default)]
     pub email: Option<String>,
@@ -243,6 +244,7 @@ pub enum WizardStep {
     Kind,
     Dir,
     ApiKey,
+    Model,
 }
 
 /// The `n` new-combo form (Order tab): a name then a comma-separated member list.
@@ -332,9 +334,7 @@ impl ConnectionsView {
         let env = cp
             .and_then(|cp| cp.env.first().cloned())
             .unwrap_or_default();
-        let model = cp
-            .and_then(|cp| cp.model_ids().into_iter().next())
-            .unwrap_or_default();
+        let model = w.model.clone();
         let item = write_api_key(&w.id, &env, &w.api_key)?;
         Ok(vec![
             "config".into(),
@@ -747,6 +747,7 @@ impl ConnectionsView {
                     query: String::new(),
                     pick,
                     provider: None,
+                    model: String::new(),
                     local: None,
                     base_url: String::new(),
                 });
@@ -1127,6 +1128,7 @@ impl ConnectionsView {
                 query: String::new(),
                 pick: 0,
                 provider,
+                model: String::new(),
                 local: None,
                 base_url: String::new(),
             });
@@ -1233,7 +1235,7 @@ impl ConnectionsView {
                     w.step = if w.local.is_some() {
                         WizardStep::BaseUrl
                     } else if w.provider.is_some() {
-                        WizardStep::ApiKey
+                        WizardStep::Model
                     } else {
                         WizardStep::Kind
                     };
@@ -1320,6 +1322,39 @@ impl ConnectionsView {
                 }
                 _ => ConnIntent::Bell,
             },
+            WizardStep::Model => {
+                let models = w
+                    .provider
+                    .as_deref()
+                    .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
+                    .map(|provider| provider.model_ids())
+                    .unwrap_or_default();
+                if models.is_empty() {
+                    self.notice = Some("provider has no models; nothing was added".into());
+                    self.wizard = None;
+                    return ConnIntent::Redraw;
+                }
+                match key {
+                    b'j' | b'\t' => {
+                        w.pick = (w.pick + 1).min(models.len() - 1);
+                        ConnIntent::Redraw
+                    }
+                    b'k' => {
+                        w.pick = w.pick.saturating_sub(1);
+                        ConnIntent::Redraw
+                    }
+                    b'\r' | b'\n' => {
+                        w.model = models.get(w.pick).cloned().unwrap_or_default();
+                        if w.model.is_empty() {
+                            return ConnIntent::Bell;
+                        }
+                        w.step = WizardStep::ApiKey;
+                        w.pick = 0;
+                        ConnIntent::Redraw
+                    }
+                    _ => ConnIntent::Bell,
+                }
+            }
         }
     }
 
@@ -1934,6 +1969,19 @@ impl ConnectionsView {
         if w.step == WizardStep::Dir {
             self.cursor_row.set(Some(out.len()));
             out.push(field(true, "config dir", &w.dir));
+        }
+        if w.step == WizardStep::Model {
+            out.push("choose a model (j/k, Enter)".into());
+            let models = w
+                .provider
+                .as_deref()
+                .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
+                .map(|provider| provider.model_ids())
+                .unwrap_or_default();
+            for (index, model) in models.iter().enumerate() {
+                let marker = if index == w.pick { ">" } else { " " };
+                out.push(format!("{marker} {model}"));
+            }
         }
         if w.step == WizardStep::ApiKey {
             self.cursor_row.set(Some(out.len()));
