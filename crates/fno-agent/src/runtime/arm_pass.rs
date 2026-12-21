@@ -51,6 +51,7 @@ pub(crate) fn note_launch() {
     });
 }
 
+#[cfg(test)]
 pub(crate) fn current_launches() -> Option<u64> {
     CURRENT.with(|current| {
         current.borrow().as_ref().map(|context| {
@@ -60,6 +61,28 @@ pub(crate) fn current_launches() -> Option<u64> {
                 .load(std::sync::atomic::Ordering::Relaxed)
         })
     })
+}
+
+pub(crate) fn launches_for(name: &str) -> Option<u64> {
+    CURRENT
+        .with(|current| {
+            current
+                .borrow()
+                .as_ref()
+                .filter(|context| context.0.name == name)
+                .map(|context| {
+                    context
+                        .0
+                        .launches
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                })
+        })
+        .or_else(|| {
+            rows()
+                .into_iter()
+                .find(|row| row.name == name)
+                .map(|row| row.launches)
+        })
 }
 
 pub(crate) fn current_lane() -> Option<Lane> {
