@@ -138,6 +138,9 @@ pub(crate) fn run_codex_thread_delivery(
         }
         Err(reason) => {
             eprintln!("fno agent resume: not delivered: {reason}");
+            if reason == "permission-denied" {
+                eprintln!("Codex daemon socket access denied: run this resume command from a shell permitted to access the Codex app-server control socket");
+            }
             16
         }
     }

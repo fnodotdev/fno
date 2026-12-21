@@ -692,10 +692,11 @@ pub fn parse_review_start_response(raw: &str) -> Result<(String, String), Review
 
 /// A unix connect refusal is the dead-daemon marker: the socket file survives
 /// the process that created it, so a missing file and a refused connect both
-/// mean no daemon is listening. Any other io error (permission, wedged) stays
+/// mean no daemon is listening. Permission denial is distinct; other failures stay
 /// an `io-error`.
 fn connect_refused_reason(error: &std::io::Error) -> &'static str {
     match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission-denied",
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => "no-daemon",
         _ => "io-error",
     }

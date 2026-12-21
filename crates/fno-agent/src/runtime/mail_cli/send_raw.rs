@@ -1157,13 +1157,14 @@ pub(crate) fn run_captured(
     });
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(_) => {
+        Err(error) => {
+            eprintln!("failed to spawn {}: {error}", argv[0]);
             return Captured {
                 status: None,
                 stdout: String::new(),
                 timed_out: false,
                 spawn_failed: true,
-            }
+            };
         }
     };
     let mut stdin = child.stdin.take();
