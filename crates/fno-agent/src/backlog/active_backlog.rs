@@ -1748,6 +1748,8 @@ async fn fanout_loop(
     }
 }
 
+const FANOUT_LOOP_KEY: &str = "all";
+
 type FanoutTasks = HashMap<
     String,
     (
@@ -1768,7 +1770,7 @@ fn spawn_fanout_loops(
         }
         return;
     }
-    if let Some((_, targets)) = fanout_tasks.get("all") {
+    if let Some((_, targets)) = fanout_tasks.get(FANOUT_LOOP_KEY) {
         *targets.lock().unwrap_or_else(|e| e.into_inner()) = fanout_targets;
         return;
     }
@@ -1778,7 +1780,7 @@ fn spawn_fanout_loops(
         fno_bin.to_string(),
         shutdown,
     ));
-    fanout_tasks.insert("all".to_string(), (handle, targets));
+    fanout_tasks.insert(FANOUT_LOOP_KEY.to_string(), (handle, targets));
 }
 
 /// Build the per-project loop journal (project events.jsonl fatal, global mirror
@@ -2344,18 +2346,29 @@ mod tests {
         // A missing binary: each tick fails to execute and the loop sleeps on.
         let bin = "/nonexistent/fno";
         let first = parse(br#"[{"project":"fno","cwd":"/","interval_seconds":5}]"#);
-        assert_eq!(first[0].cwd, "/");
+        assert_eq!(first.first().unwrap().cwd, "/");
         spawn_fanout_loops(first, bin, &mut tasks, Arc::clone(&shutdown));
         let second = parse(br#"[{"project":"fno","cwd":"/","interval_seconds":30},{"project":"other","cwd":"/","interval_seconds":90}]"#);
         spawn_fanout_loops(second, bin, &mut tasks, Arc::clone(&shutdown));
         assert_eq!(
-            tasks["all"].1.lock().unwrap()[0].interval_seconds,
+            tasks
+                .get(FANOUT_LOOP_KEY)
+                .unwrap()
+                .1
+                .lock()
+                .unwrap()
+                .first()
+                .unwrap()
+                .interval_seconds,
             30,
             "one loop, new interval"
         );
         assert_eq!(tasks.len(), 1, "projects share one loop");
-        assert_eq!(tasks["all"].1.lock().unwrap().len(), 2);
-        let handle = tasks["all"].0.abort_handle();
+        assert_eq!(
+            tasks.get(FANOUT_LOOP_KEY).unwrap().1.lock().unwrap().len(),
+            2
+        );
+        let handle = tasks.get(FANOUT_LOOP_KEY).unwrap().0.abort_handle();
         spawn_fanout_loops(Vec::new(), bin, &mut tasks, Arc::clone(&shutdown));
         assert!(tasks.is_empty(), "a removed project leaves the set");
         tokio::time::sleep(Duration::from_millis(50)).await;
