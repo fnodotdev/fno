@@ -497,9 +497,7 @@ fn opencode_argv_rows() {
         ]
     );
 
-    // A rendered footnote slash command rides `--command <command>` (opencode
-    // expands the plugin command) with the rest as args - NOT a prose prompt
-    // that `run` would run verbatim (/ codex P1).
+    // `opencode run` accepts a message positional, not `--command`.
     let mut ctx = create_ctx();
     ctx.message = "/fno:target --no-merge x-bbbb".into();
     assert_eq!(
@@ -508,11 +506,7 @@ fn opencode_argv_rows() {
             "opencode",
             "run",
             "--dangerously-skip-permissions",
-            "--command",
-            "fno:target",
-            "--",
-            "--no-merge",
-            "x-bbbb"
+            "/fno:target --no-merge x-bbbb"
         ]
     );
 
@@ -521,15 +515,12 @@ fn opencode_argv_rows() {
         opencode_run_tail("build feature X"),
         vec!["--", "build feature X"]
     );
-    assert_eq!(
-        opencode_run_tail("/fno:ship"),
-        vec!["--command", "fno:ship"]
-    );
+    assert_eq!(opencode_run_tail("/fno:ship"), vec!["/fno:ship"]);
     // A non-dash args tail keeps the one-positional shape: multiword
     // free-text args reach the command unsplit (round 11).
     assert_eq!(
         opencode_run_tail("/fno:blueprint my multi word idea"),
-        vec!["--command", "fno:blueprint", "my multi word idea"]
+        vec!["/fno:blueprint my multi word idea"]
     );
 
     let ctx = ResumeContext {
