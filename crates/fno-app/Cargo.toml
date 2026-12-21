@@ -11,8 +11,8 @@ rust-version = "1.92"
 description = "The fno desktop app: a native GPUI window over a running fno mux server."
 license = "Apache-2.0"
 repository = "https://github.com/fnodotdev/fno"
-# gpui-pre is a pinned release and fno is a path dependency, so this crate ships
-# as a release tarball, never to crates.io.
+# The official gpui crate is pinned to =0.3.0. fno is a path dependency, so
+# this crate ships as a release tarball, never to crates.io.
 publish = false
 
 [lib]
@@ -44,15 +44,11 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 serde_json = "1"
 # The window-state file: typed structs in app_state.rs round-trip through it.
 serde = { version = "1", features = ["derive"] }
-# The window, text and input layer (Zed's UI framework), from gpui-pre: the
-# weekly crates.io snapshot of Zed main. Pinned exact, because any snapshot
-# may break the API. The fallback, if gpui-pre stops publishing, is a git rev
-# pin on the same Zed commit (0.3.14 is zed@f126950).
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-# The platform layer gpui-pre splits out: gpui_platform::application() opens
-# the macOS app. `font-kit` lives here, not on gpui: without it the macOS
-# platform builds no text system and paints no glyphs.
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
+# Window, text and input from Zed's official gpui crate, pinned exactly.
+gpui = { version = "=0.3.0", default-features = false }
+# The official platform layer, pinned to the same 0.3.0 release.
+# `font-kit` keeps the real text system enabled so macOS paints glyphs.
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 # Chat mode's markdown: gpui ships no markdown element.
 pulldown-cmark = { version = "0.13", default-features = false }
 # The chat composer deletes by grapheme.
@@ -65,8 +61,13 @@ png = "0.18"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 # The macOS calls: notifications, NSSound and the Dock tile (alerts.rs),
-# and the shot's NSApp window enumeration (shot.rs). Same majors as
-# gpui-pre-macos, so the graph carries one copy of each.
+# and the shot's NSApp window enumeration (shot.rs). These direct pins match
+# the objc2 0.6, block2 0.6 and objc2-foundation 0.3 majors used by
+# gpui_platform 0.3.0's macOS crate.
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "objc2-core-foundation"] }
+
+[dev-dependencies]
+# The app's window-driven tests use GPUI's test harness.
+gpui = { version = "=0.3.0", features = ["test-support"] }

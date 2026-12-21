@@ -4784,13 +4784,18 @@ pub fn run(
                 })
             },
         );
-        if let Err(e) = opened {
-            eprintln!("fno-app: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("fno-app: cannot open a window: {e}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+            cx.update(|cx| {
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 
