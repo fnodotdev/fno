@@ -2945,6 +2945,53 @@ fn stderr_tail(stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_navigation_visits_provider_headers_and_rows() {
+        let mut view = ConnectionsView::new();
+        view.accounts = sample_accounts();
+        assert_eq!(view.move_sel(1), ConnIntent::Redraw);
+        assert!(view.selected_account().is_none());
+        assert_eq!(view.selected_provider().as_deref(), Some("anthropic"));
+        assert_eq!(view.move_sel(1), ConnIntent::Redraw);
+        assert_eq!(
+            view.selected_account().map(|account| account.id.as_str()),
+            Some("ccm")
+        );
+        assert_eq!(view.move_sel(-1), ConnIntent::Redraw);
+        assert!(view.selected_account().is_none());
+    }
+
+    #[test]
+    fn opencode_system_default_row_opens_its_integration_login() {
+        let mut view = ConnectionsView::new();
+        view.apply_read(ReadOutcome::UsageLogins(
+            Vec::new(),
+            vec![("opencode-go".into(), "OpenCode Go".into())],
+        ));
+        let go_row = view
+            .account_nav_rows()
+            .iter()
+            .position(|row| *row == AccountNavRow::OpenCodeLogin("opencode-go".into()))
+            .unwrap();
+        view.nav_sel = Some(go_row);
+        let rendered = view.render();
+        assert!(rendered
+            .iter()
+            .any(|line| line.contains("OpenCode Go (r: login in a pane)")));
+        assert_eq!(
+            view.act_register(),
+            ConnIntent::SpawnLogin(vec![
+                "mux".into(),
+                "pane".into(),
+                "run".into(),
+                "opencode".into(),
+                "auth".into(),
+                "login".into(),
+                "opencode-go".into(),
+            ])
+        );
+    }
+
     fn sample_accounts() -> Vec<Account> {
         parse_accounts(
             br#"[
