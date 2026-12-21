@@ -722,7 +722,7 @@ pub struct MuxSessionRead {
 /// `--server` flag also rides on clients and `mux ls`, so it names nothing).
 fn names_mux_server(args: &str) -> bool {
     let tokens: Vec<&str> = args.split_whitespace().collect();
-    tokens.windows(2).any(|w| w[0] == "mux" && w[1] == "server")
+    tokens.windows(2).any(|w| matches!(w, ["mux", "server"]))
 }
 
 /// Mux servers init inherited that serve nobody. A server always sits at ppid
@@ -896,12 +896,13 @@ pub fn orphan_sweep(
     };
     // The mux-server probe is a process spawn, so it runs only when a mux
     // server past the floor exists and the registry read held.
+    let has_mux_server = table
+        .iter()
+        .any(|r| r.ppid == 1 && names_mux_server(&r.args));
     let mux_idle: Vec<&ProcRow> = match live_pids {
-        Some(live) if table.iter().any(|r| r.ppid == 1 && names_mux_server(&r.args)) => {
-            read_mux_sessions()
-                .map(|sessions| idle_mux_servers(&table, older_than, live, &sessions))
-                .unwrap_or_default()
-        }
+        Some(live) if has_mux_server => read_mux_sessions()
+            .map(|sessions| idle_mux_servers(&table, older_than, live, &sessions))
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
     let candidates: Vec<&ProcRow> = candidates.into_iter().chain(mux_idle).collect();
