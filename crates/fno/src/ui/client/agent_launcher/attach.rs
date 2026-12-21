@@ -16,7 +16,8 @@ pub(crate) const PILL: &str = "attach";
 const IMAGE_EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 /// One harness's attach forms: `mention` appends ` @<path>` to the message,
-/// `path` appends the bare path, a `--flag` rides argv as `<flag> <path>`.
+/// `path` appends the bare path, a `--flag` rides argv as `<flag>=<path>`.
+/// `reason` says why a kind with no form is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Forms {
@@ -24,6 +25,8 @@ pub(crate) struct Forms {
     pub file: Option<String>,
     #[serde(default)]
     pub image: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl Forms {
@@ -53,6 +56,7 @@ pub(crate) enum AttachError {
     NoForm {
         harness: String,
         kind: &'static str,
+        reason: Option<String>,
     },
     UnknownForm {
         harness: String,
@@ -74,7 +78,17 @@ impl std::fmt::Display for AttachError {
             Self::NoPath => f.write_str("attach needs a path; type one after the pill"),
             Self::Remote => f.write_str("attachments need a local launch; drop the attach pill"),
             Self::NotFound(p) => write!(f, "attachment not found: {p}"),
-            Self::NoForm { harness, kind } => write!(f, "{harness} takes no {kind} attachments"),
+            Self::NoForm {
+                harness,
+                kind,
+                reason,
+            } => {
+                write!(f, "{harness} takes no {kind} attachments")?;
+                match reason {
+                    Some(reason) => write!(f, ": {reason}"),
+                    None => Ok(()),
+                }
+            }
             Self::UnknownForm { harness, form } => {
                 write!(f, "{harness}: unknown attach form {form:?}")
             }
@@ -119,12 +133,15 @@ pub(crate) fn push_row(
     catalog_rows: &[HarnessChoice],
     harness: &str,
 ) {
-    let offered = catalog_rows
+    let forms = catalog_rows
         .iter()
         .find(|r| r.name == harness)
-        .is_some_and(|r| r.attach.file.is_some() || r.attach.image.is_some());
+        .map(|r| &r.attach);
+    let offered = forms.is_some_and(|f| f.file.is_some() || f.image.is_some());
     let hint = if offered {
         "add to the first message".to_string()
+    } else if let Some(reason) = forms.and_then(|f| f.reason.as_deref()) {
+        format!("{harness}: {reason}")
     } else {
         format!("{harness} takes no attachments")
     };
@@ -175,16 +192,16 @@ pub(crate) fn apply(
             return Err(AttachError::NoForm {
                 harness: harness.to_string(),
                 kind,
+                reason: forms.reason.clone(),
             });
         };
         let abs = path.to_string_lossy().into_owned();
         match form {
             "mention" => push_word(message, &format!("@{abs}")),
             "path" => push_word(message, &abs),
-            flag if flag.starts_with("--") => {
-                flags.push(flag.to_string());
-                flags.push(abs);
-            }
+            // One token: the spawn door reads a bare word before the
+            // prompt as the prompt, so `<flag> <path>` loses the path.
+            flag if flag.starts_with("--") => flags.push(format!("{flag}={abs}")),
             other => {
                 return Err(AttachError::UnknownForm {
                     harness: harness.to_string(),
@@ -230,6 +247,7 @@ mod tests {
         Forms {
             file: Some(file.to_string()),
             image: Some(image.to_string()),
+            reason: None,
         }
     }
 
@@ -274,7 +292,7 @@ mod tests {
             &mut flags,
         )
         .unwrap();
-        assert_eq!(flags, vec!["--image".to_string(), path]);
+        assert_eq!(flags, vec![format!("--image={path}")]);
         assert!(message.is_empty());
     }
 
@@ -299,13 +317,23 @@ mod tests {
         let err = apply(
             &pills,
             &Forms::default(),
-            "pi",
+            "omp",
             "/",
             false,
             &mut message,
             &mut flags,
         )
         .unwrap_err();
-        assert_eq!(err.to_string(), "pi takes no image attachments");
+        assert_eq!(err.to_string(), "omp takes no image attachments");
+
+        let pi = Forms {
+            reason: Some("no launch carrier".to_string()),
+            ..Forms::default()
+        };
+        let err = apply(&pills, &pi, "pi", "/", false, &mut message, &mut flags).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "pi takes no image attachments: no launch carrier"
+        );
     }
 }
