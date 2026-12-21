@@ -879,6 +879,21 @@ pub(crate) fn open(view: &mut View) {
     open_in(view, view.layout.active_squad);
 }
 
+/// The demo codex row's modes: sandbox and approval pairs.
+const DEMO_CODEX_MODES: [&str; 11] = [
+    "full-auto",
+    "yolo",
+    "read-only:untrusted",
+    "read-only:on-request",
+    "read-only:never",
+    "workspace-write:untrusted",
+    "workspace-write:on-failure",
+    "workspace-write:on-request",
+    "workspace-write:never",
+    "danger-full-access:on-request",
+    "danger-full-access:never",
+];
+
 /// Snapshot seam: press Tab `tabs` times from the prompt, then optionally
 /// unfold the focused chip's list, so a shot shows what the keys show.
 pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
@@ -917,19 +932,7 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
     view.launcher_catalog = Some(CatalogOutcome::Ok(
         vec![claude, {
             let mut codex = harness("codex", &["gpt-6-sol", "gpt-6-luna"]);
-            codex.permission_modes = strs(&[
-                "full-auto",
-                "yolo",
-                "read-only:untrusted",
-                "read-only:on-request",
-                "read-only:never",
-                "workspace-write:untrusted",
-                "workspace-write:on-failure",
-                "workspace-write:on-request",
-                "workspace-write:never",
-                "danger-full-access:on-request",
-                "danger-full-access:never",
-            ]);
+            codex.permission_modes = strs(&DEMO_CODEX_MODES);
             codex
         }],
         None,
@@ -1409,31 +1412,19 @@ pub(crate) fn prepare_for(
     }
     // The pills join extra_flags in order, one argv element per flag and
     // one per value, through the same validate the wire door runs.
-    let mut extra_flags = pill_argv(&l.draft.pills)?;
+    let extra_flags = pill_argv(&l.draft.pills)?;
     // The catalog stays the authority on availability: an unavailable
     // (not-installed or non-native) selection refuses pre-wire with its own
     // reason, draft intact.
     let selected = l.draft.harness();
-    let forms = match &view.launcher_catalog {
+    match &view.launcher_catalog {
         Some(CatalogOutcome::Ok(rows, _, _)) => match rows.iter().find(|r| r.name == selected) {
             Some(r) if !r.selectable() => return Err(r.reason()),
-            Some(r) => r.attach.clone(),
+            Some(_) => {}
             None => return Err(format!("harness {selected:?} is not in the catalog")),
         },
         _ => return Err("harness catalog unavailable; cannot launch".to_string()),
-    };
-    let mut message = l.draft.message.clone();
-    attach::apply(
-        &l.draft.pills,
-        &forms,
-        &selected,
-        &l.draft.cwd(),
-        l.draft.host.is_some(),
-        &mut message,
-        &mut extra_flags,
-    )
-    .map_err(|e| e.to_string())?;
-    crate::dispatch_launch::validate_extra_flags(&extra_flags)?;
+    }
     // The launch check: a provider-pinned pick whose key does not resolve
     // (env var, then api_key_file) refuses pre-wire naming the env var.
     // The draft stays intact; rows with no key_env are not checked, and
@@ -1509,7 +1500,8 @@ pub(crate) fn prepare_for(
         .open_as(l.squad, l.draft.effective_placement())
         .map_err(|e| e.to_string())?;
     request.extra_flags = extra_flags;
-    request.message = message;
+    // Attachments map onto the message and argv; the flags validate here.
+    attach::apply_request(&l.draft, &view.launcher_catalog, &mut request)?;
     request.worktree = worktree;
     request.branch = branch;
     request.force = l.draft.pills.iter().any(|(f, _)| f == "--force");

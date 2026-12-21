@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{push_entry, HarnessChoice, PickerAction};
+use super::{push_entry, CatalogOutcome, HarnessChoice, LaunchDraft, PickerAction};
 use crate::popup::PopupRow;
+use crate::proto::agent_launch::AgentLaunchRequest;
 
 /// The pill an attachment rides. Never a launch flag: `pill_argv` skips it.
 pub(crate) const PILL: &str = "attach";
@@ -49,8 +50,22 @@ pub(crate) enum AttachError {
     NoPath,
     Remote,
     NotFound(String),
-    NoForm { harness: String, kind: &'static str },
-    UnknownForm { harness: String, form: String },
+    NoForm {
+        harness: String,
+        kind: &'static str,
+    },
+    UnknownForm {
+        harness: String,
+        form: String,
+    },
+    /// The launch-flag validate the wire door runs refused the argv.
+    Flags(String),
+}
+
+impl From<AttachError> for String {
+    fn from(e: AttachError) -> Self {
+        e.to_string()
+    }
 }
 
 impl std::fmt::Display for AttachError {
@@ -63,8 +78,37 @@ impl std::fmt::Display for AttachError {
             Self::UnknownForm { harness, form } => {
                 write!(f, "{harness}: unknown attach form {form:?}")
             }
+            Self::Flags(reason) => f.write_str(reason),
         }
     }
+}
+
+/// Map the draft's attach pills onto a built request, read against the
+/// selected harness's catalog row, then validate the final argv.
+pub(crate) fn apply_request(
+    draft: &LaunchDraft,
+    catalog: &Option<CatalogOutcome>,
+    request: &mut AgentLaunchRequest,
+) -> Result<(), AttachError> {
+    let harness = draft.harness();
+    let forms = match catalog {
+        Some(CatalogOutcome::Ok(rows, _, _)) => rows
+            .iter()
+            .find(|r| r.name == harness)
+            .map(|r| r.attach.clone())
+            .unwrap_or_default(),
+        _ => Forms::default(),
+    };
+    apply(
+        &draft.pills,
+        &forms,
+        &harness,
+        &draft.cwd(),
+        draft.host.is_some(),
+        &mut request.message,
+        &mut request.extra_flags,
+    )?;
+    crate::dispatch_launch::validate_extra_flags(&request.extra_flags).map_err(AttachError::Flags)
 }
 
 /// The attach row, first in the flags group. A harness with no forms shows
