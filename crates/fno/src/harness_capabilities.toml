@@ -48,10 +48,9 @@ efforts = ["low", "medium", "high", "xhigh", "max"]
 permission_modes = ["default", "acceptEdits", "auto", "dontAsk", "plan", "bypassPermissions"]
 # The Model tab's floor for this harness: the launchable model ids, so the
 # composer never reads an empty list just because no account record pins a
-# model. Family aliases plus the current full ids, off the vendor's published
-# roster (2026-09-27). Configured account records merge in on top at read
-# time, so a routed pin keeps its route.
-models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
+# model. Configured account records merge in at read time, so a routed
+# pin keeps its route.
+models = ["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-fable-5-1"]
 # The lead-spawn frontier model: the final tier of the lead pin when no
 # agents.leads key and no predecessor row answers (team key, then default,
 # then predecessor, then this). A row without the key leaves --promote and

@@ -1064,7 +1064,7 @@ timeout_secs = 900
 # Maximum diff characters included with the complete changed-file list.
 diff_chars = 80000
 # Named reader routes in preference order. Unsupported safe readers warn.
-routes = ["claude-opus-5-5", "claude-opus", "codex-sol"]
+routes = ["claude-opus-5-5", "claude-opus-5-6", "claude-opus", "codex-sol"]
 # Additional project vision files. Paths may be absolute or relative to the canonical repository.
 vision_paths = []
 

@@ -4564,6 +4564,7 @@
      "routes": {
       "default": [
        "claude-opus-5-5",
+       "claude-opus-5-6",
        "claude-opus",
        "codex-sol"
       ],
@@ -4595,6 +4596,7 @@
        "diff_chars": 80000,
        "routes": [
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-opus",
         "codex-sol"
        ],
@@ -10062,6 +10064,7 @@
    "type": "list[str]",
    "default": [
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-opus",
     "codex-sol"
    ],
