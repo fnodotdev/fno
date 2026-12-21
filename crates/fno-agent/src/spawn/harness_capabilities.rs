@@ -508,6 +508,7 @@ pub struct HarnessCapabilities {
 
 /// One harness's attach forms: `mention` (` @<path>` in the message),
 /// `path` (the bare path in the message), or a `--flag` riding argv.
+/// `reason` is the refusal the composer shows for a kind with no form.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AttachForms {
@@ -515,6 +516,8 @@ pub struct AttachForms {
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
