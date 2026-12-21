@@ -216,6 +216,13 @@ pub struct PendingLogin {
     pub dir: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AccountNavRow {
+    Provider(String),
+    Account(usize),
+    Pending(usize),
+}
+
 /// The `a`dd wizard: collect an id, pick a cli/kind, and (claude) a config dir,
 /// then spawn a login pane or run the api-key add. One wizard at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,6 +429,7 @@ pub struct ConnectionsView {
     pub combos: Vec<ComboRow>,
     /// Selection cursor in the Accounts tab.
     pub acct_sel: usize,
+    nav_sel: Option<usize>,
     /// Selection cursor over combos in the Order tab.
     pub combo_sel: usize,
     /// A single in-flight mutation guard (Locked Decision 5): a second action
@@ -497,6 +505,7 @@ impl ConnectionsView {
             accounts: Vec::new(),
             combos: Vec::new(),
             acct_sel: 0,
+            nav_sel: None,
             combo_sel: 0,
             acting: false,
             notice: None,
@@ -564,9 +573,41 @@ impl ConnectionsView {
         self.accounts.len() + self.pending.len()
     }
 
+    fn account_nav_rows(&self) -> Vec<AccountNavRow> {
+        let mut keys: Vec<String> = PROVIDERS
+            .iter()
+            .map(|(key, _)| (*key).to_string())
+            .collect();
+        for account in &self.accounts {
+            let key = provider_key(account);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let mut rows = Vec::new();
+        for key in keys {
+            rows.push(AccountNavRow::Provider(key.clone()));
+            rows.extend(
+                self.accounts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, account)| provider_key(account) == key)
+                    .map(|(index, _)| AccountNavRow::Account(index)),
+            );
+        }
+        rows.extend((0..self.pending.len()).map(AccountNavRow::Pending));
+        rows
+    }
+
     /// The pending login at Accounts-tab cursor `acct_sel`, if the cursor sits on
     /// a synthetic pending row (past the real records).
     pub fn selected_pending(&self) -> Option<&PendingLogin> {
+        if let Some(index) = self.nav_sel {
+            return match self.account_nav_rows().get(index)? {
+                AccountNavRow::Pending(pending) => self.pending.get(*pending),
+                _ => None,
+            };
+        }
         self.acct_sel
             .checked_sub(self.accounts.len())
             .and_then(|i| self.pending.get(i))
@@ -574,7 +615,22 @@ impl ConnectionsView {
 
     /// The account the Accounts-tab cursor is on, if any.
     pub fn selected_account(&self) -> Option<&Account> {
+        if let Some(index) = self.nav_sel {
+            return match self.account_nav_rows().get(index)? {
+                AccountNavRow::Account(account) => self.accounts.get(*account),
+                _ => None,
+            };
+        }
         self.accounts.get(self.acct_sel)
+    }
+
+    fn selected_provider(&self) -> Option<String> {
+        self.nav_sel
+            .and_then(|index| match self.account_nav_rows().get(index)? {
+                AccountNavRow::Provider(provider) => Some(provider.clone()),
+                AccountNavRow::Account(index) => self.accounts.get(*index).map(provider_key),
+                AccountNavRow::Pending(_) => None,
+            })
     }
 
     /// Apply a read fold under the caller's gen guard already checked. Clears the
@@ -645,6 +701,10 @@ impl ConnectionsView {
     }
 
     fn clamp_selection(&mut self) {
+        let nav_len = self.account_nav_rows().len();
+        if self.nav_sel.is_some_and(|index| index >= nav_len) {
+            self.nav_sel = nav_len.checked_sub(1);
+        }
         let alen = self.accounts_len();
         if self.acct_sel >= alen {
             self.acct_sel = alen.saturating_sub(1);
@@ -728,7 +788,9 @@ impl ConnectionsView {
             b's' => self.act_set_active(),
             b'd' => self.act_remove(),
             b'a' => {
-                let key = self.selected_account().map(provider_key);
+                let key = self
+                    .selected_provider()
+                    .or_else(|| self.selected_account().map(provider_key));
                 self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
                 let pick = key
                     .as_deref()
@@ -1550,8 +1612,24 @@ impl ConnectionsView {
     }
 
     fn move_sel(&mut self, delta: isize) -> ConnIntent {
+        if self.tab == Tab::Accounts {
+            let len = self.account_nav_rows().len();
+            if len == 0 {
+                return ConnIntent::Bell;
+            }
+            let base = self
+                .nav_sel
+                .map(|index| index as isize)
+                .unwrap_or(if delta > 0 { -1 } else { 0 });
+            let next = (base + delta).clamp(0, len as isize - 1) as usize;
+            if self.nav_sel == Some(next) || (self.nav_sel.is_none() && delta < 0) {
+                return ConnIntent::Bell;
+            }
+            self.nav_sel = Some(next);
+            return ConnIntent::Redraw;
+        }
         let (sel, len) = match self.tab {
-            Tab::Accounts => (&mut self.acct_sel, self.accounts.len() + self.pending.len()),
+            Tab::Accounts => unreachable!(),
             Tab::Order => (&mut self.combo_sel, self.combos.len()),
         };
         if len == 0 {
@@ -1698,6 +1776,7 @@ impl ConnectionsView {
                 keys.push(key);
             }
         }
+        let mut nav_index = 0usize;
         for (n, key) in keys.iter().enumerate() {
             if n > 0 {
                 out.push(String::new());
@@ -1706,6 +1785,10 @@ impl ConnectionsView {
             title
                 .add(&provider_title(key), type_scale::HEADING)
                 .add("   a: add account", type_scale::META);
+            if self.nav_sel == Some(nav_index) {
+                self.cursor_row.set(Some(out.len()));
+            }
+            nav_index += 1;
             self.push_spans(out, title);
             let rows: Vec<(usize, &Account)> = self
                 .accounts
@@ -1736,10 +1819,17 @@ impl ConnectionsView {
                 self.push_spans(out, line);
             }
             for (i, a) in rows {
-                if i == self.acct_sel {
+                let selected = if self.nav_sel.is_some() {
+                    let selected = self.nav_sel == Some(nav_index);
+                    nav_index += 1;
+                    selected
+                } else {
+                    i == self.acct_sel
+                };
+                if selected {
                     self.cursor_row.set(Some(out.len()));
                 }
-                let line = self.account_line(a, agents, now, i == self.acct_sel, max_cols);
+                let line = self.account_line(a, agents, now, selected, max_cols);
                 self.push_spans(out, line);
                 for line in self.usage_lines(a, now) {
                     self.push_spans(out, line);
@@ -1749,7 +1839,14 @@ impl ConnectionsView {
         // Session-local pending logins render after the real records; `r`
         // registers the selected one into a managed account.
         for (j, p) in self.pending.iter().enumerate() {
-            if self.accounts.len() + j == self.acct_sel {
+            let selected = if self.nav_sel.is_some() {
+                let selected = self.nav_sel == Some(nav_index);
+                nav_index += 1;
+                selected
+            } else {
+                self.accounts.len() + j == self.acct_sel
+            };
+            if selected {
                 self.cursor_row.set(Some(out.len()));
             }
             out.push(format!(
