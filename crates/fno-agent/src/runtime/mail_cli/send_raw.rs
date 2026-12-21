@@ -1158,7 +1158,7 @@ pub(crate) fn run_captured(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            eprintln!("failed to spawn {}: {error}", argv[0]);
+            eprintln!("failed to spawn {:?}: {error}", command.get_program());
             return Captured {
                 status: None,
                 stdout: String::new(),
