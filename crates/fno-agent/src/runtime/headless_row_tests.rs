@@ -41,18 +41,19 @@ fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
 #[test]
 fn an_unwatched_spawn_stamp_keeps_the_row_off_the_sideline() {
     let home = tmp_home("unwatched");
-    stamp_spawn(&home, "t-quiet", "claude", "/w", 42, false);
+    let me = std::process::id();
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, false);
     let watch_of = |home: &AgentsHome| {
         let reg = state::load_registry(&home.registry_json()).unwrap();
         let row = reg.entries.iter().find(|e| e.name == "t-quiet").unwrap();
         (row.is_headless_once(), row.watch, row.pid)
     };
-    assert_eq!(watch_of(&home), (true, false, Some(42)));
+    assert_eq!(watch_of(&home), (true, false, Some(me)));
     // A repeat of the name is a new run: its own opt-in decides the place.
-    stamp_spawn(&home, "t-quiet", "claude", "/w", 43, true);
-    assert_eq!(watch_of(&home), (true, true, Some(43)));
-    stamp_spawn(&home, "t-quiet", "claude", "/w", 44, false);
-    assert_eq!(watch_of(&home), (true, false, Some(44)));
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, true);
+    assert_eq!(watch_of(&home), (true, true, Some(me)));
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, false);
+    assert_eq!(watch_of(&home), (true, false, Some(me)));
     std::fs::remove_dir_all(home.root()).ok();
 }
 
