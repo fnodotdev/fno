@@ -36,11 +36,12 @@ fn apply_stamps_drops_and_leaves_the_rest_to_the_review_file() {
         });
     assert_eq!(code, 0);
     // The count is the defect's visible symptom: --apply counts too.
-    assert_eq!(mapped, 2, "--apply counts the ruled rows it stamps");
+    assert_eq!(mapped, 3, "--apply counts every ruled row it stamps");
     assert_eq!(unstamped, 1);
     // One store write per ruled row: the scope stamp, the ruling why
     // and the tag drop in the one update.
-    assert_eq!(updates.len(), 2, "the store hears only the ruled rows");
+    assert_eq!(updates.len(), 3, "the store hears every ruled row");
+    assert!(updates.iter().any(|c| c.contains(&"ab-4".to_string()) && c.contains(&"audience=customers".to_string())), "completed tagged rows are backfilled: {updates:?}");
     assert!(updates.iter().any(|c| {
         c.contains(&"audience=internal".to_string())
             && c.contains(&"tags-=audience:internal".to_string())
