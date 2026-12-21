@@ -1210,6 +1210,25 @@ fn stranded_cut_token(completed_roots: usize, cut_streak: u32) -> Option<&'stati
     (completed_roots > 0 || cut_streak < STRANDED_WEDGE_CUTS).then_some("progressing")
 }
 
+/// The arm row for a sweep that paused with roots left: what landed and where
+/// the next run starts.
+fn stranded_pause_note(walked: &[String], failed: &[String], of: usize, next: &str) -> String {
+    let names = if walked.is_empty() {
+        "no root".to_string()
+    } else {
+        walked.join(", ")
+    };
+    let failed = if failed.is_empty() {
+        String::new()
+    } else {
+        format!("; failed: {}", failed.join(", "))
+    };
+    format!(
+        "walked {} of {of} root(s) inside the slice ({names}){failed}; the next run starts at {next}",
+        walked.len()
+    )
+}
+
 /// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
 /// ties keep the configured order. The unhandled roots of a cut tick lead the
 /// next one, the way the merge queue's unhandled rows do.
@@ -1246,13 +1265,17 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     let roots = carry_order(t.roots(), state::stranded_swept_at);
     let (mut changed, mut stranded, mut unknown, mut acted, mut failed) = (false, 0, 0, 0, 0);
     let mut completed = 0usize;
+    let (mut walked, mut failed_roots): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    // Where the next run starts when this one paused before the last root.
+    let mut next_root: Option<String> = None;
     for root in &roots {
+        let root_text = root.display().to_string();
         // Per root: a multi-repo tick could blow past the shared deadline
         // after the first root's own check passed.
         if clock::left().unwrap_or(0.0) < STRANDED_FLOOR_S {
+            next_root = Some(root_text);
             break;
         }
-        let root_text = root.display().to_string();
         let mut args = vec![
             "worktree-stranded",
             "--repo",
@@ -1267,6 +1290,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         let payload = match clock::door(&args, None, 120.0) {
             Ok(payload) => {
                 completed += 1;
+                walked.push(root_text.clone());
                 state::mark_stranded_swept(root, now_secs() as i64);
                 payload
             }
@@ -1276,24 +1300,16 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
                 } else {
                     0
                 };
-                if let Some(token) = stranded_cut_token(completed, streak) {
-                    // Name what landed and that the rotate resumes, so the
-                    // status verdict stays healthy on routine slicing.
-                    t.live.emitter.row(
-                        "stranded",
-                        t.arm_interval("stranded"),
-                        acted as i64,
-                        Some(token),
-                        Some(&format!(
-                            "slice spent after {completed} root(s); rotate resumes next run"
-                        )),
-                    );
-                    return Ok(());
+                if stranded_cut_token(completed, streak).is_some() {
+                    // A pause, not a cut: the cut root leads the next run.
+                    next_root = Some(root_text);
+                    break;
                 }
                 return Err(DoorError::Cut);
             }
             Err(DoorError::Failed(why)) => {
                 eprintln!("pr-watch: stranded sweep failed for {root_text}: {why}");
+                failed_roots.push(root_text);
                 continue;
             }
         };
@@ -1321,15 +1337,28 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
             .filter(|o| !o["stopped_at"].is_null())
             .count();
     }
+    if let Some(next) = &next_root {
+        // Name what landed and where the rotate resumes, so the status
+        // verdict stays healthy on routine slicing and the tick end names
+        // no cut for a sweep that only paused.
+        let detail = stranded_pause_note(&walked, &failed_roots, roots.len(), next);
+        t.live.emitter.row(
+            "stranded",
+            t.arm_interval("stranded"),
+            acted as i64,
+            Some("progressing"),
+            Some(&detail),
+        );
+    }
     println!(
         "stranded sweep ({}): stranded={stranded} unknown={unknown} acted={acted} failed={failed}",
         if wake { "wake" } else { "report" }
     );
     if changed {
-        // The cache moves no store version, so the keeper's render pass would
-        // never see the change.
-        let argv = ["backlog", "render-views"].map(String::from).to_vec();
-        clock::door_raw(&argv, 600.0)?;
+        // The cache moves no store version, so neither render owner would
+        // see it. Owe the pass and leave it to them: run here, it was the
+        // door that cut the slice.
+        state::owe_render();
     }
     Ok(())
 }

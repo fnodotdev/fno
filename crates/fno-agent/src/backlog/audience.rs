@@ -220,6 +220,16 @@ fn resolve_persona_file(dir: &std::path::Path, persona: &str) -> PathBuf {
     }
 }
 
+/// `parse_audience` for a door whose flag is spelled differently: every
+/// refusal names the flag the caller typed, never one the door does not parse.
+pub fn parse_audience_flag(
+    raw: Option<&str>,
+    project_id: &str,
+    flag: &str,
+) -> Result<String, SpecError> {
+    parse_audience(raw, project_id).map_err(|e| SpecError(e.0.replace("--scope", flag)))
+}
+
 /// Check a typed `--scope` value and return its canonical spelling.
 /// `project_id` names the persona directory for `customer:<persona>`.
 pub fn parse_audience(raw: Option<&str>, project_id: &str) -> Result<String, SpecError> {

@@ -101,6 +101,12 @@ fn cadence_of(arm: &str) -> u64 {
     }
 }
 
+/// Whether an arm belongs to the fleet tail: the arms that run one tick in
+/// three and touch no PR.
+pub fn is_fleet_tail(arm: &str) -> bool {
+    cadence_of(arm) > 1
+}
+
 /// Every arm the readout shows, whether or not it has ever ticked.
 pub const KNOWN_ARMS: &[ArmSpec] = &[
     ArmSpec {

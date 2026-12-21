@@ -27,6 +27,7 @@ pub(crate) mod projects;
 mod refusal;
 pub(crate) mod sets;
 pub(crate) mod shell_box;
+pub(crate) mod source_picker;
 pub(crate) mod will_run;
 
 /// A picker's rows paint inside the card, so its popup anchor is never read.
@@ -385,6 +386,12 @@ pub(crate) struct Launcher {
 
     /// The saved sets 1-9, read when the card opens.
     pub sets: sets::Sets,
+
+    /// The Branch chip's PR / Branch / Node source picker.
+    pub source: source_picker::SourceState,
+
+    /// The source check of an armed PR or node launch is in flight.
+    pub checking: bool,
 }
 
 /// What committing the highlighted row does.
@@ -395,6 +402,10 @@ pub(crate) enum PickerAction {
     /// A branch pick: the worktree launch checks this branch out. A pick
     /// other than the project's current branch checks the worktree box.
     SetBranch(String),
+    /// A PR pick: the launch runs on the PR's head branch.
+    PickPr(source_picker::PullRequest),
+    /// A node pick: the launch is bound to this node.
+    PickNode(String),
     /// The `--` flags picker: commit a typed launch flag as a pill (a
     /// chip-owned flag pins its chip instead).
     AddPill {
@@ -534,6 +545,11 @@ pub(crate) struct LaunchDraft {
     /// carries it only while the message's second word still names it, so
     /// an edit that retargets or erases the message drops the binding.
     pub node: Option<String>,
+    /// The PR the source picker chose: the launch runs on its head branch.
+    pub pr: Option<source_picker::PullRequest>,
+    /// The node the source picker chose; it binds the launch whatever the
+    /// message says.
+    pub source_node: Option<String>,
     /// The model id the launch carries; empty = harness default.
     pub model: String,
     /// The configured routing row picked on the model chip.
@@ -546,6 +562,7 @@ pub(crate) struct LaunchDraft {
     pub effort: String,
     pub permission: String,
     pub placement: Placement,
+    pub placement_explicit: bool,
     pub host: Option<String>,
     /// Typed launch flags as pills: each is one flag plus its value, joined
     /// into `extra_flags` argv in order at submit.
@@ -560,6 +577,18 @@ pub(crate) struct LaunchDraft {
 }
 
 impl LaunchDraft {
+    fn effective_placement(&self) -> Placement {
+        if self.harness() == "claude"
+            && self.message.trim().is_empty()
+            && !self.placement_explicit
+            && self.placement == Placement::LastPortal
+        {
+            Placement::PaneActiveTab
+        } else {
+            self.placement
+        }
+    }
+
     fn bump(&mut self) {
         self.revision += 1;
     }
@@ -569,6 +598,11 @@ impl LaunchDraft {
             .get(self.harness_idx)
             .cloned()
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cwd_for_tests(&self) -> String {
+        self.cwd()
     }
 
     fn cwd(&self) -> String {
@@ -616,7 +650,7 @@ impl LaunchDraft {
         // EMPTY substrate = the door's thread default. A picked thread
         // placement names the lane, and `prepare` adds it typed. The one
         // pane entry pins the pane lane and its tab.
-        let (substrate, placement): (&str, Option<&str>) = match self.placement {
+        let (substrate, placement): (&str, Option<&str>) = match self.effective_placement() {
             Placement::LastPortal => ("", None),
             Placement::PaneActiveTab => ("pane", Some("active")),
             _ => ("thread", None),
@@ -660,12 +694,14 @@ impl LaunchDraft {
             // A board prefill's binding rides only while the message's
             // second whitespace word (trailing sentence punctuation
             // trimmed, the same charset as node_seed's) is still that id.
-            node: self.node.clone().filter(|id| {
-                self.message
-                    .split_whitespace()
-                    .nth(1)
-                    .map(|w| w.trim_end_matches(['.', ',', ';', ':', '!', '?']))
-                    == Some(id.as_str())
+            node: self.source_node.clone().or_else(|| {
+                self.node.clone().filter(|id| {
+                    self.message
+                        .split_whitespace()
+                        .nth(1)
+                        .map(|w| w.trim_end_matches(['.', ',', ';', ':', '!', '?']))
+                        == Some(id.as_str())
+                })
             }),
             message: self.message.clone(),
             extra_flags: Vec::new(),
@@ -987,6 +1023,8 @@ pub(crate) fn open_in(view: &mut View, squad: u64) {
             will_edit: None,
             picker: None,
             sets: sets::Sets::load(),
+            source: Default::default(),
+            checking: false,
         },
     };
     // An in-flight owned attempt re-arms its posture (AC2-EDGE): the dock
@@ -1210,6 +1248,8 @@ fn fresh_draft(view: &View, squad: u64) -> LaunchDraft {
         message: String::new(),
         cursor_chars: 0,
         node: None,
+        pr: None,
+        source_node: None,
         model: String::new(),
         model_row: None,
         route: String::new(),
@@ -1217,6 +1257,7 @@ fn fresh_draft(view: &View, squad: u64) -> LaunchDraft {
         effort: String::new(),
         permission: String::new(),
         placement: Placement::default(),
+        placement_explicit: false,
         host: None,
         pills: Vec::new(),
         pill_value_capture: false,
@@ -1344,6 +1385,15 @@ pub(crate) fn prepare_for(
         .launcher
         .as_ref()
         .ok_or_else(|| "no composer is open".to_string())?;
+    if l.draft.harness() == "claude"
+        && l.draft.message.trim().is_empty()
+        && l.draft.effective_placement() != Placement::PaneActiveTab
+    {
+        return Err(
+            "an empty Claude session needs a pane; choose pane in active tab or enter a prompt"
+                .to_string(),
+        );
+    }
     if !l.draft.provider.is_empty() && l.draft.model.is_empty() {
         return Err("choose a model for the selected provider".to_string());
     }
@@ -1435,7 +1485,7 @@ pub(crate) fn prepare_for(
     let mut request = l.draft.request(request_id);
     // Read fresh, so a tab or portal that closed since the pick refuses here.
     request.open_as = placement::Places::read(view, l.squad)
-        .open_as(l.squad, l.draft.placement)
+        .open_as(l.squad, l.draft.effective_placement())
         .map_err(|e| e.to_string())?;
     request.extra_flags = extra_flags;
     request.worktree = worktree;
@@ -1474,6 +1524,10 @@ async fn submit(
             return Ok(());
         }
     };
+    let picked = source_picker::picked(view);
+    if source_picker::refuse_pr(view, &request, picked.as_ref()) {
+        return Ok(());
+    }
     let Some(l) = view.launcher.as_mut() else {
         return Ok(());
     };
@@ -1495,7 +1549,7 @@ async fn submit(
         return Ok(());
     }
     if !matches!(
-        l.draft.placement,
+        l.draft.effective_placement(),
         Placement::LastPortal | Placement::NewTab | Placement::PaneActiveTab
     ) && !crate::mux_rows::wire_at_least(&view.session, crate::proto::LAUNCH_PLACEMENT_PROTO)
     {
@@ -1517,21 +1571,15 @@ async fn submit(
     l.show_detail = false;
     remember_harness(&selected);
     grammar::remember_launch(&l.draft);
-    write_msg(sock_w, &ClientMsg::AgentLaunch(request))
+    if picked.is_some() || (request.branch.is_some() && request.host.is_none()) {
+        let (pr, node) = picked.unwrap_or_default();
+        return source_picker::begin_admit(view, sock_w, request, pr, node)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    source_picker::send_launch(view, sock_w, request)
         .await
-        .map_err(|e| {
-            // The send failed before the server ever saw the request: no
-            // attempt exists, so the dock returns to editing with the
-            // draft intact and the reason visible.
-            if let Some(l) = view.launcher.as_mut() {
-                l.armed = None;
-                l.phase = Phase::Refused {
-                    request_id,
-                    reason: format!("send failed: {e}"),
-                };
-            }
-            format!("launch send failed: {e}")
-        })
+        .map_err(|e| e.to_string())
 }
 
 fn supports_launch_extra_axes(session: &str) -> bool {
@@ -2088,6 +2136,14 @@ pub(crate) async fn launcher_keys(
                         cycle_effort(l, delta, &catalog);
                         rebuild_picker(l, picker);
                     }
+                    LKey::Left | LKey::Right if picker.field == Focus::Branch => {
+                        let delta = if matches!(key, LKey::Left) { -1 } else { 1 };
+                        l.source.tab = l.source.tab.step(delta);
+                        let (rows, actions) = picker_rows(l, Focus::Branch, &catalog, &backlog);
+                        picker.all_rows = rows;
+                        picker.all_actions = actions;
+                        rebuild_picker(l, picker);
+                    }
                     LKey::Up => {
                         picker.popup.nav(NavDir::Up);
                         picker.popup.follow_sel(view.term);
@@ -2173,6 +2229,7 @@ pub(crate) async fn launcher_keys(
                     if let Some(l) = view.launcher.as_mut() {
                         l.phase = Phase::Editing;
                         l.armed = None;
+                        l.checking = false;
                     }
                 } else {
                     if view.sideline_full {
@@ -3063,6 +3120,9 @@ pub(crate) fn open_picker_at(
     let Some((row, col)) = anchor else {
         return false;
     };
+    if field == Focus::Branch {
+        source_picker::want_read(l);
+    }
     let (all_rows, all_actions) = picker_rows(l, field, catalog, backlog);
     // The open popup is the unfiltered walk of the same row set; one
     // builder answers open and rebuild, so the chrome can never split.
@@ -3134,7 +3194,19 @@ pub(crate) fn filtered_popup_ranked(
     let mut rows: Vec<PopupRow> = Vec::new();
     let mut actions: Vec<Option<PickerAction>> = Vec::new();
     let mut last_header: Option<(PopupRow, Option<PickerAction>)> = None;
-    for (row, action) in all_rows.iter().cloned().zip(all_actions.iter().cloned()) {
+    // The source picker's tab strip is its first row: it rides the title so
+    // an empty tab or a filter that matches nothing still shows the tabs.
+    let tabs = match (field, all_rows.first()) {
+        (Focus::Branch, Some(PopupRow::Header(t))) => Some(t.clone()),
+        _ => None,
+    };
+    let skip = usize::from(tabs.is_some());
+    for (row, action) in all_rows
+        .iter()
+        .cloned()
+        .zip(all_actions.iter().cloned())
+        .skip(skip)
+    {
         match &row {
             PopupRow::Header(_) => last_header = Some((row, action)),
             PopupRow::Entry { label, .. } => {
@@ -3161,6 +3233,8 @@ pub(crate) fn filtered_popup_ranked(
         "up/down move \u{b7} tab accept \u{b7} esc close"
     } else if field == Focus::Model {
         "up/down move \u{b7} left/right effort \u{b7} type to filter \u{b7} enter pick \u{b7} esc back"
+    } else if field == Focus::Branch {
+        "left/right tab \u{b7} up/down move \u{b7} type to filter \u{b7} enter pick \u{b7} esc close"
     } else {
         "up/down move \u{b7} type to filter \u{b7} enter pick \u{b7} esc close"
     };
@@ -3177,7 +3251,7 @@ pub(crate) fn filtered_popup_ranked(
     let base = if ranked.is_some() {
         "complete".to_string()
     } else {
-        title_for(field)
+        tabs.unwrap_or_else(|| title_for(field))
     };
     if ranked.is_some() {
         // The typed token reads in the prompt, so the title stays short.
@@ -3784,11 +3858,24 @@ pub(crate) fn picker_rows(
                 );
             }
         }
+        Focus::Branch if l.source.tab != source_picker::SourceTab::Branch => {
+            rows.push(source_picker::tab_header(l.source.tab));
+            actions.push(None);
+            if l.source.tab == source_picker::SourceTab::Pr {
+                source_picker::pr_rows(l, &mut rows, &mut actions);
+            } else {
+                source_picker::node_rows(l, backlog, &mut rows, &mut actions);
+            }
+        }
         Focus::Branch => {
             // `main` first (ensure's default: a fresh branch off
             // origin/main), then the project's local branches; type-to-filter
             // finds one among thousands. Picking a branch other than the
             // current one checks the worktree box (apply_picker_action).
+            rows.push(source_picker::tab_header(l.source.tab));
+            actions.push(None);
+            let read = l.source.read_for(&l.draft.cwd());
+            source_picker::unchecked_note(read, &mut rows, &mut actions);
             let facts = l.draft.facts(catalog);
             let current = facts.and_then(|f| f.current.clone());
             push_entry(
@@ -3812,22 +3899,24 @@ pub(crate) fn picker_rows(
                     if b == "main" {
                         continue;
                     }
+                    let user = read.and_then(|r| r.branch_user(b));
+                    let hint = match user {
+                        Some(agent) => format!("in use by {agent}"),
+                        None if current.as_deref() == Some(b.as_str()) => "current".to_string(),
+                        None => String::new(),
+                    };
                     push_entry(
                         &mut rows,
                         &mut actions,
-                        if l.draft.branch.as_deref() == Some(b.as_str()) {
+                        if l.draft.branch.as_deref() == Some(b.as_str()) && l.draft.pr.is_none() {
                             "\u{2713}"
                         } else {
                             "\u{2022}"
                         },
                         b,
-                        if current.as_deref() == Some(b.as_str()) {
-                            "current"
-                        } else {
-                            ""
-                        },
-                        true,
-                        Some(PickerAction::SetBranch(b.clone())),
+                        &hint,
+                        user.is_none(),
+                        user.is_none().then(|| PickerAction::SetBranch(b.clone())),
                     );
                 }
             }
@@ -4404,14 +4493,34 @@ pub(crate) fn apply_picker_action(
         PickerAction::SetProject(i) => {
             if i < l.draft.projects.len() {
                 l.draft.project_idx = i;
+                if l.draft.pr.take().is_some() {
+                    l.draft.branch = None;
+                }
+                l.draft.source_node = None;
+                source_picker::want_read(l);
                 l.draft.bump();
             }
+        }
+        PickerAction::PickPr(pr) => {
+            l.draft.branch = Some(pr.local_name());
+            l.draft.worktree = Some(true);
+            l.draft.pr = Some(pr);
+            l.draft.source_node = None;
+            l.draft.bump();
+        }
+        PickerAction::PickNode(id) => {
+            l.draft.source_node = Some(id);
+            l.draft.pr = None;
+            l.draft.branch = None;
+            l.draft.bump();
         }
         PickerAction::SetBranch(branch) => {
             // The composer never moves the project checkout's branch in
             // place: a pick other than the current branch is a worktree
             // branch, so the box turns on with it.
             let current = l.draft.facts(catalog).and_then(|f| f.current.clone());
+            l.draft.pr = None;
+            l.draft.source_node = None;
             l.draft.branch = Some(branch.clone());
             if current.as_deref() != Some(branch.as_str()) {
                 l.draft.worktree = Some(true);
@@ -4431,6 +4540,7 @@ pub(crate) fn apply_picker_action(
         }
         PickerAction::Place(p) => {
             l.draft.placement = p;
+            l.draft.placement_explicit = true;
             l.draft.bump();
         }
         PickerAction::Clear => {
@@ -4576,6 +4686,7 @@ impl Launcher {
     pub(crate) fn footer(&self) -> String {
         match &self.phase {
             Phase::Editing => String::new(),
+            Phase::Submitting { .. } if self.checking => "checking what is in use...".to_string(),
             Phase::Submitting { .. } => "starting...".to_string(),
             Phase::Refused { reason, .. } => format!("refused: {}", self.detail_text(reason)),
             Phase::Unknown { reason, .. } => {
@@ -4611,7 +4722,11 @@ impl Launcher {
             Focus::Opens if self.shell && d.placement == Placement::LastPortal => {
                 shell_box::default_word(self).to_string()
             }
-            Focus::Opens => self.places.label(d.placement),
+            Focus::Opens => self.places.label(if self.shell {
+                d.placement
+            } else {
+                d.effective_placement()
+            }),
             Focus::Project => d
                 .cwd()
                 .rsplit('/')

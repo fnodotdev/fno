@@ -13,7 +13,7 @@
 //! local, exactly as they were in the Python leg.
 
 use crate::bounded_cmd::OutputBounded;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -102,6 +102,10 @@ pub(crate) struct EndRec {
     pub duration_s: Option<f64>,
     pub sweep_failures: Option<i64>,
     pub saturated: Option<Vec<String>>,
+    /// The phases the tick's deadline cut.
+    pub cut: Vec<String>,
+    /// The phases whose body ran, with the seconds each took.
+    pub ran: BTreeMap<String, f64>,
 }
 
 impl EndRec {
@@ -120,6 +124,21 @@ impl EndRec {
                     })
                     .collect()
             }),
+            cut: string_list(&data["cut"]),
+            ran: data["phase_s"]
+                .as_object()
+                .map(|phases| {
+                    phases
+                        .iter()
+                        .filter_map(|(name, seconds)| {
+                            seconds
+                                .as_f64()
+                                .filter(|seconds| *seconds > 0.0)
+                                .map(|seconds| (name.clone(), seconds))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -132,6 +151,20 @@ impl EndRec {
 
 fn str_field(data: &Value, key: &str) -> Option<String> {
     data.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// A JSON array of strings, empty for any other shape.
+fn string_list(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The merge scan receipt the newest tick carried, if any.
@@ -399,6 +432,21 @@ pub(crate) fn broken_streak(ends: &[EndRec]) -> usize {
     ends.iter().rev().take_while(|end| end.broken()).count()
 }
 
+/// This many cut runs of one fleet-tail arm in a row read unhealthy, so a
+/// broken tail arm still surfaces under a verdict that forgives one cut.
+const FLEET_TAIL_CUT_STREAK: usize = 3;
+
+/// Consecutive runs of one arm that ended cut, read off the tick ends. A
+/// run is a tick whose end shows the arm's body ran or was cut, and a run
+/// that ended clean resets the count.
+fn cut_streak(ends: &[EndRec], arm: &str) -> usize {
+    ends.iter()
+        .rev()
+        .filter(|end| end.cut.iter().any(|cut| cut == arm) || end.ran.contains_key(arm))
+        .take_while(|end| end.cut.iter().any(|cut| cut == arm))
+        .count()
+}
+
 /// `fno do pr watch status` (and later the other five commands) dispatches here
 /// from `bin/client.rs` beside `pr-park`.
 pub fn run(args: &[String]) -> i32 {
@@ -540,7 +588,10 @@ pub(crate) fn leg_facts(inp: &Inputs) -> LegFacts {
 
 /// The verdict the JSON reports, one of `disabled | dead | healthy |
 /// healthy-pending | wedged | unhealthy`. The rule tree is the Python leg's,
-/// byte for byte; the tick facts ride the arms fold. A freshly installed
+/// byte for byte, except for the fleet-tail rule the Python leg never had:
+/// a cut on a fleet-tail arm (`stranded`, `recovery`, `watchdog`) touches no
+/// PR, so one reads as a detail line and only a streak reads `unhealthy`.
+/// The tick facts ride the arms fold. A freshly installed
 /// agent with no tick yet reads `healthy-pending`, not `dead`; a bounce over
 /// a broken streak reads `wedged` - a bounce is not evidence of a cure.
 pub(crate) struct Verdict {
@@ -549,6 +600,10 @@ pub(crate) struct Verdict {
     pub detail: String,
     pub fix: Option<String>,
     pub bounce_pending: bool,
+    /// The cut behind an `unhealthy` word belongs to a PR-lane arm.
+    pub pr_lane_cut: bool,
+    /// The fleet-tail cuts under a `healthy` word, as one line.
+    pub fleet_tail: Option<String>,
 }
 
 pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
@@ -560,6 +615,8 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
         detail: String::new(),
         fix: None,
         bounce_pending: false,
+        pr_lane_cut: false,
+        fleet_tail: None,
     };
     if !inp.cfg.enabled {
         return Verdict {
@@ -703,44 +760,96 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
     }
 
     // An arm row the tick carried that cut (timeout or starved) inside twice
-    // the interval makes the watcher read unhealthy: up is not delivering.
+    // the interval. A PR-lane arm makes the watcher read unhealthy at once:
+    // up is not delivering. A fleet-tail arm touches no PR, so its cut is a
+    // detail line under a healthy word until it repeats.
     let window = threshold as f64;
-    let cut_names: Vec<String> = marks
-        .arm_rows
-        .iter()
-        .filter(|(_, row)| {
-            matches!(
-                row.skip_reason.as_deref(),
-                Some("timeout") | Some("starved")
-            )
-        })
-        .filter(|(_, row)| {
-            parse_ts(row.ts.as_deref())
-                .map(|ts| inp.now - ts)
-                .map(|cut_age| (0.0..=window).contains(&cut_age))
-                .unwrap_or(false)
-        })
-        .map(|(arm, row)| {
-            let detail = if row.detail.is_empty() {
-                "none"
-            } else {
-                row.detail.as_str()
-            };
-            format!("{arm} cut: {detail}")
-        })
-        .collect();
-    if !cut_names.is_empty() {
-        let named: String = cut_names.join("; ").chars().take(400).collect();
-        return Verdict {
-            word: "unhealthy".into(),
-            detail: named,
-            fix: Some("fno agent status".into()),
-            ..base
+    let cut_row = |row: &ArmRow| {
+        matches!(
+            row.skip_reason.as_deref(),
+            Some("timeout") | Some("starved")
+        ) && parse_ts(row.ts.as_deref())
+            .map(|ts| inp.now - ts)
+            .is_some_and(|cut_age| (0.0..=window).contains(&cut_age))
+    };
+    let named = |arm: &str, row: &ArmRow| {
+        let detail = if row.detail.is_empty() {
+            "none"
+        } else {
+            row.detail.as_str()
         };
+        format!("{arm} cut: {detail}")
+    };
+    let mut lane = Vec::new();
+    let mut tail = Vec::new();
+    for (arm, row) in marks.arm_rows.iter().filter(|(_, row)| cut_row(row)) {
+        if crate::tick_ledger::is_fleet_tail(arm) {
+            tail.push((arm, row));
+        } else {
+            lane.push(named(arm, row));
+        }
     }
-    Verdict {
-        word: "healthy".into(),
-        detail: format!("last tick {}s ago", age as i64),
-        ..base
+    let tail_cuts: Vec<(String, usize)> = tail
+        .iter()
+        .map(|(arm, row)| (named(arm, row), cut_streak(&marks.recent_ends, arm)))
+        .collect();
+    match cut_report(lane, tail_cuts) {
+        CutReport::Unhealthy { detail, pr_lane } => Verdict {
+            word: "unhealthy".into(),
+            detail,
+            fix: Some("fno agent status".into()),
+            pr_lane_cut: pr_lane,
+            ..base
+        },
+        CutReport::Tail(fleet_tail) => Verdict {
+            word: "healthy".into(),
+            detail: format!("last tick {}s ago", age as i64),
+            fleet_tail,
+            ..base
+        },
     }
 }
+
+/// What the cut arm rows say about the verdict.
+#[derive(Debug, PartialEq)]
+enum CutReport {
+    /// A PR-lane cut, or a fleet-tail streak: unhealthy, naming every cut arm.
+    Unhealthy { detail: String, pr_lane: bool },
+    /// Only isolated fleet-tail cuts: healthy, with the tail named.
+    Tail(Option<String>),
+}
+
+/// Fold the cut arms into one answer. A PR-lane cut reads unhealthy at once.
+/// A fleet-tail arm reads unhealthy only after `FLEET_TAIL_CUT_STREAK` cut runs
+/// in a row. Either way the detail names every cut arm, so a lane cut is never
+/// hidden behind a tail streak.
+fn cut_report(lane: Vec<String>, tail: Vec<(String, usize)>) -> CutReport {
+    let streaked = tail
+        .iter()
+        .any(|(_, streak)| *streak >= FLEET_TAIL_CUT_STREAK);
+    let tail_named: Vec<String> = tail
+        .into_iter()
+        .map(|(name, streak)| {
+            if streak >= FLEET_TAIL_CUT_STREAK {
+                format!("{name} ({FLEET_TAIL_CUT_STREAK} runs in a row)")
+            } else {
+                name
+            }
+        })
+        .collect();
+    let pr_lane = !lane.is_empty();
+    if pr_lane || streaked {
+        let all: Vec<String> = lane.into_iter().chain(tail_named).collect();
+        return CutReport::Unhealthy {
+            detail: all.join("; ").chars().take(400).collect(),
+            pr_lane,
+        };
+    }
+    CutReport::Tail(
+        (!tail_named.is_empty()).then(|| tail_named.join("; ").chars().take(400).collect()),
+    )
+}
+
+#[cfg(test)]
+#[path = "status_tests.rs"]
+mod tests;
