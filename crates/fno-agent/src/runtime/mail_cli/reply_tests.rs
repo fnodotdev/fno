@@ -128,7 +128,9 @@ fn unreadable_store_is_skipped_for_the_next_candidate() {
         crate::claims::EnvVarGuard::set("CODEX_SESSION_ID", "11111111-2222-3333-4444-555566667777");
     assert_eq!(resolve_live_sender("m-live1").as_deref(), Some("9a063cd3"));
     let asker = "9a063cd3-69d4-415a-ada5-649b0164189c";
-    let text = format!("`@fno/help-router · fmail-123abc456def`\nhelp\nasker: {asker}");
+    let text = format!(
+        "`@fno/help-router · fmail-123abc456def`\nhelp\nread-proof: marker\nasker: {asker}\nlater record\ntrailing: field"
+    );
     let record = serde_json::json!({"type": "user", "message": {"content": text}});
     std::fs::write(&rollout, format!("{record}\n")).unwrap();
     assert_eq!(
