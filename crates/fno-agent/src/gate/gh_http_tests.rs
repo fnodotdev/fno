@@ -122,6 +122,7 @@ fn merge_flow_reads_and_writes_launch_no_gh() {
     let facts = tempfile::tempdir().unwrap();
     let _path = EnvGuard::set("PATH", std::ffi::OsStr::new(&path));
     let _facts = EnvGuard::set("FNO_GH_FACTS_DIR", facts.path().as_os_str());
+    let _token = EnvGuard::set("GH_TOKEN", std::ffi::OsStr::new("env-token"));
     let fake = Installed::new(Box::new(|r| match (r.method.as_str(), r.target.as_str()) {
         ("GET", "/repos/o/r/pulls/7") => resp(
             200,
@@ -189,6 +190,23 @@ fn merge_flow_reads_and_writes_launch_no_gh() {
         json!({"merge_method": "squash", "sha": "abc"})
     );
     assert!(!launches.exists(), "gh was launched");
+}
+
+#[test]
+fn the_token_fallback_runs_at_most_once_per_process() {
+    let cell = OnceLock::new();
+    let launches = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        launches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some("t".to_string())
+    };
+    assert_eq!(resolve_once(&cell, read).as_deref(), Some("t"));
+    assert_eq!(resolve_once(&cell, read).as_deref(), Some("t"));
+    assert_eq!(launches.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let empty = OnceLock::new();
+    assert_eq!(resolve_once(&empty, || None), None);
+    assert_eq!(resolve_once(&empty, read), None, "a miss is cached too");
+    assert_eq!(launches.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]

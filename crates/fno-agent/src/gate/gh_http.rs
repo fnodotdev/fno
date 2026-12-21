@@ -26,6 +26,7 @@ use std::time::Duration;
 const HOST: &str = "api.github.com";
 const PAGE_CAP: usize = 50;
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
+const AUTH_TOKEN_SECS: u64 = 20;
 /// gh's own flag, not fno's machine-output request: `-J` is no gh spelling.
 const GH_JSON: &str = "--json";
 const PR_VIEW_FIELDS: [&str; 3] = ["headRefName", "headRefOid", "state"];
@@ -63,7 +64,7 @@ impl Fault {
 }
 
 pub(crate) trait Transport: Send + Sync {
-    /// The user's token, read without launching a process.
+    /// The user's token: env, hosts.yml, then one cached `gh auth token`.
     fn token(&self) -> Option<String>;
     /// The installation token for a read argv, when the App sees the repo.
     fn app_token(&self, args: &[String], cwd: &Path) -> Option<String>;
@@ -511,7 +512,7 @@ struct HttpsTransport;
 impl Transport for HttpsTransport {
     fn token(&self) -> Option<String> {
         static TOKEN: OnceLock<Option<String>> = OnceLock::new();
-        TOKEN.get_or_init(read_user_token).clone()
+        resolve_once(&TOKEN, read_user_token)
     }
 
     fn app_token(&self, args: &[String], cwd: &Path) -> Option<String> {
@@ -676,19 +677,39 @@ fn dechunk(mut rest: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// GH_TOKEN, GITHUB_TOKEN, then one bounded `gh auth token`. Resolved once per process: the
-/// one launch a machine without a token variable pays, where the merge flow once paid one
-/// per read.
-/// GH_TOKEN, GITHUB_TOKEN, then a token gh keeps in hosts.yml. Never a
-/// `gh auth token` launch: the launch is the cost this door removes, and a
-/// stand-in `gh` on PATH would see an extra call. A keychain install exports
-/// `GH_TOKEN` once to use the door.
+/// The value `read` produced, computed at most once per process.
+fn resolve_once(
+    cell: &OnceLock<Option<String>>,
+    read: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    cell.get_or_init(read).clone()
+}
+
+/// A keychain-backed gh keeps no token in hosts.yml, so this is the one
+/// launch such a machine pays, once per process, where the merge flow once
+/// paid one per read.
+fn gh_auth_token() -> Option<String> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "token"])
+        .stdin(std::process::Stdio::null());
+    let out = crate::bounded_cmd::output_with_timeout(cmd, AUTH_TOKEN_SECS)
+        .filter(|out| out.status.success())?;
+    let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!token.is_empty()).then_some(token)
+}
+
+/// GH_TOKEN, GITHUB_TOKEN, a token gh keeps in hosts.yml, then one bounded
+/// `gh auth token`.
 fn read_user_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(token) = std::env::var(key).ok().filter(|t| !t.trim().is_empty()) {
             return Some(token.trim().to_string());
         }
     }
+    hosts_yml_token().or_else(gh_auth_token)
+}
+
+fn hosts_yml_token() -> Option<String> {
     let dir = std::env::var_os("GH_CONFIG_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(|d| Path::new(&d).join("gh")))
