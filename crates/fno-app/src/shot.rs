@@ -137,10 +137,17 @@ pub fn run(opts: ShotOptions) -> i32 {
                 cx,
             );
             if let Some(state) = mods_state {
-                let state = ["connectors", "skills", "confirm", "failed", "sign-in"]
-                    .into_iter()
-                    .find(|s| state.contains(s))
-                    .unwrap_or("plugins");
+                let state = [
+                    "connectors",
+                    "skills",
+                    "confirm",
+                    "failed",
+                    "sign-in",
+                    "fno",
+                ]
+                .into_iter()
+                .find(|s| state.contains(s))
+                .unwrap_or("plugins");
                 root.update(cx, |root, _| {
                     crate::mods::seed_claude_shot(&mut root.ext, state);
                     root.main = MainView::Mods;

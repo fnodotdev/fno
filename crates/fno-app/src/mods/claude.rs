@@ -9,25 +9,25 @@ pub(super) enum Click {
     Confirm,
     Cancel,
     Install,
-    Check(String),
-    Login(String),
+    Check(feed::Connector),
+    Login(feed::Connector),
 }
 pub(super) enum Work {
     Read(PathBuf),
     Switch(PathBuf, String, bool),
-    Check(PathBuf, String),
+    Check(PathBuf, feed::Connector),
     Pane(Vec<String>, u64, String),
 }
 pub(super) enum Answer {
     Read(
         PathBuf,
         Result<Vec<feed::Plugin>, ReadFailed>,
-        Result<Vec<feed::Connector>, ReadFailed>,
+        feed::ConnectorRead,
         Vec<crate::skills::Skill>,
     ),
     Switch(PathBuf, String, bool, Result<(), ReadFailed>),
     Pane(Result<(), ReadFailed>),
-    Checked(PathBuf, String, String),
+    Checked(PathBuf, feed::Connector, String),
 }
 pub(super) struct Page {
     pub(super) section: usize,
@@ -38,8 +38,9 @@ pub(super) struct Page {
     plugin_error: Option<ReadFailed>,
     connector_error: Option<ReadFailed>,
     notice: Option<String>,
-    checks: HashMap<String, String>,
+    checks: HashMap<(String, String), String>,
     counts: HashMap<String, usize>,
+    checking: HashSet<(String, String)>,
     reading: bool,
     pending: HashSet<String>,
     confirm: Option<String>,
@@ -59,6 +60,7 @@ impl Default for Page {
             notice: None,
             checks: HashMap::new(),
             counts: HashMap::new(),
+            checking: HashSet::new(),
             reading: false,
             pending: HashSet::new(),
             confirm: None,
@@ -75,7 +77,16 @@ pub(super) fn read(project: PathBuf) -> Answer {
 }
 pub(super) fn read_failed(project: PathBuf, reason: String) -> Answer {
     let error = ReadFailed(format!("Claude reader did not start: {reason}"));
-    Answer::Read(project, Err(error.clone()), Err(error), Vec::new())
+    Answer::Read(
+        project,
+        Err(error.clone()),
+        feed::ConnectorRead {
+            rows: Vec::new(),
+            errors: vec![error],
+            refreshed: Vec::new(),
+        },
+        Vec::new(),
+    )
 }
 pub(super) fn perform(work: Work) -> Answer {
     match work {
@@ -93,22 +104,7 @@ pub(super) fn perform(work: Work) -> Answer {
             ) {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
-                    let line = text
-                        .lines()
-                        .find(|line| line.trim_start().starts_with(&format!("{name}:")));
-                    match line {
-                        Some(l) if l.contains("Connected") || l.contains("✓") => "Signed in",
-                        Some(l)
-                            if l.contains("authentication")
-                                || l.contains("auth")
-                                || l.contains("login") =>
-                        {
-                            "Needs sign-in"
-                        }
-                        Some(_) => "Connection failed",
-                        None => "Not returned by Claude",
-                    }
-                    .to_string()
+                    feed::connector_status(&text, &name.claude_name).to_string()
                 }
                 Err(_) => "Claude connector check failed or timed out".into(),
             };
@@ -138,18 +134,24 @@ impl Page {
                     }
                     Err(e) => self.plugin_error = Some(e),
                 }
-                match connectors {
-                    Ok(mut rows) => {
-                        for p in &self.plugins {
-                            rows.extend(p.mcp_servers.keys().map(|name| feed::Connector {
-                                name: name.clone(),
-                                source: p.id.clone(),
-                            }));
-                        }
-                        self.connectors = rows;
-                        self.connector_error = None;
+                let mut rows = connectors.rows;
+                for p in &self.plugins {
+                    rows.extend(
+                        p.mcp_servers
+                            .keys()
+                            .map(|name| feed::Connector::plugin(name.clone(), &p.id)),
+                    );
+                }
+                self.connector_error = connectors.errors.first().cloned();
+                if self.connector_error.is_none() {
+                    self.connectors = rows;
+                } else {
+                    self.connectors
+                        .retain(|old| !connectors.refreshed.contains(&old.source));
+                    for row in rows {
+                        self.connectors.retain(|old| old.key() != row.key());
+                        self.connectors.push(row);
                     }
-                    Err(e) => self.connector_error = Some(e),
                 }
                 self.skills = skills;
             }
@@ -165,8 +167,8 @@ impl Page {
                 }
             }
             Answer::Checked(project, name, status) if project == self.project => {
-                self.pending.remove(&name);
-                self.checks.insert(name, status);
+                self.checking.remove(&name.key());
+                self.checks.insert(name.key(), status);
             }
             Answer::Pane(result) => {
                 self.pending.remove("pane");
@@ -222,12 +224,12 @@ pub(super) fn act(root: &mut Root, click: Click) {
             launch(root, "plugin", "install", id);
         }
         Click::Check(id) => {
-            if feed::valid_id(&id).is_ok() && !page.pending.contains(&id) {
-                page.pending.insert(id.clone());
+            if feed::valid_id(&id.claude_name).is_ok() && !page.checking.contains(&id.key()) {
+                page.checking.insert(id.key());
                 root.ext.ask(Ask::Claude(Work::Check(project, id)));
             }
         }
-        Click::Login(id) => launch(root, "mcp", "login", id),
+        Click::Login(id) => launch(root, "mcp", "login", id.claude_name),
     }
 }
 fn send_switch(root: &mut Root, id: String, on: bool) {
@@ -276,7 +278,11 @@ fn button(
     ui::button(
         gpui::SharedString::from(id),
         label.to_string(),
-        Button::Quiet,
+        if matches!(&click, Click::Section(i) if *i == root.ext.claude.section) {
+            Button::Primary
+        } else {
+            Button::Quiet
+        },
         &root.palette,
     )
     .on_click(super::on(Act::Claude(click), cx))
@@ -334,10 +340,10 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
     if let Some(message) = &page.notice {
         out = out.child(ui::text(message.clone(), Role::Body, &p));
     }
-    let error = if page.section == 1 {
-        &page.plugin_error
-    } else {
-        &page.connector_error
+    let error = match page.section {
+        1 => page.plugin_error.as_ref(),
+        2 => page.connector_error.as_ref(),
+        _ => None,
     };
     if let Some(e) = error {
         out = out.child(ui::text(e.0.clone(), Role::Body, &p).text_color(rgb(p.warn)));
@@ -416,7 +422,9 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                             root,
                             cx,
                             format!("claude-switch-{i}"),
-                            if plugin.enabled {
+                            if page.pending.contains(&plugin.id) {
+                                "Waiting…"
+                            } else if plugin.enabled {
                                 "Turn off"
                             } else {
                                 "Turn on"
@@ -436,7 +444,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                                 connector.name,
                                 connector.source,
                                 page.checks
-                                    .get(&connector.name)
+                                    .get(&connector.key())
                                     .map(String::as_str)
                                     .unwrap_or("Not checked")
                             ),
@@ -447,15 +455,19 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                             root,
                             cx,
                             format!("claude-check-{i}"),
-                            "Check",
-                            Click::Check(connector.name.clone()),
+                            if page.checking.contains(&connector.key()) {
+                                "Checking…"
+                            } else {
+                                "Check"
+                            },
+                            Click::Check(connector.clone()),
                         ))
                         .child(button(
                             root,
                             cx,
                             format!("claude-login-{i}"),
                             "Sign in",
-                            Click::Login(connector.name.clone()),
+                            Click::Login(connector.clone()),
                         )),
                 );
             }
@@ -495,9 +507,8 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
         }
     } else {
         let text = key.key_char;
-        match root.ext.claude.install.edit(key.key, text) {
-            Edit::Submit => act(root, Click::Install),
-            _ => {}
+        if let Edit::Submit = root.ext.claude.install.edit(key.key, text) {
+            act(root, Click::Install);
         }
     }
     cx.notify();
@@ -507,16 +518,20 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
 pub(super) fn seed(page: &mut super::Page, state: &str) {
     *page = super::Page::default();
     page.read = true;
+    if state == "fno" {
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default();
+    }
     page.claude.plugins = feed::parse_plugins(br#"[{"id":"star-map@demo-market","version":"1.2.0","scope":"project","enabled":false,"installPath":"/demo"},{"id":"paper-notes@demo-market","version":"2.0.1","scope":"user","enabled":true,"installPath":"/demo"}]"#).unwrap_or_default();
     page.claude.section = match state {
         "connectors" | "sign-in" => 2,
         "skills" => 3,
+        "fno" => 0,
         _ => 1,
     };
-    page.claude.connectors = vec![feed::Connector {
-        name: "demo-calendar".into(),
-        source: "project".into(),
-    }];
+    page.claude.connectors = vec![feed::Connector::new(
+        "demo-calendar".into(),
+        "project".into(),
+    )];
     page.claude.skills = vec![crate::skills::Skill {
         name: "review-notes".into(),
         description: "Summarize the review in this project".into(),
@@ -531,9 +546,10 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
         ));
     }
     if state == "sign-in" {
-        page.claude
-            .checks
-            .insert("demo-calendar".into(), "Needs sign-in".into());
+        page.claude.checks.insert(
+            ("project".into(), "demo-calendar".into()),
+            "Needs sign-in".into(),
+        );
     }
 }
 
@@ -550,7 +566,7 @@ mod tests {
         page.apply(Answer::Read(
             PathBuf::from("/previous"),
             Ok(Vec::new()),
-            Ok(Vec::new()),
+            feed::ConnectorRead::default(),
             Vec::new(),
         ));
         assert_eq!(page.plugins.len(), 2);
@@ -560,12 +576,12 @@ mod tests {
             true,
             Err(ReadFailed("refused".into())),
         ));
-        assert!(!page.plugins[0].enabled);
+        assert!(!page.plugins.first().unwrap().enabled);
         assert_eq!(page.notice.as_deref(), Some("refused"));
         page.apply(Answer::Read(
             PathBuf::from("/current"),
             Err(ReadFailed("timeout".into())),
-            Ok(Vec::new()),
+            feed::ConnectorRead::default(),
             Vec::new(),
         ));
         assert_eq!(page.plugins.len(), 2);
