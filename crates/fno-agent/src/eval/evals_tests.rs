@@ -52,7 +52,7 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
     let outside = tempfile::tempdir().unwrap();
     assert!(!outside.path().join(".git").exists());
     let pinned = PathBuf::from("/pinned");
-    let workspace = PathBuf::from("/workspace");
+    let workspace = outside.path().to_path_buf();
     assert_eq!(
         super::daemon_repo_root_from(Some(pinned.clone()), Some(workspace.clone())),
         Ok(pinned)
