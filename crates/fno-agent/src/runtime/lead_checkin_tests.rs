@@ -729,3 +729,42 @@ fn lone_change_appends_to_a_fresh_beat_and_refuses_a_stale_or_drifted_one() {
     let late: chrono::DateTime<chrono::Utc> = "2026-10-26T17:47:00Z".parse().unwrap();
     assert!(appended_change_data(&chained, late, "again").is_none());
 }
+
+#[test]
+fn explicit_checkin_heals_a_manifest_grant_before_resolving_the_level() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let session = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", dir.path().to_str().unwrap());
+    let spaces = dir.path().join("spaces");
+    let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+    let _session = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", session);
+    let _codex = crate::claims::EnvVarGuard::unset("CODEX_THREAD_ID");
+    let _opencode = crate::claims::EnvVarGuard::unset("OPENCODE_SESSION_ID");
+    let leads = spaces.join("fixture/leads");
+    std::fs::create_dir_all(&leads).unwrap();
+    std::fs::write(leads.join("fno.md"), format!(
+        "---\nscope: fno\nharness_session_id: {session}\nrole_level: 2\nrole_scope: fno\nrole_grantor: human\n---\n"
+    )).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    for explicit in [true, false] {
+        crate::registry_store::seed_raw(&home.registry_json(), json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{"name": "grant-probe", "cwd": "/tmp", "created_at": "2026-12-22T00:00:00Z",
+                "status": "live", "harness": "claude", "harness_session_id": session}]
+        }).to_string());
+        let mut scope = if explicit {
+            "fno".into()
+        } else {
+            String::new()
+        };
+        let mut level = None;
+        resolve_missing_team_inputs(&mut scope, &mut level, &mut None, dir.path()).unwrap();
+        assert_eq!(scope, "fno");
+        assert_eq!(level, Some(2));
+        let registry = crate::state::load_registry(&home.registry_json()).unwrap();
+        assert_eq!(registry.entries[0].role_scope.as_deref(), Some("fno"));
+    }
+}

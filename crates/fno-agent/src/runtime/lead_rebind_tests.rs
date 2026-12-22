@@ -196,3 +196,32 @@ fn rebind_keeps_the_listed_job_id() {
         Some(format!("/repo/{NEW}.jsonl").as_str())
     );
 }
+
+#[test]
+fn rebind_repairs_the_manifest_after_the_registry_already_moved() {
+    let td = tempfile::tempdir().unwrap();
+    let _guard = EnvGuard::new(td.path());
+    let repo = seed(td.path(), false);
+    let home = AgentsHome::from_env();
+    move_registry_row(&home, "claude", OLD, NEW, &[], None).unwrap();
+    let manifest = crate::paths::space_dir(&repo)
+        .join("leads")
+        .join(format!("{SCOPE}.md"));
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let receipt = rebind(&repo, SCOPE, NEW, Some(OLD)).unwrap();
+    assert!(receipt[0].contains("manifest only"));
+    assert_eq!(
+        std::fs::read_to_string(&manifest).unwrap(),
+        before.replace(
+            &format!("harness_session_id: {OLD}"),
+            &format!("harness_session_id: {NEW}")
+        )
+    );
+    let registry = crate::state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(registry.entries.len(), 1);
+    assert_eq!(registry.entries[0].harness_session_id.as_deref(), Some(NEW));
+    assert!(registry.entries[0]
+        .predecessor_session_ids
+        .iter()
+        .any(|id| id == OLD));
+}
