@@ -2915,6 +2915,19 @@ refusing to assume no review is running"
             "gh {}",
             args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
         ));
+        if let [command, view, number, json_flag, fields] = args {
+            if command == "pr" && view == "view" && json_flag == "--json" && fields == "labels" {
+                if let Ok(body) = crate::gate::pr_push::gh_api(
+                    "gh",
+                    cwd,
+                    &format!("repos/{{owner}}/{{repo}}/pulls/{number}"),
+                    &[],
+                ) {
+                    let rest: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    return Ok((true, serde_json::json!({"labels": rest.get("labels").cloned().unwrap_or(Value::Null)}).to_string()));
+                }
+            }
+        }
         // pulls/<n>/files reads memoize per process: one decide pass
         // paginated the same PR files 3-4 times, and the gate pins the head,
         // so the answer is stable for the process. A failed read stores
