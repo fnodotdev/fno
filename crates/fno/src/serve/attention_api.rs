@@ -849,7 +849,23 @@ mod tests {
                 let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
                 stream.write_all(head.as_bytes()).await.unwrap();
                 let mut reply = Vec::new();
-                stream.read_to_end(&mut reply).await.unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    if extra.is_empty() || !admitted {
+                        stream.read_to_end(&mut reply).await.unwrap();
+                    } else {
+                        let mut chunk = [0; 1024];
+                        loop {
+                            let n = stream.read(&mut chunk).await.unwrap();
+                            assert_ne!(n, 0, "WebSocket ended before its refusal frame");
+                            reply.extend_from_slice(&chunk[..n]);
+                            if String::from_utf8_lossy(&reply).contains("unsupported_harness") {
+                                break;
+                            }
+                        }
+                    }
+                })
+                .await
+                .expect("auth response or WebSocket refusal frame timed out");
                 let text = String::from_utf8_lossy(&reply);
                 assert!(
                     text.starts_with(&format!("HTTP/1.1 {status}")),
