@@ -139,7 +139,7 @@ impl Root {
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |root, cx| {
+            drop(this.update(cx, |root, cx| {
                 if root.chat.key != key {
                     return;
                 }
@@ -155,7 +155,7 @@ impl Root {
                         cx,
                     ),
                 }
-            });
+            }));
         })
         .detach();
     }

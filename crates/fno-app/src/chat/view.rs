@@ -1021,6 +1021,37 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
         })
 }
 
+fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
+    let p = root.palette;
+    for (index, att) in root.chat.draft.files().iter().enumerate() {
+        bar = bar.child(
+            clickable(
+                format!("chat-file-{index}").into(),
+                Action::RemoveChatFile(index),
+                p,
+                cx,
+            )
+            .child(format!("{}  ×", att.label())),
+        );
+    }
+    if let Some(att) = root.chat.draft.attachment() {
+        bar = bar.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .text_color(rgb(p.muted))
+                .child(att.label())
+                .child(
+                    clickable("chat-image-remove".into(), Action::RemoveChatImage, p, cx)
+                        .child("×"),
+                ),
+        );
+    }
+    bar
+}
+
 fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
     let p = root.palette;
     root.chat.key.as_ref()?;
@@ -1085,32 +1116,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
-    for (index, att) in root.chat.draft.files().iter().enumerate() {
-        bar = bar.child(
-            clickable(
-                format!("chat-file-{index}").into(),
-                Action::RemoveChatFile(index),
-                p,
-                cx,
-            )
-            .child(format!("{}  ×", att.label())),
-        );
-    }
-    if let Some(att) = root.chat.draft.attachment() {
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .text_color(rgb(p.muted))
-                .child(att.label())
-                .child(
-                    clickable("chat-image-remove".into(), Action::RemoveChatImage, p, cx)
-                        .child("×"),
-                ),
-        );
-    }
+    bar = attachment_chips(root, bar, cx);
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
         crate::launch::skill_popover(
             v,
