@@ -467,6 +467,9 @@ fn run_bounded(command: &mut Command) -> bool {
     let Ok(mut child) = command.spawn() else {
         return false;
     };
+    // @fno-copy:begin launch_accounting
+    crate::runtime::arm_pass::note_launch();
+    // @fno-copy:end launch_accounting
     let deadline = std::time::Instant::now() + TOAST_TIMEOUT;
     loop {
         match child.try_wait() {
