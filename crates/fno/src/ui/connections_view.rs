@@ -410,14 +410,33 @@ fn opencode_provider_key(integration: &str) -> &'static str {
     }
 }
 
-fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ApiKeyStoreError {
+    Unavailable,
+    #[cfg(target_os = "macos")]
+    Keychain(String),
+    MissingSecret,
+}
+
+impl ApiKeyStoreError {
+    fn message(&self) -> String {
+        match self {
+            Self::Unavailable => "this machine has no Keychain".into(),
+            #[cfg(target_os = "macos")]
+            Self::Keychain(reason) => format!("Keychain write failed: {reason}"),
+            Self::MissingSecret => "enter at least one key, secret, token or password".into(),
+        }
+    }
+}
+
+fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, ApiKeyStoreError> {
     if !cfg!(target_os = "macos") {
-        return Err("this machine has no Keychain".to_string());
+        return Err(ApiKeyStoreError::Unavailable);
     }
     let item = format!("fno-{account_id}-{env}");
     #[cfg(target_os = "macos")]
     security_framework::passwords::set_generic_password(&item, "fno", key.as_bytes())
-        .map_err(|e| format!("Keychain write failed: {e}"))?;
+        .map_err(|e| ApiKeyStoreError::Keychain(e.to_string()))?;
     Ok(item)
 }
 
@@ -425,13 +444,17 @@ impl ConnectionsView {
     /// `accounts add` for a catalog provider's key: the opencode harness,
     /// the catalog's first key env, and a route that names the provider so
     /// the card groups the row. The route model is the catalog's first id.
-    fn catalog_key_argv(&self, w: &Wizard, provider: &str) -> Result<Vec<String>, String> {
+    fn catalog_key_argv(
+        &self,
+        w: &Wizard,
+        provider: &str,
+    ) -> Result<Vec<String>, ApiKeyStoreError> {
         if !w
             .env_values
             .iter()
             .any(|(name, value)| secret_env_name(name) && !value.is_empty())
         {
-            return Err("enter at least one key, secret, token or password".into());
+            return Err(ApiKeyStoreError::MissingSecret);
         }
         let mut env = Vec::new();
         for (name, value) in &w.env_values {
@@ -1823,7 +1846,7 @@ impl ConnectionsView {
             return match self.catalog_key_argv(&w, provider) {
                 Ok(argv) => ConnIntent::Run(argv),
                 Err(e) => {
-                    self.notice = Some(format!("could not save API key: {e}"));
+                    self.notice = Some(format!("could not save API key: {}", e.message()));
                     self.acting = false;
                     ConnIntent::Redraw
                 }
@@ -1832,7 +1855,7 @@ impl ConnectionsView {
         let item = match write_api_key(&w.id, "ANTHROPIC_API_KEY", &w.api_key) {
             Ok(item) => item,
             Err(e) => {
-                self.notice = Some(format!("could not save API key: {e}"));
+                self.notice = Some(format!("could not save API key: {}", e.message()));
                 self.acting = false;
                 return ConnIntent::Redraw;
             }
