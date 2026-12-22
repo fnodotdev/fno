@@ -33,23 +33,137 @@ struct ParsedShot<'a> {
     theme: &'a str,
 }
 
-/// Read the head as `--head=<sha>`, else `git rev-parse HEAD` in the cwd.
-/// A bare `--head` refuses (exit 2): a positional sha would eat a png path.
-fn resolve_head(rest: &[String]) -> Result<String, i32> {
-    for a in rest {
-        if let Some(h) = a.strip_prefix("--head=") {
-            return Ok(h.to_string());
-        }
+/// What the node's primary PR says about the head its shots show.
+enum PrHead {
+    /// The graph holds no node by that exact id: a slug or display number
+    /// would otherwise read as a node with no PR and fall back to the cwd.
+    NoNode(String),
+    /// The node records no PR: the cwd checkout is the only head there is.
+    NoPr,
+    /// The node names a PR whose head the gh read did not answer.
+    Unread(u64),
+    /// The PR number and its head oid.
+    Head(u64, String),
+}
+
+/// The `--head=<sha>` flag. A bare `--head` refuses (exit 2): a positional
+/// sha would eat a png path.
+fn head_flag(rest: &[String]) -> Result<Option<String>, i32> {
+    if let Some(h) = rest.iter().find_map(|a| a.strip_prefix("--head=")) {
+        return Ok(Some(h.to_string()));
     }
     if rest.iter().any(|a| a == "--head") {
         return Err(2);
     }
-    let cwd = std::env::current_dir().unwrap_or_default();
+    Ok(None)
+}
+
+/// Why no head names the shots.
+#[derive(Debug, PartialEq)]
+enum ShotHeadError {
+    /// The cwd checkout is not on the PR head the shots would be filed under.
+    OffPrHead {
+        pr: u64,
+        cwd: Option<String>,
+        pr_head: String,
+    },
+    PrUnread(u64),
+    NoCwdHead,
+    NoNode(String),
+}
+
+impl std::fmt::Display for ShotHeadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pass = "pass --head=<sha> naming the head the shots show";
+        match self {
+            Self::OffPrHead { pr, cwd, pr_head } => write!(
+                f,
+                "the cwd HEAD {} is not PR #{pr}'s head {}; run from a checkout of the PR \
+                 head, or {pass}",
+                cwd.as_deref()
+                    .map_or("(unreadable)", crate::visual_screen::head12),
+                crate::visual_screen::head12(pr_head),
+            ),
+            Self::PrUnread(pr) => write!(f, "cannot read PR #{pr}'s head; {pass}"),
+            Self::NoCwdHead => write!(f, "cannot read HEAD; {pass}"),
+            Self::NoNode(id) => write!(
+                f,
+                "no backlog node has the exact id {id}; name the node by its id, or {pass}"
+            ),
+        }
+    }
+}
+
+/// The head a shot is named by. The flag wins. Without it the node's PR head
+/// answers, and only when the cwd checkout sits on that head: a shot taken
+/// from another checkout shows another head, and naming it by the PR head
+/// would file the wrong head's evidence under the PR.
+fn pick_head(
+    flag: Option<&str>,
+    cwd_head: Option<&str>,
+    pr: PrHead,
+) -> Result<String, ShotHeadError> {
+    if let Some(h) = flag {
+        return Ok(h.to_string());
+    }
+    match (pr, cwd_head) {
+        (PrHead::Head(_, pr_head), Some(cwd)) if cwd == pr_head => Ok(pr_head),
+        (PrHead::Head(pr, pr_head), cwd) => Err(ShotHeadError::OffPrHead {
+            pr,
+            cwd: cwd.map(str::to_string),
+            pr_head,
+        }),
+        (PrHead::Unread(pr), _) => Err(ShotHeadError::PrUnread(pr)),
+        (PrHead::NoPr, Some(cwd)) => Ok(cwd.to_string()),
+        (PrHead::NoPr, None) => Err(ShotHeadError::NoCwdHead),
+        (PrHead::NoNode(id), _) => Err(ShotHeadError::NoNode(id)),
+    }
+}
+
+/// The one field shot-save reads off a `pr view` payload.
+#[derive(serde::Deserialize)]
+struct PrHeadView {
+    #[serde(rename = "headRefOid", default)]
+    head_ref_oid: String,
+}
+
+fn cwd_head(cwd: &Path) -> Option<String> {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "HEAD"]).current_dir(&cwd);
-    match crate::bounded_cmd::output_with_timeout(cmd, 10) {
-        Some(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
-        _ => Err(1),
+    cmd.args(["rev-parse", "HEAD"]).current_dir(cwd);
+    let o = crate::bounded_cmd::output_with_timeout(cmd, 10)?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+}
+
+/// The node's primary PR and its head oid, read in the repo its url names.
+fn node_pr_head(cwd: &Path, node_id: &str) -> PrHead {
+    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    let Some(node) = crate::backlog::api::node(&store, node_id).ok().flatten() else {
+        return PrHead::NoNode(node_id.to_string());
+    };
+    let Some(pr) = node.primary_pr else {
+        return PrHead::NoPr;
+    };
+    let Some(number) = pr.number.filter(|n| *n > 0).map(i64::unsigned_abs) else {
+        return PrHead::NoPr;
+    };
+    let repo = crate::backlog::pr_link::repo_slug_from_url(pr.url.as_deref());
+    let head = crate::loopcheck::gh_read::read_pr_view_in(
+        "gh",
+        cwd,
+        Some(&number.to_string()),
+        repo.as_deref(),
+        std::time::Duration::from_secs(10),
+    )
+    .ok()
+    .flatten()
+    .and_then(|v| serde_json::from_value::<PrHeadView>(v).ok())
+    .map(|view| view.head_ref_oid)
+    .filter(|h| !h.is_empty());
+    match head {
+        Some(h) => PrHead::Head(number, h),
+        None => PrHead::Unread(number),
     }
 }
 
@@ -215,7 +329,8 @@ fn save_shots(node: &str, head12: &str, pngs: &[&str], dir: &Path, staging: Opti
 
 /// `fno-agent visual shot-save <node> <png...> [--head=<sha>]`: save each png
 /// into the vault mux dir under the head it shows, and stage a publishable
-/// copy at `<cwd>/.fno/visual-log/`.
+/// copy at `<cwd>/.fno/visual-log/`. Without `--head` the node's PR head
+/// names the shots, and a cwd checkout on any other head refuses.
 pub(crate) fn run_shot_save(args: &[String]) -> i32 {
     if args.first().map(String::as_str) != Some("shot-save") || args.len() < 3 {
         eprintln!("usage: fno-agent visual shot-save <node> <png...> [--head=<sha>]");
@@ -225,18 +340,25 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
         return 2;
     };
     let rest = args.get(2..).unwrap_or(&[]);
-    let head = match resolve_head(rest) {
-        Ok(h) => h,
+    let flag = match head_flag(rest) {
+        Ok(f) => f,
         Err(code) => {
-            if code == 2 {
-                eprintln!("shot-save: pass the head as --head=<sha>, not a bare --head");
-            } else {
-                eprintln!("shot-save: cannot read HEAD; pass --head=<sha>");
-            }
+            eprintln!("shot-save: pass the head as --head=<sha>, not a bare --head");
             return code;
         }
     };
     let cwd = std::env::current_dir().unwrap_or_default();
+    let pr = match flag {
+        Some(_) => PrHead::NoPr,
+        None => node_pr_head(&cwd, node),
+    };
+    let head = match pick_head(flag.as_deref(), cwd_head(&cwd).as_deref(), pr) {
+        Ok(h) => h,
+        Err(why) => {
+            eprintln!("shot-save: {why}");
+            return 1;
+        }
+    };
     let root = crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd.clone());
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
