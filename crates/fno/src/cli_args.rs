@@ -367,6 +367,8 @@ pub enum AppView {
     Mods,
     /// The questions and decisions that wait on the user
     Inbox,
+    /// The working diff and queued feedback
+    Diff,
 }
 
 impl AppView {
@@ -378,6 +380,7 @@ impl AppView {
             AppView::Orchestration => "orchestration",
             AppView::Mods => "mods",
             AppView::Inbox => "inbox",
+            AppView::Diff => "diff",
         }
     }
 }
@@ -1502,12 +1505,18 @@ mod tests {
             other => panic!("typed app open expected, got {other:?}"),
         }
         let r = classify(&os(&[
-            "mux", "app", "shot", "--out", "x.png", "--theme", "light",
+            "mux", "app", "shot", "--out", "x.png", "--theme", "light", "--mode", "diff",
         ]));
         match r {
             FrontDoor::Mux(MuxParsed {
                 cmd: MuxCmd::App { op },
-            }) => assert!(matches!(op, AppOp::Shot(_))),
+            }) => assert!(matches!(
+                op,
+                AppOp::Shot(AppShotArgs {
+                    mode: Some(AppView::Diff),
+                    ..
+                })
+            )),
             other => panic!("typed app shot expected, got {other:?}"),
         }
         // The approve command parses with its positional PR and --repo; it
