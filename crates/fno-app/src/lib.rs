@@ -435,6 +435,10 @@ fn run_window(opts: Options) -> i32 {
     0
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct LaunchTargetError(String);
+
 type LaunchTarget = (link::Target, Option<(String, String)>);
 
 fn launch_target(
@@ -443,7 +447,7 @@ fn launch_target(
     requested_session: Option<&str>,
     local_session: &str,
     saved: Option<&app_state::AppState>,
-) -> Result<LaunchTarget, String> {
+) -> Result<LaunchTarget, LaunchTargetError> {
     let Some(name) = remote else {
         return Ok((link::Target::local(local_session), None));
     };
@@ -468,7 +472,7 @@ fn launch_target(
                 .unwrap_or_else(|| host.session.clone());
             Ok((link::Target::Remote { host, session }, None))
         }
-        Err(error) if explicit => Err(error),
+        Err(error) if explicit => Err(LaunchTargetError(error)),
         Err(error) => Ok((link::Target::local(local_session), Some((name, error)))),
     }
 }

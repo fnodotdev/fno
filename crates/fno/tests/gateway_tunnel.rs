@@ -17,6 +17,8 @@ fn fixture() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
         )
         .unwrap()
     };
+    // The fixture pins ring to match the gateway client under the app feature.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let server = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

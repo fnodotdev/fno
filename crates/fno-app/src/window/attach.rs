@@ -59,7 +59,7 @@ impl Root {
     /// The offer's answer: spawn the server off the UI thread, then attach
     /// as a fresh launch would. A refusal lands in the closed notice and
     /// the card asks again.
-    pub(super) fn start_mux(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_mux(&mut self, cx: &mut Context<Self>) {
         if self.offer != Some(crate::first_run::Offer::Ask) {
             return;
         }
@@ -117,7 +117,7 @@ impl Root {
         }));
     }
 
-    pub(super) fn send(&mut self, msg: ClientMsg) {
+    pub(crate) fn send(&mut self, msg: ClientMsg) {
         if self.watching_host().is_some()
             && !matches!(msg, ClientMsg::Observe(_) | ClientMsg::Detach)
         {
