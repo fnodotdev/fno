@@ -58,7 +58,7 @@ lists every family.
 
 /// The usage `fno doctor footprint --help` prints.
 pub const FOOTPRINT_HELP: &str = "\
-fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
+Usage: fno doctor footprint [--spawn-rate | --disk-writes] [--json] [--secs N]
 
 Measure sustained fleet CPU, process count and spawn rate.
 
