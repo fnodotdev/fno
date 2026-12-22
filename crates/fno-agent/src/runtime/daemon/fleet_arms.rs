@@ -338,10 +338,11 @@ impl FleetArms {
                 let _gate = crate::runtime::arm_pass::Gate::new(
                     flag,
                     "worktree_sweep",
-                    std::time::Duration::from_secs(worktree_sweep::WORKTREE_SWEEP_INTERVAL_SECS),
+                    crate::runtime::index_lock::MIN_AGE,
                 );
                 let roots = worktree_sweep::registry_repo_roots(&home);
                 let now = now_epoch_secs();
+                crate::runtime::index_lock::sweep(&home, &emitter, now, &roots);
                 // The orders probe and the report pass read the same repo in
                 // the same window: the probe's output replays as the report
                 // instead of the command running twice. Misses (a probe that

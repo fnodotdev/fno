@@ -500,3 +500,7 @@ Closed gaps, newest first. Each line names the PR that closed it, so a reader ca
 - [architecture/coordination.md](architecture/coordination.md) for claims and the work-claim primitive
 - [architecture/fleet-watchdog.md](architecture/fleet-watchdog.md) for automated wake, reroute and reap
 - [../skills/lead/references/org-operations.md](../skills/lead/references/org-operations.md) for the org primitives
+
+## Why does Git report that index.lock already exists?
+
+A killed Git process can leave an empty index lock that blocks later writes. Run `fno doctor` to see the lock path. The daemon checks registered canonical checkouts every ten minutes. When the file is empty, at least ten minutes old, and `lsof` finds no holder, the daemon removes it. Missing, failed, or timed-out process inspection keeps the lock. The daemon repeats the ownership check and compares file identity, size, and timestamps immediately before removal. Changed files stay in place. Removal and retention of stale empty locks emit `index_lock_sweep` events with the path and outcome. Separate Git directories are supported. Linked worktree locks are outside this sweep.

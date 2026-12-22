@@ -1387,6 +1387,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // Emitted even when the counts are zero,
     // so a quiet repo cannot be mistaken for a sweep that never ran.
     "worktree_sweep",
+    "index_lock_sweep",
     // Stale-question reconcile (daemon-emitted): `fno agent stale-escalate`
     // ran on its 6h floor and reconciled the lane's fleet tasks (the former
     // [watchdog-stale:*] operator question) to the measured fleet through

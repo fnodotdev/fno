@@ -358,3 +358,5 @@ pub mod worker_wake;
 pub mod worktree;
 pub mod worktree_reapable;
 pub mod write_queue;
+
+pub mod index_lock;

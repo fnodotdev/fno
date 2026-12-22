@@ -117,6 +117,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_binary_rev(&view, err);
     emit_components(&view, err);
     emit_daemon_drift(&view, err);
+    if let Some(path) = &view.index_lock {
+        emit(err, &format!("Git index lock: {path}; writes may be blocked. The daemon removes empty locks after 10 minutes only when lsof confirms no holder; otherwise inspect the owning process."));
+    }
     emit_mux_front_door(&view, err);
     emit_gh_proxy(&view, err);
     emit_stale_servers(&view, err);

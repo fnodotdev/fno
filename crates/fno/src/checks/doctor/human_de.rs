@@ -65,6 +65,8 @@ pub(crate) struct DoctorReport {
     pub(crate) components: Option<Vec<ComponentRow>>,
     #[serde(default)]
     pub(crate) daemon_drift: Option<Value>,
+    #[serde(default)]
+    pub(crate) index_lock: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
