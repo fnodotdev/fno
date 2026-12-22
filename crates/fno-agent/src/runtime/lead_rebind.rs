@@ -119,7 +119,8 @@ pub(crate) fn rebind(
         &folded,
         row_moved_to.as_deref(),
         listed_job.as_deref(),
-    )?;
+    )
+    .map_err(|e| e.to_string())?;
     let events = crate::events::EventEmitter::new(home.events_jsonl(), "agents");
     let _ = events.emit(
         "session_id_restamped",
@@ -216,14 +217,14 @@ fn apply_registry_rebind(
     folded: &[String],
     holder: Option<&str>,
     job: Option<&str>,
-) -> Result<(), String> {
+) -> std::io::Result<()> {
     if let Some(holder) = holder {
         stamp_moved_lineage(home, harness, new_session, old, holder, job);
         Ok(())
     } else {
-        move_registry_row(home, harness, old, new_session, folded, job).map_err(|e| format!(
+        move_registry_row(home, harness, old, new_session, folded, job).map_err(|e| std::io::Error::other(format!(
             "registry move failed after the manifest rewrite: {e}; the manifest now names {new_session} but the row still names {old}"
-        ))
+        )))
     }
 }
 
