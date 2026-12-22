@@ -366,8 +366,19 @@ fn heal_role(
 /// A law may name a row by handle, by short id, or by the 8-character session
 /// prefix a user reads off a status line.
 fn law_names_session(decision: &str, names: &[&str], session: &str) -> bool {
-    !decision.is_empty()
-        && (names.contains(&decision) || (decision.len() >= 8 && session.starts_with(decision)))
+    let matches = |target: &str| {
+        !target.is_empty()
+            && (names.contains(&target) || (target.len() >= 8 && session.starts_with(target)))
+    };
+    // A status line may annotate the grantee with " on <host>".
+    matches(decision)
+        || decision.split_once(" on ").is_some_and(|(target, host)| {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                && matches(target)
+        })
 }
 
 /// A user-ruling law row at `role-grant:<scope>` whose decision names this
