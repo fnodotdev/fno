@@ -74,6 +74,10 @@ pub struct Account {
     pub provider: Option<String>,
     #[serde(default)]
     pub model: String,
+    /// Environment values saved on API-key accounts. Secret entries are
+    /// references and are cleared before reconnect input is rendered.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
     /// The email the saved login proved at sign-in. The row masks it.
     #[serde(default)]
     pub email: Option<String>,
@@ -355,6 +359,23 @@ fn secret_env_name(name: &str) -> bool {
     ["KEY", "SECRET", "TOKEN", "PASSWORD"]
         .iter()
         .any(|part| name.contains(part))
+}
+
+fn reconnect_env_values(
+    names: &[String],
+    saved: &std::collections::BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    names
+        .iter()
+        .map(|name| {
+            let value = if secret_env_name(name) {
+                String::new()
+            } else {
+                saved.get(name).cloned().unwrap_or_default()
+            };
+            (name.clone(), value)
+        })
+        .collect()
 }
 
 fn filtered_models(
@@ -1313,17 +1334,12 @@ impl ConnectionsView {
             let id = acct.id.clone();
             let provider = acct.provider.clone().filter(|provider| provider != "zai");
             let model = acct.model.clone();
+            let saved_env = acct.env.clone();
             self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
             let env_values = provider
                 .as_deref()
                 .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
-                .map(|provider| {
-                    provider
-                        .env
-                        .iter()
-                        .map(|name| (name.clone(), String::new()))
-                        .collect()
-                })
+                .map(|provider| reconnect_env_values(&provider.env, &saved_env))
                 .unwrap_or_default();
             self.wizard = Some(Wizard {
                 step: WizardStep::ApiKey,
@@ -3951,6 +3967,20 @@ mod tests {
             ]
         );
         assert!(!argv.iter().any(|arg| arg.contains("k1")));
+        let saved = std::collections::BTreeMap::from([
+            (
+                "XAI_API_KEY".to_string(),
+                "${KEYCHAIN:fno-xai-XAI_API_KEY}".to_string(),
+            ),
+            ("AWS_REGION".to_string(), "us-east-1".to_string()),
+        ]);
+        assert_eq!(
+            reconnect_env_values(&["XAI_API_KEY".into(), "AWS_REGION".into()], &saved),
+            vec![
+                ("XAI_API_KEY".into(), String::new()),
+                ("AWS_REGION".into(), "us-east-1".into()),
+            ]
+        );
 
         let mut v = ready_view();
         v.on_key(b'a');
