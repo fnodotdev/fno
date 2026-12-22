@@ -149,8 +149,19 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct JobCpu {
+    pub name: String,
+    pub cores: Option<f64>,
+    pub launches: Option<u64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStatus {
     pub cores: f64,
+    #[serde(default)]
+    pub window_seconds: f64,
+    #[serde(default)]
+    pub jobs: Vec<JobCpu>,
     #[serde(default)]
     pub alarm: Option<String>,
     pub lifetime: f64,
@@ -190,6 +201,14 @@ mod cpu_tests {
     fn cpu_line_reports_lanes_children_and_delayed_arms() {
         let cpu = CpuStatus {
             cores: 0.38,
+            window_seconds: 600.0,
+            jobs: (0..6)
+                .map(|i| JobCpu {
+                    name: format!("job{i}"),
+                    cores: Some(0.01),
+                    launches: Some(i),
+                })
+                .collect(),
             alarm: Some("over target for 30m".into()),
             lifetime: 0.39,
             graph_read_cpu_ns: Some(1_500_000),
@@ -201,7 +220,11 @@ mod cpu_tests {
             top: vec![("codex_watch".into(), 0.08)],
             slowed: vec![("retirement_sweep".into(), 300.0, 1140.0)],
         };
+        let serialized = serde_json::to_value(&cpu).unwrap();
+        assert_eq!(serialized["jobs"].as_array().unwrap().len(), 6);
+        assert_eq!(serialized["jobs"][5]["launches"], 5);
         let line = cpu_line(&cpu);
+        assert!(!line.contains("job5"));
         assert!(line.contains("0.38 cores (target 0.40)"));
         assert!(line.contains("wake 0.21 background 0.10 exact 0.03 other 0.04 children 0.90"));
         assert!(line.contains("top codex_watch 0.08"));
