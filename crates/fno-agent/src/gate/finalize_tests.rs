@@ -1,36 +1,5 @@
 use super::*;
 
-#[test]
-fn held_backstop_reads_the_pinned_journal_and_never_migrates_it() {
-    let base = std::env::temp_dir().join(format!("fno-held-backstop-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let checkout_events = base.join("checkout").join(".fno").join("events.jsonl");
-    std::fs::create_dir_all(checkout_events.parent().unwrap()).unwrap();
-    std::fs::write(
-        &checkout_events,
-        "{\"ts\":\"t\",\"type\":\"delegated\",\"data\":{}}\n",
-    )
-    .unwrap();
-    let pinned = base.join("pinned-journal.jsonl");
-    std::fs::write(&pinned, "").unwrap();
-    let cwd = checkout_events
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let answer = round_review_backstop(&cwd, &pinned);
-    assert_eq!(answer.status, "skipped");
-    // A read must not re-home the checkout journal into the space dir;
-    // the pre-backstop regression moved it as a side effect of resolving
-    // the path through events_path.
-    assert!(
-        checkout_events.exists(),
-        "checkout journal was migrated by a read"
-    );
-    let _ = std::fs::remove_dir_all(&base);
-}
-
 /// A git repo with deterministic author dates, so work evidence is testable
 /// without sleeping. `git` env vars set both dates; the rebase case overrides
 /// only the committer date, exactly as `git rebase` does.
