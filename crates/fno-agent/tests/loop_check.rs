@@ -1085,7 +1085,7 @@ fn ac2_hp_fingerprint_backstop_no_progress() {
         .iter()
         .position(|arg| arg.starts_with("--git-bin="))
         .unwrap();
-    args[git_arg] = "--git-bin=git";
+    *args.get_mut(git_arg).unwrap() = "--git-bin=git";
     let now_arg = args.iter().position(|arg| *arg == "--now").unwrap() + 1;
     for (time, content) in [
         ("2026-06-05T00:30:00Z", "first"),
@@ -1093,14 +1093,14 @@ fn ac2_hp_fingerprint_backstop_no_progress() {
         ("2026-06-05T00:40:00Z", "third"),
     ] {
         fs::write(cwd.join("work.txt"), content).unwrap();
-        args[now_arg] = time;
+        *args.get_mut(now_arg).unwrap() = time;
         let (_, decision) = fire(&args);
         assert_eq!(decision.decision, "block");
         assert_ne!(decision.termination_reason.as_deref(), Some("NoProgress"));
     }
-    args[now_arg] = "2026-06-05T00:45:00Z";
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:45:00Z";
     assert_eq!(fire(&args).1.decision, "block");
-    args[now_arg] = "2026-06-05T00:50:00Z";
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:50:00Z";
     let (_, decision) = fire(&args);
     assert_eq!(decision.termination_reason.as_deref(), Some("NoProgress"));
     assert_eq!(decision.fires, 5);

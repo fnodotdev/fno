@@ -23,12 +23,12 @@ pub(super) fn working_tree_digest(git_bin: &str, cwd: &Path) -> Option<String> {
     use std::process::Command;
 
     let read = |args: &[&str]| {
-        let output = Command::new(git_bin)
+        let mut command = Command::new(git_bin);
+        command
             .env("GIT_OPTIONAL_LOCKS", "0")
             .current_dir(cwd)
-            .args(args)
-            .output()
-            .ok()?;
+            .args(args);
+        let output = crate::bounded_cmd::output_with_timeout(command, 5)?;
         output.status.success().then_some(output.stdout)
     };
     let mut digest = blake3::Hasher::new();
@@ -53,14 +53,17 @@ pub(super) fn working_tree_digest(git_bin: &str, cwd: &Path) -> Option<String> {
         .filter(|name| !name.is_empty())
     {
         let path = cwd.join(OsStr::from_bytes(name));
-        let bytes = if path.symlink_metadata().ok()?.file_type().is_symlink() {
+        let kind = path.symlink_metadata().ok()?.file_type();
+        let bytes = if kind.is_symlink() {
             std::fs::read_link(&path)
                 .ok()?
                 .as_os_str()
                 .as_bytes()
                 .to_vec()
-        } else {
+        } else if kind.is_file() {
             std::fs::read(&path).ok()?
+        } else {
+            return None;
         };
         digest.update(&(name.len() as u64).to_le_bytes());
         digest.update(name);
