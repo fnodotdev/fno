@@ -82,8 +82,8 @@ fn project_lead_gets_one_envelope_and_epic_leads_get_none() {
         tmp.path(),
         json!([
             team_row("lead-a", "fno", 1, "live"),
-            team_row("epic-a", "epic-a", 2, "live"),
-            team_row("epic-b", "epic-b", 2, "live"),
+            team_row("epic-a", "x-aaaa", 2, "live"),
+            team_row("epic-b", "x-bbbb", 2, "live"),
             worker_row("worker-1")
         ]),
     );
