@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn successor_rebind_updates_identity_and_preserves_other_bytes() {
+    for legacy in ["codex_thread_id", "claude_session_id"] {
+        let input = format!("---\nfno_id: run\nsession_id: run\nharness_session_id: old\n{legacy}: old\nowner_pid: 1\nowner_started_at: before\n---\ntarget_claim_holder: \"target-session:old\"\nplan_path: untouched");
+        let out = rebind_manifest_content_for_successor(&input, "old", "new", legacy, 2, "after")
+            .unwrap();
+        assert_eq!(
+            out,
+            input
+                .replace("harness_session_id: old", "harness_session_id: new")
+                .replace(&format!("{legacy}: old"), &format!("{legacy}: new"))
+                .replace("owner_pid: 1", "owner_pid: 2")
+                .replace("owner_started_at: before", "owner_started_at: after")
+                .replace("target-session:old", "target-session:new")
+        );
+        assert!(
+            rebind_manifest_content_for_successor(&out, "old", "third", legacy, 3, "later")
+                .is_none()
+        );
+    }
+}
+
+#[test]
 fn last_progress_line_reads_last_marker_missing_file_is_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("progress.txt");
