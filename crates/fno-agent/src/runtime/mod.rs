@@ -36,6 +36,7 @@ pub(crate) mod cargo_orphans;
 pub mod chats;
 pub mod claim_cli;
 pub mod claim_commands;
+pub(crate) mod claim_idle;
 pub mod claim_lanes_cli;
 pub mod claim_queue;
 pub mod claim_store;

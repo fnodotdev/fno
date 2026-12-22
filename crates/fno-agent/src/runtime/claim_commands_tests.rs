@@ -539,3 +539,77 @@ fn opencode_session_rung_answers_from_the_session_record() {
     }
     let _ = std::fs::remove_dir_all(db.parent().unwrap());
 }
+
+#[test]
+fn idle_shared_host_witness_preserves_only_unexpired_leases() {
+    with_claims_root(tempfile::tempdir().unwrap().path(), || {
+        let root = tempfile::tempdir().unwrap();
+        let now = crate::claims::now_ms();
+        let _boot = crate::claims::EnvVarGuard::set("FNO_TEST_BOOT_EPOCH_MS", "1");
+        let at = chrono::DateTime::from_timestamp(now / 1000 - 3 * 86400, 0)
+            .unwrap()
+            .to_rfc3339();
+        std::fs::write(root.path().join("rollout-idle-session.jsonl"), format!("{}\n", serde_json::json!({"type":"response_item", "timestamp":at, "payload":{"type":"message"}}))).unwrap();
+        let mut rec = witness_rec("target-session:idle-session", "idle-session");
+        rec.harness = Some("codex".into());
+        rec.pid = Some(std::process::id() as i32);
+        rec.host = crate::claims::hostname();
+        rec.machine_id = Some(crate::claims::machine_id());
+        let index = rung_index(Default::default());
+        index.borrow_mut().as_mut().unwrap().served.insert(
+            "idle-session".into(),
+            (Some("alive".into()), Some(chrono::Utc::now().to_rfc3339())),
+        );
+        for (name, expiry, expected) in [
+            (
+                "expired",
+                now - 2 * 3600 * 1000,
+                crate::claims::ClaimState::Stale,
+            ),
+            (
+                "parked",
+                now + 20 * 3600 * 1000,
+                crate::claims::ClaimState::Suspect,
+            ),
+        ] {
+            rec.expires_at = Some(expiry);
+            let memo = std::cell::RefCell::new(std::collections::HashMap::from([(
+                "idle-session".into(),
+                crate::claims::SessionLiveness::Live(REGISTRY_SERVED_LIVE),
+            )]));
+            let roster = std::cell::RefCell::new(None);
+            let witness = |rec: &crate::claims::ClaimRecord| {
+                session_liveness_answer(rec, &index, &memo, None, true, Some(root.path()), &roster)
+            };
+            assert!(
+                matches!(witness(&rec), crate::claims::SessionLiveness::Unresolved),
+                "{name}"
+            );
+            let (state, _) = crate::claims::classify_with_basis_and_exclusivity(
+                &rec,
+                Some(now),
+                &|_| crate::claims::probe_pid(std::process::id() as i32),
+                None,
+                Some(&witness),
+            );
+            assert_eq!(state, expected, "{name}");
+            let path = crate::claims::claim_path(&rec.key, None).unwrap();
+            crate::claim_store::seed_at_path(&path, &rec);
+            let outcome = crate::claims::acquire_with_session_witness(
+                &rec.key,
+                "peer",
+                crate::claims::AcquireOpts {
+                    pid: Some(std::process::id()),
+                    ..Default::default()
+                },
+                Some(&witness),
+            );
+            if name == "parked" {
+                assert!(
+                    matches!(outcome, crate::claims::AcquireOutcome::HeldByOther { .. }),
+                    "{outcome:?}"
+                );
+            }
+        }
+    });
+}

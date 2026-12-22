@@ -180,7 +180,7 @@ A kept row names one of these reasons. Each is a positive fact.
 
 ### live claim
 
-`kept {id} (live claim held: {detail})`, where detail is `{claim key} (holder {holder})`. A live or suspect work-claim names this session as its holder, and the holder process answered the pid probe. A claim on a done node does not count. The remedy for a stuck claim is `fno agent claim release`, never a reap.
+`kept {id} (live claim held: {detail})`, where detail is `{claim key} (holder {holder})`. A live or suspect work-claim names this session as its holder, and the holder process answered the pid probe. A claim on a done node does not count. Shared-host node and task claims stop receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. The session witness then answers unresolved, so the claim lapses after its lease and grace expire. An explicit park or watch lease still holds until expiry. CI waits under a day and open tool calls within their declared timeout keep renewal. Unreadable activity evidence keeps renewal.
 
 A legacy node claim without a session stamp protects only sessions with an open execution row on that node. A child that merely inherits the node does not gain that keep. Claim scopes are read separately: an unread local scope keeps its own rows and does not erase known global claims. An unread global scope keeps the pass's rows under `claims unreadable` (`gc_sweep.rs` `run_with_release`).
 
