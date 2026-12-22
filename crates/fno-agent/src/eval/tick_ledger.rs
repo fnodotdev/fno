@@ -64,7 +64,7 @@ fn arm_key_value(cwd: &Path, key: &str) -> String {
         "telemetry.otlp.enabled" => crate::agents_config::otlp_export_enabled(cwd),
         "telemetry.eval_events.enabled" => crate::eval_events::enabled(cwd),
         "telemetry.usage_events.enabled" => crate::usage_events::enabled(cwd),
-        "telemetry.usage_report.enabled" => crate::usage_report::enabled(cwd),
+        "telemetry.usage_report.enabled" => crate::usage_report::config_enabled(cwd),
         "questions.judge.enabled" => crate::question_judge::enabled(cwd),
         _ => return "unreadable".to_string(),
     };
@@ -365,7 +365,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.usage_events.enabled"),
-        reader: Some("fno-agents evals events --usage"),
+        reader: Some("fno-agent evals events --usage"),
     },
     ArmSpec {
         arm: "usage_report",
