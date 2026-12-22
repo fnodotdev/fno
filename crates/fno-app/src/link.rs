@@ -663,7 +663,7 @@ mod remote_tests {
         let mut link = Link::over(stream);
         link.watching = true;
         assert!(matches!(
-            link.send(&ClientMsg::Input { bytes: vec![b'x'] }),
+            link.send(&ClientMsg::Input(vec![b'x'])),
             Err(LinkError::Watching)
         ));
         link.send(&ClientMsg::Resize { rows: 20, cols: 80 })
