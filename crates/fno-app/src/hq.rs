@@ -151,6 +151,10 @@ impl Poller {
                                                 ok: true,
                                                 text: receipt,
                                             },
+                                            fno::app_api::mail_door::MailVerdict::Unknown => Reply::Mailed {
+                                                ok: false,
+                                                text: "Delivery outcome unknown. Check the recipient before sending again.".into(),
+                                            },
                                             fno::app_api::mail_door::MailVerdict::Refused(
                                                 reason,
                                             ) => Reply::Mailed {

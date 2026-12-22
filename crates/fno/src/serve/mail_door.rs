@@ -55,6 +55,8 @@ pub enum MailVerdict {
     /// The porcelain's one-line stdout receipt.
     Sent(String),
     Queued(String),
+    /// The child may have acted before its outcome became unavailable.
+    Unknown,
     /// The first stderr line, or the timeout.
     Refused(String),
 }
@@ -75,7 +77,7 @@ pub async fn send(target: &str, from_name: &str, text: &str) -> MailVerdict {
     command.args(&parts).stdin(Stdio::null()).kill_on_drop(true);
     let run = crate::sessions::process_admission::tokio_output(&mut command);
     match tokio::time::timeout(MAIL_TIMEOUT, run).await {
-        Err(_) => MailVerdict::Refused("mail: timed out".into()),
+        Err(_) => MailVerdict::Unknown,
         Ok(Err(e)) => MailVerdict::Refused(format!("mail: {e}")),
         Ok(Ok(o)) => verdict(
             o.status.code(),
@@ -89,7 +91,9 @@ pub async fn send(target: &str, from_name: &str, text: &str) -> MailVerdict {
 /// The door's verdict from one child run: the CLI's one-line stdout on
 /// success, the first stderr line on failure, never an empty error.
 fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailVerdict {
-    if code == Some(14) {
+    if code.is_none() {
+        MailVerdict::Unknown
+    } else if code == Some(14) {
         MailVerdict::Queued(crate::mux::server::first_line_or(stdout, "mail queued"))
     } else if code == Some(0) {
         MailVerdict::Sent(crate::mux::server::first_line_or(
@@ -134,6 +138,7 @@ mod tests {
 
     #[test]
     fn a_failed_send_surfaces_the_first_stderr_line() {
+        assert_eq!(verdict(None, "", "killed", "philip"), MailVerdict::Unknown);
         assert_eq!(
             verdict(Some(14), "queued", "", "philip"),
             MailVerdict::Queued("queued".into())
