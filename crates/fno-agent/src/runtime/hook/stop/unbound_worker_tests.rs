@@ -13,6 +13,7 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         )
         .unwrap()
     };
+    let reason = |session, cwd: &Path| reason_in(&registry, session, cwd, &graph, Some(&claims));
     seed("in_progress");
     let row = crate::state::RegistryEntry {
         harness_session_id: Some("worker".into()),
@@ -26,27 +27,18 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         ..Default::default()
     };
     std::fs::write(&registry, serde_json::to_vec(&data).unwrap()).unwrap();
-    assert!(
-        reason_in(&registry, "worker", dir.path(), &graph, Some(&claims))
-            .unwrap()
-            .contains("fno do target start node-1234")
-    );
-    assert!(reason_in(&registry, "stranger", dir.path(), &graph, Some(&claims)).is_none());
-    assert!(reason_in(
-        &registry,
-        "worker",
-        &dir.path().join("elsewhere"),
-        &graph,
-        Some(&claims)
-    )
-    .is_none());
+    assert!(reason("worker", dir.path())
+        .unwrap()
+        .contains("fno do target start node-1234"));
+    assert!(reason("stranger", dir.path()).is_none());
+    assert!(reason("worker", &dir.path().join("elsewhere")).is_none());
     std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
     let manifest = dir.path().join(".fno/target-state.md");
     std::fs::write(&manifest, "harness_session_id: replacement\n").unwrap();
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_none());
+    assert!(reason("worker", dir.path()).is_none());
     std::fs::remove_file(manifest).unwrap();
     seed("done");
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_none());
+    assert!(reason("worker", dir.path()).is_none());
     seed("in_progress");
     let outcome = crate::claims::acquire(
         "node:node-1234",
@@ -62,7 +54,7 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         outcome,
         crate::claims::AcquireOutcome::Acquired(_)
     ));
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_none());
+    assert!(reason("worker", dir.path()).is_none());
     crate::claims::release(
         "node:node-1234",
         "target-session:replacement",
@@ -70,10 +62,10 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         Some(dir.path()),
     )
     .unwrap();
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_some());
+    assert!(reason("worker", dir.path()).is_some());
     data.entries[0].node_basis = Some("parent".into());
     std::fs::write(&registry, serde_json::to_vec(&data).unwrap()).unwrap();
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_none());
+    assert!(reason("worker", dir.path()).is_none());
     std::fs::write(&registry, "broken").unwrap();
-    assert!(reason_in(&registry, "worker", dir.path(), &graph, Some(&claims)).is_none());
+    assert!(reason("worker", dir.path()).is_none());
 }
