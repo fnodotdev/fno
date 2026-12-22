@@ -63,6 +63,8 @@ pub struct SavedBounds {
 /// One quit's worth of UI state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
+    #[serde(default)]
+    pub remote_host: Option<String>,
     pub version: u32,
     pub view: MainView,
     pub bounds: SavedBounds,
@@ -146,6 +148,7 @@ mod tests {
 
     fn sample() -> AppState {
         AppState {
+            remote_host: None,
             version: STATE_VERSION,
             view: MainView::Orchestration,
             bounds: SavedBounds {

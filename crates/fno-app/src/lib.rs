@@ -56,6 +56,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(5);
 const CHAT_PROBE_IDLE: Duration = Duration::from_secs(2);
 
 pub struct Options {
+    pub remote: Option<String>,
     pub session: Option<String>,
     /// None reads `app.font` from the global config, then the default.
     pub font: Option<String>,
@@ -355,6 +356,32 @@ pub fn run(opts: Options) -> i32 {
     }
     let session = resolve_session(opts.session.as_deref(), env_server().as_deref());
     let restored = app_state::state_path().and_then(|p| app_state::load(&p));
+    let remote = opts.remote.or_else(|| {
+        if opts.session.is_none() {
+            restored.as_ref().and_then(|s| s.remote_host.clone())
+        } else {
+            None
+        }
+    });
+    let target = match remote {
+        Some(name) => match hosts::host_store().load().map_err(|e| e.to_string()) {
+            Ok(hosts) => match hosts.into_iter().find(|host| host.name == name) {
+                Some(host) => link::Target::Remote {
+                    session: host.session.clone(),
+                    host,
+                },
+                None => {
+                    eprintln!("fno-app: paired host {name} was not found");
+                    return 1;
+                }
+            },
+            Err(error) => {
+                eprintln!("fno-app: {error}");
+                return 1;
+            }
+        },
+        None => link::Target::local(&session),
+    };
     let pinned = match opts.chat.as_deref().map(chat::resolve_key) {
         Some(None) => {
             eprintln!(
@@ -376,10 +403,13 @@ pub fn run(opts: Options) -> i32 {
         restored.as_ref().map(|s| s.view),
         config.as_ref(),
     );
+    if opts.probe && target.remote_name().is_some() {
+        return link::probe_target(&target, PROBE_BUDGET).0;
+    }
     match (opts.probe, pinned) {
         (true, Some(key)) => return chat::probe(&session, key, CHAT_PROBE_IDLE),
         (true, None) => return probe(&session),
-        (false, pinned) => window::run(session, view, pinned, font, font_size, restored),
+        (false, pinned) => window::run(target, view, pinned, font, font_size, restored),
     }
     0
 }

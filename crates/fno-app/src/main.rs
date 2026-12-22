@@ -9,6 +9,9 @@ struct Args {
     /// The mux session to attach to (default: FNO_SERVER, then `default`).
     #[arg(long)]
     session: Option<String>,
+    /// Watch a paired remote host.
+    #[arg(long)]
+    remote: Option<String>,
     /// The terminal font family. Overrides `app.font` in the global
     /// config, which the Settings page writes.
     #[arg(long)]
@@ -326,6 +329,7 @@ fn main() {
     };
     std::process::exit(fno_app::run(fno_app::Options {
         session: args.session,
+        remote: args.remote,
         font: args.font,
         font_size: args.font_size,
         probe: args.probe,
