@@ -61,8 +61,12 @@ impl Access {
                 .any(|i| i.email == login && i.scope == "*" && i.role == Role::Owner)
         })
     }
-    async fn login(&self, req: &Request<Body>) -> Result<String, (StatusCode, &'static str)> {
-        let h = req.headers();
+    async fn login(
+        &self,
+        h: &axum::http::HeaderMap,
+        peer: Option<std::net::SocketAddr>,
+        post: bool,
+    ) -> Result<String, (StatusCode, &'static str)> {
         let Some(login) = h
             .get("tailscale-user-login")
             .and_then(|v| v.to_str().ok())
@@ -73,12 +77,7 @@ impl Access {
                 "a sink token or invited tailnet login is required",
             ));
         };
-        if !self.loopback
-            || !req
-                .extensions()
-                .get::<ConnectInfo<std::net::SocketAddr>>()
-                .is_some_and(|p| p.0.ip().is_loopback())
-        {
+        if !self.loopback || !peer.is_some_and(|p| p.ip().is_loopback()) {
             return Err((
                 StatusCode::FORBIDDEN,
                 "phone login requires a loopback bind and peer",
@@ -94,7 +93,7 @@ impl Access {
                 "Host does not name this machine's tailnet name",
             ));
         }
-        browser_guard(h, req.method() == axum::http::Method::POST)?;
+        browser_guard(h, post)?;
         if !self.invited(&login) {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -127,7 +126,10 @@ fn browser_guard(h: &axum::http::HeaderMap, post: bool) -> Result<(), (StatusCod
     if (socket || (post && browser)) && !h.contains_key("origin") {
         return Err((StatusCode::FORBIDDEN, "Origin is required"));
     }
-    if crate::web_answer::same_origin(h).is_err() {
+    if h.get(axum::http::header::ORIGIN)
+        .is_some_and(|v| v.to_str().is_err())
+        || crate::web_answer::same_origin(h).is_err()
+    {
         return Err((StatusCode::FORBIDDEN, "Origin does not match Host"));
     }
     Ok(())
@@ -164,7 +166,16 @@ pub(super) async fn gate(
             Err(e) => return crate::attention_api::to_response(e),
         }
     } else {
-        match access.login(&req).await {
+        match access
+            .login(
+                req.headers(),
+                req.extensions()
+                    .get::<ConnectInfo<std::net::SocketAddr>>()
+                    .map(|p| p.0),
+                req.method() == axum::http::Method::POST,
+            )
+            .await
+        {
             Ok(login) => Caller::Phone(login),
             Err((code, text)) => {
                 return crate::attention_api::to_response((

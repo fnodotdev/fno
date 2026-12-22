@@ -1,6 +1,17 @@
 use super::*;
 use axum::body::Body;
 use axum::http::{HeaderValue, Request};
+async fn login(access: &Access, req: &Request<Body>) -> Result<String, (StatusCode, &'static str)> {
+    access
+        .login(
+            req.headers(),
+            req.extensions()
+                .get::<ConnectInfo<std::net::SocketAddr>>()
+                .map(|p| p.0),
+            req.method() == axum::http::Method::POST,
+        )
+        .await
+}
 
 #[tokio::test]
 async fn phone_login_checks_every_network_and_invite_boundary() {
@@ -21,7 +32,7 @@ async fn phone_login_checks_every_network_and_invite_boundary() {
     req.extensions_mut().insert(axum::extract::ConnectInfo(
         "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    assert!(access.login(&req).await.is_ok());
+    assert!(login(&access, &req).await.is_ok());
     for (key, value) in [
         ("host", "wrong.tail.ts.net"),
         ("origin", "https://foreign.test"),
@@ -31,7 +42,7 @@ async fn phone_login_checks_every_network_and_invite_boundary() {
         let saved = req.headers().get(key).cloned();
         req.headers_mut()
             .insert(key, HeaderValue::from_str(value).unwrap());
-        assert!(access.login(&req).await.is_err(), "{key}");
+        assert!(login(&access, &req).await.is_err(), "{key}");
         if let Some(saved) = saved {
             req.headers_mut().insert(key, saved);
         } else {
@@ -41,38 +52,37 @@ async fn phone_login_checks_every_network_and_invite_boundary() {
     req.extensions_mut().insert(axum::extract::ConnectInfo(
         "192.0.2.1:1234".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    assert!(access.login(&req).await.is_err());
+    assert!(login(&access, &req).await.is_err());
     req.extensions_mut().insert(axum::extract::ConnectInfo(
         "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    assert!(
-        Access::with_name(TrustedFile::Global(file.clone()), false, "demo.tail.ts.net")
-            .login(&req)
-            .await
-            .is_err()
-    );
+    let wide = Access::with_name(TrustedFile::Global(file.clone()), false, "demo.tail.ts.net");
+    assert!(login(&wide, &req).await.is_err());
     req.headers_mut()
         .insert("upgrade", HeaderValue::from_static("websocket"));
-    assert!(access.login(&req).await.is_err(), "socket requires Origin");
+    assert!(
+        login(&access, &req).await.is_err(),
+        "socket requires Origin"
+    );
     req.headers_mut().insert(
         "origin",
         HeaderValue::from_static("https://demo.tail.ts.net"),
     );
-    assert!(access.login(&req).await.is_ok());
+    assert!(login(&access, &req).await.is_ok());
     req.headers_mut().remove("upgrade");
     req.headers_mut().remove("origin");
     *req.method_mut() = axum::http::Method::POST;
     req.headers_mut()
         .insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
     assert!(
-        access.login(&req).await.is_err(),
+        login(&access, &req).await.is_err(),
         "browser POST requires Origin"
     );
     req.headers_mut().insert(
         "origin",
         HeaderValue::from_static("https://demo.tail.ts.net"),
     );
-    assert!(access.login(&req).await.is_ok());
+    assert!(login(&access, &req).await.is_ok());
     for rows in [
         "",
         "[[web.invites]]\nemail='operator@example.test'\nscope='demo-node'\nrole='owner'\n",
@@ -81,7 +91,7 @@ async fn phone_login_checks_every_network_and_invite_boundary() {
     ] {
         std::fs::write(&file, rows).unwrap();
         assert!(
-            access.login(&req).await.is_err(),
+            login(&access, &req).await.is_err(),
             "missing, scoped, lower role and malformed invites all refuse"
         );
     }
