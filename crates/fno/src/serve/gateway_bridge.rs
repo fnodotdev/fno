@@ -20,7 +20,7 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use super::gateway::{Lost, Pass};
+use super::gateway::{unreadable, Lost, Pass};
 use crate::proto::{self, err_code, ClientMsg, ServerMsg};
 
 /// How long the mux may take to accept a connection.
@@ -205,7 +205,7 @@ where
         }
         let entry = pass.entry("send");
         let (entry, reason) = match serde_json::from_slice::<ClientMsg>(&body) {
-            Err(e) => (entry, format!("unreadable message: {e}")),
+            Err(e) => (entry, unreadable("message", &e)),
             Ok(msg) => match route(&msg) {
                 Route::Forward => {
                     if let Err(e) = proto::write_msg(&mut mux, &msg).await {

@@ -17,8 +17,8 @@ const HTTPS_PORT: u16 = 443;
 
 #[derive(clap::Args)]
 pub struct PairArgs {
-    /// What the device may do; repeat or separate with commas. The gateway
-    /// carries reads only today, so a write it lists waits for one.
+    /// What the device may do; repeat or separate with commas. Only observe
+    /// does anything today: the gateway carries no writes yet.
     #[arg(long = "grant", value_delimiter = ',', default_value = "observe")]
     capabilities: Vec<Capability>,
     /// Where: *, project:<id or repo root>, folder:<path> or
@@ -49,6 +49,13 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
     let Some(host) = status.dns_name else {
         return fail("this machine has no tailnet name; run `fno config remote enable`");
     };
+    let routed = match tailnet.routes() {
+        Ok(routes) => routes.iter().any(|route| route.path == PATH),
+        Err(e) => return fail(e),
+    };
+    if !routed {
+        return fail("no device can reach this machine yet; run `fno config remote enable` first");
+    }
     let ticket = match offer(home, &host, args) {
         Ok(ticket) => ticket,
         Err(e) => return fail(e),

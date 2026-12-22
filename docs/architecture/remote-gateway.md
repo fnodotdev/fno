@@ -63,7 +63,7 @@ A phone the old door paired holds no capability. It keeps the door's four reads,
 
 ## The audit trail
 
-`~/.fno/agents/remote/audit.jsonl` gets one row for each offer, pairing, revoke, session open and refusal, from the gateway and the door alike. A row holds `ts`, `transport`, `device`, `action`, `capability`, `target`, `result` and `reason`. It never holds a key, a secret or what a device typed. At 8 MiB the file moves to `audit.jsonl.1`, over the one before it.
+`~/.fno/agents/remote/audit.jsonl` gets one row for each offer, pairing, revoke, session open and refusal, from the gateway and the door alike. `enable` checks the gateway by dialing it with a key nobody paired, so each run leaves one refused `handshake` row from an unknown device. A row holds `ts`, `transport`, `device`, `action`, `capability`, `target`, `result` and `reason`. It never holds a key, a secret or what a device typed. At 8 MiB the file moves to `audit.jsonl.1`, over the one before it.
 
 ## The seven states
 

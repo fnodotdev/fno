@@ -148,6 +148,12 @@ fn each_broken_step_names_its_state_and_fix() {
     let report = enable(&mut signed_out, &mut fresh, &mut FakeSinks::default());
     assert_eq!(report.state, RemoteState::NeedsLogin);
     assert_eq!(fresh.installs, 0);
+
+    // A gateway that never reports is a failure, not a slow start.
+    let mut up = FakeTailnet::up(NAME);
+    let report = enable(&mut up, &mut fresh, &mut FakeSinks::default());
+    assert_eq!((report.state, fresh.installs), (RemoteState::Failed, 1));
+    assert!(up.routes.is_empty(), "{:?}", up.routes);
 }
 
 // A rename moves the ntfy page address to the live name and leaves every

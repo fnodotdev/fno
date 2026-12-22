@@ -184,7 +184,12 @@ fn verdict(facts: &Facts) -> Option<(RemoteState, Option<Problem>)> {
     }
     if !facts.beating() {
         return match facts.beat_age_secs {
-            None if facts.installed => Some((RemoteState::Starting, None)),
+            None if facts.installed => broken(
+                RemoteState::Starting,
+                "gateway",
+                "installed, and it has not reported yet",
+                "run `fno config remote status` again in a minute; if this stays, read remote/gateway.log under the agents home",
+            ),
             _ => broken(
                 RemoteState::Failed,
                 "gateway",

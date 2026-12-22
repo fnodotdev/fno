@@ -466,6 +466,25 @@ async fn the_gateway_refuses_strangers_and_narrow_scopes() {
     .await;
     assert!(agents.iter().all(|a| a.pane_id.is_some()), "{agents:?}");
     assert!(backlog.is_empty());
+
+    // The registry places the chat in this session and this folder.
+    let folder = w.scratch.home_cwd();
+    let row = serde_json::json!({
+        "name": "chatty", "harness": "claude", "harness_session_id": CHAT,
+        "cwd": folder, "status": "live",
+        "mux": {"session": "main", "pane_id": w.pane},
+    });
+    let registry = serde_json::json!({"schema_version": 6, "agents": [row]});
+    std::fs::write(w.home.registry_json(), registry.to_string()).unwrap();
+    let chat = tail(PROTO_VERSION, 0);
+    for scope in [String::from("session:main"), format!("folder:{folder}")] {
+        let got = events(&mut w.device(&scope).mux(&chat).await, 4).await;
+        assert_eq!(got.len(), 4, "{scope}");
+    }
+    let beside = w.device(&format!("folder:{folder}-other"));
+    let reason = beside.refusal(mux(&chat)).await;
+    assert!(reason.contains("outside this device's scope"), "{reason}");
+
     let no_such = GatewayTarget::Mux {
         session: "../main".into(),
         first: Box::new(watch),

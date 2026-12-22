@@ -18,7 +18,10 @@ use crate::proto::session_link::GatewayTarget;
 use crate::serve::gateway_link::{GatewayLink, LinkError, DEFAULT_PORT, PATH};
 
 /// How long enable waits for a fresh gateway to beat.
+#[cfg(not(test))]
 const START_WAIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const START_WAIT: Duration = Duration::from_secs(1);
 const PROBE_BOUND: Duration = Duration::from_secs(5);
 
 /// Why the gateway did not install or answer.
@@ -229,7 +232,17 @@ pub fn enable(
         match gateway.install() {
             Ok(line) => {
                 changes.push(line);
-                wait_for_beat(gateway);
+                if !beats(gateway) {
+                    let problem = Problem {
+                        step: "gateway",
+                        detail: format!(
+                            "installed, and it did not report within {}s",
+                            START_WAIT.as_secs()
+                        ),
+                        fix: "read remote/gateway.log under the agents home, then run `fno config remote enable` again".into(),
+                    };
+                    return stopped(&facts, RemoteState::Failed, problem, changes);
+                }
             }
             Err(e) => {
                 let problem = Problem {
@@ -276,7 +289,8 @@ pub fn enable(
     report
 }
 
-fn wait_for_beat(gateway: &dyn Gateway) {
+/// Whether the gateway just installed reports within [`START_WAIT`].
+fn beats(gateway: &dyn Gateway) -> bool {
     let until = Instant::now() + START_WAIT;
     // The file can hold the beat of the process this install replaced.
     let fresh = |g: &dyn Gateway| {
@@ -286,6 +300,7 @@ fn wait_for_beat(gateway: &dyn Gateway) {
     while !fresh(gateway) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(250));
     }
+    fresh(gateway)
 }
 
 /// `fno config remote enable --off`: the route first, so nothing on the

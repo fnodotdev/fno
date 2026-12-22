@@ -114,7 +114,10 @@ async fn run(listener: TcpListener, home: AgentsHome) -> Result<(), door::DoorEr
             Ok((stream, _)) => {
                 let shared = shared.clone();
                 tokio::spawn(async move {
+                    // A refusal can name what the device sent, and a log is
+                    // read in a terminal.
                     let line = session(stream, &shared).await;
+                    let line = line.replace(char::is_control, " ");
                     eprintln!("fno mux serve --gateway: {line}");
                 });
             }
@@ -135,10 +138,20 @@ pub(super) enum Lost {
     Grant(#[from] GrantRefusal),
 }
 
+/// Why JSON from a device did not parse, by place and not by content:
+/// serde's own text quotes the input, and this goes to the audit trail.
+pub(super) fn unreadable(what: &str, e: &serde_json::Error) -> String {
+    format!(
+        "unreadable {what}: {:?} error at column {}",
+        e.classify(),
+        e.column()
+    )
+}
+
 /// Why a hello opened nothing.
 #[derive(Debug, thiserror::Error)]
 enum BadHello {
-    #[error("unreadable hello: {0}")]
+    #[error("{}", unreadable("hello", .0))]
     Unreadable(#[from] serde_json::Error),
     #[error(transparent)]
     Version(#[from] GatewayRefused),

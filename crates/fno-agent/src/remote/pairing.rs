@@ -309,9 +309,19 @@ fn redeem(
     Ok(offer.grant.clone())
 }
 
-/// The name a claim gives its device.
+/// The most characters of a device's own name the store keeps.
+const NAME_CHARS: usize = 64;
+
+/// The name a claim gives its device, safe to print: the device chose it,
+/// and `devices` writes it to a terminal.
 fn claimed_name(claim: &[u8]) -> Option<String> {
-    serde_json::from_slice::<PairClaim>(claim).ok()?.name
+    let name = serde_json::from_slice::<PairClaim>(claim).ok()?.name?;
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_CHARS)
+        .collect();
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// Decide one handshake against the store. A paired key passes whatever it
