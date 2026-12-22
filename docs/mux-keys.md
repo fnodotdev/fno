@@ -53,7 +53,7 @@ The panel opens from the bell at the far right of the sideline's top row or with
 
 ## Sideline state glyphs
 
-The sideline's lattice uses one glyph per worker state: `●` working, `○` idle, `▲` blocked, `✓` done but unseen, `✗` exited, `?` unmeasured, and `∅` empty (a live pane with no command started or completed). Color and emphasis reinforce the glyph; the glyph alone identifies the state. The mapping lives in `lattice_style` in `crates/fno/src/ui/lattice.rs`.
+Each sideline worker state has a glyph: `●` working, `○` idle, `▲` blocked, `✓` done but unseen, `✗` exited, `?` unmeasured, and `∅` empty. Empty means a live pane with no command started or completed. Color and emphasis reinforce each glyph. The glyph alone identifies the state. The mapping lives in `lattice_style` in `crates/fno/src/ui/lattice.rs`.
 
 ## Resizing splits
 
