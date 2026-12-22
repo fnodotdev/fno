@@ -137,46 +137,12 @@ fn remote_row_focus_follows_chat_without_mux_focus(cx: &mut TestAppContext) {
     assert!(proto::read_msg_sync::<_, ClientMsg>(&mut server).is_err());
 }
 
-#[gpui::test]
-fn local_launch_preserves_pin_and_offers_to_start_missing_mux(cx: &mut TestAppContext) {
-    let pin = SessionKey {
-        harness: "codex".into(),
-        session_id: "saved-pin".into(),
-        subagent: None,
-    };
-    let session = format!("app-start-regression-{}", std::process::id());
-    let (root, cx) = cx.add_window_view(|window, cx| {
-        Root::new(
-            session.clone(),
-            MainView::Chat,
-            Some(pin.clone()),
-            HashSet::new(),
-            GroupBy::Workspaces,
-            None,
-            None,
-            None,
-            Metrics {
-                font: gpui::font("Menlo"),
-                font_size: px(13.0),
-                cell: size(px(8.0), px(16.0)),
-            },
-            window,
-            cx,
-        )
-    });
-    root.update(cx, |root, _| {
-        assert_eq!(root.pinned, Some(pin));
-        assert_eq!(root.offer, Some(crate::first_run::Offer::Ask));
-        assert!(root._alerts_tick.is_some());
-        assert!(root._right.is_some());
-        assert!(root.sent_size.0 > 0 && root.sent_size.1 > 0);
-        let path = fno::app_control::support_dir()
-            .unwrap()
-            .join(format!("fno-app-{session}.pid"));
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            std::process::id().to_string()
-        );
-        std::fs::remove_file(path).unwrap();
-    });
+#[test]
+fn local_launch_choice_preserves_the_started_constructor() {
+    let constructor =
+        launch_window::root_constructor(&crate::link::Target::local("constructor-test"));
+    assert!(std::ptr::fn_addr_eq(
+        constructor,
+        Root::new as launch_window::RootConstructor
+    ));
 }

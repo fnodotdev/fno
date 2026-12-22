@@ -188,7 +188,7 @@ pub(super) fn build_root(
     cx: &mut Context<Root>,
 ) -> Root {
     let remote = target.remote_name().is_some();
-    let build = if remote { Root::unstarted } else { Root::new };
+    let build = root_constructor(target);
     let session = target.session().to_owned();
     let mut root = build(
         session.clone(),
@@ -217,4 +217,26 @@ pub(super) fn build_root(
         }
     }
     root
+}
+
+pub(super) type RootConstructor = fn(
+    String,
+    MainView,
+    Option<SessionKey>,
+    HashSet<String>,
+    GroupBy,
+    Option<f32>,
+    Option<f32>,
+    Option<f32>,
+    Metrics,
+    &mut Window,
+    &mut Context<Root>,
+) -> Root;
+
+pub(super) fn root_constructor(target: &crate::link::Target) -> RootConstructor {
+    if target.remote_name().is_some() {
+        Root::unstarted
+    } else {
+        Root::new
+    }
 }
