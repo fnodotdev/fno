@@ -128,6 +128,10 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
         "One use, valid {} minutes. The device must be on this tailnet.",
         args.ttl_minutes
     );
+    await_owner_confirmation(home, &ticket)
+}
+
+fn await_owner_confirmation(home: &AgentsHome, ticket: &pairing::Ticket) -> i32 {
     loop {
         if PAIR_INTERRUPTED.load(Ordering::SeqCst) {
             return fail("pairing cancelled");
@@ -161,7 +165,9 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
                 let mut answer = String::new();
                 let result = std::io::stdin().read_line(&mut answer).map(|_| answer);
                 if send.send(result).is_err() {
-                    return;
+                    eprintln!(
+                        "fno config remote: pairing input arrived after the confirmation ended"
+                    );
                 }
             });
             let yes = loop {
