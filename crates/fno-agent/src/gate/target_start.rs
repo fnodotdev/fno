@@ -1352,7 +1352,14 @@ fn rebind_manifest_content_for_successor(
     {
         return None;
     }
-    let fields = [
+    let (harness, other) = if legacy == "codex_thread_id" {
+        ("codex", "claude_session_id")
+    } else {
+        ("claude", "codex_thread_id")
+    };
+    let mut fields = vec![
+        ("harness", harness.to_string()),
+        (other, "null".to_string()),
         ("harness_session_id", successor.to_string()),
         (legacy, successor.to_string()),
         ("owner_pid", pid.to_string()),
@@ -1365,7 +1372,8 @@ fn rebind_manifest_content_for_successor(
     let mut out = String::with_capacity(content.len() + 128);
     for line in content.split_inclusive('\n') {
         let key = line.split_once(':').map(|(key, _)| key.trim());
-        if let Some((key, value)) = fields.iter().find(|(field, _)| Some(*field) == key) {
+        if let Some(index) = fields.iter().position(|(field, _)| Some(*field) == key) {
+            let (key, value) = fields.remove(index);
             out.push_str(&format!("{key}: {value}"));
             if line.ends_with('\n') {
                 out.push('\n');
@@ -1373,6 +1381,14 @@ fn rebind_manifest_content_for_successor(
         } else {
             out.push_str(line);
         }
+    }
+    if !fields.is_empty() {
+        let missing = fields
+            .into_iter()
+            .map(|(key, value)| format!("{key}: {value}\n"))
+            .collect::<String>();
+        let insert = if out.starts_with("---\n") { 4 } else { 0 };
+        out.insert_str(insert, &missing);
     }
     Some(out)
 }
