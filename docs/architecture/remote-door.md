@@ -36,7 +36,7 @@ Each frame the phone sends is one daemon request, `{"id": n, "method": "...", "p
 
 ## The offer
 
-`fno-remote://<tailnet-dns>:<port>#<blob>`. The blob is base64url without padding over 72 bytes. First comes the door's 32-byte public key, then a 32-byte one-time secret. Last is the expiry, an 8-byte big-endian unix time. The Mac stores only the secret's SHA-256. The first successful pairing marks it used.
+`fno-remote://<tailnet-dns>:<port>#<blob>`. The blob is base64url without padding over 72 bytes. First comes the door's 32-byte public key, then a 32-byte one-time secret. Last is the expiry, an 8-byte big-endian unix time. The Mac stores only the secret's SHA-256. The first successful pairing marks it used. The door refuses an offer that carries a gateway grant and does not consume it. Gateway offers require owner confirmation through the gateway. Door offers carry no gateway grant and keep their existing pairing flow.
 
 ## The allow list
 
@@ -45,6 +45,8 @@ Each frame the phone sends is one daemon request, `{"id": n, "method": "...", "p
 ## The threat model
 
 WireGuard already encrypts tailnet traffic and names the device. Noise IK adds what the tailnet login cannot give. Each phone holds its own key in its keychain. A revoke drops one phone and leaves the tailnet alone. A tailnet peer that holds no paired key reaches the door and gets a refusal, nothing more. A lost phone is revoked by id. The door reads the store on every request, so an open session on that phone ends at its next request. The door's key and the device store are mode 0600 under a 0700 directory, and the door refuses to read either at a looser mode.
+
+A process running as the same operating-system user can edit the device store or use local sockets. Pairing checks do not protect against that process.
 
 ## What the phone client needs
 
