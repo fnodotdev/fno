@@ -47,7 +47,7 @@ async fn sealed_frame_opens_exactly_and_sessions_differ() {
     for _ in 0..2 {
         // Both writes are the first transport message (nonce 0), so only
         // the session keys differ between them.
-        let (mut dev, _door) = pair_up(&daemon, &device).await;
+        let (dev, _door) = pair_up(&daemon, &device).await;
         let mut out = vec![0u8; 64];
         let m = dev.noise.state().write_message(b"same", &mut out).unwrap();
         sealed.push(out.get(..m).unwrap().to_vec());
