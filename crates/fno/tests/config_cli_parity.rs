@@ -227,19 +227,19 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "backlog_empty_object",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_empty",
         },
         Case {
             name: "backlog_rows",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_rows",
         },
         Case {
             name: "backlog_list_shape",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_list",
         },
