@@ -3030,6 +3030,7 @@ fn wheel(view: &mut View, rep: crate::mouse::MouseReport) {
                 -(WHEEL_ROWS as isize)
             };
             d.popup.scroll_by(delta);
+            d.popup.clamp_sel_to_view(view.term);
         }
         return;
     }
