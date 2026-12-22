@@ -8,10 +8,10 @@ Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow
 
 1. Run `fno config remote enable`. It checks Tailscale, installs the gateway as a launchd agent, routes `/gateway` to it and dials it once. A second run changes nothing on a healthy machine and repairs a broken one.
 2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes. The command needs a terminal on stdin and stdout and refuses an agent harness. `--grant` and `--scope` narrow what the device gets.
-3. Keep `pair` open. Compare the six-digit code on the device with the code in the terminal. Read the capabilities and scopes. The device name is unverified. Answer `y` only for the device you intend to pair. Enter or `n` refuses the request. No device or new grant is stored before confirmation.
+3. Keep `pair` open. Compare the six-digit code on the device with the code in the terminal. Read the capabilities and scopes. The device name is unverified. Answer `y` only for the device you intend to pair. Enter or `n` refuses the request. The command discards input typed before the prompt and prints the result after confirmation. No device or new grant is stored before confirmation.
 4. When a device cannot connect, read `fno config remote status`. It names the broken step and the command that fixes it.
 
-`fno config remote devices` lists each device with its grant, its scope and its last contact. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
+`fno config remote devices` lists each device with its live grant, its scope and its last contact. It marks unconfirmed records. Stored capabilities beyond the live grant do not appear as available. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
 
 On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init system, then run `enable` for the route.
 
