@@ -33,7 +33,7 @@ impl World {
         let script = scratch.0.join("mail");
         std::fs::write(
             &script,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$ACT_CALLS\"\nfor arg do last=$arg; done\nif [ \"$last\" = inflight ]; then touch \"$ACT_STARTED\"; while [ ! -f \"$ACT_RELEASE\" ]; do sleep 0.05; done; fi\necho queued\nexit 14\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$ACT_CALLS\"\nfor arg do last=$arg; done\ncase \"$last\" in signal) kill -TERM $$;; timeout) exec sleep 30;; esac\nif [ \"$last\" = inflight ]; then touch \"$ACT_STARTED\"; while [ ! -f \"$ACT_RELEASE\" ]; do sleep 0.05; done; fi\necho queued\nexit 14\n",
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -192,6 +192,22 @@ async fn message_allowed() {
     )
     .unwrap();
     assert_eq!(ch.act(&crashed).await.unwrap(), ActReply::Unknown);
+    for outcome in ["signal", "timeout"] {
+        let mut uncertain = message();
+        uncertain.id = outcome.into();
+        if let GatewayAct::Message { text, .. } = &mut uncertain.act {
+            *text = outcome.into();
+        }
+        assert_eq!(
+            timeout(BOUND, ch.act(&uncertain)).await.unwrap().unwrap(),
+            ActReply::Unknown
+        );
+        drop(ch);
+        ch = w.open(&d).await;
+        assert_eq!(ch.act(&uncertain).await.unwrap(), ActReply::Unknown);
+        let calls = std::fs::read_to_string(w.scratch.0.join("calls")).unwrap();
+        assert_eq!(calls.lines().filter(|s| *s == outcome).count(), 1);
+    }
     pairing::revoke(
         &w.home,
         &pairing::device_id(&d.key.public),
@@ -238,15 +254,17 @@ async fn answer_refused() {
 #[tokio::test]
 async fn answer_allowed() {
     let w = World::new("act-answer");
+    let registry = serde_json::json!({"schema_version":6,"agents":[{"name":"worker","harness":"claude","harness_session_id":"s1","cwd":"/repo/fno","status":"live","mux":{"session":"main","pane_id":"%1"}}]});
+    std::fs::write(w.home.registry_json(), registry.to_string()).unwrap();
     let path = w.scratch.0.join("questions.jsonl");
     for (id, subject) in [
         ("q-act", "choose"),
         ("q-permission", "worker permission ask request"),
     ] {
-        let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":id,"subject":subject,"question":"pick one","ask":"pick one","session_id":"s1","cwd":"/repo/fno","asker":"worker","node":"x-1","options":["a","b"]}});
+        let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":id,"subject":subject,"question":"pick one","ask":"pick one","session_id":"s1","context":{"harness":"claude"},"cwd":"/repo/fno","asker":"worker","node":"x-1","options":["a","b"]}});
         fno_agent::event_store::append_envelope(&path, &row.to_string(), None).unwrap();
     }
-    let d = w.device(vec![Capability::Answer], "*");
+    let d = w.device(vec![Capability::Answer], "session:main");
     let mut ch = w.open(&d).await;
     let req = ActRequest {
         id: "answer-1".into(),
@@ -255,8 +273,9 @@ async fn answer_allowed() {
             option: 2,
         },
     };
+    let reply = ch.act(&req).await.unwrap();
     assert!(matches!(
-        ch.act(&req).await.unwrap(),
+        &reply,
         ActReply::Done {
             receipt: ActReceipt::Answered(_)
         }
@@ -291,6 +310,12 @@ async fn answer_allowed() {
     assert_eq!(row.data.sink, "remote");
     assert_eq!(row.data.device, pairing::device_id(&d.key.public));
     assert_eq!(row.data.option, 2);
+    let close = serde_json::json!({"ts":"2026-12-22T00:01:00Z","type":"operator_question_closed","source":"test","data":{"question_id":"q-act","answer":"b"}});
+    fno_agent::event_store::append_envelope(&path, &close.to_string(), None).unwrap();
+    std::fs::remove_file(w.home.registry_json()).unwrap();
+    drop(ch);
+    let mut ch = w.open(&d).await;
+    assert_eq!(ch.act(&req).await.unwrap(), reply);
 }
 
 #[tokio::test]

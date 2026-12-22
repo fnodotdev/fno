@@ -91,6 +91,11 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
     if !device.capabilities.contains(&cap) {
         return refused(format!("missing capability {cap}"));
     }
+    match ledger::replay(home, id, &req.id, &req.act, pairing::now_unix()) {
+        Ok(Some(reply)) => return reply,
+        Ok(None) => (),
+        Err(e) => return refused(e),
+    }
     let target = match target_of(&req.act, device.scopes.contains(&Scope::All)).await {
         Ok(target) => target,
         Err(reason) => return refused(reason),
@@ -229,6 +234,7 @@ async fn run_door(id: &str, act: &GatewayAct) -> ActReply {
                     receipt: ActReceipt::Queued(r),
                 },
                 MailVerdict::Refused(r) => refused(r),
+                MailVerdict::Unknown => ActReply::Unknown,
             }
         }
         GatewayAct::Answer { item, option } => {

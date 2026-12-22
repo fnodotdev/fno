@@ -37,6 +37,42 @@ enum State {
     Finished { at: u64, reply: ActReply },
 }
 
+fn saved_reply(
+    rows: &[Row],
+    device: &str,
+    id: &str,
+    digest: &str,
+    now: u64,
+) -> Result<Option<ActReply>, LedgerError> {
+    let Some(row) = rows.iter().find(|r| {
+        r.device == device
+            && r.id == id
+            && !matches!(&r.state, State::Finished {at, ..} if now.saturating_sub(*at) > KEEP)
+    }) else {
+        return Ok(None);
+    };
+    if row.digest != digest {
+        return Err(LedgerError::Changed);
+    }
+    Ok(Some(match &row.state {
+        State::Started => ActReply::Unknown,
+        State::Finished { reply, .. } => reply.clone(),
+    }))
+}
+
+/// Read a durable receipt before resolving a target that may already have closed.
+pub fn replay(
+    home: &AgentsHome,
+    device: &str,
+    id: &str,
+    act: &GatewayAct,
+    now: u64,
+) -> Result<Option<ActReply>, LedgerError> {
+    let digest = digest(act)?;
+    let _lock = pairing::lock_remote(home)?;
+    saved_reply(&load(home)?, device, id, &digest, now)
+}
+
 fn digest(act: &GatewayAct) -> Result<String, LedgerError> {
     Ok(blake3::hash(&serde_json::to_vec(act)?).to_hex().to_string())
 }
@@ -66,14 +102,8 @@ pub fn begin(
     rows.retain(
         |r| !matches!(&r.state, State::Finished { at, .. } if now.saturating_sub(*at) > KEEP),
     );
-    if let Some(row) = rows.iter().find(|r| r.device == device && r.id == id) {
-        if row.digest != digest {
-            return Err(LedgerError::Changed);
-        }
-        return Ok(Begin::Replay(match &row.state {
-            State::Started => ActReply::Unknown,
-            State::Finished { reply, .. } => reply.clone(),
-        }));
+    if let Some(reply) = saved_reply(&rows, device, id, &digest, now)? {
+        return Ok(Begin::Replay(reply));
     }
     rows.push(Row {
         device: device.into(),
@@ -103,6 +133,9 @@ pub fn finish(
     if row.digest != digest {
         return Err(LedgerError::Changed);
     }
+    if matches!(reply, ActReply::Unknown) {
+        return Ok(());
+    }
     if matches!(row.state, State::Started) {
         row.state = State::Finished {
             at: now,
@@ -125,6 +158,7 @@ mod tests {
             item: "q-test".into(),
             option: 2,
         };
+        assert_eq!(replay(&home, "device", "request", &act, 1).unwrap(), None);
         assert_eq!(
             begin(&home, "device", "request", &act, 1).unwrap(),
             Begin::Run
@@ -139,7 +173,11 @@ mod tests {
         finish(&home, "device", "request", &act, &reply, 3).unwrap();
         assert_eq!(
             begin(&home, "device", "request", &act, 4).unwrap(),
-            Begin::Replay(reply)
+            Begin::Replay(reply.clone())
+        );
+        assert_eq!(
+            replay(&home, "device", "request", &act, 4).unwrap(),
+            Some(reply)
         );
         let changed = fno_proto::session_link::GatewayAct::Answer {
             item: "q-test".into(),
@@ -149,5 +187,22 @@ mod tests {
             begin(&home, "device", "request", &changed, 4),
             Err(LedgerError::Changed)
         ));
+        assert!(matches!(
+            replay(&home, "device", "request", &changed, 4),
+            Err(LedgerError::Changed)
+        ));
+        assert_eq!(
+            begin(&home, "device", "uncertain", &act, 4).unwrap(),
+            Begin::Run
+        );
+        finish(&home, "device", "uncertain", &act, &ActReply::Unknown, 5).unwrap();
+        assert_eq!(
+            replay(&home, "device", "uncertain", &act, KEEP + 6).unwrap(),
+            Some(ActReply::Unknown)
+        );
+        assert_eq!(
+            replay(&home, "device", "request", &act, KEEP + 6).unwrap(),
+            None
+        );
     }
 }
