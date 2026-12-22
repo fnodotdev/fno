@@ -87,6 +87,14 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert_eq!(root.main, MainView::Terminal);
         assert!(root.notice.as_deref().unwrap().contains("only watches"));
     });
+    root.update(cx, |root, cx| {
+        root.switch_target(crate::link::Target::local("board-return-test"), cx);
+        assert!(
+            root.poller.is_some(),
+            "returning to This Mac starts an immediate board read"
+        );
+        assert!(root._hq.is_some());
+    });
     assert!(proto::read_msg_sync::<_, ClientMsg>(&mut server).is_err());
 }
 
