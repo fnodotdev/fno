@@ -6,6 +6,7 @@ use fno::proto::session_link::{ActReceipt, ActReply, ActRequest, GatewayAct, Gat
 use fno::serve::gateway_link::{GatewayLink, PATH};
 use fno_agent::paths::AgentsHome;
 use fno_agent::remote::{
+    audit::{Entry, Outcome},
     channel::{self, Keypair},
     door::{self, DoorStatus},
     grant::{Capability, Grant},
@@ -238,13 +239,13 @@ async fn answer_refused() {
 async fn answer_allowed() {
     let w = World::new("act-answer");
     let path = w.scratch.0.join("questions.jsonl");
-    let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-act","question":"pick one","ask":"pick one","session_id":"s1","cwd":"/repo/fno","asker":"worker","node":"x-1","options":["a","b"]}});
-    let seeded = fno_agent::event_store::append_envelope(&path, &row.to_string(), None);
-    let mut permission = row.clone();
-    permission["data"]["question_id"] = serde_json::json!("q-permission");
-    permission["data"]["subject"] = serde_json::json!("worker permission ask request");
-    fno_agent::event_store::append_envelope(&path, &permission.to_string(), None).unwrap();
-    seeded.unwrap();
+    for (id, subject) in [
+        ("q-act", "choose"),
+        ("q-permission", "worker permission ask request"),
+    ] {
+        let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":id,"subject":subject,"question":"pick one","ask":"pick one","session_id":"s1","cwd":"/repo/fno","asker":"worker","node":"x-1","options":["a","b"]}});
+        fno_agent::event_store::append_envelope(&path, &row.to_string(), None).unwrap();
+    }
     let d = w.device(vec![Capability::Answer], "*");
     let mut ch = w.open(&d).await;
     let req = ActRequest {
@@ -272,14 +273,24 @@ async fn answer_allowed() {
         .unwrap();
     assert!(matches!(denied,ActReply::Refused{reason} if reason.contains("permission")));
     let raw = fno_agent::event_store::journal_text(&path, &["attention_answer"]);
-    let rows: Vec<serde_json::Value> = raw
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        sink: String,
+        device: String,
+        option: u32,
+    }
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: Answer,
+    }
+    let mut rows = raw
         .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["data"]["sink"], "remote");
-    assert_eq!(rows[0]["data"]["device"], pairing::device_id(&d.key.public));
-    assert_eq!(rows[0]["data"]["option"], 2);
+        .map(|line| serde_json::from_str::<Envelope>(line).unwrap());
+    let row = rows.next().expect("the allowed answer landed");
+    assert!(rows.next().is_none(), "the permission ask wrote no answer");
+    assert_eq!(row.data.sink, "remote");
+    assert_eq!(row.data.device, pairing::device_id(&d.key.public));
+    assert_eq!(row.data.option, 2);
 }
 
 #[tokio::test]
@@ -313,6 +324,6 @@ async fn revoke_does_not_recall_an_act_inside_the_door() {
     let raw = std::fs::read_to_string(w.home.remote_audit_jsonl()).unwrap();
     assert!(raw
         .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .any(|r| r["action"] == "act" && r["result"] == "ok"));
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .any(|r| r.action == "act" && r.result == Outcome::Ok));
 }

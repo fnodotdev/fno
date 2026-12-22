@@ -511,6 +511,23 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
 
 #[test]
 fn remote_answer_stamps_the_device_without_minting_law() {
+    #[derive(serde::Deserialize)]
+    struct Envelope<T> {
+        data: T,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        sink: String,
+        device: String,
+        option: u32,
+        authority: String,
+        superseded: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        question_id: Option<String>,
+    }
     let (dir, _root, mut args) = door_setup("needs_remote_answer_");
     let cwd = dir.path().join("repo");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -530,45 +547,40 @@ fn remote_answer_stamps_the_device_without_minting_law() {
         &crate::provider_cap::questions_path(&home),
         &["attention_answer"],
     );
-    let rows: Vec<Value> = raw
+    let rows: Vec<Envelope<Answer>> = raw
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let row = rows
         .iter()
-        .find(|row| row["data"]["item_id"] == "q-door")
+        .find(|row| row.data.item_id == "q-door")
         .unwrap();
-    assert_eq!(row["data"]["sink"], "remote");
-    assert_eq!(row["data"]["device"], "paired-phone");
-    assert_eq!(row["data"]["option"], 2);
-    assert_eq!(row["data"]["authority"], "sink");
+    assert_eq!(row.data.sink, "remote");
+    assert_eq!(row.data.device, "paired-phone");
+    assert_eq!(row.data.option, 2);
+    assert_eq!(row.data.authority, "sink");
     let decisions = crate::event_store::journal_text(
         &crate::decision_index::default_state_path("decisions.jsonl"),
         &["operator_decision"],
     );
     assert!(!decisions
         .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|row| row["data"]["question_id"] == "q-door"));
+        .filter_map(|line| serde_json::from_str::<Envelope<Decision>>(line).ok())
+        .any(|row| row.data.question_id.as_deref() == Some("q-door")));
     args.option = Some(1);
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
     let raw = crate::event_store::journal_text(
         &crate::provider_cap::questions_path(&home),
         &["attention_answer"],
     );
-    let rows: Vec<Value> = raw
+    let rows: Vec<Envelope<Answer>> = raw
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row["data"]["superseded"] == false)
-            .count(),
-        1
-    );
+    assert_eq!(rows.iter().filter(|row| !row.data.superseded).count(), 1);
     assert!(rows
         .iter()
-        .any(|row| row["data"]["superseded"] == true && row["data"]["option"] == 1));
+        .any(|row| row.data.superseded && row.data.option == 1));
 }
 
 #[test]
