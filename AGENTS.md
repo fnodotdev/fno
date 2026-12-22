@@ -34,7 +34,7 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
 ### No local compile: read each new crate path, serde default and import scope against its definition
-Before push, verify each new `crate::<mod>` against `lib.rs` re-exports, every `#[serde(default)]` field and container against `Default`, and every helper name in that helper's own imports (`use` inside one fn does not reach siblings). Read each check; rustc rejects all three.
+Before push, verify each new `crate::<mod>` against `lib.rs` re-exports. Check every `#[serde(default)]` field and container against `Default`. Check each helper name in that helper's own imports. A `use` inside one fn does not reach siblings. Rustc rejects all three.
 - specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830, crates/fno-agent/src/gate/pr_status_facts.rs:231
 - graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
 - added: 2026-12-06
