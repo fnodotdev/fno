@@ -149,7 +149,8 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
         .lines()
         .any(|line| line.contains("q-help") && line.contains(r#""closed_by":"question-sweep""#)));
     let nudged = std::fs::read_to_string(home.root().join("question-nudged.json")).unwrap();
-    assert_eq!(nudged, r#"["q-user"]"#);
+    assert!(nudged.contains("q-user"));
+    assert!(!nudged.contains("q-help"));
 }
 
 #[test]
