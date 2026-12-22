@@ -15,6 +15,7 @@ pub mod audit;
 pub mod channel;
 pub mod door;
 pub mod grant;
+pub mod hosts;
 pub mod keeper;
 pub mod pairing;
 
