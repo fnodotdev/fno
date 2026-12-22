@@ -718,11 +718,11 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
 }
 
 /// Repository root for daemon arms: never inherit the daemon's own cwd.
-pub(crate) fn daemon_repo_root() -> Result<std::path::PathBuf, String> {
+pub(crate) fn daemon_repo_root() -> Result<std::path::PathBuf, &'static str> {
     let pinned = std::env::var_os("FNO_REPO_ROOT")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
-    daemon_repo_root_from(pinned, workspace_bank_root()).map_err(str::to_string)
+    daemon_repo_root_from(pinned, workspace_bank_root())
 }
 
 pub(crate) fn daemon_repo_root_from(

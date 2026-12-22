@@ -657,7 +657,11 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             std::time::Duration::from_secs(86400),
         );
         if let Some(state) = home.root().parent() {
-            match crate::evals::daemon_repo_root().and_then(|repo| daily(state, &repo)) {
+            let result = match crate::evals::daemon_repo_root() {
+                Ok(repo) => daily(state, &repo),
+                Err(error) => Err(error.to_owned()),
+            };
+            match result {
                 Ok(_) => {
                     failures.store(0, Ordering::SeqCst);
                     stamp_daily(&stamp);

@@ -395,12 +395,7 @@ fn labels_spawn_argv(name: &str, prompt: &str, cwd: &Path) -> Result<Vec<String>
     crate::reader_route::reader_tools_argv(name, prompt, cwd, JUDGE_TIMEOUT_S, &route, &extra_owned)
 }
 
-fn spawn_judge(name: &str, prompt: &str) -> Result<(String, String), String> {
-    let cwd = crate::evals::canonical_repo_root();
-    spawn_judge_at(&cwd, name, prompt)
-}
-
-fn spawn_judge_at(cwd: &Path, name: &str, prompt: &str) -> Result<(String, String), String> {
+fn spawn_judge(cwd: &Path, name: &str, prompt: &str) -> Result<(String, String), String> {
     let argv = labels_spawn_argv(name, prompt, cwd).map_err(|e| e.to_string())?;
     let (code, out, err) = crate::blueprint_judge::headless_spawn(&argv, JUDGE_TIMEOUT_S + 30)?;
     if code != 0 {
@@ -566,7 +561,7 @@ fn max_sessions(repo: &Path) -> usize {
 
 fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
     score(state, now_ms(), max_sessions(repo), &|name, prompt| {
-        spawn_judge_at(repo, name, prompt)
+        spawn_judge(repo, name, prompt)
     })
 }
 
@@ -1167,7 +1162,11 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             std::time::Duration::from_secs(86400),
         );
         if let Some(state) = home.root().parent() {
-            match crate::evals::daemon_repo_root().and_then(|repo| daily(state, &repo)) {
+            let result = match crate::evals::daemon_repo_root() {
+                Ok(repo) => daily(state, &repo),
+                Err(error) => Err(error.to_owned()),
+            };
+            match result {
                 Ok(_) => crate::evals_traces::stamp_daily(&stamp),
                 Err(e) => {
                     eprintln!("eval labels: {e}");
