@@ -2594,16 +2594,22 @@ impl Probes for RealProbes {
         // clear, held, or unreadable. The probe reads the PR's head ref
         // through the trait's gh read and answers IN PROCESS (d-e11b2b3e:
         // the seam crossing to the Python command retires with the Python leg).
-        let read = self.run_gh(
+        let read = crate::gate::pr_push::gh_api(
+            "gh",
             cwd,
-            &[
-                "pr".to_string(),
-                "view".to_string(),
-                pr.to_string(),
-                "--json".to_string(),
-                "headRefName,headRefOid,state".to_string(),
-            ],
-        );
+            &format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
+            &[],
+        )
+        .map(|body| {
+            let rest: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let normalized = serde_json::json!({
+                "headRefName": rest.pointer("/head/ref").cloned().unwrap_or(Value::Null),
+                "headRefOid": rest.pointer("/head/sha").cloned().unwrap_or(Value::Null),
+                "state": rest.get("state").cloned().unwrap_or(Value::Null),
+            });
+            (true, normalized.to_string())
+        })
+        .map_err(|error| error.to_string());
         let pr_json: Value = match read {
             Ok((true, stdout)) => serde_json::from_str(&stdout).unwrap_or(Value::Null),
             Ok((false, stdout)) => {
