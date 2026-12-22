@@ -213,6 +213,8 @@ impl Root {
             self.palette = Palette::from_theme(&fno::theme::Theme::default_for(self.light));
         } else {
             self.start_board_poll(cx);
+            self.start_plugins(cx);
+            self._right = Some(right_pane::start(cx));
         }
         record_ui_state(self, cx);
         self.dial_target(cx);
@@ -225,7 +227,7 @@ impl Root {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Link::connect_target(&target, 0, 0) })
+                .spawn(async move { Link::connect_target(&target, 24, 80) })
                 .await;
             let _ = this.update(cx, |root, cx| {
                 root.adopt_target_link(generation, result, cx);
