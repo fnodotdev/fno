@@ -1343,7 +1343,7 @@ impl<'a> NodeIndex<'a> {
                 for edge in [Edge::Parent, Edge::ContainedIn, Edge::BlockedBy] {
                     let ids = row.edge_ids(edge);
                     for (i, target) in ids.iter().enumerate() {
-                        if !ids[..i].contains(target) {
+                        if !ids.iter().take(i).any(|prior| prior == target) {
                             index
                                 .reverse
                                 .entry((edge.field(), *target))
