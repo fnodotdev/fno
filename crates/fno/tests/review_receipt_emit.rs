@@ -166,3 +166,27 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     refused(&rig.emit(&second, "feature/x"), "no receipt for this head");
     assert_eq!(rig.rows(), 1, "a new commit voids the old receipt");
 }
+
+#[test]
+fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
+    let rig = rig();
+    let first = rig.commit("b.txt", "two\n");
+    assert!(rig.fno(&["do", "review", "read"]).status.success());
+    let emitted = rig.emit(&first, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("main-change.txt", "upstream\n");
+    rig.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let base = rig.git(&["rev-parse", "HEAD"]);
+    rig.commit("c.txt", "three\n");
+    let read = rig.fno(&["do", "review", "read"]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    assert!(stderr(&read).contains(&format!("base {base} files 1")));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("upstream"));
+    let head = rig.git(&["rev-parse", "HEAD"]);
+    let emitted = rig.emit(&head, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("d.txt", "four\n");
+    let delta = rig.fno(&["do", "review", "read"]);
+    assert!(delta.status.success(), "{}", stderr(&delta));
+    assert!(stderr(&delta).contains(&format!("base {head} files 1")));
+}

@@ -294,24 +294,59 @@ pub struct FoldOutcome {
 /// failure (timeout, nonzero exit, unparseable JSON) - the caller shows the
 /// degraded notice; `Some(vec)` (possibly empty) is a clean fold.
 pub async fn fold_now(since_epoch: &str) -> Option<Vec<FoldItem>> {
-    let mut command =
-        crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
-    command
-        .args(["needs", "--since-epoch", since_epoch, "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Dropped on timeout; kill_on_drop reaps the child so a slow fold can't
-        // orphan a process on each overlay open.
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let output = tokio::time::timeout(SHELLOUT_TIMEOUT, fut)
-        .await
-        .ok()?
-        .ok()?;
-    if !output.status.success() {
+    let cwd = std::env::current_dir().ok();
+    let since = since_epoch.parse::<u64>();
+    let read = crate::agents_view::daemon_first(
+        SHELLOUT_TIMEOUT,
+        async {
+            match (&cwd, since) {
+                (Some(cwd), Ok(since)) => {
+                    crate::agents_view::needs_rpc(
+                        &crate::agents_view::supervisor_sock_path(),
+                        cwd,
+                        "window",
+                        Some(since),
+                    )
+                    .await
+                }
+                _ => Err(crate::agents_view::DaemonReadError(
+                    "needs window request has no usable cwd or timestamp".to_string(),
+                )),
+            }
+        },
+        |remaining| async move {
+            let mut command =
+                crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
+            command
+                .args(["needs", "--since-epoch", since_epoch, "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                remaining,
+                crate::process_admission::tokio_output(&mut command),
+            )
+            .await
+            .map_err(|_| "needs window fallback timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(crate::agents_view::DaemonReadError(
+                    "needs window fallback exited nonzero".to_string(),
+                ));
+            }
+            let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+            Ok(crate::agents_view::NeedsRead {
+                answer,
+                error: None,
+            })
+        },
+    )
+    .await
+    .ok()?;
+    if read.error.is_some() {
         return None;
     }
-    parse(&output.stdout)
+    serde_json::from_value(read.answer).ok()
 }
 
 /// Fold the operator-owned lane through the installed/current `fno` binary.
@@ -339,33 +374,64 @@ pub async fn mine_now() -> Option<Vec<MineItem>> {
 /// read measured 4.99 s before it). A failure carries a reason: the bell
 /// names it over the last good fold instead of blanking the board.
 pub async fn questions_now() -> Result<QuestionsFold, String> {
-    let mut command =
-        crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
-    command
-        .args(["needs", "--items", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let output = match tokio::time::timeout(QUESTIONS_TIMEOUT, fut).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(e)) => return Err(e.to_string()),
-        Err(_) => {
-            return Err(format!(
-                "timed out after {}ms",
-                QUESTIONS_TIMEOUT.as_millis()
-            ))
-        }
-    };
-    if !output.status.success() {
-        return Err(questions_reason(&output.stdout).unwrap_or_else(|| {
-            match output.status.code() {
-                Some(code) => format!("needs --items exited {code}"),
-                None => "needs --items was killed by a signal".to_string(),
+    let cwd = std::env::current_dir().ok();
+    let read = crate::agents_view::daemon_first(
+        QUESTIONS_TIMEOUT,
+        async {
+            match &cwd {
+                Some(cwd) => {
+                    crate::agents_view::needs_rpc(
+                        &crate::agents_view::supervisor_sock_path(),
+                        cwd,
+                        "items",
+                        None,
+                    )
+                    .await
+                }
+                None => Err(crate::agents_view::DaemonReadError(
+                    "needs --items request has no cwd".to_string(),
+                )),
             }
-        }));
+        },
+        |remaining| async move {
+            let mut command =
+                crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
+            command
+                .args(["needs", "--items", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                remaining,
+                crate::process_admission::tokio_output(&mut command),
+            )
+            .await
+            .map_err(|_| format!("timed out after {}ms", QUESTIONS_TIMEOUT.as_millis()))?
+            .map_err(|e| e.to_string())?;
+            if !output.status.success() {
+                return Err(crate::agents_view::DaemonReadError(
+                    questions_reason(&output.stdout).unwrap_or_else(|| {
+                        match output.status.code() {
+                            Some(code) => format!("needs --items exited {code}"),
+                            None => "needs --items was killed by a signal".to_string(),
+                        }
+                    }),
+                ));
+            }
+            let answer = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+            Ok(crate::agents_view::NeedsRead {
+                answer,
+                error: None,
+            })
+        },
+    )
+    .await
+    .map_err(|error| error.0)?;
+    if let Some(error) = read.error {
+        return Err(error);
     }
-    parse_questions(&output.stdout).ok_or_else(|| "unreadable output".to_string())
+    parse_questions(&serde_json::to_vec(&read.answer).map_err(|e| e.to_string())?)
+        .ok_or_else(|| "unreadable output".to_string())
 }
 
 /// The first unreadable source the payload names. A failed projection still
@@ -460,12 +526,6 @@ pub async fn mine_mutate(mutation: MineMutation) -> Result<(), String> {
             stderr
         })
     }
-}
-
-/// Parse the command's JSON array. Fails quiet (returns `None`) on unparseable
-/// output so a torn stdout degrades the overlay rather than crashing it.
-fn parse(stdout: &[u8]) -> Option<Vec<FoldItem>> {
-    serde_json::from_slice(stdout).ok()
 }
 
 fn parse_mine(stdout: &[u8]) -> Option<Vec<MineItem>> {
@@ -724,17 +784,13 @@ mod tests {
     #[test]
     fn parses_a_fold_array() {
         let json = br#"[{"kind":"review_wedged","session_id":"s","node":"x-1","name":"x-1","title":"t","ts":"2026-07-03T02:00:00Z","evidence":"green PR wedged","live":true}]"#;
-        let items = parse(json).expect("valid array parses");
+        let value: serde_json::Value = serde_json::from_slice(json).expect("valid JSON parses");
+        let items: Vec<FoldItem> = serde_json::from_value(value).expect("fold array parses");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, "review_wedged");
         assert_eq!(items[0].node.as_deref(), Some("x-1"));
         assert!(items[0].live);
     }
-    #[test]
-    fn torn_json_fails_quiet() {
-        assert!(parse(b"[{not json").is_none());
-    }
-
     #[test]
     fn parses_required_mine_json() {
         let json = br#"{"mine":[{"n":1,"text":"ship tonight","done":false,"node":null},{"n":2,"text":"cut commands","done":true,"node":"x-aaaa"}]}"#;

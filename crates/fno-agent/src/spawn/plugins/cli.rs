@@ -191,7 +191,7 @@ pub fn run(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         match arg {
             "--json" | "-J" => json_flag = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{GROUP_HELP}");
                 return 0;
             }
@@ -232,7 +232,7 @@ pub fn run(args: &[String]) -> i32 {
         match arg {
             "--" => options_done = true,
             "--json" | "-J" => json = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{}", command_help(command));
                 return 0;
             }

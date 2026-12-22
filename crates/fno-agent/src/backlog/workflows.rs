@@ -1095,11 +1095,11 @@ pub fn run_reopen(tail: &[String]) -> i32 {
     if help {
         // The command's own help is the Python surface's rendering, retired with
         // the twin; a bare usage line keeps the shape discoverable.
-        println!("fno backlog reopen <id> --reason TEXT [--force]");
+        println!("Usage: fno backlog reopen <id> --reason TEXT [--force]");
         return 0;
     }
     if unknown {
-        println!("fno backlog reopen <id> --reason TEXT [--force]");
+        println!("Usage: fno backlog reopen <id> --reason TEXT [--force]");
         return 2;
     }
     let backend = active_backend_name();
