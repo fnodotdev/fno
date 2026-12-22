@@ -5,7 +5,7 @@ use std::os::unix::net::UnixStream;
 #[gpui::test]
 fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAppContext) {
     let (root, cx) = cx.add_window_view(|window, cx| {
-        Root::unstarted(
+        let mut root = Root::unstarted(
             "reconnect-test".into(),
             MainView::Terminal,
             None,
@@ -21,9 +21,36 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
             },
             window,
             cx,
-        )
+        );
+        root.target = crate::link::Target::Remote {
+            host: fno::app_api::gateway_dial::PairedHost {
+                name: "remote-test".into(),
+                host: "remote-test".into(),
+                port: 443,
+                path: "/gateway".into(),
+                gateway_public: [0; 32],
+                device_private: [0; 32],
+                session: "reconnect-test".into(),
+                paired_at: 0,
+            },
+            session: "reconnect-test".into(),
+        };
+        root
     });
     root.update(cx, |root, cx| {
+        root.target_generation = 2;
+        root.chat.key = Some(SessionKey {
+            harness: "codex".into(),
+            session_id: "remote-agent".into(),
+            subagent: None,
+        });
+        root.chat.conv.events = 42;
+        let (generation, target, key, from_seq) = root.chat_request().unwrap();
+        assert_eq!(from_seq, 42);
+        assert_eq!(target.remote_name(), Some("remote-test"));
+        assert!(root.chat_request_current(generation, &key));
+        root.target_generation += 1;
+        assert!(!root.chat_request_current(generation, &key));
         root.target_generation = 2;
         root.closed = Some("current host".into());
         let (client, mut peer) = UnixStream::pair().unwrap();
@@ -45,6 +72,8 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         );
         assert!(root._retry.is_some());
         assert_eq!(root.retry_attempt, 1);
+        assert_eq!(root.watching_host(), Some("remote-test"));
+        assert_eq!(root.chat.conv.events, 42);
         root._retry = None;
         root.adopt_target_link(
             2,
@@ -61,5 +90,9 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         assert!(root.link.is_some());
         assert_eq!(root.retry_attempt, 0);
         assert!(root.closed.is_none());
+        assert_eq!(root.watching_host(), Some("remote-test"));
+        assert_eq!(root.chat.conv.events, 42);
+        assert_eq!(root.chat_request().unwrap().3, 42);
+        assert_eq!(root.chat.key.as_ref().unwrap().session_id, "remote-agent");
     });
 }

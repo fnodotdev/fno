@@ -1,17 +1,27 @@
 use super::*;
 
 impl Root {
+    pub(super) fn chat_request(&self) -> Option<(u64, crate::link::Target, SessionKey, u64)> {
+        Some((
+            self.target_generation,
+            self.target.clone(),
+            self.chat.key.clone()?,
+            self.chat.conv.events,
+        ))
+    }
+
+    pub(super) fn chat_request_current(&self, generation: u64, key: &SessionKey) -> bool {
+        self.target_generation == generation && self.chat.key.as_ref() == Some(key)
+    }
+
     pub(super) fn open_chat_async(&mut self, cx: &mut Context<Self>) {
         self._chat = None;
         self.chat.stream = None;
         self.chat.closed = None;
         self.chat.opened_at = Instant::now();
-        let Some(key) = self.chat.key.clone() else {
+        let Some((generation, target, key, from_seq)) = self.chat_request() else {
             return;
         };
-        let generation = self.target_generation;
-        let target = self.target.clone();
-        let from_seq = self.chat.conv.events;
         self._chat = Some(cx.spawn(async move |this, cx| {
             let wanted = key.clone();
             let result = cx
@@ -21,9 +31,7 @@ impl Root {
             let mut rx = None;
             let adopted = this
                 .update(cx, |root, cx| {
-                    if root.target_generation != generation
-                        || root.chat.key.as_ref() != Some(&wanted)
-                    {
+                    if !root.chat_request_current(generation, &wanted) {
                         return false;
                     }
                     match result {
@@ -50,9 +58,7 @@ impl Root {
                 }
                 let live = this
                     .update(cx, |root, cx| {
-                        if root.target_generation != generation
-                            || root.chat.key.as_ref() != Some(&wanted)
-                        {
+                        if !root.chat_request_current(generation, &wanted) {
                             return false;
                         }
                         root.on_chat(batch, cx);
