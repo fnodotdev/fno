@@ -978,8 +978,9 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
         Some((typed, _)) => cells.push(("Search", format!("{typed}\u{2588}"))),
         None => cells.push(("Search", q.to_string())),
     }
+    let values = |name: &str| b.query.sets.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let set = |name: &str| -> String {
-        let vals = b.query.sets.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let vals = values(name);
         if vals.is_empty() {
             "any".into()
         } else {
@@ -1001,7 +1002,7 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
         b.inputs.as_ref().map(|inputs| &inputs.scope),
         Some(crate::backlog_view::BoardScope::Projects(_))
     );
-    if scoped && b.query.sets.get("project").is_none_or(Vec::is_empty) {
+    if scoped && values("project").is_empty() {
         cells.push(("Scope", board.scope.clone()));
     } else {
         cells.push(("Project", set("project")));
