@@ -221,8 +221,9 @@ mod cpu_tests {
             slowed: vec![("retirement_sweep".into(), 300.0, 1140.0)],
         };
         let serialized = serde_json::to_value(&cpu).unwrap();
-        assert_eq!(serialized["jobs"].as_array().unwrap().len(), 6);
-        assert_eq!(serialized["jobs"][5]["launches"], 5);
+        let restored: CpuStatus = serde_json::from_value(serialized).unwrap();
+        assert_eq!(restored.jobs.len(), 6);
+        assert_eq!(restored.jobs.get(5).unwrap().launches, Some(5));
         let line = cpu_line(&cpu);
         assert!(!line.contains("job5"));
         assert!(line.contains("0.38 cores (target 0.40)"));

@@ -1044,7 +1044,9 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                 serde_json::json!(crate::runtime::cpu_alarm::reading()),
             );
         }
-        let _ = journal.append("machine_sample", data);
+        if let Err(error) = journal.append("machine_sample", data) {
+            tracing::warn!(%error, "machine sample write failed");
+        }
         // The capacity loop reads the same sample the arm just took: one
         // machine, one reader, the AIMD state the gate and the gauges share.
         let now_epoch = chrono::Utc::now().timestamp();
