@@ -209,6 +209,8 @@ impl Root {
             self.board = Board::default();
             self.main = MainView::Chat;
             self.launch.open = false;
+            self.theme_cwd = PathBuf::from("/");
+            self.palette = Palette::from_theme(&fno::theme::Theme::default_for(self.light));
         } else {
             self.start_board_poll(cx);
         }
