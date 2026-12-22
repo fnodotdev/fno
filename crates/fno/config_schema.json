@@ -4902,6 +4902,46 @@
     },
     "title": "ReclaimBlock",
     "type": "object"
+   },
+   "FnodBlock": {
+    "properties": {
+     "url": {
+      "type": "string",
+      "default": "http://127.0.0.1:8008",
+      "description": "URL of the fnod service. An empty value disables scoring.",
+      "title": "Url"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "default": 500,
+      "description": "Timeout in milliseconds for fnod scoring.",
+      "title": "Timeout Ms"
+     },
+     "questions": {
+      "type": "object",
+      "default": {},
+      "description": "Question overrides keyed by question id.",
+      "title": "Questions",
+      "additionalProperties": true
+     },
+     "judge": {
+      "$ref": "#/$defs/FnodJudgeBlock"
+     }
+    },
+    "title": "FnodBlock",
+    "type": "object"
+   },
+   "FnodJudgeBlock": {
+    "properties": {
+     "tags_file": {
+      "type": "string",
+      "default": "",
+      "description": "Path to the judge decision tags file.",
+      "title": "Tags File"
+     }
+    },
+    "title": "FnodJudgeBlock",
+    "type": "object"
    }
   },
   "description": "Root settings model. Config fields live at the TOP level (flat).\n\nHistorically every setting nested under a ``config:`` key; the file is now\nflat (``config.toml`` with top-level blocks). ``SettingsModel`` inherits\n``ConfigBlock`` so ``settings.review`` / ``settings.project`` resolve\ndirectly. The legacy ``config:``-wrapped shape still loads via the\n``_unwrap`` before-validator (so ``SettingsModel(config={...})`` and old\nYAML both work).",
@@ -5178,6 +5218,9 @@
    },
    "reclaim": {
     "$ref": "#/$defs/ReclaimBlock"
+   },
+   "fnod": {
+    "$ref": "#/$defs/FnodBlock"
    }
   },
   "title": "SettingsModel",
@@ -10358,6 +10401,50 @@
    "question": "",
    "default_source": "",
    "doc": "Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.url",
+   "label": "fnod.url",
+   "type": "str",
+   "default": "http://127.0.0.1:8008",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "URL of the fnod service. An empty value disables scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.timeout_ms",
+   "label": "fnod.timeout_ms",
+   "type": "int",
+   "default": 500,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Timeout in milliseconds for fnod scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.questions",
+   "label": "fnod.questions",
+   "type": "dict[str, Any]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Question overrides keyed by question id.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.judge.tags_file",
+   "label": "fnod.judge.tags_file",
+   "type": "str",
+   "default": "",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Path to the judge decision tags file.",
    "edit": "editor"
   }
  ]

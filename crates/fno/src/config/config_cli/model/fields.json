@@ -926,6 +926,17 @@
      "default": {
       "backups_retention_days": 14
      }
+    },
+    {
+     "name": "fnod",
+     "default": {
+      "url": "http://127.0.0.1:8008",
+      "timeout_ms": 500,
+      "questions": {},
+      "judge": {
+       "tags_file": ""
+      }
+     }
     }
    ]
   },
@@ -4072,6 +4083,38 @@
      "default": 14
     }
    ]
+  },
+  "FnodBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "url",
+     "default": "http://127.0.0.1:8008"
+    },
+    {
+     "name": "timeout_ms",
+     "default": 500
+    },
+    {
+     "name": "questions",
+     "default": {}
+    },
+    {
+     "name": "judge",
+     "default": {
+      "tags_file": ""
+     }
+    }
+   ]
+  },
+  "FnodJudgeBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "tags_file",
+     "default": ""
+    }
+   ]
   }
  },
  "field_meta": [
@@ -4217,7 +4260,7 @@
   "review.github_approval_satisfies",
   "review.human",
   "review.max_rounds",
- "review.min_reviewers",
+  "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -4513,6 +4556,10 @@
   "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
-  "debug"
+  "debug",
+  "fnod.url",
+  "fnod.timeout_ms",
+  "fnod.questions",
+  "fnod.judge.tags_file"
  ]
 }
