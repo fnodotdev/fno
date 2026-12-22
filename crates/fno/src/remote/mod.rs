@@ -61,6 +61,10 @@ enum Cmd {
 
 /// `fno config remote <command>`; the process exit code.
 pub fn run(args: &[OsString]) -> i32 {
+    if matches!(args, [command, flag] if command == "help" && (flag == "--help" || flag == "-h")) {
+        println!("Usage: fno config remote help [COMMAND]...\n\nPrint help for a command.");
+        return 0;
+    }
     let argv = std::iter::once(OsString::from("remote")).chain(args.iter().cloned());
     let cli = match Cli::try_parse_from(argv) {
         Ok(cli) => cli,

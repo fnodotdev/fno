@@ -380,6 +380,10 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
         }
         data.insert("attester_session_id".into(), json!(resolved));
         data.insert("attester_witness".into(), ctx["attester_witness"].clone());
+        data.remove("harness");
+        if let Some(harness) = ctx["harness"].as_str() {
+            data.insert("harness".into(), json!(harness));
+        }
         let observed = &ctx["observed_model"];
         if let Some(model) = observed
             .get("model")

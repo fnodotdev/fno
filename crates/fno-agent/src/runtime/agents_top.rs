@@ -1338,7 +1338,7 @@ pub fn run(args: &[String]) -> i32 {
             "--pane-stats" => pane_stats = true,
             "-h" | "--help" => {
                 println!(
-                    "fno agent top [--json] [--subagents] [--pane-stats]\n       fno agent top --machines --help  (every machine on the shared primary)\n\n\
+                    "Usage: fno agent top [--json] [--subagents] [--pane-stats]\n       fno agent top --machines --help  (every machine on the shared primary)\n\n\
                      Every live worker process (fno registry and the claude roster) with pid, \
                      tree RSS (MB), served status and node. --subagents adds claude sidechains; \
                      --pane-stats adds per-pane mux counter deltas."

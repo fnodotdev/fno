@@ -1,3 +1,5 @@
+Usage: fno backlog capture <command> [args]
+
 fno backlog capture - the capture tier below idea nodes
 
 The inbox is a markdown holding-pen (fno.paths.inbox_path) of self-contained

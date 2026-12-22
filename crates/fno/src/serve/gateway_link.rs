@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
 use crate::proto::session_link::{
-    GatewayOpen, GatewayTarget, GatewayVerdict, SessionLink, GATEWAY_PROTO,
+    ActReply, ActRequest, GatewayOpen, GatewayTarget, GatewayVerdict, SessionLink, GATEWAY_PROTO,
 };
 use crate::proto::{ClientMsg, ProtoError, ServerMsg, BUILD_VERSION};
 
@@ -257,6 +257,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
 
     pub fn into_split(self) -> (channel::Receiver<WsStream<S>>, channel::Sender<WsStream<S>>) {
         self.ch.into_split()
+    }
+
+    /// Send one write on an Act session and read its typed receipt.
+    pub async fn act(&mut self, request: &ActRequest) -> Result<ActReply, LinkError> {
+        let body = serde_json::to_vec(request)?;
+        let reply = self.call(&body).await?;
+        Ok(serde_json::from_slice(&reply)?)
     }
 
     /// One frame out and one back: a daemon request or an HQ read.

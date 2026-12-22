@@ -176,6 +176,7 @@ pub mod list_render;
 pub mod list_row;
 pub mod live_store_fence;
 pub mod needs;
+pub(crate) mod needs_rpc;
 pub mod node_bind;
 pub mod node_branch;
 pub mod node_liveness;

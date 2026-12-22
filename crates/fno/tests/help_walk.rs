@@ -1,21 +1,74 @@
+use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-/// `Command::output` is disallowed (spawn seams); this reproduces it
-/// through spawn + wait_with_output: stdin nulled, stdout/stderr piped.
+/// Bound help requests that might accidentally execute the command.
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
-    let state = tempfile::tempdir().expect("isolated command state");
-    Command::new(bin)
+    let state = tempfile::tempdir().expect("temporary help state");
+    let mut stdout = tempfile::tempfile().expect("temporary stdout");
+    let mut stderr = tempfile::tempfile().expect("temporary stderr");
+    let mut command = Command::new(bin);
+    command
         .args(args)
+        .current_dir(state.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout.try_clone().expect("clone stdout")))
+        .stderr(Stdio::from(stderr.try_clone().expect("clone stderr")))
+        .env("HOME", state.path())
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
         .env("FNO_STATE_DIR", state.path().join("state"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the binary")
-        .wait_with_output()
-        .expect("wait for the binary")
+        .env("FNO_MUX_DIR", state.path().join("mux"))
+        .env("GH_CONFIG_DIR", state.path().join("gh"))
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("FNO_AGENT_SELF")
+        .env_remove("FNO_SESSION")
+        .env_remove("OPENROUTER_API_KEY");
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().expect("spawn the binary");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll the binary") {
+            break status;
+        }
+        if Instant::now() >= deadline
+            || stdout.metadata().expect("stdout metadata").len() > 16 * 1024 * 1024
+            || stderr.metadata().expect("stderr metadata").len() > 16 * 1024 * 1024
+        {
+            #[cfg(unix)]
+            // SAFETY: process_group(0) made this child the leader of its own group.
+            unsafe {
+                if libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) != 0 {
+                    let _ = child.kill();
+                }
+            }
+            #[cfg(not(unix))]
+            child.kill().expect("kill timed-out help request");
+            break child.wait().expect("reap timed-out help request");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    stdout.seek(SeekFrom::Start(0)).expect("rewind stdout");
+    stderr.seek(SeekFrom::Start(0)).expect("rewind stderr");
+    stdout
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut out)
+        .expect("read stdout");
+    stderr
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut err)
+        .expect("read stderr");
+    std::process::Output {
+        status,
+        stdout: out,
+        stderr: err,
+    }
 }
 
 /// The tail carriers, one per line: a `--help` after a selector is the
@@ -70,6 +123,12 @@ fn fno_clap_tree_answers_help_everywhere_except_tails() {
     }
 }
 
+fn usage_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().to_ascii_lowercase().starts_with("usage:"))
+        .collect()
+}
+
 /// The agents table's non-retired leaves, walked in-process and probed
 /// through the real binary: the user path for every command the menu lists.
 #[test]
@@ -85,11 +144,14 @@ fn fno_agents_table_leaves_answer_help() {
             .collect();
         args.push("--help");
         let out = run(bin, &args);
-        if out.status.code() != Some(0) {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let usages = usage_lines(&stdout);
+        if out.status.code() != Some(0) || usages.len() != 1 {
             failures.push(format!(
-                "fno agent {} --help exited {:?}; stderr: {}",
+                "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
                 path.join(" "),
                 out.status.code(),
+                stdout.lines().next().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
                     .lines()
                     .next()
@@ -99,9 +161,15 @@ fn fno_agents_table_leaves_answer_help() {
     }
     assert!(
         failures.is_empty(),
-        "every listed leaf must answer --help with exit 0:\n{}",
+        "every listed command must answer with its own help and exit 0:\n{}",
         failures.join("\n")
     );
+    let nested = run(bin, &["config", "accounts", "show", "--help"]);
+    assert_eq!(nested.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
+    let plugins = run(bin, &["config", "plugins", "-h"]);
+    assert_eq!(plugins.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
 }
 
 /// Every live command-names row answers --help: the generic arm prints the
@@ -133,6 +201,100 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    for (command, expected) in [("update", "Field operators"), ("get", "--field")] {
+        let out = run(bin, &["backlog", command, "--help"]);
+        assert_eq!(out.status.code(), Some(0), "backlog {command} help");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(expected),
+            "backlog {command} must retain {expected}"
+        );
+    }
+    let unknown_mail = run(bin, &["mail", "bogus", "--help"]);
+    assert_ne!(unknown_mail.status.code(), Some(0));
+    assert!(
+        unknown_mail.stdout.is_empty(),
+        "unknown mail command printed stdout: {}",
+        String::from_utf8_lossy(&unknown_mail.stdout)
+    );
+    let seeds: &[&[&str]] = &[
+        &[],
+        &["mail"],
+        &["config", "accounts", "combos"],
+        &["config", "accounts", "benchmarks"],
+        &["mux", "pane"],
+    ];
+    let mut groups: Vec<Vec<String>> = seeds
+        .iter()
+        .map(|group| group.iter().map(|word| (*word).to_string()).collect())
+        .collect();
+    let mut failures = Vec::new();
+    let mut walked = 0;
+    let mut index = 0;
+    let mut visited = std::collections::HashSet::new();
+    while index < groups.len() {
+        let group = groups.get(index).expect("group index").clone();
+        index += 1;
+        if !visited.insert(group.clone()) {
+            continue;
+        }
+        let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
+        args.push("--help");
+        let out = run(bin, &args);
+        assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
+        let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
+        let rows = menu
+            .split_once("Commands:")
+            .map_or(menu.as_str(), |(_, rows)| rows);
+        for line in rows.lines().skip_while(|line| !line.starts_with("  ")) {
+            let Some(row) = line.strip_prefix("  ") else {
+                break;
+            };
+            let Some((name, _)) = row.split_once("  ") else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let expected = format!(
+                "fno {}",
+                group
+                    .iter()
+                    .map(String::as_str)
+                    .chain([name])
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
+            args.extend([name, "--help"]);
+            let out = run(bin, &args);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let usages = usage_lines(&stdout);
+            if out.status.code() != Some(0) || usages.len() != 1 {
+                failures.push(format!(
+                    "{expected}: exit {:?}, stdout: {}, stderr: {}",
+                    out.status.code(),
+                    stdout,
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            if name != "help" && out.status.code() == Some(0) && stdout.contains("\nCommands:\n") {
+                let mut child = group.clone();
+                child.push(name.into());
+                if child.len() > 8 {
+                    failures.push(format!("group nesting exceeded eight levels: {expected}"));
+                } else {
+                    groups.push(child);
+                }
+            }
+            walked += 1;
+        }
+    }
+    assert!(walked >= 70, "walked only {walked} advertised commands");
+    assert!(
+        failures.is_empty(),
+        "advertised help failures:\n{}",
+        failures.join("\n")
+    );
     let menu = run(bin, &["config", "--help"]);
     assert!(menu.status.success());
     let menu = String::from_utf8_lossy(&menu.stdout);

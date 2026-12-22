@@ -210,7 +210,7 @@ fn ci_set() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.trim().is_empty())
 }
 
-fn config_enabled(cwd: &Path) -> bool {
+pub(crate) fn config_enabled(cwd: &Path) -> bool {
     crate::agents_config::config_lookup(cwd, &["telemetry", "usage_report", "enabled"])
         .and_then(|v| v.as_bool())
         .unwrap_or(true)

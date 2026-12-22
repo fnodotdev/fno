@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 const STUB: &str = "#!/bin/sh
 if [ \"$1\" = \"attest\" ]; then
-  printf '%s' '{\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
+  printf '%s' '{\"harness\":\"claude\",\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
   exit 0
 fi
 exit 1
@@ -70,7 +70,7 @@ impl Rig {
 
     fn emit(&self, head: &str, branch: &str) -> Output {
         let data = format!(
-            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"s-test"}}"#
+            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"target-run","harness":"codex"}}"#
         );
         let journal = self.journal.to_string_lossy().to_string();
         self.fno(&[
@@ -156,6 +156,23 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let ok = rig.emit(&first, "feature/x");
     assert!(ok.status.success(), "emit failed: {}", stderr(&ok));
     assert_eq!(rig.rows(), 1);
+    let store = fno::event_store::store_path(&rig.journal);
+    let conn = rusqlite::Connection::open(store).unwrap();
+    let payload: String = conn
+        .query_row("SELECT line FROM events LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    #[derive(serde::Deserialize)]
+    struct ReviewIdentity {
+        harness: String,
+        session_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct ReviewRow {
+        data: ReviewIdentity,
+    }
+    let payload: ReviewRow = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload.data.harness, "claude");
+    assert_eq!(payload.data.session_id, "target-run");
 
     let stale = "0".repeat(40);
     refused(&rig.emit(&stale, "feature/x"), "head_sha");
@@ -165,4 +182,28 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let second = rig.commit("c.txt", "three\n");
     refused(&rig.emit(&second, "feature/x"), "no receipt for this head");
     assert_eq!(rig.rows(), 1, "a new commit voids the old receipt");
+}
+
+#[test]
+fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
+    let rig = rig();
+    let first = rig.commit("b.txt", "two\n");
+    assert!(rig.fno(&["do", "review", "read"]).status.success());
+    let emitted = rig.emit(&first, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("main-change.txt", "upstream\n");
+    rig.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let base = rig.git(&["rev-parse", "HEAD"]);
+    rig.commit("c.txt", "three\n");
+    let read = rig.fno(&["do", "review", "read"]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    assert!(stderr(&read).contains(&format!("base {base} files 1")));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("upstream"));
+    let head = rig.git(&["rev-parse", "HEAD"]);
+    let emitted = rig.emit(&head, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("d.txt", "four\n");
+    let delta = rig.fno(&["do", "review", "read"]);
+    assert!(delta.status.success(), "{}", stderr(&delta));
+    assert!(stderr(&delta).contains(&format!("base {head} files 1")));
 }

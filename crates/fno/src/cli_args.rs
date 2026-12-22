@@ -1024,7 +1024,12 @@ pub fn render_path_help(words: &[&str]) -> String {
             None => return String::new(),
         };
     }
-    cmd.render_help().to_string()
+    let name = cmd.get_name().to_string();
+    cmd.render_help().to_string().replacen(
+        &format!("Usage: {name}"),
+        &format!("Usage: fno {}", words.join(" ")),
+        1,
+    )
 }
 
 /// The typed front door: map the derive's own parse to a role. The family

@@ -625,6 +625,9 @@ pub fn walk(node: &'static Node) -> Vec<(Vec<&'static str>, &'static Node)> {
 /// family: a `--help` there is answered from the table's note.
 const NOTE_ONLY_HELP: &[&str] = &[
     "fleet orphans",
+    "fleet census",
+    "loop kill-check",
+    "loop review-coverage",
     "audit harness",
     "claim backlog",
     "claim export",
@@ -704,7 +707,12 @@ pub fn menu(path: &[&str], node: &Node) -> String {
     } else {
         "Retired spellings still answer for one release; they are not listed."
     };
-    let mut text = format!("{} - {}\n\n", spelled(path), node.about);
+    let mut text = format!(
+        "Usage: {} <command> [args]\n\n{} - {}\n\nCommands:\n",
+        spelled(path),
+        spelled(path),
+        node.about
+    );
     for child in shown {
         let mark = if child.children.is_empty() {
             ""

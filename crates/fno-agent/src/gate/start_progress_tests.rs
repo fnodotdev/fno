@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn successor_rebind_updates_identity_and_preserves_other_bytes() {
+    for legacy in ["codex_thread_id", "claude_session_id"] {
+        let (harness, other) = if legacy == "codex_thread_id" {
+            ("codex", "claude_session_id")
+        } else {
+            ("claude", "codex_thread_id")
+        };
+        let input = format!("---\nharness: {harness}\n{other}: null\nfno_id: run\nsession_id: run\nharness_session_id: old\n{legacy}: old\nowner_pid: 1\nowner_started_at: before\n---\ntarget_claim_holder: \"target-session:old\"\nplan_path: untouched");
+        let out = rebind_manifest_content_for_successor(&input, "old", "new", legacy, 2, "after")
+            .unwrap();
+        assert_eq!(out, format!("---\nharness: {harness}\n{other}: null\nfno_id: run\nsession_id: run\nharness_session_id: new\n{legacy}: new\nowner_pid: 2\nowner_started_at: after\n---\ntarget_claim_holder: \"target-session:new\"\nplan_path: untouched"));
+        let identity = crate::manifest_lookup::parse_manifest_identity(&out);
+        assert!(identity.matches("new"));
+        assert!(!identity.matches("old"));
+        assert!(
+            rebind_manifest_content_for_successor(&out, "old", "third", legacy, 3, "later")
+                .is_none()
+        );
+    }
+    let cross = "---\nharness: claude\nharness_session_id: old\nclaude_session_id: old\ncodex_thread_id: null\n---\n";
+    for input in [
+        cross.to_string(),
+        cross.replace("codex_thread_id: null\n", ""),
+    ] {
+        let out = rebind_manifest_content_for_successor(
+            &input,
+            "old",
+            "new",
+            "codex_thread_id",
+            2,
+            "after",
+        )
+        .unwrap();
+        let identity = crate::manifest_lookup::parse_manifest_identity(&out);
+        assert_eq!(identity.harness, "codex");
+        assert_eq!(identity.codex_thread_id, "new");
+        assert!(identity.matches("new"));
+        assert!(!identity.matches("old"));
+    }
+}
+
+#[test]
 fn last_progress_line_reads_last_marker_missing_file_is_none() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("progress.txt");
