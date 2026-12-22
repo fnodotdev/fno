@@ -488,6 +488,13 @@ mod tests {
         let interval = Duration::from_secs(10);
         assert_eq!(wake_gap(interval, 1_000_000), interval);
         assert_eq!(wake_gap(interval, 2_000_000_000), Duration::from_secs(20));
+        drop(PassCost {
+            name: "trust_sweep",
+            interval,
+            cpu: std::sync::atomic::AtomicU64::new(2_000_000_000),
+            launches: std::sync::atomic::AtomicU64::new(0),
+        });
+        assert!(!admit("trust_sweep"));
     }
 
     #[test]
