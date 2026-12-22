@@ -93,3 +93,5 @@ pub mod chat_events {
 pub mod web_hq {
     pub use crate::web_hq::{Board, OpenQuestion};
 }
+
+pub use crate::serve::gateway_dial;

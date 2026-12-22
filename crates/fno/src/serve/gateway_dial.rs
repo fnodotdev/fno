@@ -1,0 +1,184 @@
+//! TLS gateway transport presented as the app's ordinary mux socket.
+
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use fno_agent::remote::channel::KEY_LEN;
+pub use fno_agent::remote::channel::{generate_keypair, Keypair};
+pub use fno_agent::remote::hosts::{HostStore, PairedHost};
+pub use fno_agent::remote::pairing::{now_unix, parse_offer, ParsedOffer};
+use tokio::net::TcpStream;
+use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector};
+
+pub use super::gateway_link::{GatewayLink, WsStream};
+use crate::proto::session_link::SessionLink;
+pub use crate::proto::session_link::{GatewayOpen, GatewayTarget};
+use crate::proto::{ClientMsg, ServerMsg};
+
+pub struct Endpoint<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub path: &'a str,
+    pub session: &'a str,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DialError {
+    #[error("gateway unreachable: {0}")]
+    Unreachable(#[from] std::io::Error),
+    #[error("gateway certificate: {0}")]
+    Certificate(String),
+    #[error(transparent)]
+    Gateway(#[from] super::gateway_link::LinkError),
+    #[error("gateway closed: {0}")]
+    Closed(#[from] crate::proto::ProtoError),
+}
+
+pub async fn dial(
+    endpoint: Endpoint<'_>,
+    device: &Keypair,
+    public: &[u8; KEY_LEN],
+    claim: &[u8],
+    first: &ClientMsg,
+) -> Result<UnixStream, DialError> {
+    dial_with_code(endpoint, device, public, claim, first, |_| {}).await
+}
+
+pub async fn dial_with_code(
+    endpoint: Endpoint<'_>,
+    device: &Keypair,
+    public: &[u8; KEY_LEN],
+    claim: &[u8],
+    first: &ClientMsg,
+    on_code: impl FnOnce(&str),
+) -> Result<UnixStream, DialError> {
+    let host = endpoint.host.to_owned();
+    let port = endpoint.port;
+    let path = endpoint.path.to_owned();
+    let session = endpoint.session.to_owned();
+    let device = device.clone();
+    let public = *public;
+    let claim = claim.to_vec();
+    let first = first.clone();
+    let (mut result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let (code_tx, mut code_rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("gateway-tunnel".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            match runtime {
+                Err(e) => {
+                    let _ = result_tx.send(Err(DialError::Unreachable(e)));
+                }
+                Ok(runtime) => runtime.block_on(async move {
+                    let endpoint = Endpoint {
+                        host: &host,
+                        port,
+                        path: &path,
+                        session: &session,
+                    };
+                    let connection = connect(endpoint, &device, &public, &claim, &first, move |code| {
+                        let _ = code_tx.send(code.to_owned());
+                    })
+                    ;
+                    let connection = tokio::select! { result = connection => result, _ = result_tx.closed() => return };
+                    match connection {
+                        Err(e) => {
+                            let _ = result_tx.send(Err(e));
+                        }
+                        Ok((app, task)) => {
+                            let _ = result_tx.send(Ok(app));
+                            let _ = task.await;
+                        }
+                    }
+                }),
+            }
+        })?;
+    tokio::pin!(result_rx);
+    let mut on_code = Some(on_code);
+    loop {
+        tokio::select! {
+            result = &mut result_rx => return result.map_err(|_| std::io::Error::other("gateway worker closed"))?,
+            Some(code) = code_rx.recv() => { if let Some(callback) = on_code.take() { callback(&code); } }
+        }
+    }
+}
+
+async fn connect(
+    endpoint: Endpoint<'_>,
+    device: &Keypair,
+    public: &[u8; KEY_LEN],
+    claim: &[u8],
+    first: &ClientMsg,
+    on_code: impl FnOnce(&str),
+) -> Result<(UnixStream, tokio::task::JoinHandle<()>), DialError> {
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(10),
+        TcpStream::connect((endpoint.host, endpoint.port)),
+    )
+    .await
+    .map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "gateway dial exceeded 10 seconds",
+        )
+    })??;
+    let name = ServerName::try_from(endpoint.host.to_owned())
+        .map_err(|e| DialError::Certificate(e.to_string()))?;
+    let config = fno_agent::backlog::store_remote::system_tls().map_err(DialError::Certificate)?;
+    let tls = tokio::time::timeout(
+        Duration::from_secs(10),
+        TlsConnector::from(config).connect(name, tcp),
+    )
+    .await
+    .map_err(|_| DialError::Certificate("TLS handshake exceeded 10 seconds".into()))?
+    .map_err(|e| DialError::Certificate(e.to_string()))?;
+    let uri = format!("wss://{}:{}{}", endpoint.host, endpoint.port, endpoint.path);
+    let hello = GatewayOpen {
+        proto: crate::proto::session_link::GATEWAY_PROTO,
+        build: crate::proto::BUILD_VERSION.to_owned(),
+        target: GatewayTarget::Mux {
+            session: endpoint.session.to_owned(),
+        },
+    };
+    let mut link =
+        GatewayLink::open_with_code(tls, &uri, device, public, claim, &hello, on_code).await?;
+    link.send(first).await?;
+    let (app, relay) = UnixStream::pair()?;
+    relay.set_nonblocking(true)?;
+    let relay = tokio::net::UnixStream::from_std(relay)?;
+    let (mut local_read, mut local_write) = relay.into_split();
+    let (mut remote_read, mut remote_write) = link.into_split();
+    let task = tokio::spawn(async move {
+        let outbound = async {
+            loop {
+                let msg: ClientMsg = crate::proto::read_msg(&mut local_read).await?;
+                let bytes =
+                    serde_json::to_vec(&msg).map_err(crate::proto::ProtoError::Malformed)?;
+                remote_write
+                    .send(&bytes)
+                    .await
+                    .map_err(|e| crate::proto::ProtoError::Io(std::io::Error::other(e)))?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), crate::proto::ProtoError>(())
+        };
+        let inbound = async {
+            loop {
+                let bytes = remote_read
+                    .recv()
+                    .await
+                    .map_err(|e| crate::proto::ProtoError::Io(std::io::Error::other(e)))?;
+                let msg: ServerMsg =
+                    serde_json::from_slice(&bytes).map_err(crate::proto::ProtoError::Malformed)?;
+                crate::proto::write_msg(&mut local_write, &msg).await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), crate::proto::ProtoError>(())
+        };
+        tokio::select! { _ = outbound => {}, _ = inbound => {} }
+    });
+    Ok((app, task))
+}

@@ -199,14 +199,33 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
         claim: &[u8],
         hello: &GatewayOpen,
     ) -> Result<Self, LinkError> {
+        Self::open_with_code(stream, uri, device, gateway_public, claim, hello, |_| {}).await
+    }
+
+    pub async fn open_with_code(
+        stream: S,
+        uri: &str,
+        device: &Keypair,
+        gateway_public: &[u8; KEY_LEN],
+        claim: &[u8],
+        hello: &GatewayOpen,
+        on_code: impl FnOnce(&str),
+    ) -> Result<Self, LinkError> {
         let ws = WsStream::connect(stream, uri).await?;
         let mut ch = channel::initiate(ws, device, gateway_public, claim).await?;
+        if ch.pending() {
+            on_code(ch.pairing_code());
+        }
         ch.send(&serde_json::to_vec(hello)?).await?;
         let verdict: GatewayVerdict = serde_json::from_slice(&ch.recv().await?)?;
         match verdict {
             GatewayVerdict::Accepted { .. } => Ok(Self { ch }),
             GatewayVerdict::Refused { reason } => Err(LinkError::Refused(reason)),
         }
+    }
+
+    pub fn into_split(self) -> (channel::Receiver<WsStream<S>>, channel::Sender<WsStream<S>>) {
+        self.ch.into_split()
     }
 
     /// One frame out and one back: a daemon request or an HQ read.
