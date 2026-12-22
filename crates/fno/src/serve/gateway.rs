@@ -308,9 +308,15 @@ where
         }
     };
     let pass = Pass { device, target };
-    let entry = pass.entry("open").needs(Capability::Observe);
-    if let Err(refusal) = grant::decide(&pass.device, Capability::Observe, &pass.target) {
-        return refuse(&mut ch, home, entry, &refusal.to_string()).await;
+    let entry = if matches!(open.target, GatewayTarget::Act) {
+        pass.entry("open")
+    } else {
+        pass.entry("open").needs(Capability::Observe)
+    };
+    if !matches!(open.target, GatewayTarget::Act) {
+        if let Err(refusal) = grant::decide(&pass.device, Capability::Observe, &pass.target) {
+            return refuse(&mut ch, home, entry, &refusal.to_string()).await;
+        }
     }
     let end = match open.target {
         GatewayTarget::Mux { session, first } => {
@@ -323,6 +329,10 @@ where
                 Err(e) => End::from(e),
             }
         }
+        GatewayTarget::Act => match accept(&mut ch, home, &entry).await {
+            Ok(()) => super::gateway_acts::run(&mut ch, home, &id).await,
+            Err(e) => End::from(e),
+        },
         GatewayTarget::Daemon => match accept(&mut ch, home, &entry).await {
             Ok(()) => gateway_reads::daemon(&mut ch, home, &pass).await,
             Err(e) => End::from(e),
@@ -365,6 +375,7 @@ async fn target_of(device: &Device, open: &GatewayTarget) -> Result<Target, BadH
             },
             _ => return Err(BadHello::NotAnOpen),
         },
+        GatewayTarget::Act => Target::Machine("acts"),
         GatewayTarget::Daemon => door::FLEET,
         GatewayTarget::Hq => Target::Machine("HQ"),
     })
@@ -372,7 +383,7 @@ async fn target_of(device: &Device, open: &GatewayTarget) -> Result<Target, BadH
 
 /// Where a chat session runs, from its registry row. None, which no narrow
 /// scope covers, when the registry cannot be read or names no such session.
-async fn place_of(key: SessionKey) -> Option<Place> {
+pub(super) async fn place_of(key: SessionKey) -> Option<Place> {
     // The project read runs git.
     tokio::task::spawn_blocking(move || {
         let raw = crate::agents_view::registry_text().ok()?;

@@ -19,8 +19,8 @@ const HTTPS_PORT: u16 = 443;
 
 #[derive(clap::Args)]
 pub struct PairArgs {
-    /// What the device may do; repeat or separate with commas. Only observe
-    /// does anything today: the gateway carries no writes yet.
+    /// What the device may do; repeat or separate with commas. Observe,
+    /// message and answer are supported by the gateway.
     #[arg(long = "grant", value_delimiter = ',', default_value = "observe")]
     capabilities: Vec<Capability>,
     /// Where: *, project:<id or repo root>, folder:<path> or

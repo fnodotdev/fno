@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Version of the gateway hello, apart from the mux wire's `PROTO_VERSION`.
-pub const GATEWAY_PROTO: u32 = 1;
+pub const GATEWAY_PROTO: u32 = 2;
 /// The oldest gateway hello this build answers.
 pub const GATEWAY_MIN_PROTO: u32 = 1;
 
@@ -39,6 +39,45 @@ pub enum GatewayTarget {
     Daemon,
     /// The HQ model: each frame the device sends asks for a fresh one.
     Hq,
+    /// Individually authorized writes.
+    Act,
+}
+
+/// One write, with a device-scoped id that survives reconnects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActRequest {
+    pub id: String,
+    pub act: GatewayAct,
+}
+
+/// The existing door the device asks to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GatewayAct {
+    Message {
+        harness: String,
+        session: String,
+        text: String,
+    },
+    Answer {
+        item: String,
+        option: u32,
+    },
+}
+
+/// The durable outcome of a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActReply {
+    Done { receipt: ActReceipt },
+    Refused { reason: String },
+    Unknown,
+}
+
+/// A door's receipt, preserving queued mail as a distinct result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActReceipt {
+    Delivered(String),
+    Queued(String),
+    Answered(String),
 }
 
 /// The gateway's answer to a [`GatewayOpen`].
@@ -110,5 +149,36 @@ where
 
     async fn recv(&mut self) -> Result<ServerMsg, ProtoError> {
         read_msg(&mut self.0).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_acts_and_legacy_hello_have_distinct_wire_shapes() {
+        let legacy: GatewayOpen =
+            serde_json::from_str(r#"{"proto":1,"build":"old","target":"Hq"}"#).unwrap();
+        assert_eq!(legacy.target, GatewayTarget::Hq);
+        assert!(check_gateway_version(1, "old", "new").is_ok());
+        let request: ActRequest =
+            serde_json::from_str(r#"{"id":"r1","act":{"Answer":{"item":"q1","option":2}}}"#)
+                .unwrap();
+        assert_eq!(
+            request.act,
+            GatewayAct::Answer {
+                item: "q1".into(),
+                option: 2
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&ActReply::Unknown).unwrap(),
+            r#""Unknown""#
+        );
+        assert_eq!(
+            serde_json::to_string(&GatewayTarget::Act).unwrap(),
+            r#""Act""#
+        );
     }
 }

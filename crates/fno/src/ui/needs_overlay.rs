@@ -681,13 +681,15 @@ pub(crate) async fn answer_as(
         args.push("--email".into());
         args.push(login.into());
     }
-    run_door_coded(args)
-        .await
-        .map_err(|(_, message, code)| DoorFailure {
-            timed_out: message == ANSWER_TIMEOUT_MESSAGE,
+    run_door_coded(args).await.map_err(|error| {
+        let timed_out = matches!(&error, DoorRunError::Timeout);
+        let (_, message, code) = error.into_parts();
+        DoorFailure {
+            timed_out,
             refused: code == Some(2),
             message,
-        })
+        }
+    })
 }
 
 /// Withdraw open questions with no answer through the door - `fno-agent
@@ -741,14 +743,42 @@ pub async fn clear_settled() -> Result<String, String> {
 /// failure, or a nonzero exit, whatever stdout the door printed and the
 /// reason (stderr, else the exit).
 async fn run_door(args: Vec<String>) -> Result<String, (String, String)> {
-    run_door_coded(args)
-        .await
-        .map_err(|(stdout, message, _)| (stdout, message))
+    run_door_coded(args).await.map_err(|error| {
+        let (stdout, message, _) = error.into_parts();
+        (stdout, message)
+    })
 }
 
 /// [`run_door`] plus the exit code, so a caller can tell a refusal (2) from a
 /// failed write.
-async fn run_door_coded(args: Vec<String>) -> Result<String, (String, String, Option<i32>)> {
+#[derive(Debug)]
+enum DoorRunError {
+    Timeout,
+    Spawn(std::io::Error),
+    Exit {
+        stdout: String,
+        message: String,
+        code: Option<i32>,
+    },
+}
+impl DoorRunError {
+    #[cfg(any(feature = "web", test))]
+    fn unknown(&self) -> bool {
+        matches!(self, Self::Timeout | Self::Exit { code: None, .. })
+    }
+    fn into_parts(self) -> (String, String, Option<i32>) {
+        match self {
+            Self::Timeout => (String::new(), ANSWER_TIMEOUT_MESSAGE.into(), None),
+            Self::Spawn(error) => (String::new(), error.to_string(), None),
+            Self::Exit {
+                stdout,
+                message,
+                code,
+            } => (stdout, message, code),
+        }
+    }
+}
+async fn run_door_coded(args: Vec<String>) -> Result<String, DoorRunError> {
     let mut command =
         crate::process_admission::tokio_command(crate::digest_overlay::fno_agent_bin());
     command
@@ -758,28 +788,46 @@ async fn run_door_coded(args: Vec<String>) -> Result<String, (String, String, Op
     let fut = crate::process_admission::tokio_output(&mut command);
     let output = tokio::time::timeout(WRITE_TIMEOUT, fut)
         .await
-        .map_err(|_| (String::new(), ANSWER_TIMEOUT_MESSAGE.to_string(), None))?
-        .map_err(|e| (String::new(), e.to_string(), None))?;
+        .map_err(|_| DoorRunError::Timeout)?
+        .map_err(DoorRunError::Spawn)?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
         Ok(stdout)
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err((
+        Err(DoorRunError::Exit {
             stdout,
-            if stderr.is_empty() {
+            message: if stderr.is_empty() {
                 format!("exit {}", output.status)
             } else {
                 stderr
             },
-            output.status.code(),
-        ))
+            code: output.status.code(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uncertain_door_failures_preserve_unknown_outcomes() {
+        assert!(DoorRunError::Timeout.unknown());
+        assert!(DoorRunError::Exit {
+            stdout: String::new(),
+            message: "signal".into(),
+            code: None
+        }
+        .unknown());
+        assert!(!DoorRunError::Spawn(std::io::Error::other("spawn")).unknown());
+        assert!(!DoorRunError::Exit {
+            stdout: String::new(),
+            message: "refused".into(),
+            code: Some(2)
+        }
+        .unknown());
+    }
 
     #[test]
     fn parses_a_fold_array() {
@@ -889,5 +937,35 @@ mod tests {
             "the good row is intact"
         );
         assert_eq!(fold.answered.len(), 1, "unreadable answered rows drop");
+    }
+}
+
+/// A device answer uses the same bounded needs command as the overlay.
+#[cfg(feature = "web")]
+pub(crate) async fn answer_remote(
+    item: &str,
+    option: u32,
+    device: &str,
+) -> crate::proto::session_link::ActReply {
+    use crate::proto::session_link::{ActReceipt, ActReply};
+    let args = vec![
+        "needs".into(),
+        "--answer".into(),
+        item.into(),
+        "--option".into(),
+        option.to_string(),
+        "--sink".into(),
+        "remote".into(),
+        "--device".into(),
+        device.into(),
+    ];
+    match run_door_coded(args).await {
+        Ok(receipt) => ActReply::Done {
+            receipt: ActReceipt::Answered(receipt),
+        },
+        Err(error) if error.unknown() => ActReply::Unknown,
+        Err(error) => ActReply::Refused {
+            reason: error.into_parts().1,
+        },
     }
 }

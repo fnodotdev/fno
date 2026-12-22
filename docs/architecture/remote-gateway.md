@@ -1,6 +1,6 @@
 # The remote gateway: a paired device opens a mux session
 
-A device on your tailnet can watch this machine's mux sessions, read chat, read the fleet and read HQ. It connects to one address, `https://<tailnet-name>/gateway`. It cannot type, launch, answer or approve: this phase routes no writes, and the gateway refuses and records each one a device sends.
+A device on your tailnet can watch this machine's mux sessions, read chat, read the fleet and read HQ. It connects to one address, `https://<tailnet-name>/gateway`. With an owner-confirmed `message` or `answer` grant, it can send mail or answer a question. Typing, launch and approval remain refused.
 
 Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. D4065 seats the commands at `fno config remote`. `fno inbox decisions` prints each one.
 
@@ -17,7 +17,7 @@ On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init s
 
 A refused, cancelled or expired request grants nothing. A second device cannot take over a pending offer. The third reconnect from the first device closes the offer. Start `fno config remote pair` again to make a new offer.
 
-The `terminal` capability permits arbitrary typing, including answers to prompts. The confirmation prompt names this risk. This release still routes no writes.
+The `terminal` capability permits arbitrary typing, including answers to prompts. The confirmation prompt names this risk. This release routes only messages and question answers.
 
 ## How it is built
 
@@ -39,12 +39,13 @@ After confirmation, the device sends one hello:
 {"proto": 1, "build": "0.0.23", "target": {"Mux": {"session": "main", "first": {"Attach": {"proto": 139, "build": "0.0.23", "rows": 0, "cols": 0, "cwd": ""}}}}}
 ```
 
-The target is one of three:
+The target is one of four:
 
 | Target | What follows |
 |---|---|
 | `Mux` | One mux message per frame, both ways. `first` is an `Attach` or a `ChatTail` |
 | `"Daemon"` | One daemon request per frame. The door's allow list answers |
+| `"Act"` | One typed message or answer request per frame |
 | `"Hq"` | Any frame asks for the HQ model, which carries `"writable": false` |
 
 The gateway answers `{"Accepted": {...}}` or `{"Refused": {"reason": "..."}}`. A hello below the gateway's floor is refused with both versions named. A mux client below the mux floor gets the server's own refusal.
@@ -53,7 +54,7 @@ The pairing URL is `fno-remote://<tailnet-name>:443/gateway#<blob>`, with the sa
 
 ## Grants
 
-A device record holds capabilities and scopes. The words for capabilities are `observe`, `answer`, `message`, `launch`, `terminal`, `approve` and `manage_devices`. Only `observe` does anything today.
+A device record holds capabilities and scopes. The words for capabilities are `observe`, `answer`, `message`, `launch`, `terminal`, `approve` and `manage_devices`. `observe`, `message` and `answer` are active. The other capabilities remain unavailable.
 
 | Scope | Covers |
 |---|---|
@@ -105,3 +106,11 @@ All of them sit under `~/.fno/agents/remote/`, a 0700 folder.
 | `gateway-status.json` | The gateway's report, rewritten every 60 seconds |
 | `gateway.log` | The launchd agent's log: one line per session |
 | `door-status.json`, `door.log` | The same two for the old door |
+
+## Device writes
+
+Gateway protocol 2 adds the `"Act"` target and retains the version 1 compatibility floor for existing reads. Each frame carries `{"id":"request-1","act":{"Answer":{"item":"q-example","option":2}}}` or a `Message` with `harness`, `session` and `text` fields. A message is limited to 400 characters. The gateway sets its sender to `device-<id>`. The reply is `Done` with a `Delivered`, `Queued` or `Answered` receipt, `Refused` with a reason, or `Unknown`. Queued mail is durable and has not yet reached the worker.
+
+The gateway reads the live grant for each request. Message scope follows the target chat registry row. Answer scope follows the asking session. A missing registry row requires `*`. An `answer` grant never permits a permission ask. A device answer records `sink: remote` and its device ID, and never records standing law or grants merge authority. The first answer stands. Later answers are superseded.
+
+A request ID belongs to one device and one body. A retry replays its saved receipt. Reusing the ID with a changed body is refused. The private ledger records admission before running the door. If the process dies before it saves the receipt, the result is `Unknown` and the request does not run again. Finished entries expire after seven days. Unfinished entries do not expire. Revoke ends an idle session within five seconds. An act already inside its door finishes and is audited. Audit rows contain metadata, never the message or answer text.

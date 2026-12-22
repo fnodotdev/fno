@@ -2040,6 +2040,11 @@ pub(crate) fn append_answer_row_stamped(
         )),
     );
     fields.insert("decision_id".into(), serde_json::Value::Null);
+    if sink == "remote" {
+        if let Some(device) = attested_by.strip_prefix("device:") {
+            fields.insert("device".into(), serde_json::Value::from(device));
+        }
+    }
     if let Some(login) = email {
         fields.insert("email".into(), serde_json::Value::from(login));
         fields.insert("person".into(), serde_json::Value::from(login));
