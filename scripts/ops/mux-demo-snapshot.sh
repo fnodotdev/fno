@@ -1472,6 +1472,13 @@ write("chat-demo-keys", [
 write("chat-demo-scope", [
     msg(3, 21, "wren", "archer", "Webhook retry landed behind a flag; the dead-letter queue drains nightly."),
 ])
+# A live agent and an exited one mailing each other: the chat lists on the
+# same tab from either side. The shots open it as fmail-demo-15 (migrator
+# selected) and fmail-demo-16 (wren selected).
+write("chat-demo-migrate", [
+    msg(15, 30, "wren", "migrator", "Is the ledger backfill done before the schema flip?"),
+    msg(16, 28, "migrator", "wren", "Done: 41,200 rows moved, checksums match. Exiting."),
+])
 # Broadcasts: an announce row lands on the bell (fleet-incident) or the #fno
 # channel (a lead's team row). A plain send to fleet: never does, and a pair
 # row it is not, so the demo seeds real announce rows.
