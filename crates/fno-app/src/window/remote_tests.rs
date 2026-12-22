@@ -61,6 +61,7 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
             root.notice = None;
             root.act(action, cx);
             assert!(root.notice.as_deref().unwrap().contains("only watches"));
+            assert!(root.corner_toast().is_some());
         }
         let mut menu = mux_modes::RowMenu::of(None);
         menu.items = vec![(
@@ -72,9 +73,11 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         root.notice = None;
         root.row_menu_run(0, cx);
         assert!(root.notice.as_deref().unwrap().contains("only watches"));
+        assert!(root.corner_toast().is_some());
         root.notice = None;
         root.run_agent_tool(vec!["must-not-run".into()], "bad".into(), cx);
         assert!(root.notice.as_deref().unwrap().contains("only watches"));
+        assert!(root.corner_toast().is_some());
         root.submit_launch(cx);
         root.submit_chat(cx);
         root.paste_clipboard(cx);
@@ -86,6 +89,7 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert!(root.poller.is_none());
         assert_eq!(root.main, MainView::Terminal);
         assert!(root.notice.as_deref().unwrap().contains("only watches"));
+        assert!(root.corner_toast().is_some());
     });
     root.update(cx, |root, cx| {
         root.switch_target(crate::link::Target::local("board-return-test"), cx);

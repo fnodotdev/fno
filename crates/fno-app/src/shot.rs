@@ -1054,9 +1054,20 @@ impl crate::window::Root {
                             }
                         }
                     }
-                    crate::UiShot::RemoteOldServer => self.closed = Some("fno on demo-host is too old for this app. Update fno there, then restart it.
-Server v130 · app needs v131".into()),
-                    crate::UiShot::RemoteReconnect => { self.closed = Some("demo-host disconnected. Reconnecting…".into()); self._retry = Some(gpui::Task::ready(())); },
+                    crate::UiShot::RemoteOldServer => {
+                        self.closed = Some(
+                            crate::link::ServerTooOld {
+                                session: "demo-host".into(),
+                                found: Some(130),
+                                need: 131,
+                            }
+                            .to_string(),
+                        )
+                    }
+                    crate::UiShot::RemoteReconnect => {
+                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                        self._retry = Some(gpui::Task::ready(()));
+                    }
                     _ => {}
                 }
             }
