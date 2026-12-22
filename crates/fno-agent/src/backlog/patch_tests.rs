@@ -387,7 +387,7 @@ fn deferral_uses_session_identity_for_guard_and_authorship() {
             assert!(row.get("deferred_at").is_none());
         } else {
             result.unwrap();
-            assert_eq!(row["deferred_by"], "worker");
+            assert_eq!(row.get("deferred_by"), Some(&json!("worker")));
         }
     }
 }
