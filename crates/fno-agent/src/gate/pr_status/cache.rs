@@ -144,8 +144,7 @@ fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
         .pointer("/checkout_repo")
         .and_then(Value::as_str)
         .is_none()
-        || !out.is_object()
-        || out.as_object().unwrap().is_empty()
+        || out.as_object().is_none_or(|out| out.is_empty())
     {
         return None;
     }
@@ -161,7 +160,10 @@ fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
     if stale || head_unverified {
         let mut stripped = json!({"output": out});
         without_publisher_gates(&mut stripped);
-        out = stripped["output"].take();
+        out = stripped
+            .pointer_mut("/output")
+            .map(Value::take)
+            .unwrap_or_default();
     }
 
     let (code, degraded) = if stale || head_unverified {

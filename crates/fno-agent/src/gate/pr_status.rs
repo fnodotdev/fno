@@ -1658,13 +1658,16 @@ pub(crate) fn status_payload<P: GhProbe>(
         runs_fingerprint,
     };
     let (code, mut payload, stderr) = compose::compose_payload(&inputs);
-    if foreign_checkout {
-        payload["ready"] = json!(false);
-        payload["ready_blockers"] = json!(["foreign_checkout"]);
-        payload["review_coverage"] = json!({"coverage": "not_asked", "note": format!("checkout {:?}, PR repo {slug}", cache::git_slug(cwd))});
-        payload["review_activity"] =
-            json!({"worktree": {"probed": false, "note": "not asked: foreign_checkout"}});
+    if let Some(payload) = payload.as_object_mut().filter(|_| foreign_checkout) {
+        payload.insert("ready".into(), json!(false));
+        payload.insert("ready_blockers".into(), json!(["foreign_checkout"]));
+        payload.insert("review_coverage".into(), json!({"coverage": "not_asked", "note": format!("checkout {:?}, PR repo {slug}", cache::git_slug(cwd))}));
+        payload.insert(
+            "review_activity".into(),
+            json!({"worktree": {"probed": false, "note": "not asked: foreign_checkout"}}),
+        );
     }
+
     // A green verdict at a head is a GitHub fact that never changes once
     // read: memo it so a later main-merge-only head move can carry it
     // (green_carry). A red or pending read writes nothing, and so does a

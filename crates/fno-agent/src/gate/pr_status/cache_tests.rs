@@ -776,7 +776,9 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
     let dir = temp_cache_dir("repo-scope");
     seed_row(&dir, "Docs--Repo-42-head", "head");
     let mut row = newest_row(&dir, "Docs--Repo", "42").unwrap();
-    row["checkout_repo"] = json!("Code/Repo");
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Code/Repo"));
     write_row(&dir, "Docs--Repo-42-head", &row);
     assert!(fresh_serve(
         &CaseProbe::zero_call("foreign checkout"),
@@ -789,7 +791,9 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
         None
     )
     .is_none());
-    row["checkout_repo"] = json!("Docs/Repo");
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Docs/Repo"));
     write_row(&dir, "Docs--Repo-42-head", &row);
     assert!(fresh_serve(
         &CaseProbe::zero_call("home checkout"),

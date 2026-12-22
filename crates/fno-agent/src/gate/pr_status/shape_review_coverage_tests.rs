@@ -104,5 +104,5 @@ fn a_same_number_coverage_row_of_another_repo_is_skipped() {
     )).unwrap();
     std::fs::write(&global, "{\"type\":\"review_coverage\",\"ts\":\"3\",\"data\":{\"pr\":469,\"coverage\":\"covered\"}}\n").unwrap();
     let (row, _) = latest_coverage_row(dir.path(), &inputs, 469);
-    assert_eq!(row.unwrap()["coverage"], "uncovered");
+    assert_eq!(row.unwrap().pointer("/coverage"), Some(&json!("uncovered")));
 }
