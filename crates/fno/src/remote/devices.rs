@@ -2,7 +2,7 @@
 //! its audit rows are `fno_agent::remote::pairing`; this file reads and
 //! prints.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -144,7 +144,13 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
         };
         if let Some(pending) = pending.filter(|p| p.code.is_some()) {
             let code = pending.code.as_deref().expect("code present");
+            if let Err(e) = clear_pending_input(libc::STDIN_FILENO) {
+                return fail(e);
+            }
             print!("{}", confirmation_prompt(&pending, code));
+            if let Err(e) = std::io::stdout().flush() {
+                return fail(e);
+            }
             let (send, receive) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut answer = String::new();
@@ -165,7 +171,10 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
             };
             if yes {
                 return match pairing::confirm(home, &ticket.offer, &pending.device.id, code) {
-                    Ok(true) => 0,
+                    Ok(true) => {
+                        println!("Paired device {}.", pending.device.id);
+                        0
+                    }
                     Ok(false) => fail("pairing changed or expired"),
                     Err(e) => fail(e),
                 };
@@ -176,6 +185,15 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
             };
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+fn clear_pending_input(fd: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: tcflush only discards unread input on the supplied terminal descriptor.
+    if unsafe { libc::tcflush(fd, libc::TCIFLUSH) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -238,6 +256,7 @@ fn offer(
 /// One device as `devices` shows it. The key stays in the store.
 #[derive(Debug, Serialize)]
 struct Shown {
+    confirmed: bool,
     id: String,
     name: String,
     capabilities: Vec<Capability>,
@@ -250,7 +269,9 @@ struct Shown {
 
 impl From<Device> for Shown {
     fn from(d: Device) -> Self {
+        let d = d.live();
         Self {
+            confirmed: d.confirmed,
             id: d.id,
             name: d.name,
             capabilities: d.capabilities,
@@ -285,8 +306,13 @@ impl Shown {
             (None, Some(at)) => format!("seen {}", ago(at)),
             (None, None) => "not seen yet".to_string(),
         };
+        let confirmation = if self.confirmed {
+            "confirmed"
+        } else {
+            "unconfirmed; pair again to confirm"
+        };
         format!(
-            "{}  {}  {may}  {}  paired {}  {seen}",
+            "{}  {}  {may}  {}  paired {}  {seen}  {confirmation}",
             self.id,
             self.name,
             scopes.join(","),
@@ -347,6 +373,49 @@ mod tests {
     struct Pair {
         #[command(flatten)]
         args: PairArgs,
+    }
+
+    #[test]
+    fn confirmation_discards_typed_ahead_approval_on_a_real_terminal() {
+        use std::io::{Read, Write};
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: openpty initializes both descriptor outputs; optional settings are null.
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            },
+            0
+        );
+        // SAFETY: each newly opened descriptor has exactly one owning File.
+        let (mut master, mut slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                std::fs::File::from_raw_fd(slave),
+            )
+        };
+        master.write_all(b"y\n").unwrap();
+        let mut ready = libc::pollfd {
+            fd: slave.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: ready points to one initialized pollfd.
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
+        clear_pending_input(slave.as_raw_fd()).unwrap();
+        // SAFETY: same live pollfd, nonblocking readiness check after discard.
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0);
+        master.write_all(b"n\n").unwrap();
+        let mut answer = [0; 2];
+        slave.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"n\n");
+        assert!(clear_pending_input(-1).is_err());
     }
 
     #[test]
@@ -429,6 +498,7 @@ mod tests {
             serde_json::json!([{
                 "id": pairing::device_id(&key),
                 "name": "tab",
+                "confirmed": true,
                 "capabilities": ["observe", "message"],
                 "scopes": ["project:fno"],
                 "transport": "gateway",
@@ -442,5 +512,29 @@ mod tests {
         assert_eq!(plain.capabilities, [Capability::Observe]);
         assert_eq!(plain.scopes, [Scope::All]);
         assert!(Pair::try_parse_from(["pair", "--grant", "root"]).is_err());
+        let stored = pairing::with_store(&home, |store| {
+            let device = &mut store.devices[0];
+            device.confirmed = false;
+            device.capabilities.push(Capability::Terminal);
+            device.last_seen_at = Some(7);
+            store.clone()
+        })
+        .unwrap();
+        let displayed = shown(&home).unwrap();
+        assert_eq!(displayed[0].capabilities, [Capability::Observe]);
+        assert!(!displayed[0].confirmed);
+        assert!(displayed[0]
+            .line(8)
+            .contains("unconfirmed; pair again to confirm"));
+        assert_eq!(
+            serde_json::to_value(&displayed)
+                .unwrap()
+                .pointer("/0/confirmed"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            pairing::with_store(&home, |store| store.clone()).unwrap(),
+            stored
+        );
     }
 }

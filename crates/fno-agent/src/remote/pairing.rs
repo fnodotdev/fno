@@ -200,7 +200,8 @@ pub struct Device {
 }
 
 impl Device {
-    fn live(mut self) -> Self {
+    /// Filter stored grants for display or admission without changing contact timestamps.
+    pub fn live(mut self) -> Self {
         if !self.confirmed {
             self.capabilities.retain(|cap| *cap == Capability::Observe);
         }
