@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn rest_reads_reject_incomplete_data_and_preserve_gate_words() {
+fn rest_merge_reads_fail_closed_and_preserve_projections() {
     for body in [
         "not json",
         "null",
@@ -44,10 +44,6 @@ fn rest_reads_reject_incomplete_data_and_preserve_gate_words() {
     ] {
         assert!(head(body).is_err());
     }
-}
-
-#[test]
-fn file_projections_keep_every_page_and_rename() {
     let pages = vec![serde_json::from_str::<Vec<File>>(r#"[{"filename":"new.rs","previous_filename":"old.rs","status":"renamed","patch":"diff"}]"#).unwrap(), serde_json::from_str(r#"[{"filename":"binary","status":"modified"}]"#).unwrap()];
     assert_eq!(
         project_files(
