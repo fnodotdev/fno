@@ -158,7 +158,11 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
     if let Some(note) = &state.note {
         panel = panel.child(ui::text(note.clone(), Role::Hint, &p));
     }
-    panel = panel.child(ui::role(div(), Role::Label, &p).pt(px(8.0)).child("Fleet"));
+    fleet_and_join(panel, root, &p, cx)
+}
+
+fn fleet_and_join(mut panel: Div, root: &Root, p: &Palette, cx: &mut Context<Root>) -> Div {
+    panel = panel.child(ui::role(div(), Role::Label, p).pt(px(8.0)).child("Fleet"));
     let machines = root
         .board
         .fleet()
@@ -166,7 +170,7 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         .unwrap_or_default();
     if machines.is_empty() {
         panel = panel.child(
-            ui::role(div(), Role::Hint, &p)
+            ui::role(div(), Role::Hint, p)
                 .pt(px(4.0))
                 .child("The fleet has not reported yet."),
         );
@@ -183,12 +187,12 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         panel = panel.child(host_row(
             &name,
             &format!("{seats} seats · {fresh}{mark}"),
-            &p,
+            p,
             cx,
         ));
     }
     panel = panel.child(
-        ui::role(div(), Role::Label, &p)
+        ui::role(div(), Role::Label, p)
             .pt(px(12.0))
             .child("Add a host"),
     );
@@ -196,22 +200,15 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
     match join_line(config.as_ref()) {
         Some(line) => {
             panel = panel.child(
-                ui::role(div(), Role::Meta, &p)
+                ui::role(div(), Role::Meta, p)
                     .pt(px(4.0))
                     .child("On the new machine, run:"),
             );
-            panel = panel.child(join_row(&line, &p, cx));
-            if let Some(note) = state.note.as_deref() {
-                panel = panel.child(
-                    ui::role(div(), Role::Hint, &p)
-                        .pt(px(4.0))
-                        .child(note.to_string()),
-                );
-            }
+            panel = panel.child(join_row(&line, p, cx));
         }
         None => {
             panel =
-                panel.child(ui::role(div(), Role::Meta, &p).pt(px(4.0)).child(
+                panel.child(ui::role(div(), Role::Meta, p).pt(px(4.0)).child(
                     "This machine names no fleet primary. Set store.remote_url to add hosts.",
                 ));
         }
@@ -312,28 +309,20 @@ impl Root {
     /// The connect-a-host step's keys: esc closes it; anything else falls
     /// through to the shortcuts. True consumes the key.
     pub(super) fn hosts_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
-        if self.hosts.is_none() {
+        let Some(state) = self.hosts.as_mut() else {
             return false;
-        }
+        };
         if key.key == "escape" {
             self.close_hosts(cx);
-        } else if key.cmd && key.key == "v" {
+        } else if key.cmd && key.key == "v" && !state.pairing {
             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                self.hosts
-                    .as_mut()
-                    .unwrap()
-                    .field
-                    .edit("", Some(text.trim()));
+                state.field.edit("", Some(text.trim()));
             }
         } else if key.key == "enter" {
-            let text = self.hosts.as_ref().unwrap().field.text().to_string();
+            let text = state.field.text().to_string();
             self.pair_host(text, cx);
-        } else if !self.hosts.as_ref().unwrap().pairing {
-            self.hosts
-                .as_mut()
-                .unwrap()
-                .field
-                .edit(key.key, key.key_char);
+        } else if !state.pairing {
+            state.field.edit(key.key, key.key_char);
         }
         cx.stop_propagation();
         cx.notify();
@@ -428,7 +417,7 @@ impl Root {
                 .background_executor()
                 .spawn(async move {
                     gateway::pair(offer, &host_store(), &worker_cancel, |code| {
-                        let _ = tx.send(code.into());
+                        drop(tx.send(code.into()));
                     })
                 })
                 .await;
@@ -445,7 +434,13 @@ impl Root {
                 };
                 state.pairing = false;
                 match result {
-                    Ok(host) => {
+                    Ok(outcome) => {
+                        if let Some(reason) = outcome.refusal {
+                            state.note = Some(format!("{} is paired. {reason}", outcome.host.name));
+                            cx.notify();
+                            return;
+                        }
+                        let host = outcome.host;
                         root.close_hosts(cx);
                         root.switch_target(
                             crate::link::Target::Remote {

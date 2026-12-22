@@ -362,30 +362,49 @@ pub fn run(opts: Options) -> i32 {
     }
     let session = resolve_session(opts.session.as_deref(), env_server().as_deref());
     let restored = app_state::state_path().and_then(|p| app_state::load(&p));
-    let remote = opts.remote.or_else(|| {
-        if opts.session.is_none() {
-            restored.as_ref().and_then(|s| s.remote_host.clone())
-        } else {
-            None
-        }
-    });
+    let explicit_remote = opts.remote.is_some();
+    let remote = restored_remote(
+        opts.remote,
+        opts.session.as_deref(),
+        opts.probe,
+        restored.as_ref(),
+    );
+    let mut startup_error = None;
     let target = match remote {
-        Some(name) => match hosts::host_store().load().map_err(|e| e.to_string()) {
-            Ok(hosts) => match hosts.into_iter().find(|host| host.name == name) {
-                Some(host) => link::Target::Remote {
-                    session: opts.session.clone().unwrap_or_else(|| host.session.clone()),
+        Some(name) => {
+            let selected = hosts::host_store()
+                .load()
+                .map_err(|e| e.to_string())
+                .and_then(|hosts| {
+                    hosts
+                        .into_iter()
+                        .find(|host| host.name == name)
+                        .ok_or_else(|| format!("paired host {name} was not found"))
+                });
+            match selected {
+                Ok(host) => link::Target::Remote {
+                    session: opts
+                        .session
+                        .clone()
+                        .or_else(|| {
+                            restored
+                                .as_ref()
+                                .filter(|s| s.remote_host.as_deref() == Some(name.as_str()))
+                                .and_then(|s| s.remote_session.clone())
+                        })
+                        .unwrap_or_else(|| host.session.clone()),
                     host,
                 },
-                None => {
-                    eprintln!("fno-app: paired host {name} was not found");
+                Err(error) if explicit_remote => {
+                    eprintln!("fno-app: {error}");
                     return 1;
                 }
-            },
-            Err(error) => {
-                eprintln!("fno-app: {error}");
-                return 1;
+                Err(error) => {
+                    startup_error = Some((name, error));
+                    link::Target::local(&session)
+                }
             }
-        },
+        }
         None => link::Target::local(&session),
     };
     let pinned = match opts.chat.as_deref().map(chat::resolve_key) {
@@ -409,6 +428,10 @@ pub fn run(opts: Options) -> i32 {
         restored.as_ref().map(|s| s.view),
         config.as_ref(),
     );
+    if let Some((name, error)) = startup_error {
+        window::run_error(name, error, view, pinned, font, font_size, restored);
+        return 0;
+    }
     if opts.probe && target.remote_name().is_some() {
         return link::probe_target(&target, PROBE_BUDGET).0;
     }
@@ -418,6 +441,21 @@ pub fn run(opts: Options) -> i32 {
         (false, pinned) => window::run(target, view, pinned, font, font_size, restored),
     }
     0
+}
+
+fn restored_remote(
+    explicit: Option<String>,
+    session: Option<&str>,
+    probe: bool,
+    saved: Option<&app_state::AppState>,
+) -> Option<String> {
+    explicit.or_else(|| {
+        if session.is_none() && !probe {
+            saved.and_then(|state| state.remote_host.clone())
+        } else {
+            None
+        }
+    })
 }
 
 /// `--probe`: the attach line, then `agents=<n> questions=<m> seats=<k>`
@@ -455,6 +493,28 @@ fn probe(session: &str) -> i32 {
 #[cfg(test)]
 mod path_tests {
     use super::widened_path;
+
+    #[test]
+    fn remote_probe_is_local_unless_explicitly_named() {
+        let saved: app_state::AppState = serde_json::from_value(serde_json::json!({
+            "version": app_state::STATE_VERSION, "remote_host": "saved-host", "remote_session": "nightly",
+            "view": "chat", "bounds": {"mode":"windowed","x":0.0,"y":0.0,"w":1200.0,"h":800.0},
+            "pinned": null
+        })).expect("saved target");
+        assert_eq!(restored_remote(None, None, true, Some(&saved)), None);
+        assert_eq!(
+            restored_remote(Some("chosen".into()), None, true, Some(&saved)),
+            Some("chosen".into())
+        );
+        assert_eq!(
+            restored_remote(None, None, false, Some(&saved)),
+            Some("saved-host".into())
+        );
+        assert_eq!(
+            restored_remote(None, Some("local"), false, Some(&saved)),
+            None
+        );
+    }
 
     #[test]
     fn widened_path_adds_the_install_dirs_once() {

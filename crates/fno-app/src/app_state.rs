@@ -65,6 +65,8 @@ pub struct SavedBounds {
 pub struct AppState {
     #[serde(default)]
     pub remote_host: Option<String>,
+    #[serde(default)]
+    pub remote_session: Option<String>,
     pub version: u32,
     pub view: MainView,
     pub bounds: SavedBounds,
@@ -148,7 +150,8 @@ mod tests {
 
     fn sample() -> AppState {
         AppState {
-            remote_host: None,
+            remote_host: Some("saved-host".into()),
+            remote_session: Some("work-session".into()),
             version: STATE_VERSION,
             view: MainView::Orchestration,
             bounds: SavedBounds {
