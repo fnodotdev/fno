@@ -527,6 +527,12 @@ if [[ -f "$PLAN_DIR" ]]; then
         _probe_re_grep='(^|[^[:alnum:]_-])grep[[:space:]]+-'
         while IFS= read -r _entry; do
             [[ -z "$_entry" ]] && continue
+            # Runtime executes each item as a command string. Mapping items
+            # are not commands and must not pass as probe declarations.
+            if [[ "$_entry" =~ ^[[:alpha:]_][[:alnum:]_-]*:[[:space:]] ]]; then
+                error "done_probes/close_probes items must be command strings; mapping-form items are unsupported; use a single command string (for example, quote the shell command instead of using name/command fields)"
+                continue
+            fi
             # Plain-grep rules run on the entry with git grep stripped, so a
             # pipe like "git grep ... | grep -c" trips them without
             # mis-attributing the engine.
