@@ -879,6 +879,15 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
             return decide_role_refusal(&provenance.decided_by);
         }
     }
+    // An agent cannot use a PR hold as a wait-on-PR dependency. Use
+    // blocked_by so the hold clears with the referenced node.
+    if crate::pr_admission::is_hold_subject(&subject)
+        && provenance.authority_source.as_deref() == Some("agent")
+        && !crate::pr_admission::is_release_text(&decision)
+    {
+        eprintln!("decide: refused. An agent cannot record a pr-hold for a wait-on-PR condition; use blocked_by to name the blocking node. Nothing was recorded.");
+        return 3;
+    }
     // A pr-hold ruling's text is the hold phrase or a release; anything
     // else records a row the merge gate silently ignores. Refuse here,
     // before anything is written, and name both live forms.
