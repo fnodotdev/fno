@@ -164,6 +164,15 @@ fn an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day() {
         "{none:?}"
     );
 
+    let many: Vec<Value> = (0..30)
+        .map(|i| {
+            let id = format!("x-{i}");
+            json!({"node": id, "command": start(&format!("x-{i}")), "ts": 1_000})
+        })
+        .collect();
+    let many_previous = json!({"pick_answered": many});
+    assert_eq!(settled(Some(&many_previous), None, 4_600, free).len(), 30);
+
     // A day later the first is offered again, unless this beat answers it.
     let later = 1_000 + ANSWER_HOLD_S;
     assert_eq!(settled(Some(&previous), None, later, free), vec![]);

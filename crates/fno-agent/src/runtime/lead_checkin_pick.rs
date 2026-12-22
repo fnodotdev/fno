@@ -11,9 +11,6 @@ const PICK_LINE: &str = "pick_line";
 /// The journal key that carries the starts a `--pick` answer already settled.
 const PICK_ANSWERED: &str = "pick_answered";
 
-/// The most answers a beat remembers.
-const ANSWERED_CAP: usize = 16;
-
 /// How long an answer keeps a start off the pick. A decline that never ended
 /// hid startable nodes for good.
 const ANSWER_HOLD_S: i64 = 24 * 60 * 60;
@@ -67,7 +64,7 @@ pub(crate) fn settled(
         }
     }
     answers.retain(|a| now - a.ts < ANSWER_HOLD_S && !taken(&a.node));
-    answers.split_off(answers.len().saturating_sub(ANSWERED_CAP))
+    answers
 }
 
 fn ids(bp: &Value, key: &str) -> Vec<String> {
