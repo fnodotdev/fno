@@ -129,20 +129,24 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-    for args in [
-        vec!["config", "get", "--help"],
-        vec!["config", "set", "--help"],
-        vec!["config", "unset", "--help"],
-        vec!["config", "history", "--help"],
-        vec!["config", "setup", "--help"],
-        vec!["config", "doctor", "--help"],
-        vec!["config", "status-sinks", "--help"],
-        vec!["config", "accounts", "--help"],
-        vec!["config", "plugin", "--help"],
-        vec!["config", "project", "--help"],
+    let menu = run(bin, &["config", "--help"]);
+    assert!(menu.status.success());
+    let menu = String::from_utf8_lossy(&menu.stdout);
+    let commands: Vec<&str> = menu
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(commands.len(), 10, "{menu}");
+    let mut paths: Vec<Vec<&str>> = commands
+        .iter()
+        .map(|command| vec!["config", *command, "--help"])
+        .collect();
+    paths.extend([
         vec!["doctor", "observer", "--help"],
         vec!["agent", "admit", "autonomy", "--help"],
-    ] {
+    ]);
+    for args in paths {
         let out = run(bin, &args);
         assert_eq!(
             out.status.code(),
