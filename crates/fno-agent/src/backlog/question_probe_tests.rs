@@ -5,7 +5,7 @@ use serde_json::json;
 
 #[test]
 fn q2806_derives_the_named_run_once() {
-    let data = json!({
+    let mut data = json!({
         "question": "Approve release run 42700851689 for rc1? https://github.com/fnodotdev/fno/actions/runs/42700851689",
     });
     assert_eq!(
@@ -15,6 +15,8 @@ fn q2806_derives_the_named_run_once() {
             target: "42700851689".to_string()
         })
     );
+    data["subject"] = json!("worker permission ask req");
+    assert_eq!(derive(&data), None);
 }
 
 #[test]
