@@ -189,9 +189,14 @@ pub struct Channel<S> {
     stream: S,
     noise: Noise,
     code: String,
+    pending: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
     pub fn pairing_code(&self) -> &str {
         &self.code
     }
@@ -304,13 +309,13 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     let m = hs.read_message(&msg, &mut reply)?;
     let verdict: Verdict = serde_json::from_slice(upto(&reply, m)?)
         .map_err(|e| ChannelError::Refused(format!("unreadable door verdict: {e}")))?;
-    let _pending = verdict.pending;
     if !verdict.ok {
         let reason = verdict.reason.unwrap_or_else(|| "no reason given".into());
         return Err(ChannelError::Refused(reason));
     }
     Ok(Channel {
         stream,
+        pending: verdict.pending,
         code: pairing_code(hs.get_handshake_hash()),
         noise: Noise::new(hs.into_transport_mode()?),
     })
@@ -364,6 +369,7 @@ where
         Ok((t, _)) => Ok((
             Channel {
                 stream,
+                pending,
                 code: pairing_code(hs.get_handshake_hash()),
                 noise: Noise::new(hs.into_transport_mode()?),
             },
