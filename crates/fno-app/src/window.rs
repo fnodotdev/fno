@@ -429,7 +429,7 @@ pub struct Root {
     pub(super) target: crate::link::Target,
     target_generation: u64,
     retry_attempt: usize,
-    _retry: Option<Task<()>>,
+    pub(super) _retry: Option<Task<()>>,
     pub(super) ext: mods::Page,
     /// One SF Mono advance at the body size, measured each frame.
     pub(super) adv: Pixels,
