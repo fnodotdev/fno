@@ -105,3 +105,11 @@ All of them sit under `~/.fno/agents/remote/`, a 0700 folder.
 | `gateway-status.json` | The gateway's report, rewritten every 60 seconds |
 | `gateway.log` | The launchd agent's log: one line per session |
 | `door-status.json`, `door.log` | The same two for the old door |
+
+## Desktop client
+
+The desktop app can watch a paired host through the gateway. Set up the host with `fno config remote enable`, then create an offer with `fno config remote pair`. Paste that link into Connect a host on the second Mac, compare the displayed code, and confirm on the host. The client verifies the TLS certificate for the tailnet name before it starts the Noise handshake.
+
+The app keeps a distinct device key per pairing in a 0600 file at `~/Library/Application Support/fno-app/remote-hosts.json`. It reuses the gateway client and presents the connection to its layout and chat readers as a local socket pair. Terminal input and local-machine actions are disabled for remote rows. When the user selects a row or resizes the app window, the host's mux focus and pane sizes do not change.
+
+Revoke with `fno config remote revoke <id>` on the host. The gateway closes the device's connections within 5 seconds. A revoked key stops client retries and needs a fresh pairing. See [Watch another Mac](../desktop-app.md#watch-another-mac) for the app steps.
