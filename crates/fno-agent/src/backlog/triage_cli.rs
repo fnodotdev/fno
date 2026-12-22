@@ -849,6 +849,7 @@ fn mutate_locked_entries(
         obj.insert("status".to_string(), Value::String("deferred".to_string()));
         obj.insert("completed_at".to_string(), Value::Null);
         obj.insert("deferred_at".to_string(), Value::String(now_iso_utc()));
+        obj.remove("deferred_by");
         obj.insert(
             "deferred_reason".to_string(),
             Value::String(reason.to_string()),

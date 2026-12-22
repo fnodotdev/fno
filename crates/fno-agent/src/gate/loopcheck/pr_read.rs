@@ -456,10 +456,15 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
 /// own reopen-history rule.
 pub(super) enum DoneNodeTerminal {
     NoPr,
+    Deferred,
     Merged(i64),
 }
 
-pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<DoneNodeTerminal> {
+pub(super) fn node_done_terminal(
+    cwd: &Path,
+    node_id: Option<&str>,
+    session_id: &str,
+) -> Option<DoneNodeTerminal> {
     use crate::backlog::model::Status;
     let node_id = node_id?;
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
@@ -467,6 +472,37 @@ pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<Do
         Ok(Some(n)) => n,
         _ => return None,
     };
+    if node.status == Status::Deferred {
+        #[derive(serde::Deserialize)]
+        struct DeferredAuthor {
+            deferred_by: Option<String>,
+        }
+        let author = serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras))
+            .ok()?
+            .deferred_by?;
+        let author = author.trim();
+        if author.is_empty()
+            || author.eq_ignore_ascii_case("unknown")
+            || author.eq_ignore_ascii_case("null")
+            || session_id.trim().is_empty()
+            || session_id == "unknown"
+            || author == session_id
+        {
+            return None;
+        }
+        // Every record must positively read closed; history and missing numbers
+        // cannot hide an open, merged, or unreadable PR.
+        let all_closed = node
+            .primary_pr
+            .iter()
+            .chain(node.additional_prs.iter().flatten())
+            .all(|pr| {
+                pr.merge_status
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("closed"))
+            });
+        return all_closed.then_some(DoneNodeTerminal::Deferred);
+    }
     if !matches!(node.status, Status::Done | Status::Superseded) {
         return None;
     }

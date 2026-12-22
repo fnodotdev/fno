@@ -855,7 +855,11 @@ pub(crate) fn decide_with_payload(
     // plan units keep their own folds. A failed store read or an open node
     // keeps the REST read (fail-open).
     if !manifest.batched && !manifest.planned {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
+        if let Some(node_terminal) = node_done_terminal(
+            &cwd,
+            node_id.as_deref(),
+            harness_session.as_deref().unwrap_or(&session_id),
+        ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -933,6 +937,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
+                    DoneNodeTerminal::Deferred => (
+                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                        TerminationReason::DoneAdvisory,
+                        "DoneAdvisory",
+                    ),
                     DoneNodeTerminal::NoPr => (
                         format!(
                             "node {} done with no PR record; closed node accepted as advisory without the REST read",

@@ -127,6 +127,9 @@ pub(crate) fn route_emitted_distress(
     rung: u64,
     turn_key: &str,
 ) {
+    if node_is_deferred(cwd, node) {
+        return;
+    }
     let step = route(class, rung);
     match step {
         Route::InSession(text) => {
@@ -191,6 +194,12 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(run)
+}
+
+pub(crate) fn node_is_deferred(cwd: &Path, node: Option<&str>) -> bool {
+    let Some(id) = node else { return false };
+    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == crate::backlog::model::Status::Deferred)
 }
 
 /// A live decision row names this node: the lead already ruled on the

@@ -298,3 +298,85 @@ fn x0d87_live_replacement_pr_holds_the_early_allow() {
         "no stamp row while a live PR row is open; events: {events}"
     );
 }
+
+#[test]
+fn deferred_stop_requires_another_author_and_only_closed_prs() {
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
+    for (author, prs, allow) in [
+        (serde_json::json!("lead"), serde_json::json!([]), true),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"closed"}]),
+            true,
+        ),
+        (serde_json::json!(null), serde_json::json!([]), false),
+        (serde_json::json!(""), serde_json::json!([]), false),
+        (serde_json::json!("  "), serde_json::json!([]), false),
+        (serde_json::json!(17), serde_json::json!([]), false),
+        (serde_json::json!("worker"), serde_json::json!([]), false),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"open"}]),
+            false,
+        ),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"merged"}]),
+            false,
+        ),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42}]),
+            false,
+        ),
+        (serde_json::json!("lead"), serde_json::json!([{}]), false),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"closed"},{"number":43,"merge_status":"open","history":true}]),
+            false,
+        ),
+    ] {
+        let row = serde_json::json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "deferred_at":"2026-06-05T00:00:00Z",
+            "deferred_reason":"waiting", "deferred_by":author, "additional_prs":prs
+        });
+        let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
+        let gh = make_script(tmp.path(), "gh", "exit 1");
+        let git = make_script(
+            tmp.path(),
+            "git",
+            r#"case "$*" in
+  *remote.origin.url*) echo "https://example.test/acme/widget" ;;
+  *porcelain*) ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#,
+        );
+        let (_, decision) = fire(&[
+            "loop-check",
+            "--state",
+            manifest.to_str().unwrap(),
+            "--transcript",
+            transcript.to_str().unwrap(),
+            "--cwd",
+            tmp.path().to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            &format!("--gh-bin={}", gh.display()),
+            &format!("--git-bin={}", git.display()),
+        ]);
+        assert_eq!(
+            decision.decision == "allow",
+            allow,
+            "author={author} prs={prs}: {}",
+            decision.message
+        );
+        if allow {
+            assert_eq!(decision.termination_reason.as_deref(), Some("DoneAdvisory"));
+            assert!(decision.message.contains("deferred by another session"));
+        }
+    }
+    std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
+}
