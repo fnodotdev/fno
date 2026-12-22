@@ -84,7 +84,7 @@ enum Role {
     ConfigRoute(Vec<OsString>),
     ConfigSchema(Vec<String>),
     /// The native `config` doors (get, history, build-dir,
-    /// assert-subagent-budget, status-sinks, active-backlog, plugin install,
+    /// assert-subagent-budget, remote, active-backlog, plugin install,
     /// doctor, set, unset, rm). One classify and one dispatch in
     /// `config_cli::`; the doctor body sits in `config_doctor::`.
     ConfigCli(fno::config_cli::Door),
@@ -176,6 +176,10 @@ enum Role {
     /// recorded start token, then SIGINTs (the bridge's graceful exit) with a
     /// SIGKILL escalation for a wedged one.
     MuxWeb(fno::web::WebArgs),
+    /// `mux serve --gateway [--bind <loopback>] [--port <n>]`: the remote
+    /// gateway a paired device connects through. `fno config remote enable`
+    /// keeps it up.
+    MuxGateway(fno::serve::gateway::GatewayArgs),
     /// `mux serve --share --pane <id> [--steer] [--tunnel] [--port <n>]`: show
     /// one pane, masked, to admitted viewers on its own loopback listener. Needs
     /// a TTY: the driver admits viewers and approves steers by typing.
@@ -617,6 +621,22 @@ fn parse_web_args(rest: &[OsString]) -> Option<fno::web::WebArgs> {
         }
     }
     (web || args.stop || args.status || args.attention_api).then_some(args)
+}
+
+/// Parse `serve --gateway` flags. An unknown flag or a bad address or port
+/// is `None`, which the caller maps to usage.
+fn parse_gateway_args(rest: &[OsString]) -> Option<fno::serve::gateway::GatewayArgs> {
+    let mut args = fno::serve::gateway::GatewayArgs::default();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.to_str()? {
+            "--gateway" => {}
+            "--bind" => args.bind = it.next()?.to_str()?.parse().ok()?,
+            "--port" => args.port = it.next()?.to_str()?.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(args)
 }
 
 /// Parse `serve --share` flags into [`fno::share::ShareArgs`]. `--pane` is
@@ -1492,6 +1512,7 @@ fn tsv_help(args: &[OsString]) -> Option<String> {
         // Claimed rows whose classifier answers `--help` itself, measured
         // per row on the shipped binary; the generic arm must not rob them.
         ["inbox", "decide" | "decisions" | "notify" | "outstanding" | "peers"] => None,
+        ["config", "remote", _] => None,
         // The bare group keeps its full menu (add/get/find/triage); subrows
         // stay on the generic arm, measured by the tsv-rows walk.
         ["backlog"] => None,
@@ -1951,6 +1972,15 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) if fno::client::snapshot::wants_snapshot(&t.tail) => {
                 Role::MuxSnapshot(t.tail)
             }
+            cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--gateway") => {
+                match parse_gateway_args(&t.tail) {
+                    Some(g) => Role::MuxGateway(g),
+                    None => Role::MuxUsage(
+                        "fno mux serve --gateway: optional --bind <loopback address>, --port <n>"
+                            .into(),
+                    ),
+                }
+            }
             cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--share") => {
                 match parse_share_args(&t.tail) {
                     Some(s) => Role::MuxShare(s),
@@ -1981,7 +2011,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) => match parse_web_args(&t.tail) {
                 Some(w) => Role::MuxWeb(w),
                 None => Role::MuxUsage(
-                    "fno mux serve: needs --web, --stop, --status, or --snapshot".into(),
+                    "fno mux serve: needs --web, --gateway, --stop, --status, or --snapshot".into(),
                 ),
             },
             cli_args::MuxCmd::Where(t) => Role::MuxWhere(t.tail),
@@ -2932,6 +2962,7 @@ fn run_mux_server_role(role: Role, env_session: Option<&str>) -> ControlFlow<(),
             }
             exit_mux(fno::web::serve(web_args))
         }
+        Role::MuxGateway(args) => exit_mux(fno::serve::gateway::serve(args)),
         Role::MuxShare(share_args) => exit_mux(fno::share::serve(share_args)),
         Role::MuxObserve(observe_args) => exit_mux(fno::observe::serve(observe_args)),
         Role::MuxLink(link_args) => exit_mux(run_link(link_args)),

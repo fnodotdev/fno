@@ -1,97 +1,95 @@
-//! Shared Tailscale access for fno's remote surfaces.
+//! `fno config remote`: set up, check and take down remote reach to this
+//! machine, and pair the devices that use it (ruling D4065 seats the
+//! commands here). The listener itself is `fno mux serve --gateway`; the
+//! device store, grants and audit trail are `fno_agent::remote`.
 
-use serde::Deserialize;
+pub mod devices;
+pub mod enable;
+pub mod state;
+pub mod tailnet;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TailnetStatus {
-    pub backend_state: String,
-    pub dns_name: String,
-    pub login: String,
-    pub cert_domains: Vec<String>,
+use std::ffi::OsString;
+
+use clap::{Parser, Subcommand};
+use fno_agent::paths::AgentsHome;
+
+#[derive(Parser)]
+#[command(
+    name = "fno config remote",
+    about = "Reach this machine from a paired device on your tailnet."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Route {
-    pub path: String,
-    pub port: u16,
+#[derive(Subcommand)]
+enum Cmd {
+    /// Install the gateway, put it on the tailnet and check it. A second
+    /// run repairs what broke.
+    Enable {
+        /// Take the gateway and its route away. Paired devices stay listed.
+        #[arg(long)]
+        off: bool,
+        #[arg(long, short = 'J')]
+        json: bool,
+    },
+    /// Whether a paired device can reach this machine, and what to fix.
+    Status {
+        #[arg(long, short = 'J')]
+        json: bool,
+    },
+    /// Show a one-time pairing code for a device to scan. Needs a terminal:
+    /// the code is a secret.
+    Pair(devices::PairArgs),
+    /// List paired devices and what each may do.
+    Devices {
+        #[arg(long, short = 'J')]
+        json: bool,
+    },
+    /// Revoke a device by id. Its open sessions end within seconds and its
+    /// key is never accepted again.
+    Revoke { id: String },
+    /// The projects the status-fanout supervisor ticks.
+    #[command(disable_help_flag = true)]
+    Sinks {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<OsString>,
+    },
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum TailnetError {
-    #[error("tailscale: {0}")]
-    Command(String),
-    #[error("tailscale status: {0}")]
-    Parse(String),
-}
-
-pub trait Tailnet {
-    fn status(&mut self) -> Result<TailnetStatus, TailnetError>;
-    fn routes(&mut self) -> Result<Vec<Route>, TailnetError>;
-    fn install_route(&mut self, route: Route) -> Result<String, TailnetError>;
-    fn remove_route(&mut self, route: Route) -> Result<(), TailnetError>;
-}
-
-#[derive(Deserialize, Default)]
-struct StatusJson {
-    #[serde(rename = "BackendState", default)]
-    backend_state: String,
-    #[serde(rename = "Self", default)]
-    self_: SelfJson,
-    #[serde(rename = "CertDomains", default)]
-    cert_domains: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
-struct SelfJson {
-    #[serde(rename = "DNSName", default)]
-    dns_name: String,
-    #[serde(rename = "LoginName", default)]
-    login: String,
-}
-
-pub struct CliTailnet;
-impl Tailnet for CliTailnet {
-    fn status(&mut self) -> Result<TailnetStatus, TailnetError> {
-        let out = crate::process_admission::output_bounded(
-            std::process::Command::new("tailscale").args(["status", "--json"]), 30,
-        ).map_err(|e| TailnetError::Command(e.to_string()))?;
-        if !out.status.success() {
-            return Err(TailnetError::Command(String::from_utf8_lossy(&out.stderr).trim().into()));
+/// `fno config remote <command>`; the process exit code.
+pub fn run(args: &[OsString]) -> i32 {
+    let argv = std::iter::once(OsString::from("remote")).chain(args.iter().cloned());
+    let cli = match Cli::try_parse_from(argv) {
+        Ok(cli) => cli,
+        Err(e) => {
+            if let Err(io) = e.print() {
+                eprintln!("fno config remote: {io}");
+            }
+            return e.exit_code();
         }
-        let parsed: StatusJson = serde_json::from_slice(&out.stdout)
-            .map_err(|e| TailnetError::Parse(e.to_string()))?;
-        Ok(TailnetStatus { backend_state: parsed.backend_state,
-            dns_name: parsed.self_.dns_name.trim_end_matches('.').to_string(),
-            login: parsed.self_.login, cert_domains: parsed.cert_domains })
+    };
+    let home = AgentsHome::from_env();
+    let mut tailnet = tailnet::CliTailnet;
+    match cli.command {
+        Cmd::Enable { off, json } => {
+            let mut gateway = enable::Launchd::new(&home);
+            let mut sinks = enable::ConfigSinks;
+            let report = if off {
+                enable::disable(&mut tailnet, &mut gateway)
+            } else {
+                enable::enable(&mut tailnet, &mut gateway, &mut sinks)
+            };
+            state::print(&report, json)
+        }
+        Cmd::Status { json } => {
+            let gateway = enable::Launchd::new(&home);
+            state::print(&enable::status(&mut tailnet, &gateway), json)
+        }
+        Cmd::Pair(args) => devices::pair(&home, &mut tailnet, &args),
+        Cmd::Devices { json } => devices::list(&home, json),
+        Cmd::Revoke { id } => devices::revoke(&home, &id),
+        Cmd::Sinks { rest } => crate::config_cli::leaves::run_status_sinks(&rest),
     }
-    fn routes(&mut self) -> Result<Vec<Route>, TailnetError> {
-        let out = crate::process_admission::output_bounded(
-            std::process::Command::new("tailscale").args(["serve", "status", "--json"]), 30,
-        ).map_err(|e| TailnetError::Command(e.to_string()))?;
-        if !out.status.success() { return Err(TailnetError::Command(String::from_utf8_lossy(&out.stderr).trim().into())); }
-        Ok(Vec::new())
-    }
-    fn install_route(&mut self, route: Route) -> Result<String, TailnetError> {
-        let out = crate::process_admission::output_bounded(
-            std::process::Command::new("tailscale").args(["serve", "--bg", &format!("--set-path={}", route.path), &format!("http://127.0.0.1:{}", route.port)]), 30,
-        ).map_err(|e| TailnetError::Command(e.to_string()))?;
-        if !out.status.success() { return Err(TailnetError::Command(String::from_utf8_lossy(&out.stderr).trim().into())); }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().into())
-    }
-    fn remove_route(&mut self, route: Route) -> Result<(), TailnetError> {
-        let out = crate::process_admission::output_bounded(
-            std::process::Command::new("tailscale").args(["serve", "--https=443", "--set-path", &route.path, "off"]), 30,
-        ).map_err(|e| TailnetError::Command(e.to_string()))?;
-        if !out.status.success() { return Err(TailnetError::Command(String::from_utf8_lossy(&out.stderr).trim().into())); }
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-pub struct FakeTailnet { pub status: Option<TailnetStatus>, pub installed: Vec<Route> }
-impl Tailnet for FakeTailnet {
-    fn status(&mut self) -> Result<TailnetStatus, TailnetError> { self.status.clone().ok_or_else(|| TailnetError::Command("no fake status".into())) }
-    fn routes(&mut self) -> Result<Vec<Route>, TailnetError> { Ok(self.installed.clone()) }
-    fn install_route(&mut self, route: Route) -> Result<String, TailnetError> { self.installed.push(route); Ok(String::new()) }
-    fn remove_route(&mut self, route: Route) -> Result<(), TailnetError> { self.installed.retain(|r| r != &route); Ok(()) }
 }

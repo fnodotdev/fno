@@ -2,16 +2,18 @@
 
 A phone on the same tailnet as your Mac can read the fleet: which agents run, their state, and what is stuck. The phone talks to a small door process on the Mac. The door forwards four read methods to the fno-agent daemon and refuses every other method. Nothing else leaves the Mac, and nothing on the phone can start, stop or message an agent.
 
+The [remote gateway](remote-gateway.md) replaces this door for new devices: it also carries mux sessions, chat and HQ, and `fno config remote` sets it up. The door keeps answering the phones it paired.
+
 Three rulings govern this page. D2503 picks Noise IK through `snow`, QR pairing and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. `fno backlog decisions` prints each one.
 
 ## Set it up
 
-1. Install the door as a launchd agent: `fno agent workspace remote serve --install`. It binds `127.0.0.1:8725` and comes back after a reboot. `--port` picks another port.
+1. Install the door as a launchd agent: `fno-agent remote serve --install`. It binds `127.0.0.1:8725` and comes back after a reboot. `--port` picks another port.
 2. Put the door on the tailnet once. The install prints the line: `tailscale serve --bg --tcp=8725 tcp://127.0.0.1:8725`. Tailscale keeps a `--bg` serve config across reboots, so you run it one time.
-3. Pair the phone: `fno agent workspace remote pair`. It prints a QR and the same offer as a URL. Scan it within 10 minutes. The offer works one time.
-4. Check it with `fno agent workspace remote status`. It prints the bind, the tailnet name, the device count and the last beat's age.
+3. Pair the phone: `fno-agent remote pair`. It prints a QR and the same offer as a URL. Scan it within 10 minutes. The offer works one time.
+4. Check it with `fno-agent remote status`. It prints the bind, the tailnet name, the device count and the last beat's age.
 
-`fno agent workspace remote devices` lists paired devices. `fno agent workspace remote revoke <id>` revokes one. A revoked key is never accepted again, even with a fresh offer: that phone makes a new key and pairs again. `serve --uninstall` removes the launchd agent.
+`fno-agent remote devices` lists paired devices. `fno-agent remote revoke <id>` revokes one. A revoked key is never accepted again, even with a fresh offer: that phone makes a new key and pairs again. `serve --uninstall` removes the launchd agent.
 
 ## Where the door listens
 

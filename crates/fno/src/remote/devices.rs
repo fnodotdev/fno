@@ -1,0 +1,241 @@
+//! `fno config remote pair`, `devices` and `revoke`. The store, its lock and
+//! its audit rows are `fno_agent::remote::pairing`; this file reads and
+//! prints.
+
+use std::io::IsTerminal;
+
+use fno_agent::paths::AgentsHome;
+use fno_agent::remote::grant::{Capability, Grant, Scope};
+use fno_agent::remote::pairing::{self, Device, Endpoint, Transport};
+use serde::Serialize;
+
+use super::tailnet::Tailnet;
+use crate::serve::gateway_link::PATH;
+
+/// The port the tailnet name answers HTTPS on.
+const HTTPS_PORT: u16 = 443;
+
+#[derive(clap::Args)]
+pub struct PairArgs {
+    /// What the device may do; repeat or separate with commas. The gateway
+    /// carries reads only today, so a write it lists waits for one.
+    #[arg(long = "grant", value_delimiter = ',', default_value = "observe")]
+    capabilities: Vec<Capability>,
+    /// Where: *, project:<id or repo root>, folder:<path> or
+    /// session:<mux session>; repeat for more.
+    #[arg(long = "scope", default_value = "*")]
+    scopes: Vec<Scope>,
+    /// How long the code works.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=60))]
+    ttl_minutes: u64,
+}
+
+fn fail(e: impl std::fmt::Display) -> i32 {
+    eprintln!("fno config remote: {e}");
+    1
+}
+
+/// Mint one offer and show it. The offer holds a one-time secret, so it goes
+/// to a person's terminal and nowhere else: piped output lands in
+/// transcripts and logs.
+pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i32 {
+    if !std::io::stdout().is_terminal() {
+        return fail("pair shows a one-time secret, so it needs a terminal. Run `fno config remote pair` yourself.");
+    }
+    let status = match tailnet.status() {
+        Ok(status) => status,
+        Err(e) => return fail(e),
+    };
+    let Some(host) = status.dns_name else {
+        return fail("this machine has no tailnet name; run `fno config remote enable`");
+    };
+    let ticket = match offer(home, &host, args) {
+        Ok(ticket) => ticket,
+        Err(e) => return fail(e),
+    };
+    if let Some(qr) = pairing::render_qr(&ticket.url) {
+        println!("{qr}");
+    }
+    println!("{}", ticket.url);
+    println!(
+        "One use, valid {} minutes. The device must be on this tailnet.",
+        args.ttl_minutes
+    );
+    0
+}
+
+fn offer(
+    home: &AgentsHome,
+    host: &str,
+    args: &PairArgs,
+) -> Result<pairing::Ticket, pairing::PairError> {
+    let grant = Grant {
+        capabilities: args.capabilities.clone(),
+        scopes: args.scopes.clone(),
+    };
+    let at = Endpoint {
+        host,
+        port: HTTPS_PORT,
+        gateway: Some((PATH, grant)),
+    };
+    pairing::new_offer(home, at, args.ttl_minutes * 60, pairing::now_unix())
+}
+
+/// One device as `devices` shows it. The key stays in the store.
+#[derive(Debug, Serialize)]
+struct Shown {
+    id: String,
+    name: String,
+    capabilities: Vec<Capability>,
+    scopes: Vec<Scope>,
+    transport: Transport,
+    paired_at: u64,
+    last_seen_at: Option<u64>,
+    revoked_at: Option<u64>,
+}
+
+impl From<Device> for Shown {
+    fn from(d: Device) -> Self {
+        Self {
+            id: d.id,
+            name: d.name,
+            capabilities: d.capabilities,
+            scopes: d.scopes,
+            transport: d.transport,
+            paired_at: d.paired_at,
+            last_seen_at: d.last_seen_at,
+            revoked_at: d.revoked_at,
+        }
+    }
+}
+
+impl Shown {
+    fn line(&self, now: u64) -> String {
+        let ago = |at: u64| {
+            let secs = now.saturating_sub(at);
+            match secs {
+                0..=59 => format!("{secs}s ago"),
+                60..=3_599 => format!("{}m ago", secs / 60),
+                3_600..=86_399 => format!("{}h ago", secs / 3_600),
+                _ => format!("{}d ago", secs / 86_400),
+            }
+        };
+        let may = match self.capabilities.as_slice() {
+            // A door-paired phone: the door's four reads, no gateway.
+            [] => "fleet reads through the old door only".to_string(),
+            some => some.iter().map(|c| c.word()).collect::<Vec<_>>().join(","),
+        };
+        let scopes: Vec<String> = self.scopes.iter().map(Scope::to_string).collect();
+        let seen = match (self.revoked_at, self.last_seen_at) {
+            (Some(at), _) => format!("revoked {}", ago(at)),
+            (None, Some(at)) => format!("seen {}", ago(at)),
+            (None, None) => "not seen yet".to_string(),
+        };
+        format!(
+            "{}  {}  {may}  {}  paired {}  {seen}",
+            self.id,
+            self.name,
+            scopes.join(","),
+            ago(self.paired_at)
+        )
+    }
+}
+
+fn shown(home: &AgentsHome) -> Result<Vec<Shown>, pairing::PairError> {
+    let devices = pairing::with_store(home, |s| s.devices.clone())?;
+    Ok(devices.into_iter().map(Shown::from).collect())
+}
+
+/// `fno config remote devices`.
+pub fn list(home: &AgentsHome, json: bool) -> i32 {
+    let devices = match shown(home) {
+        Ok(devices) => devices,
+        Err(e) => return fail(e),
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&devices).expect("devices serialize")
+        );
+        return 0;
+    }
+    if devices.is_empty() {
+        println!("no paired devices; `fno config remote pair` pairs one");
+    }
+    let now = pairing::now_unix();
+    for device in devices {
+        println!("{}", device.line(now));
+    }
+    0
+}
+
+/// `fno config remote revoke <id>`.
+pub fn revoke(home: &AgentsHome, id: &str) -> i32 {
+    match pairing::revoke(home, id, pairing::now_unix()) {
+        Ok(true) => {
+            println!("revoked {id}");
+            0
+        }
+        Ok(false) => fail(format!(
+            "no live device has id {id}; `fno config remote devices` lists them"
+        )),
+        Err(e) => fail(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use fno_agent::remote::channel;
+
+    #[derive(Parser)]
+    struct Pair {
+        #[command(flatten)]
+        args: PairArgs,
+    }
+
+    // The grant a person types on `pair` is the grant the device's row
+    // carries, and `devices` shows every field but the key.
+    #[test]
+    fn a_device_carries_the_grant_its_offer_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(dir.path().join("agents"));
+        let typed = [
+            "pair",
+            "--grant",
+            "observe,message",
+            "--scope",
+            "project:fno",
+        ];
+        let args = Pair::try_parse_from(typed).unwrap().args;
+        let ticket = offer(&home, "mac.tail1.ts.net", &args).unwrap();
+        assert!(ticket
+            .url
+            .starts_with("fno-remote://mac.tail1.ts.net:443/gateway#"));
+        let claim = pairing::parse_offer(&ticket.url).unwrap().claim("tab");
+        let key = channel::generate_keypair().unwrap().public;
+        pairing::admit(&home, Transport::Gateway, &key, &claim).unwrap();
+
+        let rows = serde_json::to_value(shown(&home).unwrap()).unwrap();
+        let paired_at = rows.pointer("/0/paired_at").cloned();
+        assert_eq!(
+            rows,
+            serde_json::json!([{
+                "id": pairing::device_id(&key),
+                "name": "tab",
+                "capabilities": ["observe", "message"],
+                "scopes": ["project:fno"],
+                "transport": "gateway",
+                "paired_at": paired_at,
+                "last_seen_at": null,
+                "revoked_at": null,
+            }])
+        );
+
+        let plain = Pair::try_parse_from(["pair"]).unwrap().args;
+        assert_eq!(plain.capabilities, [Capability::Observe]);
+        assert_eq!(plain.scopes, [Scope::All]);
+        assert!(Pair::try_parse_from(["pair", "--grant", "root"]).is_err());
+    }
+}

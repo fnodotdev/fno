@@ -4,6 +4,7 @@
 //! One rename did exactly that on 2026-11-08. `fno config doctor` flags
 //! the drift; nothing here refuses.
 
+use crate::remote::tailnet::Tailnet;
 use crate::trusted_config::{Rows, TrustedFile, TrustedKey};
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -40,7 +41,11 @@ pub fn report(out: &mut String) {
         return;
     }
     let base_host = host_of(&base_url).unwrap_or("");
-    let ts = tailscale_dns_name();
+    // No Tailscale here means no name to compare with, so that check skips.
+    let ts = crate::remote::tailnet::CliTailnet
+        .status()
+        .ok()
+        .and_then(|status| status.dns_name);
     let mut flagged = false;
     for url_host in &sink_hosts {
         if url_host != &base_host {
@@ -131,19 +136,6 @@ pub(crate) fn tailscale_dns_name_of(status_json: &str) -> Option<String> {
         .get("DNSName")?
         .as_str()
         .map(|s| s.trim_end_matches('.').to_string())
-}
-
-/// The machine's live Tailscale DNS name. None when the CLI is absent or
-/// unreadable, so the comparison skips instead of blocking the report.
-fn tailscale_dns_name() -> Option<String> {
-    let out = crate::process_admission::output_bounded(
-        std::process::Command::new("tailscale")
-            .arg("status")
-            .arg("--json"),
-        10,
-    )
-    .ok()?;
-    tailscale_dns_name_of(&String::from_utf8_lossy(&out.stdout))
 }
 
 #[cfg(test)]
