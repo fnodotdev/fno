@@ -60,6 +60,21 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         ] {
             root.act(action, cx);
         }
+        let mut menu = mux_modes::RowMenu::of(None);
+        menu.items = vec![(
+            "Pin",
+            MenuAct::Shell(vec!["must-not-run".into()], "bad".into()),
+            false,
+        )];
+        root.row_menu = Some(menu);
+        root.row_menu_run(0, cx);
+        root.run_agent_tool(vec!["must-not-run".into()], "bad".into(), cx);
+        root.submit_launch(cx);
+        root.submit_chat(cx);
+        root.paste_clipboard(cx);
+        root.paste(cx);
+        root.add_project_path("/must-not-write".into(), cx);
+        assert!(root.chat.pending.is_empty());
         assert!(!root.launch.open);
         assert!(root.diff.is_none());
         assert!(root.poller.is_none());
@@ -96,6 +111,22 @@ fn remote_row_focus_follows_chat_without_mux_focus(cx: &mut TestAppContext) {
             "remote-session"
         );
         assert!(root.link.is_some());
+        let later = root.layout.clone();
+        root.apply(vec![Event::Layout(Layout { focus: 1, ..later })], cx);
+        assert_eq!(root.layout.focus, 2);
+        root.layout.agents.push(proto::AgentRow {
+            name: "paneless".into(),
+            harness: Some("codex".into()),
+            harness_session_id: Some("paneless-session".into()),
+            ..Default::default()
+        });
+        let action = crate::left_pane::agent_row_action(root.layout.agents.last().unwrap());
+        root.act(action, cx);
+        assert_eq!(root.pinned.as_ref().unwrap().session_id, "paneless-session");
+        assert_eq!(
+            root.chat.key.as_ref().unwrap().session_id,
+            "paneless-session"
+        );
     });
     assert!(proto::read_msg_sync::<_, ClientMsg>(&mut server).is_err());
 }

@@ -6,7 +6,7 @@ pub fn run(
     pinned: Option<SessionKey>,
     family: String,
     font_size: f32,
-    restored: Option<super::app_state::AppState>,
+    restored: Option<crate::app_state::AppState>,
 ) {
     run_with_error(target, main, pinned, family, font_size, restored, None);
 }
@@ -18,7 +18,7 @@ pub fn run_error(
     pinned: Option<SessionKey>,
     family: String,
     font_size: f32,
-    restored: Option<super::app_state::AppState>,
+    restored: Option<crate::app_state::AppState>,
 ) {
     let target = crate::link::Target::Remote {
         host: fno::app_api::gateway_dial::PairedHost {
@@ -50,7 +50,7 @@ fn run_with_error(
     pinned: Option<SessionKey>,
     family: String,
     font_size: f32,
-    restored: Option<super::app_state::AppState>,
+    restored: Option<crate::app_state::AppState>,
     startup_error: Option<String>,
 ) {
     let session = target.session().to_owned();
@@ -74,7 +74,7 @@ fn run_with_error(
         let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
         let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
         // Where the exit paths write; a HOME-less environment saves nothing.
-        let state_path = super::app_state::state_path();
+        let state_path = crate::app_state::state_path();
         let first_run = restored.is_none();
         let opened = cx.open_window(
             WindowOptions {
