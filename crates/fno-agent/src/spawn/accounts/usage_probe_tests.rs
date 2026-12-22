@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::Map;
+use std::cell::RefCell;
 
 /// Inert fakes: the codex probe reads session files, so nothing here reaches
 /// the Keychain or the process table. A call into either fake is a bug in the
@@ -180,4 +181,69 @@ fn a_beyond_ttl_session_is_not_read() {
     let probe_now = now_f64() + 1_000.0;
     let got = probe_detail(&ctx, &record, probe_now);
     assert_eq!(got, (None, Some("probe-failed")));
+}
+
+struct KeychainWriter {
+    writes: RefCell<Vec<(String, String, Vec<u8>)>>,
+}
+
+impl Host for KeychainWriter {
+    fn keychain_slot(&self) -> bool {
+        true
+    }
+    fn security(&self, _args: &[String]) -> Result<store::SecurityRun, store::StoreError> {
+        panic!("a credential must never be passed to the security command")
+    }
+    fn set_keychain_password(
+        &self,
+        service: &str,
+        account: &str,
+        password: &[u8],
+    ) -> Result<(), store::StoreError> {
+        self.writes.borrow_mut().push((
+            service.to_string(),
+            account.to_string(),
+            password.to_vec(),
+        ));
+        Ok(())
+    }
+    fn processes(&self) -> Vec<store::ProcInfo> {
+        Vec::new()
+    }
+    fn env_value(&self, _pid: u32, _key: &str) -> Result<Option<String>, ()> {
+        Ok(None)
+    }
+    fn started_at(&self, _pid: u32) -> Option<f64> {
+        None
+    }
+    fn pid_exists(&self, _pid: u32) -> bool {
+        false
+    }
+    fn self_pid(&self) -> u32 {
+        0
+    }
+    fn codex_login_status(&self, _codex_home: &Path) -> store::CodexRun {
+        store::CodexRun::Missing
+    }
+}
+
+#[test]
+fn keychain_slot_write_passes_the_blob_to_the_password_api() {
+    let host = KeychainWriter {
+        writes: RefCell::new(Vec::new()),
+    };
+    store::write_slot_blob(
+        "claude",
+        "opaque-secret",
+        Some(Path::new("/tmp/fno-keychain-slot-test")),
+        &host,
+    )
+    .expect("both Keychain items are written");
+    let writes = host.writes.borrow();
+    assert_eq!(writes.len(), 2);
+    let account = &writes[0].1;
+    assert!(!account.is_empty());
+    assert!(writes.iter().all(|(_, account, password)| {
+        account == &writes[0].1 && password.as_slice() == b"opaque-secret"
+    }));
 }

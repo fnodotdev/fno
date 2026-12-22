@@ -195,6 +195,8 @@ pub enum ConnIntent {
         argv: Vec<String>,
         env: Vec<(String, String)>,
     },
+    /// Copy the current Accounts-tab notice through the client clipboard door.
+    CopyNotice(String),
     /// Spawn the interactive login pane via `fno mux pane run` (the documented
     /// PaneRun front door - zero proto bump). Not single-flight/re-read: it opens
     /// a pane and returns; the modal marks the id pending-login locally.
@@ -243,6 +245,10 @@ pub struct Wizard {
     pub provider: Option<String>,
     /// The catalog model selected for that provider.
     pub model: String,
+    /// Catalog environment fields and their values, in catalog order.
+    pub env_values: Vec<(String, String)>,
+    /// The environment field edited by the ApiKey step.
+    pub env_sel: usize,
     /// A local server picked for a base URL (`AddKind::Provider`).
     pub local: Option<crate::provider_picker::LocalServer>,
     pub base_url: String,
@@ -344,6 +350,45 @@ fn glm_key_argv(w: &Wizard, item: &str) -> Vec<String> {
     ]
 }
 
+fn secret_env_name(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    ["KEY", "SECRET", "TOKEN", "PASSWORD"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+fn filtered_models(
+    catalog: Option<&crate::model_catalog::Catalog>,
+    provider: &str,
+    query: &str,
+) -> Vec<String> {
+    let query = query.to_ascii_lowercase();
+    catalog
+        .and_then(|catalog| catalog.get(provider))
+        .map(|provider| provider.model_ids())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|model| model.to_ascii_lowercase().contains(&query))
+        .collect()
+}
+
+fn provider_picker_seed(key: Option<&str>) -> (String, Option<String>) {
+    match key {
+        Some("llama") => ("llama".into(), None),
+        Some("bedrock") => (String::new(), Some("amazon-bedrock".into())),
+        Some(key) => (String::new(), Some(key.into())),
+        None => (String::new(), None),
+    }
+}
+
+fn opencode_provider_key(integration: &str) -> &'static str {
+    if integration == "opencode-go" {
+        "opencode-go"
+    } else {
+        "opencode"
+    }
+}
+
 fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, String> {
     if !cfg!(target_os = "macos") {
         return Err("this machine has no Keychain".to_string());
@@ -360,20 +405,31 @@ impl ConnectionsView {
     /// the catalog's first key env, and a route that names the provider so
     /// the card groups the row. The route model is the catalog's first id.
     fn catalog_key_argv(&self, w: &Wizard, provider: &str) -> Result<Vec<String>, String> {
-        let env = self
-            .catalog
-            .as_ref()
-            .and_then(|catalog| catalog.get(provider))
-            .and_then(|catalog_provider| catalog_provider.env.first().cloned())
-            .unwrap_or_default();
-        let item = write_api_key(&w.id, &env, &w.api_key)?;
-        Ok(catalog_key_argv(w, provider, &env, &item))
+        if !w
+            .env_values
+            .iter()
+            .any(|(name, value)| secret_env_name(name) && !value.is_empty())
+        {
+            return Err("enter at least one key, secret, token or password".into());
+        }
+        let mut items = std::collections::BTreeMap::new();
+        for (name, value) in &w.env_values {
+            if secret_env_name(name) && !value.is_empty() {
+                let item = write_api_key(&w.id, name, value)?;
+                items.insert(name.clone(), item);
+            }
+        }
+        catalog_key_argv(w, provider, &items)
     }
 }
 
-fn catalog_key_argv(w: &Wizard, provider: &str, env: &str, item: &str) -> Vec<String> {
+fn catalog_key_argv(
+    w: &Wizard,
+    provider: &str,
+    items: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
     let model = &w.model;
-    vec![
+    let mut argv = vec![
         "config".into(),
         "accounts".into(),
         "add".into(),
@@ -385,9 +441,22 @@ fn catalog_key_argv(w: &Wizard, provider: &str, env: &str, item: &str) -> Vec<St
         "--force".into(),
         "--route".into(),
         format!("{provider}/{model}"),
-        "--env".into(),
-        format!("{env}=${{KEYCHAIN:{item}}}"),
-    ]
+    ];
+    for (name, value) in &w.env_values {
+        if value.is_empty() {
+            continue;
+        }
+        let value = if secret_env_name(name) {
+            let item = items
+                .get(name)
+                .ok_or_else(|| format!("Keychain item for {name} was not written"))?;
+            format!("${{KEYCHAIN:{item}}}")
+        } else {
+            value.clone()
+        };
+        argv.extend(["--env".into(), format!("{name}={value}")]);
+    }
+    Ok(argv)
 }
 
 /// The model ids a local server reports, read with a short-bound curl. An
@@ -618,10 +687,11 @@ impl ConnectionsView {
         let mut rows = Vec::new();
         for key in keys {
             rows.push(AccountNavRow::Provider(key.clone()));
-            if let Some((integration, _)) = self.opencode_logins.iter().find(|(integration, _)| {
-                (integration == "opencode-go" && key == "opencode-go")
-                    || (integration == "opencode" && key == "opencode")
-            }) {
+            if let Some((integration, _)) = self
+                .opencode_logins
+                .iter()
+                .find(|(integration, _)| opencode_provider_key(integration) == key.as_str())
+            {
                 rows.push(AccountNavRow::OpenCodeLogin(integration.clone()));
             }
             rows.extend(
@@ -667,7 +737,9 @@ impl ConnectionsView {
                 AccountNavRow::Provider(provider) => Some(provider.clone()),
                 AccountNavRow::Account(index) => self.accounts.get(*index).map(provider_key),
                 AccountNavRow::Pending(_) => None,
-                AccountNavRow::OpenCodeLogin(_) => None,
+                AccountNavRow::OpenCodeLogin(integration) => {
+                    Some(opencode_provider_key(integration).to_string())
+                }
             })
     }
 
@@ -846,12 +918,13 @@ impl ConnectionsView {
                     .selected_provider()
                     .or_else(|| self.selected_account().map(provider_key));
                 self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
-                let pick = key
+                let (query, catalog_id) = provider_picker_seed(key.as_deref());
+                let pick = catalog_id
                     .as_deref()
-                    .and_then(|k| {
-                        crate::provider_picker::entries(self.catalog.as_ref(), "")
+                    .and_then(|id| {
+                        crate::provider_picker::entries(self.catalog.as_ref(), &query)
                             .iter()
-                            .position(|e| matches!(e, crate::provider_picker::Entry::Catalog { id, .. } if id == k))
+                            .position(|entry| matches!(entry, crate::provider_picker::Entry::Catalog { id: row_id, .. } if row_id == id))
                     })
                     .unwrap_or(0);
                 self.wizard = Some(Wizard {
@@ -860,10 +933,12 @@ impl ConnectionsView {
                     kind: key.as_deref().map_or(AddKind::Claude, add_kind_for),
                     dir: String::new(),
                     api_key: String::new(),
-                    query: String::new(),
+                    query,
                     pick,
                     provider: None,
                     model: String::new(),
+                    env_values: Vec::new(),
+                    env_sel: 0,
                     local: None,
                     base_url: String::new(),
                 });
@@ -871,6 +946,10 @@ impl ConnectionsView {
                 ConnIntent::Redraw
             }
             b'r' => self.act_register(),
+            b'y' => self
+                .notice
+                .clone()
+                .map_or(ConnIntent::Bell, ConnIntent::CopyNotice),
             _ => ConnIntent::Bell,
         }
     }
@@ -1238,6 +1317,19 @@ impl ConnectionsView {
         if acct.auth == "api_key" {
             let id = acct.id.clone();
             let provider = acct.provider.clone().filter(|provider| provider != "zai");
+            let model = acct.model.clone();
+            self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
+            let env_values = provider
+                .as_deref()
+                .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
+                .map(|provider| {
+                    provider
+                        .env
+                        .iter()
+                        .map(|name| (name.clone(), String::new()))
+                        .collect()
+                })
+                .unwrap_or_default();
             self.wizard = Some(Wizard {
                 step: WizardStep::ApiKey,
                 id,
@@ -1251,7 +1343,9 @@ impl ConnectionsView {
                 query: String::new(),
                 pick: 0,
                 provider,
-                model: String::new(),
+                model,
+                env_values,
+                env_sel: 0,
                 local: None,
                 base_url: String::new(),
             });
@@ -1357,8 +1451,21 @@ impl ConnectionsView {
                     }
                     w.step = if w.local.is_some() {
                         WizardStep::BaseUrl
-                    } else if w.provider.is_some() {
-                        WizardStep::Model
+                    } else if let Some(provider_id) = w.provider.as_deref() {
+                        w.env_values = self
+                            .catalog
+                            .as_ref()
+                            .and_then(|catalog| catalog.get(provider_id))
+                            .map(|provider| {
+                                provider
+                                    .env
+                                    .iter()
+                                    .map(|name| (name.clone(), String::new()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        w.env_sel = 0;
+                        WizardStep::ApiKey
                     } else {
                         WizardStep::Kind
                     };
@@ -1424,6 +1531,61 @@ impl ConnectionsView {
                 _ => ConnIntent::Bell,
             },
             WizardStep::ApiKey => match key {
+                b'\t' | 0x0e if w.provider.is_some() => {
+                    if !w.env_values.is_empty() {
+                        w.env_sel = (w.env_sel + 1).min(w.env_values.len() - 1);
+                    }
+                    ConnIntent::Redraw
+                }
+                0x10 if w.provider.is_some() => {
+                    w.env_sel = w.env_sel.saturating_sub(1);
+                    ConnIntent::Redraw
+                }
+                b'\r' | b'\n' if w.provider.is_some() => {
+                    if w.env_sel + 1 < w.env_values.len() {
+                        w.env_sel += 1;
+                        return ConnIntent::Redraw;
+                    }
+                    if !w
+                        .env_values
+                        .iter()
+                        .any(|(name, value)| secret_env_name(name) && !value.is_empty())
+                    {
+                        self.notice =
+                            Some("enter at least one key, secret, token or password".into());
+                        return ConnIntent::Redraw;
+                    }
+                    w.step = WizardStep::Model;
+                    w.query.clear();
+                    let models = filtered_models(
+                        self.catalog.as_ref(),
+                        w.provider.as_deref().unwrap_or_default(),
+                        "",
+                    );
+                    w.pick = models
+                        .iter()
+                        .position(|model| model == &w.model)
+                        .unwrap_or(0);
+                    ConnIntent::Redraw
+                }
+                0x7f | 0x08 if w.provider.is_some() => {
+                    if let Some((_, value)) = w.env_values.get_mut(w.env_sel) {
+                        value.pop();
+                    }
+                    ConnIntent::Redraw
+                }
+                0x15 if w.provider.is_some() => {
+                    if let Some((_, value)) = w.env_values.get_mut(w.env_sel) {
+                        value.clear();
+                    }
+                    ConnIntent::Redraw
+                }
+                c if (c.is_ascii_graphic() || c == b' ') && w.provider.is_some() => {
+                    if let Some((_, value)) = w.env_values.get_mut(w.env_sel) {
+                        value.push(c as char);
+                    }
+                    ConnIntent::Redraw
+                }
                 b'\r' | b'\n' => {
                     if w.api_key.is_empty() {
                         self.notice = Some("api key cannot be empty".into());
@@ -1446,32 +1608,41 @@ impl ConnectionsView {
                 _ => ConnIntent::Bell,
             },
             WizardStep::Model => {
-                let models = w
-                    .provider
-                    .as_deref()
-                    .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
-                    .map(|provider| provider.model_ids())
-                    .unwrap_or_default();
-                if models.is_empty() {
-                    self.notice = Some("provider has no models; nothing was added".into());
-                    self.wizard = None;
-                    return ConnIntent::Redraw;
-                }
+                let models = filtered_models(
+                    self.catalog.as_ref(),
+                    w.provider.as_deref().unwrap_or_default(),
+                    &w.query,
+                );
                 match key {
-                    b'j' | b'\t' => {
-                        w.pick = (w.pick + 1).min(models.len() - 1);
+                    b'\t' | 0x0e => {
+                        if !models.is_empty() {
+                            w.pick = (w.pick + 1).min(models.len() - 1);
+                        }
                         ConnIntent::Redraw
                     }
-                    b'k' => {
+                    0x10 => {
                         w.pick = w.pick.saturating_sub(1);
                         ConnIntent::Redraw
                     }
                     b'\r' | b'\n' => {
-                        w.model = models.get(w.pick).cloned().unwrap_or_default();
-                        if w.model.is_empty() {
+                        let Some(model) = models.get(w.pick).cloned() else {
                             return ConnIntent::Bell;
-                        }
-                        w.step = WizardStep::ApiKey;
+                        };
+                        w.model = model;
+                        self.finish_api_key()
+                    }
+                    0x7f | 0x08 => {
+                        w.query.pop();
+                        w.pick = 0;
+                        ConnIntent::Redraw
+                    }
+                    0x15 => {
+                        w.query.clear();
+                        w.pick = 0;
+                        ConnIntent::Redraw
+                    }
+                    c if c.is_ascii_graphic() || c == b' ' => {
+                        w.query.push(c as char);
                         w.pick = 0;
                         ConnIntent::Redraw
                     }
@@ -1824,19 +1995,42 @@ impl ConnectionsView {
             }
         }
         let mut nav_index = 0usize;
+        let selected_group = self
+            .selected_provider()
+            .or_else(|| self.selected_account().map(provider_key))
+            .or_else(|| PROVIDERS.first().map(|(key, _)| (*key).to_string()));
         for (n, key) in keys.iter().enumerate() {
             if n > 0 {
                 out.push(String::new());
             }
             let mut title = Spans::default();
-            title
-                .add(&provider_title(key), type_scale::HEADING)
-                .add("   a: add account", type_scale::META);
+            title.add(&provider_title(key), type_scale::HEADING);
+            if selected_group.as_deref() == Some(key) {
+                title.add("   a: add account", type_scale::META);
+            }
             if self.nav_sel == Some(nav_index) {
                 self.cursor_row.set(Some(out.len()));
             }
             nav_index += 1;
             self.push_spans(out, title);
+            if let Some((_, label)) = self
+                .opencode_logins
+                .iter()
+                .find(|(integration, _)| opencode_provider_key(integration) == key.as_str())
+            {
+                if self.nav_sel == Some(nav_index) {
+                    self.cursor_row.set(Some(out.len()));
+                }
+                nav_index += 1;
+                let mut line = Spans::default();
+                line.add("  [ACTIVE]  ", type_scale::BADGE)
+                    .add("System default", type_scale::NAME)
+                    .add(
+                        &format!("   {label} (r: login in a pane)"),
+                        type_scale::META,
+                    );
+                self.push_spans(out, line);
+            }
             let rows: Vec<(usize, &Account)> = self
                 .accounts
                 .iter()
@@ -1856,23 +2050,6 @@ impl ConnectionsView {
                     .add("System default", type_scale::NAME)
                     .add(
                         &format!("   your own {harness} login on this machine"),
-                        type_scale::META,
-                    );
-                self.push_spans(out, line);
-            }
-            if let Some((_, label)) = self.opencode_logins.iter().find(|(integration, _)| {
-                (integration == "opencode-go" && key == "opencode-go")
-                    || (integration == "opencode" && key == "opencode")
-            }) {
-                if self.nav_sel == Some(nav_index) {
-                    self.cursor_row.set(Some(out.len()));
-                }
-                nav_index += 1;
-                let mut line = Spans::default();
-                line.add("  [ACTIVE]  ", type_scale::BADGE)
-                    .add("System default", type_scale::NAME)
-                    .add(
-                        &format!("   {label} (r: login in a pane)"),
                         type_scale::META,
                     );
                 self.push_spans(out, line);
@@ -2132,25 +2309,46 @@ impl ConnectionsView {
             out.push(field(true, "config dir", &w.dir));
         }
         if w.step == WizardStep::Model {
-            out.push("choose a model (j/k, Enter)".into());
-            let models = w
-                .provider
-                .as_deref()
-                .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
-                .map(|provider| provider.model_ids())
-                .unwrap_or_default();
+            out.push(format!("search model: {}_ (Ctrl-N/Ctrl-P, Enter)", w.query));
+            let models = filtered_models(
+                self.catalog.as_ref(),
+                w.provider.as_deref().unwrap_or_default(),
+                &w.query,
+            );
+            if models.is_empty() {
+                out.push("  no matching models".into());
+            }
             for (index, model) in models.iter().enumerate() {
                 let marker = if index == w.pick { ">" } else { " " };
                 out.push(format!("{marker} {model}"));
             }
         }
         if w.step == WizardStep::ApiKey {
-            self.cursor_row.set(Some(out.len()));
-            out.push(field(
-                true,
-                "api key",
-                &"•".repeat(w.api_key.chars().count()),
-            ));
+            if w.provider.is_some() {
+                out.push("environment values (Tab or Ctrl-N moves; Enter advances)".into());
+                for (index, (name, value)) in w.env_values.iter().enumerate() {
+                    let selected = index == w.env_sel;
+                    if selected {
+                        self.cursor_row.set(Some(out.len()));
+                    }
+                    let shown = if secret_env_name(name) {
+                        "•".repeat(value.chars().count())
+                    } else {
+                        value.clone()
+                    };
+                    out.push(format!(
+                        "{} {name}: {shown}",
+                        if selected { ">" } else { " " }
+                    ));
+                }
+            } else {
+                self.cursor_row.set(Some(out.len()));
+                out.push(field(
+                    true,
+                    "api key",
+                    &"•".repeat(w.api_key.chars().count()),
+                ));
+            }
         }
         if w.step == WizardStep::BaseUrl {
             self.cursor_row.set(Some(out.len()));
@@ -2279,7 +2477,7 @@ impl ConnectionsView {
     }
 
     fn footer(&self) -> String {
-        match self.tab {
+        let controls = match self.tab {
             Tab::Accounts => {
                 "Tab: order  j/k: move  u/Enter: make active  r: re-authenticate  d: remove  a: add  s: spawn-acct  R: refresh"
                     .to_string()
@@ -2288,6 +2486,11 @@ impl ConnectionsView {
                 "Tab: acct  h/l: combo  j/k: member  J/K: reorder  space: use  d: rm  n: new  Enter: commit"
                     .to_string()
             }
+        };
+        if self.tab == Tab::Accounts && self.notice.is_some() {
+            format!("{controls}  y: copy notice")
+        } else {
+            controls
         }
     }
 }
@@ -2883,6 +3086,7 @@ pub async fn run_command(argv: Vec<String>) -> ActionResult {
 /// Like [`run_command`] but sets extra child env vars (register needs
 /// `CLAUDE_CONFIG_DIR` to pick the account's config dir / Keychain item).
 pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> ActionResult {
+    let action = account_action(&argv);
     let mut cmd = crate::process_admission::tokio_command(fno_bin());
     cmd.args(&argv);
     for (k, v) in &env {
@@ -2895,14 +3099,14 @@ pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> A
         Ok(Err(e)) => {
             return ActionResult {
                 ok: false,
-                msg: format!("account action could not start: {e}"),
+                msg: format!("{action} could not start: {e}"),
                 pane: None,
             }
         }
         Err(_) => {
             return ActionResult {
                 ok: false,
-                msg: "account action timed out and was stopped".to_string(),
+                msg: format!("{action} timed out and was stopped"),
                 pane: None,
             }
         }
@@ -2910,14 +3114,29 @@ pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> A
     action_result(&argv, output.status.success(), &output.stderr)
 }
 
+fn account_action(argv: &[String]) -> String {
+    let verb = match argv.get(2).map(String::as_str) {
+        Some("add") => "adding",
+        Some("register") => "registering",
+        Some("remove") => "removing",
+        Some("use") => "using",
+        _ => "updating",
+    };
+    match argv.get(3).filter(|id| !id.starts_with('-')) {
+        Some(id) => format!("{verb} account {id}"),
+        None => format!("{verb} account"),
+    }
+}
+
 /// The notice for a finished command. A success keeps a closing `warning:`
 /// line, and a refusal that needs a login names the mux's own door.
-fn action_result(_argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
+fn action_result(argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
+    let action = account_action(argv);
     let tail = stderr_tail(stderr);
     if ok {
         let msg = match tail.starts_with("warning:") {
-            true => format!("account action completed with warning: {tail}"),
-            false => "account action completed".to_string(),
+            true => format!("{action} completed with warning: {tail}"),
+            false => format!("{action} completed"),
         };
         return ActionResult {
             ok,
@@ -2931,7 +3150,7 @@ fn action_result(_argv: &[String], ok: bool, stderr: &[u8]) -> ActionResult {
     };
     ActionResult {
         ok,
-        msg: format!("account action failed: {reason}"),
+        msg: format!("{action} failed: {reason}"),
         pane: None,
     }
 }
@@ -2976,7 +3195,10 @@ mod tests {
         });
         view.apply_read(ReadOutcome::UsageLogins(
             Vec::new(),
-            vec![("opencode-go".into(), "OpenCode Go".into())],
+            vec![
+                ("opencode-go".into(), "OpenCode Go".into()),
+                ("zai-coding-plan".into(), "OpenCode Zen".into()),
+            ],
         ));
         let go_row = view
             .account_nav_rows()
@@ -2998,6 +3220,26 @@ mod tests {
                 "auth".into(),
                 "login".into(),
                 "opencode-go".into(),
+            ])
+        );
+
+        let zen_row = view
+            .account_nav_rows()
+            .iter()
+            .position(|row| *row == AccountNavRow::OpenCodeLogin("zai-coding-plan".into()))
+            .unwrap();
+        view.nav_sel = Some(zen_row);
+        assert_eq!(view.selected_provider().as_deref(), Some("opencode"));
+        assert_eq!(
+            view.act_register(),
+            ConnIntent::SpawnLogin(vec![
+                "mux".into(),
+                "pane".into(),
+                "run".into(),
+                "opencode".into(),
+                "auth".into(),
+                "login".into(),
+                "zai-coding-plan".into(),
             ])
         );
     }
@@ -3421,6 +3663,20 @@ mod tests {
         assert_eq!(v.acct_sel, 0);
     }
 
+    #[test]
+    fn y_copies_the_current_accounts_notice() {
+        let mut view = ready_view();
+        view.notice = Some("account action failed: missing key".into());
+        assert!(view.footer().contains("y: copy notice"));
+        assert_eq!(
+            view.on_key(b'y'),
+            ConnIntent::CopyNotice("account action failed: missing key".into())
+        );
+        view.notice = None;
+        assert!(!view.footer().contains("y: copy notice"));
+        assert_eq!(view.on_key(b'y'), ConnIntent::Bell);
+    }
+
     // AC1-UI: no zero-feedback keypress - an unbound key rings the bell.
 
     // `u` on a non-active account stages the switch at global scope, and only
@@ -3467,7 +3723,12 @@ mod tests {
 
     #[test]
     fn a_use_notice_keeps_the_warning_only_on_a_warning() {
-        let argv: Vec<String> = vec!["config".into(), "accounts".into(), "use".into()];
+        let argv: Vec<String> = vec![
+            "config".into(),
+            "accounts".into(),
+            "use".into(),
+            "ccm".into(),
+        ];
         let warned = "warning: swapped under 2 live claude session(s); they keep auth\n";
         let msg = action_result(&argv, true, warned.as_bytes()).msg;
         assert!(
@@ -3476,11 +3737,11 @@ mod tests {
         );
         assert_eq!(
             action_result(&argv, true, b"").msg,
-            "account action completed"
+            "using account ccm completed"
         );
         assert_eq!(
             action_result(&argv, true, b"a note\n").msg,
-            "account action completed"
+            "using account ccm completed"
         );
     }
 
@@ -3519,7 +3780,12 @@ mod tests {
 
     #[test]
     fn a_spent_login_refusal_sends_r_to_the_login_pane() {
-        let argv: Vec<String> = vec!["config".into(), "accounts".into(), "use".into()];
+        let argv: Vec<String> = vec![
+            "config".into(),
+            "accounts".into(),
+            "use".into(),
+            "ccr".into(),
+        ];
         let stderr = b"stored credential for 'ccr' is spent (invalid_grant); the slot was not \
             touched Run in a terminal: fno config accounts use ccr\n";
         let msg = action_result(&argv, false, stderr).msg;
@@ -3633,7 +3899,7 @@ mod tests {
     #[test]
     fn picker_adds_a_catalog_provider_by_key_and_a_local_server_by_url() {
         let catalog = crate::model_catalog::parse(
-            r#"{"xai": {"name": "xAI", "env": ["XAI_API_KEY"], "api": "https://api.x.ai/v1", "npm": "@ai-sdk/xai", "models": {"grok-4": {}}}}"#,
+            r#"{"xai": {"name": "xAI", "env": ["XAI_API_KEY", "AWS_REGION"], "api": "https://api.x.ai/v1", "npm": "@ai-sdk/xai", "models": {"grok-4": {}, "grok-4-mini": {}}}}"#,
         )
         .unwrap();
         let mut v = ready_view();
@@ -3642,17 +3908,33 @@ mod tests {
         type_str(&mut v, "xai");
         v.on_key(b'\r'); // provider -> name (prefilled with the provider id)
         assert_eq!(v.wizard.as_ref().unwrap().id, "xai");
-        v.on_key(b'\r'); // name -> model
-        assert_eq!(v.wizard.as_ref().unwrap().step, WizardStep::Model);
-        v.on_key(b'\r'); // select the catalog model
+        v.on_key(b'\r'); // name -> the catalog environment fields
         assert_eq!(v.wizard.as_ref().unwrap().step, WizardStep::ApiKey);
-        v.wizard.as_mut().unwrap().api_key = "k1".into();
-        let argv = catalog_key_argv(
-            v.wizard.as_ref().unwrap(),
-            "xai",
-            "XAI_API_KEY",
-            "test-item",
-        );
+        assert_eq!(v.wizard.as_ref().unwrap().env_values.len(), 2);
+        type_str(&mut v, "k1");
+        let rendered = v.render().join("\n");
+        assert!(rendered.contains("XAI_API_KEY: ••"));
+        assert!(!rendered.contains("k1"));
+        v.on_key(b'\r'); // key field -> region
+        type_str(&mut v, "us-west-2");
+        v.on_key(b'\r'); // final environment field -> model search
+        assert_eq!(v.wizard.as_ref().unwrap().step, WizardStep::Model);
+        type_str(&mut v, "no-such-model");
+        assert_eq!(v.on_key(b'\r'), ConnIntent::Bell);
+        assert!(v.wizard.is_some());
+        v.on_key(0x15); // clear model filter
+        type_str(&mut v, "grok-4-mini");
+        let model_query = v.wizard.as_ref().unwrap().query.clone();
+        let selected_model = filtered_models(v.catalog.as_ref(), "xai", &model_query)
+            .first()
+            .cloned()
+            .unwrap();
+        v.wizard.as_mut().unwrap().model = selected_model;
+        let items = std::collections::BTreeMap::from([(
+            "XAI_API_KEY".to_string(),
+            "fno-xai-XAI_API_KEY".to_string(),
+        )]);
+        let argv = catalog_key_argv(v.wizard.as_ref().unwrap(), "xai", &items).unwrap();
         assert_eq!(
             argv[3..],
             [
@@ -3663,12 +3945,14 @@ mod tests {
                 "api_key",
                 "--force",
                 "--route",
-                "xai/grok-4",
+                "xai/grok-4-mini",
                 "--env",
-                "XAI_API_KEY=${KEYCHAIN:test-item}"
+                "XAI_API_KEY=${KEYCHAIN:fno-xai-XAI_API_KEY}",
+                "--env",
+                "AWS_REGION=us-west-2"
             ]
         );
-        assert!(!argv.iter().any(|arg| arg == "k1"));
+        assert!(!argv.iter().any(|arg| arg.contains("k1")));
 
         let mut v = ready_view();
         v.on_key(b'a');
@@ -3693,6 +3977,11 @@ mod tests {
         assert!(out.contains("Popular") && out.contains("OpenRouter"));
         assert!(out.contains("Local") && out.contains("LM Studio"));
         assert!(!out.contains("runs in"));
+        assert_eq!(
+            provider_picker_seed(Some("bedrock")),
+            (String::new(), Some("amazon-bedrock".into()))
+        );
+        assert_eq!(provider_picker_seed(Some("llama")), ("llama".into(), None));
     }
 
     // AC3-HP (default): the managed claude account shares ~/.claude - login runs
@@ -3837,6 +4126,8 @@ mod tests {
             pick: 0,
             provider: None,
             model: String::new(),
+            env_values: Vec::new(),
+            env_sel: 0,
             local: None,
             base_url: String::new(),
         };
@@ -3848,6 +4139,15 @@ mod tests {
             .iter()
             .any(|a| a == "ANTHROPIC_API_KEY=${KEYCHAIN:fno-glm-account-ANTHROPIC_API_KEY}"));
         assert!(!argv.iter().any(|arg| arg.contains(&wizard.api_key)));
+
+        let mut view = ready_view();
+        view.acct_sel = 2;
+        assert_eq!(view.act_register(), ConnIntent::Redraw);
+        assert_eq!(view.wizard.as_ref().unwrap().id, "glm");
+        type_str(&mut view, "sk-replacement");
+        let rendered = view.render().join("\n");
+        assert!(rendered.contains("api key: ••••••••••••••"));
+        assert!(!rendered.contains("sk-replacement"));
     }
 
     // ── Task 1.5: Order tab (reorder / activate / remove / new) ─────────────

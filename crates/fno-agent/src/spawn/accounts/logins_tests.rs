@@ -190,13 +190,7 @@ fn opencode_rows_keep_null_active_and_never_read_the_credential_value() {
     .unwrap();
     drop(conn);
 
-    let previous = std::env::var_os("OPENCODE_DB");
-    std::env::set_var("OPENCODE_DB", &path);
-    let rows = opencode_logins(NOW);
-    match previous {
-        Some(value) => std::env::set_var("OPENCODE_DB", value),
-        None => std::env::remove_var("OPENCODE_DB"),
-    }
+    let rows = opencode_logins_from_stores([path], NOW);
 
     assert_eq!(rows.len(), 2);
     assert!(rows

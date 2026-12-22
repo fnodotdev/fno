@@ -460,8 +460,15 @@ pub fn read(ctx: &Ctx<'_>, now: f64) -> Vec<Login> {
 /// A NULL `active` value is retained because OpenCode stores it for some
 /// integrations and the row still represents a saved login.
 pub fn opencode_logins(now: f64) -> Vec<Login> {
+    opencode_logins_from_stores(crate::runtime::opencode_transcript::opencode_stores(), now)
+}
+
+fn opencode_logins_from_stores(
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+    now: f64,
+) -> Vec<Login> {
     let mut rows = Vec::new();
-    for path in crate::runtime::opencode_transcript::opencode_stores() {
+    for path in paths {
         let Ok(conn) = crate::runtime::opencode_transcript::open_read_only(&path) else {
             continue;
         };
