@@ -40,7 +40,7 @@ Decision D2147 adds these rules:
 
 Four groups, G1 to G4, one PR each (ruling D2992). G1 runs first and rebuilds the map. G2 to G4 then run together. The map (`campaign-map.tsv`) is the scope contract: a group edits only files its key names, plus its own ledger. Each group re-baselines on the origin/main it starts from.
 
-The path rule lives in one place, [`scopes.tsv`](scopes.tsv). It classes each `*.py` and `crates/*.rs` file with a declaration. A file belongs to the first row whose path regex matches. The order is G4 (`^crates/fno/`), G1 (any `.py` file outside `cli/src/fno/`), G3 (the orchestration words), G1 (the graph words), then G2 (every other `crates/fno-agent` path). A file no row matches stays unmapped, like `cli/src/fno/paths_testing.py`.
+The path rule lives in one place, [`scopes.tsv`](scopes.tsv). It classes each `*.py` and `crates/*.rs` file with a declaration. A file belongs to the first row whose path regex matches. The order is G4 (`^crates/fno/`), G1 (any `.py` file outside `cli/src/fno/`), G3 (the orchestration words), G1 (the graph words), then G2 (every other `crates/fno-agent` path). A file no row matches stays unmapped.
 
 ## Regrowth cap
 
