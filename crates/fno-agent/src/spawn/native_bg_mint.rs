@@ -302,7 +302,9 @@ pub(crate) fn mint_missing_native_bg(
                 }) {
                     continue;
                 }
-                r.entries[i].short_id = job.short_id.clone();
+                if let Some(entry) = r.entries.get_mut(i) {
+                    entry.short_id = job.short_id.clone();
+                }
             }
             if let Some(i) = crate::claude_adopt::follow_job_session(
                 &mut r.entries,
@@ -310,8 +312,10 @@ pub(crate) fn mint_missing_native_bg(
                 session,
                 transcript.as_ref().and_then(|p| p.to_str()),
             ) {
-                if r.entries[i].pid.is_none() {
-                    r.entries[i].pid = job.pid;
+                if let Some(entry) = r.entries.get_mut(i) {
+                    if entry.pid.is_none() {
+                        entry.pid = job.pid;
+                    }
                 }
             }
         }

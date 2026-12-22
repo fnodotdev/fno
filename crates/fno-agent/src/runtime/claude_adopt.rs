@@ -39,7 +39,7 @@ pub(crate) fn follow_job_session(
     {
         return None;
     }
-    let row = &mut entries[index];
+    let row = entries.get_mut(index)?;
     if let Some(old) = row.harness_session_id.clone().filter(|old| old != session) {
         if !row.apply_succession(&old, session) {
             return None;

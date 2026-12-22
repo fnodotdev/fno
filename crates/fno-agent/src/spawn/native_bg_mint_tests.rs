@@ -412,10 +412,10 @@ fn a_listing_pair_restores_the_job_id_and_transcript() {
         );
         let reg = crate::state::load_registry(&home.registry_json()).unwrap();
         assert_eq!(reg.entries.len(), 1);
-        assert_eq!(reg.entries[0].short_id, "436aaa74");
-        assert_eq!(reg.entries[0].pid, Some(30062));
+        assert_eq!(reg.entries.first().unwrap().short_id, "436aaa74");
+        assert_eq!(reg.entries.first().unwrap().pid, Some(30062));
         assert_eq!(
-            reg.entries[0].transcript_path.as_deref(),
+            reg.entries.first().unwrap().transcript_path.as_deref(),
             transcript.to_str()
         );
     });

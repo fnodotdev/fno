@@ -496,8 +496,8 @@ fn a_kept_job_follows_only_an_unclaimed_session() {
         follow_job_session(&mut rows, "436aaa74", "new", Some("/new.jsonl")),
         Some(0)
     );
-    assert_eq!(rows[0].short_id, "436aaa74");
-    assert_eq!(rows[0].predecessor_session_ids, vec!["old"]);
+    assert_eq!(rows.first().unwrap().short_id, "436aaa74");
+    assert_eq!(rows.first().unwrap().predecessor_session_ids, vec!["old"]);
     rows.push(RegistryEntry {
         harness: Some("claude".into()),
         harness_session_id: Some("taken".into()),

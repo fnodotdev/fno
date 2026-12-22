@@ -111,31 +111,15 @@ pub(crate) fn rebind(
         &[("harness_session_id", new_session)],
         Some(&old),
     )?;
-    if let Some(holder) = &row_moved_to {
-        stamp_moved_lineage(
-            &home,
-            &harness,
-            new_session,
-            &old,
-            holder,
-            listed_job.as_deref(),
-        );
-    } else {
-        move_registry_row(
-            &home,
-            &harness,
-            &old,
-            new_session,
-            &folded,
-            listed_job.as_deref(),
-        )
-        .map_err(|e| {
-            format!(
-                "registry move failed after the manifest rewrite: {e}; the manifest now \
-                 names {new_session} but the row still names {old}"
-            )
-        })?;
-    }
+    apply_registry_rebind(
+        &home,
+        &harness,
+        &old,
+        new_session,
+        &folded,
+        row_moved_to.as_deref(),
+        listed_job.as_deref(),
+    )?;
     let events = crate::events::EventEmitter::new(home.events_jsonl(), "agents");
     let _ = events.emit(
         "session_id_restamped",
@@ -224,6 +208,25 @@ fn preflight_registry(
 /// write lock. Folds stray un-roled rows already sitting on `new_session`
 /// (the fresh row registering the backgrounded session mis-attributes the
 /// live session once the role row lands); refuses a stray that holds a role.
+fn apply_registry_rebind(
+    home: &AgentsHome,
+    harness: &str,
+    old: &str,
+    new_session: &str,
+    folded: &[String],
+    holder: Option<&str>,
+    job: Option<&str>,
+) -> Result<(), String> {
+    if let Some(holder) = holder {
+        stamp_moved_lineage(home, harness, new_session, old, holder, job);
+        Ok(())
+    } else {
+        move_registry_row(home, harness, old, new_session, folded, job).map_err(|e| format!(
+            "registry move failed after the manifest rewrite: {e}; the manifest now names {new_session} but the row still names {old}"
+        ))
+    }
+}
+
 fn move_registry_row(
     home: &AgentsHome,
     harness: &str,

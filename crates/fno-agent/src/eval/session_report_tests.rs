@@ -553,7 +553,7 @@ fn a_resume_report_under_a_kept_job_moves_the_row() {
         handle_session_report(&home, &emitter(&home), &req(params));
         let rows = read_rows(&home);
         assert_eq!(rows.len(), 1);
-        let e = &rows[0];
+        let e = rows.first().unwrap();
         assert_eq!(e.short_id, "436aaa74");
         assert_eq!(
             e.harness_session_id.as_deref(),
