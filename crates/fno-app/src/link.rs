@@ -282,7 +282,10 @@ impl LinkError {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Connect { .. } | Self::Io { .. } | Self::Closed(_)
+            Self::Connect { .. }
+                | Self::Io { .. }
+                | Self::Closed(_)
+                | Self::Gateway(fno::app_api::gateway_dial::DialError::Unreachable(_))
         )
     }
 }
@@ -319,7 +322,7 @@ impl Link {
         } else {
             attach(target.session(), rows, cols)?
         };
-        let mut initial = None;
+        let mut initial = Vec::new();
         if target.remote_name().is_some() {
             stream
                 .set_read_timeout(Some(CONNECT_TIMEOUT))
@@ -340,8 +343,15 @@ impl Link {
                         *proto,
                         MIN_SERVER_PROTO,
                     )?;
-                    initial = to_event(msg);
+                    if let Some(event) = to_event(msg) {
+                        initial.push(event);
+                    }
                     break;
+                }
+                match to_event(msg) {
+                    Some(Event::Closed(reason)) => return Err(LinkError::Closed(reason)),
+                    Some(event) => initial.push(event),
+                    None => {}
                 }
             }
             stream
@@ -356,7 +366,7 @@ impl Link {
             source,
         })?;
         let (tx, rx) = unbounded_channel();
-        if let Some(event) = initial {
+        for event in initial {
             let _ = tx.send(event);
         }
         std::thread::Builder::new()
