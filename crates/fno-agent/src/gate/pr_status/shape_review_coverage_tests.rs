@@ -38,6 +38,21 @@ fn row(
 
 #[test]
 fn stale_verdict_inside_the_tiled_chain_stays_covered() {
+    {
+        let shaped = shape_review_coverage(
+            &row("stale", "c3", Some((true, vec!["c9"])), None),
+            None,
+            false,
+        );
+        assert_eq!(shaped["coverage"], "uncovered");
+    }
+
+    {
+        let shaped = shape_review_coverage(&row("stale", "c3", None, None), None, false);
+        assert_eq!(shaped["coverage"], "uncovered");
+        assert_eq!(shaped["review_state"], "unreviewed");
+    }
+
     let shaped = shape_review_coverage(
         &row("stale", "c3", Some((true, vec!["c3"])), None),
         None,
@@ -46,23 +61,6 @@ fn stale_verdict_inside_the_tiled_chain_stays_covered() {
     assert_eq!(shaped["coverage"], "covered");
     assert_eq!(shaped["review_state"], "reviewed");
     assert_eq!(shaped["reviewed_count"], 1);
-}
-
-#[test]
-fn stale_verdict_without_tiling_reads_uncovered() {
-    let shaped = shape_review_coverage(&row("stale", "c3", None, None), None, false);
-    assert_eq!(shaped["coverage"], "uncovered");
-    assert_eq!(shaped["review_state"], "unreviewed");
-}
-
-#[test]
-fn verdict_outside_the_chain_is_not_rescued() {
-    let shaped = shape_review_coverage(
-        &row("stale", "c3", Some((true, vec!["c9"])), None),
-        None,
-        false,
-    );
-    assert_eq!(shaped["coverage"], "uncovered");
 }
 
 #[test]

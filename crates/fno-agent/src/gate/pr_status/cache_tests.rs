@@ -29,30 +29,6 @@ fn seed_row(dir: &Path, name: &str, head: &str) {
     write_row(dir, name, &row);
 }
 
-#[test]
-fn a_row_for_head_a_never_serves_a_wait_on_head_b() {
-    let _lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = temp_cache_dir("mismatch");
-    seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
-    assert!(
-        fresh_serve(
-            &CaseProbe::zero_call("zero-network serve"),
-            &dir,
-            &dir,
-            "Owner/Repo",
-            "Owner--Repo",
-            "42",
-            now_secs(),
-            Some("bbbbbb2222"),
-        )
-        .is_none(),
-        "a row minted for head A must not answer a wait on head B"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// A miss lock held elsewhere answers a wait, never a panic: with no row
 /// a bare unknown, with a row that row degraded. Both are unsettled.
 #[test]
@@ -774,6 +750,29 @@ fn an_aged_serve_answers_inside_its_window_and_falls_through_past_it() {
 
 #[test]
 fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
+    {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_cache_dir("mismatch");
+        seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
+        assert!(
+            fresh_serve(
+                &CaseProbe::zero_call("zero-network serve"),
+                &dir,
+                &dir,
+                "Owner/Repo",
+                "Owner--Repo",
+                "42",
+                now_secs(),
+                Some("bbbbbb2222"),
+            )
+            .is_none(),
+            "a row minted for head A must not answer a wait on head B"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     let dir = temp_cache_dir("repo-scope");
     seed_row(&dir, "Docs--Repo-42-head", "head");
     let mut row = newest_row(&dir, "Docs--Repo", "42").unwrap();
