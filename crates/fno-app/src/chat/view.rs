@@ -1036,6 +1036,11 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
             .py_3(),
         );
     }
+    local_composer(root, window, cx)
+}
+
+fn local_composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
+    let p = root.palette;
     root.chat.key.as_ref()?;
     if root.chat.closed.is_some() {
         return closed_bar(root, p, cx);

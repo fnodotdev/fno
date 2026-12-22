@@ -1598,25 +1598,7 @@ pub(super) fn confirm_sheet(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// `adv` is one SF Mono advance at the body size.
-pub(super) fn render(
-    root: &Root,
-    now_secs: u64,
-    adv: Pixels,
-    window: &Window,
-    cx: &mut Context<Root>,
-) -> Stateful<Div> {
-    let p = root.palette;
-    let small = adv * (ui::SMALL / ui::BODY);
-    // The rows scroll inside a body under a fixed top band, so scrolled rows
-    // never slide under the traffic lights the transparent title bar draws.
-    let mut pane = div()
-        .id("left-pane-body")
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .pb_2();
+fn window_rows(root: &Root, now_secs: u64) -> Vec<Row> {
     let shown = match root.main {
         MainView::Chat => root.chat.key.as_ref().map(|k| k.session_id.as_str()),
         _ => None,
@@ -1646,6 +1628,29 @@ pub(super) fn render(
             }
         }
     }
+    rows
+}
+
+pub(super) fn render(
+    root: &Root,
+    now_secs: u64,
+    adv: Pixels,
+    window: &Window,
+    cx: &mut Context<Root>,
+) -> Stateful<Div> {
+    let p = root.palette;
+    let small = adv * (ui::SMALL / ui::BODY);
+    // The rows scroll inside a body under a fixed top band, so scrolled rows
+    // never slide under the traffic lights the transparent title bar draws.
+    let mut pane = div()
+        .id("left-pane-body")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .pb_2();
+    let rows = window_rows(root, now_secs);
     let max_name = rows
         .iter()
         .filter_map(|r| match r {
