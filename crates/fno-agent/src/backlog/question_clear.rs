@@ -963,7 +963,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let barred = bar.flatten().map_or_else(String::new, |why| {
                 format!(" It is not withdrawn as moot either: {why}.")
             });
-            let user_lane = user_answered.is_some() && !lead_withdraw;
+            let user_lane = (user_answered.is_some()
+                || req
+                    .answer
+                    .as_deref()
+                    .is_some_and(|text| remote_answer_matches(req, qid, text)))
+                && !lead_withdraw;
             // The rung holder answers the row the ladder placed on it,
             // unless the class is one only the user rules. A successor of
             // the rung's original holder answers too: the current
