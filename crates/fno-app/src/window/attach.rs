@@ -207,6 +207,7 @@ impl Root {
         } else {
             self.start_board_poll(cx);
         }
+        record_ui_state(self, cx);
         self.dial_target(cx);
     }
 
@@ -243,7 +244,7 @@ impl Root {
         .detach();
     }
 
-    fn retry_target(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retry_target(&mut self, cx: &mut Context<Self>) {
         let seconds = [1, 2, 4, 8, 15, 30][self.retry_attempt.min(5)];
         self.retry_attempt += 1;
         let generation = self.target_generation;

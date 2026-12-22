@@ -1,3 +1,5 @@
+#![cfg(feature = "app")]
+
 use fno::app_api::gateway_dial::*;
 use fno::proto::{ClientMsg, ServerMsg};
 use std::sync::Arc;

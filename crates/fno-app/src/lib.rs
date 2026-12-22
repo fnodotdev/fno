@@ -367,7 +367,7 @@ pub fn run(opts: Options) -> i32 {
         Some(name) => match hosts::host_store().load().map_err(|e| e.to_string()) {
             Ok(hosts) => match hosts.into_iter().find(|host| host.name == name) {
                 Some(host) => link::Target::Remote {
-                    session: host.session.clone(),
+                    session: opts.session.clone().unwrap_or_else(|| host.session.clone()),
                     host,
                 },
                 None => {

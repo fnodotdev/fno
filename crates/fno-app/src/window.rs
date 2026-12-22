@@ -1301,7 +1301,13 @@ impl Root {
             }
             Action::AnswerChoice => self.answer_choice(cx),
             Action::SubmitLaunch => self.submit_launch(cx),
-            Action::Reconnect => self.open_chat(cx),
+            Action::Reconnect => {
+                if self.watching_host().is_some() && self.link.is_none() {
+                    self.switch_target(self.target.clone(), cx);
+                } else {
+                    self.open_chat(cx);
+                }
+            }
             Action::Mail(text) => match &self.poller {
                 Some(poller) => {
                     if poller.mail(text) {
@@ -2030,6 +2036,13 @@ impl Root {
                         }
                     }
                     pr_sheet::demo_stamp(&mut l.agents);
+                    if self.watching_host().is_some()
+                        && l.agents
+                            .iter()
+                            .any(|a| a.pane_id == Some(self.layout.focus))
+                    {
+                        l.focus = self.layout.focus;
+                    }
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
