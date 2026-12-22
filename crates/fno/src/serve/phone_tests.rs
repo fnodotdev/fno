@@ -197,6 +197,11 @@ async fn phone_router_requires_credentials_on_every_route_and_rechecks_invites()
     for path in ["/app", "/v1", "/v1/attention/items"] {
         let reply = get(addr, path, LOGIN).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{path}: {reply}");
+        if path == "/v1" {
+            assert!(reply.contains("\"api\":1"));
+            assert!(reply.contains("/v1/chat/"));
+            assert!(reply.contains("/v1/fleet"));
+        }
     }
     if let TrustedFile::Global(path) = file {
         std::fs::write(path, "").unwrap();

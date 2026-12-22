@@ -103,6 +103,13 @@ async fn stream(
     file: TrustedFile,
 ) {
     if !access.still_allowed(&caller, &file) {
+        // Revocation can land after upgrade and before the first reader poll.
+        let _ = socket
+            .send(Message::Close(Some(CloseFrame {
+                code: close_code::POLICY,
+                reason: "invite or token revoked".into(),
+            })))
+            .await;
         return;
     }
     tokio::select! {
@@ -322,5 +329,61 @@ mod tests {
         let refused = SessionReader::open(&key("agy"), &roots, 0).err().unwrap();
         let frame: Value = serde_json::from_str(&error_frame(&refused)).unwrap();
         assert_eq!(frame["error"]["kind"], "unsupported_harness");
+    }
+    #[tokio::test]
+    async fn phone_revocation_between_upgrade_and_first_frame_sends_policy_close() {
+        use futures_util::StreamExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[web.invites]]\nemail='operator@example.test'\nscope='*'\nrole='owner'\n",
+        )
+        .unwrap();
+        let file = TrustedFile::Global(path.clone());
+        let access = Arc::new(Access::new(file.clone(), dir.path(), true));
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move |ws: WebSocketUpgrade| {
+                let access = access.clone();
+                let file = file.clone();
+                let path = path.clone();
+                async move {
+                    ws.on_upgrade(move |socket| async move {
+                        std::fs::write(path, "").unwrap();
+                        stream(
+                            socket,
+                            ChatRoots {
+                                transcripts: vec![],
+                                opencode_stores: vec![],
+                            },
+                            key("claude"),
+                            0,
+                            None,
+                            access,
+                            Caller::Phone("operator@example.test".into()),
+                            file,
+                        )
+                        .await;
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+            .await
+            .unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&received,Some(Ok(tokio_tungstenite::tungstenite::Message::Close(Some(frame)))) if u16::from(frame.code)==1008),
+            "{received:?}"
+        );
+        server.abort();
     }
 }
