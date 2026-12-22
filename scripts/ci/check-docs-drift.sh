@@ -110,7 +110,7 @@ resolve() { # prints "ok", "group" or "no" for the chain
       echo ok > "$CACHE/$key"
     fi
   else
-    if printf '%s\n' "$out" | grep -Eiq '(unknown (sub)?command|no such command|no command([[:space:]]|$))'; then
+    if printf '%s\n' "$out" | grep -Eiq '(unknown (sub)?command|unrecognized subcommand|no such command|no command([[:space:]]|$)|^fno .+ is now fno )'; then
       echo no > "$CACHE/$key"
     else
       echo listed > "$CACHE/$key"

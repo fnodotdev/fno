@@ -144,6 +144,11 @@ fn derived_and_owned_fields_refuse_naming_their_owner() {
     let (_d, graph) = write_graph(&[node("x-1", json!({}))]);
     let status = refusal_of(&graph, &req("x-1", None, &[("status", "done")]));
     assert!(status.contains("--status"), "{status}");
+    let done = refusal_of(&graph, &req("x-1", None, &[("done_means", "green")]));
+    assert!(
+        done.contains("fno backlog update x-1 'done_means=<text>'"),
+        "{done}"
+    );
     let children = refusal_of(&graph, &req("x-1", None, &[("children", "[]")]));
     assert!(children.contains("parent=<id>"), "{children}");
     let completed = refusal_of(&graph, &req("x-1", None, &[("completed_at", "2026-09-13")]));
@@ -329,4 +334,19 @@ fn a_defer_reason_that_says_the_work_is_resolved_is_refused_unless_the_kind_name
     assert!(resolved_reason_refusal("x-4", "undone", None).is_none());
     let breaker = "auto-failure: 3 consecutive failed drains (last: duplicate lock, done twice)";
     assert!(resolved_reason_refusal("x-4", breaker, None).is_none());
+}
+
+#[test]
+fn wave_projection_accepts_only_positive_integer_or_clear() {
+    assert_eq!(
+        coerce("node", "current_wave", Kind::PositiveInteger, "2").unwrap(),
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        coerce("node", "current_wave", Kind::PositiveInteger, "null").unwrap(),
+        Value::Null
+    );
+    for invalid in ["0", "-1", "1.5", "unknown"] {
+        assert!(coerce("node", "current_wave", Kind::PositiveInteger, invalid).is_err());
+    }
 }

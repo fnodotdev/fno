@@ -13,9 +13,11 @@
 //! daemon's own frame format (protocol.rs: 4-byte LE length, then JSON),
 //! sealed in chunks of at most [`CHUNK_PLAIN_MAX`] bytes.
 
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use serde_json::json;
 use snow::{Builder, TransportState};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 
 use crate::protocol::MAX_FRAME_BYTES;
 
@@ -117,15 +119,29 @@ async fn read_msg<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>, ChannelErr
     Ok(body)
 }
 
-/// An open session: one stream, one Noise transport state.
-pub struct Channel<S> {
-    stream: S,
-    noise: TransportState,
-}
+/// The transport state both directions share. Sealing and opening keep
+/// separate keys and counters inside it, and each call is short and never
+/// awaits, so one lock serves a session read and written at the same time.
+#[derive(Clone)]
+struct Noise(Arc<Mutex<TransportState>>);
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
-    /// Seal one daemon frame body and send it, split at the Noise limit.
-    pub async fn send(&mut self, body: &[u8]) -> Result<(), ChannelError> {
+impl Noise {
+    fn new(state: TransportState) -> Self {
+        Self(Arc::new(Mutex::new(state)))
+    }
+
+    fn state(&self) -> MutexGuard<'_, TransportState> {
+        self.0
+            .lock()
+            .expect("no holder of the noise state can panic")
+    }
+
+    /// Seal one frame body and write it, split at the Noise limit.
+    async fn seal<W: AsyncWrite + Unpin>(
+        &self,
+        stream: &mut W,
+        body: &[u8],
+    ) -> Result<(), ChannelError> {
         if body.len() > MAX_FRAME_BYTES as usize {
             return Err(ChannelError::FrameTooLarge(body.len()));
         }
@@ -134,21 +150,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         plain.extend_from_slice(body);
         let mut out = vec![0u8; NOISE_MAX];
         for chunk in plain.chunks(CHUNK_PLAIN_MAX) {
-            let n = self.noise.write_message(chunk, &mut out)?;
-            write_msg(&mut self.stream, upto(&out, n)?).await?;
+            let n = self.state().write_message(chunk, &mut out)?;
+            write_msg(stream, upto(&out, n)?).await?;
         }
         Ok(())
     }
 
-    /// Read and open one daemon frame body. A chunk that fails to decrypt
-    /// is an error, and nothing from it is returned.
-    pub async fn recv(&mut self) -> Result<Vec<u8>, ChannelError> {
+    /// Read and open one frame body. A chunk that fails to decrypt is an
+    /// error, and nothing from it is returned.
+    async fn open<R: AsyncRead + Unpin>(&self, stream: &mut R) -> Result<Vec<u8>, ChannelError> {
         let mut plain: Vec<u8> = Vec::new();
         let mut want: Option<usize> = None;
         let mut buf = vec![0u8; NOISE_MAX];
         loop {
-            let msg = read_msg(&mut self.stream).await?;
-            let n = self.noise.read_message(&msg, &mut buf)?;
+            let msg = read_msg(stream).await?;
+            let n = self.state().read_message(&msg, &mut buf)?;
             plain.extend_from_slice(upto(&buf, n)?);
             if want.is_none() {
                 if let [a, b, c, d, ..] = plain.as_slice() {
@@ -166,10 +182,68 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
             }
         }
     }
+}
+
+/// An open session: one stream, one Noise transport state.
+pub struct Channel<S> {
+    stream: S,
+    noise: Noise,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    /// Seal one frame body and send it.
+    pub async fn send(&mut self, body: &[u8]) -> Result<(), ChannelError> {
+        self.noise.seal(&mut self.stream, body).await
+    }
+
+    /// Read and open one frame body.
+    pub async fn recv(&mut self) -> Result<Vec<u8>, ChannelError> {
+        self.noise.open(&mut self.stream).await
+    }
 
     /// The peer's static public key, proven by the handshake.
     pub fn remote_static(&self) -> Option<[u8; KEY_LEN]> {
-        self.noise.get_remote_static().and_then(key32)
+        self.noise.state().get_remote_static().and_then(key32)
+    }
+
+    /// Both directions as separate halves, for a session that streams while
+    /// it listens.
+    pub fn into_split(self) -> (Receiver<S>, Sender<S>) {
+        let (read, write) = tokio::io::split(self.stream);
+        let receiver = Receiver {
+            stream: read,
+            noise: self.noise.clone(),
+        };
+        let sender = Sender {
+            stream: write,
+            noise: self.noise,
+        };
+        (receiver, sender)
+    }
+}
+
+/// The reading half of a [`Channel`]. A `recv` dropped halfway loses the
+/// frame, so a caller never races it inside a loop.
+pub struct Receiver<S> {
+    stream: ReadHalf<S>,
+    noise: Noise,
+}
+
+impl<S: AsyncRead> Receiver<S> {
+    pub async fn recv(&mut self) -> Result<Vec<u8>, ChannelError> {
+        self.noise.open(&mut self.stream).await
+    }
+}
+
+/// The writing half of a [`Channel`].
+pub struct Sender<S> {
+    stream: WriteHalf<S>,
+    noise: Noise,
+}
+
+impl<S: AsyncWrite> Sender<S> {
+    pub async fn send(&mut self, body: &[u8]) -> Result<(), ChannelError> {
+        self.noise.seal(&mut self.stream, body).await
     }
 }
 
@@ -218,7 +292,7 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     }
     Ok(Channel {
         stream,
-        noise: hs.into_transport_mode()?,
+        noise: Noise::new(hs.into_transport_mode()?),
     })
 }
 
@@ -254,7 +328,7 @@ where
         Ok(t) => Ok((
             Channel {
                 stream,
-                noise: hs.into_transport_mode()?,
+                noise: Noise::new(hs.into_transport_mode()?),
             },
             t,
         )),

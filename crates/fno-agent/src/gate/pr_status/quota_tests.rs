@@ -70,77 +70,44 @@ impl Drop for EnvGuard {
 }
 
 #[test]
-fn record_refusal_downgrades_core_only_on_a_fresh_positive_reading() {
-    // The downgrade consults the ledger's core reading; a STALE
-    // positive is a memory of a bucket the other machine has since
-    // drained, so a real core refusal against it must record as core
-    // (2026-10-25: the stale positive held every refusal open as
-    // secondary for hours and no core gate engaged). Only a FRESH
-    // positive downgrades.
+fn only_authenticated_refusals_open_a_hold_and_only_fresh_core_downgrades() {
+    use crate::gh_budget::{
+        ledger_path, now_ms, record_core_real, snapshot, CORE_READING_FRESH_MS,
+    };
+
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let tmp = tempfile::tempdir().unwrap();
-    let _state = EnvGuard::set("FNO_STATE_DIR", tmp.path().as_os_str());
-    let ledger = crate::gh_budget::ledger_path();
-    let stderr = "gh: API rate limit exceeded for user ID 4994564. (HTTP 403)";
-    let now = crate::gh_budget::now_ms();
-    let stage = |core_remaining: i64, core_seen_ms: i64| {
-        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-        // core_reset_ms is stored in MILLIS (the ledger field the core
-        // gate compares against now_ms()); an epoch-seconds value here
-        // reads as a passed window and the fresh leg never downgrades.
-        std::fs::write(
-                &ledger,
-                format!(
-                    r#"{{"stamps":[],"backoff_until_ms":0,"backoff_step":0,"refusal_kind":"unknown","last_refusal_ms":0,"last_half_open_ms":0,"core_remaining":{core_remaining},"core_reset_ms":{core_reset_ms},"core_seen_ms":{core_seen_ms}}}"#,
-                    core_reset_ms = now + 3_000,
-                ),
-            )
-            .unwrap();
-    };
-    let kind = || -> String {
-        let row: Value = serde_json::from_str(&std::fs::read_to_string(&ledger).unwrap()).unwrap();
-        row.get("refusal_kind")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
-
-    stage(4706, now - crate::gh_budget::CORE_READING_FRESH_MS - 60_000);
-    record_refusal_as(stderr, false);
-    assert_eq!(kind(), "core", "a stale positive never downgrades");
-
-    stage(4706, now - 1_000);
-    record_refusal_as(stderr, false);
-    assert_eq!(kind(), "secondary", "a fresh positive downgrades");
-}
-
-/// A machine with no token reads GitHub's anonymous 60-request bucket.
-/// Its refusal is a local auth fault: it must never open the shared
-/// fleet hold that stands every other machine down.
-#[test]
-fn an_anonymous_refusal_writes_no_shared_hold() {
-    let _env = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let tmp = tempfile::tempdir().unwrap();
-    let _state = EnvGuard::set("FNO_STATE_DIR", tmp.path().as_os_str());
     let stderr = "gh: API rate limit exceeded for 203.0.113.7. (HTTP 403)";
-    let now = crate::gh_budget::now_ms();
+    for (age_ms, expected_kind) in [
+        (None, "core"),
+        (Some(CORE_READING_FRESH_MS + 60_000), "core"),
+        (Some(1_000), "secondary"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _state = EnvGuard::set("FNO_STATE_DIR", tmp.path().as_os_str());
+        let ledger = ledger_path();
+        let now = now_ms();
+        if let Some(age) = age_ms {
+            record_core_real(4706, now / 1000 + 3600, now - age);
+            let seeded = snapshot(&ledger, now);
+            assert_eq!(seeded.core_remaining, 4706);
+            assert_eq!(seeded.core_reading_fresh, expected_kind == "secondary");
+        }
 
-    record_refusal_as(stderr, true);
-    let held = crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now);
-    assert_eq!(held.backoff_remaining_s, 0, "anonymous writes no hold");
+        record_refusal_as(stderr, true);
+        let local = snapshot(&ledger, now);
+        assert_eq!(local.backoff_remaining_s, 0, "anonymous, age {age_ms:?}");
+        assert_eq!(local.refusal_kind, "unknown", "anonymous, age {age_ms:?}");
 
-    // Positive control: the same refusal from a token-holding machine
-    // does open the hold, so the test fails if the gate is removed.
-    record_refusal_as(stderr, false);
-    let held = crate::gh_budget::snapshot(&crate::gh_budget::ledger_path(), now);
-    assert!(
-        held.backoff_remaining_s > 0,
-        "authed refusal opens the hold"
-    );
+        record_refusal_as(stderr, false);
+        let shared = snapshot(&ledger, now);
+        assert!(
+            shared.backoff_remaining_s > 0,
+            "authenticated, age {age_ms:?}"
+        );
+        assert_eq!(shared.refusal_kind, expected_kind, "age {age_ms:?}");
+    }
 }
 
 #[test]

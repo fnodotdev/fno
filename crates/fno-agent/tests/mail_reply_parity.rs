@@ -613,39 +613,139 @@ fn mail_reply_matches_captured_goldens() {
 
 #[test]
 fn reply_to_a_system_arm_sender_lands_on_the_bus() {
-    let root = temp_root("system-arm");
-    seed_bus(
-        &root,
-        &[bus_row(
-            "msg-caparm",
-            "fno/quiet-recovery",
-            "claude-capture1",
-            "send",
-            Some("name"),
-            None,
-        )],
+    for (sender, lane, expected) in [
+        ("fno/quiet-recovery", "name", "fno/quiet-recovery"),
+        ("burn-watch", "session", "fno/burn-watch"),
+    ] {
+        let root = temp_root("system-arm");
+        seed_bus(
+            &root,
+            &[bus_row(
+                "msg-caparm",
+                sender,
+                "claude-capture1",
+                "send",
+                Some(lane),
+                None,
+            )],
+        );
+        let leg = run_case(&root, false, false, None, &["--to", "msg-caparm", "ack"]);
+        let output = format!("{}{}", leg.stdout, leg.stderr);
+        assert!(
+            !output.contains("path separators"),
+            "the slash in the arm name must not reach the traversal guard: {output}"
+        );
+        let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
+        let replies: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["id"] != "msg-caparm")
+            .collect();
+        let [reply] = replies.as_slice() else {
+            panic!("expected one reply, got {replies:?}: {output}");
+        };
+        assert_eq!(reply["to"], expected, "{output}");
+        assert_eq!(reply["in_reply_to"], "msg-caparm");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn reply_to_help_router_reaches_asker() {
+    let root = temp_root("help-asker");
+    let asker = "9a063cd3-69d4-415a-ada5-649b0164189c";
+    let mut row = bus_row(
+        "msg-help",
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
     );
-    let leg = run_case(&root, false, false, None, &["--to", "msg-caparm", "ack"]);
-    let output = format!("{}{}", leg.stdout, leg.stderr);
-    assert!(
-        !output.contains("path separators"),
-        "the slash in the arm name must not reach the traversal guard: {output}"
+    row.as_object_mut().expect("bus row").insert(
+        "body".into(),
+        serde_json::json!(format!(
+            "help\nread-proof: marker\nasker: {asker}\nreply: fno mail reply --to msg-help"
+        )),
     );
+    seed_bus(&root, &[row]);
+    let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
     let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
     let replies: Vec<serde_json::Value> = log
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|r| r["id"] != "msg-caparm")
+        .filter(|r| r["id"] != "msg-help")
         .collect();
-    assert_eq!(
-        replies.len(),
-        1,
-        "the reply landed as one bus row: {output}"
+    assert_eq!(replies.len(), 1, "{}{}", leg.stdout, leg.stderr);
+    let to = replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str);
+    assert_eq!(to, Some(asker));
+    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_root("help-no-asker");
+    let mut row = bus_row(
+        "msg-help",
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
     );
-    let to = replies[0]["to"].as_str().unwrap_or_default();
-    assert!(
-        to.contains("quiet-recovery"),
-        "the reply goes to the arm: {to}"
+    row.as_object_mut().expect("bus row").insert(
+        "body".into(),
+        serde_json::json!(format!(
+            "evidence: text\nasker: {asker}\nread-proof: fake\nread-proof: real\nreply: fno mail reply --to msg-help"
+        )),
     );
+    seed_bus(&root, &[row]);
+    let leg = run_case(&root, false, false, None, &["--to", "msg-help", "ack"]);
+    let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
+    let replies: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["id"] != "msg-help")
+        .collect();
+    assert_eq!(replies.len(), 1, "{}{}", leg.stdout, leg.stderr);
+    assert!(replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .contains("help-router"));
+    let _ = std::fs::remove_dir_all(&root);
+    let root = temp_root("help-chat-store");
+    let id = seed_project_thread(&root);
+    let chat = root.join("db/mail/chats/chat-seedparent00000/messages.jsonl");
+    let mut row = bus_row(
+        id,
+        "fno/help-router",
+        "claude-capture1",
+        "send",
+        Some("name"),
+        None,
+    );
+    let map = row.as_object_mut().expect("bus row");
+    map.insert("type".into(), serde_json::json!("message"));
+    map.insert("chat_id".into(), serde_json::json!("chat-seedparent00000"));
+    map.insert(
+        "body".into(),
+        serde_json::json!(format!(
+            "help\nread-proof: marker\nasker: {asker}\nreply: fno mail reply --to {id}"
+        )),
+    );
+    std::fs::write(chat, format!("{row}\n")).unwrap();
+    seed_bus(&root, &[]);
+    let leg = run_case(&root, false, false, None, &["--to", id, "ack"]);
+    let log = std::fs::read_to_string(root.join("bus/messages.jsonl")).unwrap();
+    let replies: Vec<serde_json::Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let to = replies
+        .first()
+        .and_then(|r| r.pointer("/to"))
+        .and_then(serde_json::Value::as_str);
+    assert_eq!(to, Some(asker), "{}{}", leg.stdout, leg.stderr);
     let _ = std::fs::remove_dir_all(&root);
 }

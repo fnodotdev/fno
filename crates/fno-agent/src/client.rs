@@ -1024,6 +1024,8 @@ fn restart_transition_error(error: &RestartError) -> bool {
 
     match error {
         RestartError::Client(ClientError::DaemonNotRunning) => true,
+        // A slow daemon that did restart answers late, not never.
+        RestartError::Client(ClientError::DaemonUnresponsive { .. }) => true,
         // A just-booted daemon can error its first status reads; the budget
         // bounds the retry, and a daemon that never stops erroring fails with
         // its own text.

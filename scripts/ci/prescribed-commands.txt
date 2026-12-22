@@ -135,6 +135,13 @@ config plugins ls
 config plugins open
 config plugins verify
 config project
+config remote
+config remote devices
+config remote enable
+config remote pair
+config remote revoke
+config remote sinks
+config remote status
 config route
 config schema
 config set
@@ -146,7 +153,6 @@ config setup plan
 config setup post-merge
 config setup run
 config setup shim-check
-config status-sinks
 config unset
 do
 do ci

@@ -75,7 +75,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(tier.active, vec![1]);
+    assert_eq!(tier.active, vec![2]);
     assert!(tier.rerun.is_empty());
 
     let aggregate_with_cancelled = head_of(
@@ -108,7 +108,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(failed.active, vec![5]);
+    assert!(failed.active.is_empty());
     assert!(failed.rerun.is_empty());
 
     let code_with_cancelled = head_of(
@@ -133,6 +133,35 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
     );
     assert_eq!(full.cancel, vec![(4, vec![41])]);
+}
+
+#[test]
+fn wait_cancelled_run_returns_only_after_its_cause_is_clear() {
+    let cause = vec!["check-pr-node-closure".to_string()];
+    assert!(wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pass"})]
+    ));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "fail"})]
+    ));
+    assert!(!wait_cause_is_clear(&cause, &[]));
+    assert!(!wait_cause_is_clear(&[], &[]));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pending"})]
+    ));
+    assert!(wait_cause_is_clear(
+        &[
+            "check-pr-node-closure".into(),
+            crate::pr_status::AGGREGATE_JOB.into()
+        ],
+        &[
+            json!({"name": "check-pr-node-closure", "bucket": "pass"}),
+            json!({"name": crate::pr_status::AGGREGATE_JOB, "bucket": "pending"})
+        ]
+    ));
 }
 
 #[test]

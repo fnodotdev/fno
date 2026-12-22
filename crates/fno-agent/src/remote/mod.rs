@@ -1,15 +1,20 @@
-//! The remote door: a paired phone on the same tailnet reads the fleet
+//! The remote door, and the device store, grants, audit trail and Noise
+//! channel it shares with the remote gateway (crates/fno/src/serve/gateway.rs).
+//!
+//! The door: a paired phone on the same tailnet reads the fleet
 //! (`agent.list`, `agent.watch`, `agent.status`, `agent.truth`) from the
 //! daemon on this Mac. Rulings D2503 (Noise IK, QR pairing, allow list),
 //! D2513 (tailnet only, no relay) and D2524 (the same allow list). The wire
 //! spec a phone client implements is docs/architecture/remote-door.md.
 //!
-//! People reach these commands as `fno agent workspace remote <command>`;
-//! the binary answers `fno-agent remote <command>`.
+//! The binary answers `fno-agent remote <command>`. People set up remote
+//! reach through `fno config remote`, which runs the gateway.
 
 pub mod allow;
+pub mod audit;
 pub mod channel;
 pub mod door;
+pub mod grant;
 pub mod keeper;
 pub mod pairing;
 
@@ -22,7 +27,7 @@ use crate::paths::AgentsHome;
 
 #[derive(Parser)]
 #[command(
-    name = "fno agent workspace remote",
+    name = "fno-agent remote",
     about = "The tailnet door a paired phone reads the fleet through."
 )]
 struct Cli {
@@ -153,7 +158,7 @@ fn fail(e: impl std::fmt::Display) -> i32 {
 
 fn serve(home: &AgentsHome, port: u16, install: bool, uninstall: bool) -> i32 {
     if uninstall {
-        return match keeper::uninstall() {
+        return match keeper::uninstall(&keeper::door(port)) {
             Ok(line) => {
                 println!("{line}");
                 0
@@ -162,7 +167,7 @@ fn serve(home: &AgentsHome, port: u16, install: bool, uninstall: bool) -> i32 {
         };
     }
     if install {
-        return match keeper::install(home, port) {
+        return match keeper::install(home, &keeper::door(port)) {
             Ok(line) => {
                 println!("{line}");
                 println!("Put the door on the tailnet once (it survives reboots):");
@@ -199,7 +204,12 @@ fn pair(home: &AgentsHome, port: Option<u16>, host: Option<String>, ttl: u64, js
     let Some(host) = host.or_else(tailnet_dns_name) else {
         return fail("no tailnet name: is Tailscale up? Pass --host to name the door's host");
     };
-    let ticket = match pairing::new_offer(home, &host, port, ttl * 60, pairing::now_unix()) {
+    let door = pairing::Endpoint {
+        host: &host,
+        port,
+        gateway: None,
+    };
+    let ticket = match pairing::new_offer(home, door, ttl * 60, pairing::now_unix()) {
         Ok(t) => t,
         Err(e) => return fail(e),
     };

@@ -856,6 +856,16 @@ fn blocker_file(b: &Blocker) -> String {
 
 /// What a machine blocker's subject starts with.
 pub(crate) const BLOCKER_SUBJECT: &str = "blocker:";
+
+/// A worker blocker filed by [`raise_blocker`]. Options signal a real choice.
+pub(crate) fn machine_blocker(data: &Value) -> bool {
+    data["subject"]
+        .as_str()
+        .is_some_and(|s| s.starts_with(BLOCKER_SUBJECT))
+        && data["class"] == "gate-override"
+        && (data["options"].is_null() || data["options"].as_array().is_some_and(Vec::is_empty))
+}
+
 /// The ground a session closes its own repeat blocker on. No lead ruled it,
 /// so the same wait can raise again.
 const WAIT_OVER: &str = "the session's later stop no longer carries this wait";

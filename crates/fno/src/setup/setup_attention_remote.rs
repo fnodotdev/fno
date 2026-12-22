@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+use crate::remote::tailnet::{Route, Tailnet};
 use crate::setup_messaging::{machine, Ask, Outcome};
 
 /// The re-entry command every skip names.
@@ -15,46 +16,11 @@ const DEFAULT_SERVER: &str = "https://ntfy.sh";
 
 /// The default web-bridge port the serve route maps.
 const BRIDGE_PORT: u16 = 8722;
-/// The most a `tailscale` call may take: a daemon that is down would otherwise
-/// park the wizard.
-const TAILSCALE_SECS: u64 = 30;
-
-/// The ways the remote step fails: a tailnet read, or a config write.
+/// A config write the step could not make.
 #[derive(Debug, thiserror::Error)]
 pub enum RemoteError {
     #[error("{0}")]
-    Tailscale(String),
-    #[error("{0}")]
     Config(String),
-}
-
-impl RemoteError {
-    fn message(&self) -> &str {
-        match self {
-            Self::Tailscale(m) | Self::Config(m) => m,
-        }
-    }
-}
-
-/// The tailscale seam: the status read that names this machine's tailnet DNS name and login, and the serve command the route runs. Tests inject both.
-pub trait Tailscale {
-    fn status(&mut self) -> Result<(String, String), RemoteError>;
-    fn serve(&mut self, port: u16) -> Result<String, RemoteError>;
-}
-
-/// The `Self` block of `tailscale status --json`, parsed once. A missing block reads empty, which the empty-name check below refuses.
-#[derive(serde::Deserialize, Default)]
-struct TailscaleStatus {
-    #[serde(rename = "Self", default)]
-    self_: TailscaleSelf,
-}
-
-#[derive(serde::Deserialize, Default)]
-struct TailscaleSelf {
-    #[serde(rename = "DNSName", default)]
-    dns_name: String,
-    #[serde(rename = "LoginName", default)]
-    login_name: String,
 }
 
 /// One ntfy sink row as the amend path reads it: type ntfy with string url and topic.
@@ -80,48 +46,6 @@ struct InviteRow {
     email: String,
     #[serde(default)]
     role: String,
-}
-
-/// The real seam: two `tailscale` child processes through the spawn seam the crate gates on.
-pub struct CmdTailscale;
-
-impl Tailscale for CmdTailscale {
-    fn status(&mut self) -> Result<(String, String), RemoteError> {
-        let mut status_cmd = std::process::Command::new("tailscale");
-        status_cmd.arg("status").arg("--json");
-        let out = crate::process_admission::output_bounded(&mut status_cmd, TAILSCALE_SECS)
-            .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
-        if !out.status.success() {
-            return Err(RemoteError::Tailscale(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ));
-        }
-        let v: TailscaleStatus = serde_json::from_slice(&out.stdout)
-            .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
-        let dns = v.self_.dns_name.trim_end_matches('.').to_string();
-        if dns.is_empty() || v.self_.login_name.is_empty() {
-            return Err(RemoteError::Tailscale(String::from(
-                "tailscale status --json names no Self.DNSName/LoginName; is this machine on a tailnet?",
-            )));
-        }
-        Ok((dns, v.self_.login_name))
-    }
-
-    fn serve(&mut self, port: u16) -> Result<String, RemoteError> {
-        let mut serve = std::process::Command::new("tailscale");
-        serve
-            .arg("serve")
-            .arg("--bg")
-            .arg(format!("http://127.0.0.1:{port}"));
-        let out = crate::process_admission::output_bounded(&mut serve, TAILSCALE_SECS)
-            .map_err(|e| RemoteError::Tailscale(format!("tailscale: {e}")))?;
-        if !out.status.success() {
-            return Err(RemoteError::Tailscale(
-                String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
 }
 
 /// Whether this machine already carries an ntfy row with a `view_base_url`.
@@ -228,24 +152,29 @@ fn hq_link_line(view_base: &str, bridge_token: Option<&str>) -> String {
     }
 }
 
-/// The prompting step. `rows` are the current `attention.sinks` rows, `invites` the current `web.invites` rows; `set_sinks` and `set_invites` are the validated `fno config set` doors; `tailscale` carries the status and serve seams.
+/// The prompting step. `rows` are the current `attention.sinks` rows, `invites` the current `web.invites` rows; `set_sinks` and `set_invites` are the validated `fno config set` doors; `tailnet` names this machine and routes the bridge.
 pub fn step(
     rows: Vec<Value>,
     invites: Vec<Value>,
     ask: &mut dyn Ask,
     set_sinks: &dyn Fn(&str) -> Result<PathBuf, RemoteError>,
     set_invites: &dyn Fn(&str) -> Result<PathBuf, RemoteError>,
-    tailscale: &mut dyn Tailscale,
+    tailnet: &mut dyn Tailnet,
     home: &Path,
     bridge_token: Option<&str>,
 ) -> Outcome {
     let mut out = Outcome::default();
     let me = machine();
-    let (dns, login) = match tailscale.status() {
-        Ok(pair) => pair,
+    let (dns, login) = match tailnet.status().map(|s| (s.dns_name, s.login)) {
+        Ok((Some(dns), Some(login))) => (dns, login),
+        Ok(_) => {
+            out.needs_human.push(
+                "attention-remote: tailscale status names no DNS name and login; is this machine on a tailnet?".to_string(),
+            );
+            return out;
+        }
         Err(e) => {
-            out.needs_human
-                .push(format!("attention-remote: {}", e.message()));
+            out.needs_human.push(format!("attention-remote: {e}"));
             return out;
         }
     };
@@ -290,23 +219,25 @@ pub fn step(
         }
     }
     // The serve route: the bridge port mapped at the tailnet root.
-    match tailscale.serve(BRIDGE_PORT) {
+    let board = Route {
+        path: "/".to_string(),
+        port: BRIDGE_PORT,
+    };
+    match tailnet.install_route(&board) {
         Ok(line) => {
             out.done
                 .push(format!("attention-remote: serve route set: {line}"));
         }
         Err(e) => {
             out.needs_human.push(format!(
-                "attention-remote: the serve route needs a human: tailscale serve --bg http://127.0.0.1:{BRIDGE_PORT} ({})",
-                e.message()
+                "attention-remote: the serve route needs a human: {} ({e})",
+                board.command()
             ));
         }
     }
     if let Err(e) = set_sinks(&Value::Array(next_rows).to_string()) {
-        out.needs_human.push(format!(
-            "attention-remote: cannot write the sink row: {}",
-            e.message()
-        ));
+        out.needs_human
+            .push(format!("attention-remote: cannot write the sink row: {e}"));
     } else {
         out.done.push(format!(
             "attention-remote: subscribe to {url}/{topic} in the ntfy app",
@@ -316,8 +247,7 @@ pub fn step(
     }
     if let Err(e) = set_invites(&Value::Array(next_invites).to_string()) {
         out.needs_human.push(format!(
-            "attention-remote: cannot write the invites row: {}",
-            e.message()
+            "attention-remote: cannot write the invites row: {e}"
         ));
     }
     out

@@ -1,9 +1,37 @@
+use super::super::grant::{decide, GrantRefusal, Place, Target};
 use super::*;
 
 fn home() -> (tempfile::TempDir, AgentsHome) {
     let dir = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(dir.path().join("agents"));
     (dir, home)
+}
+
+fn door(host: &str) -> Endpoint<'_> {
+    Endpoint {
+        host,
+        port: 1,
+        gateway: None,
+    }
+}
+
+fn gateway(capabilities: &[Capability], scopes: &[&str]) -> Endpoint<'static> {
+    let grant = Grant {
+        capabilities: capabilities.to_vec(),
+        scopes: scopes.iter().map(|s| s.parse().unwrap()).collect(),
+    };
+    Endpoint {
+        host: "h",
+        port: 443,
+        gateway: Some(("/gateway", grant)),
+    }
+}
+
+fn rows(home: &AgentsHome) -> Vec<Entry> {
+    let text = std::fs::read_to_string(home.remote_audit_jsonl()).unwrap();
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
 }
 
 // AC3 + AC4: a pairing lands in a 0600 store that keeps only the
@@ -14,7 +42,7 @@ fn home() -> (tempfile::TempDir, AgentsHome) {
 fn used_expired_and_revoked_pairings_are_refused() {
     let (_dir, home) = home();
     let gen = super::super::channel::generate_keypair;
-    let offer = parse_offer(&new_offer(&home, "h", 1, 600, 1_000).unwrap().url).unwrap();
+    let offer = parse_offer(&new_offer(&home, door("h"), 600, 1_000).unwrap().url).unwrap();
     let (a, b, c) = (gen().unwrap(), gen().unwrap(), gen().unwrap());
     let run = |k: &Keypair, claim: &[u8], now| {
         with_store(&home, |s| authorize(s, &k.public, claim, now)).unwrap()
@@ -31,7 +59,7 @@ fn used_expired_and_revoked_pairings_are_refused() {
             device: device_id(&b.public)
         })
     );
-    let late = parse_offer(&new_offer(&home, "h", 1, 600, 2_000).unwrap().url).unwrap();
+    let late = parse_offer(&new_offer(&home, door("h"), 600, 2_000).unwrap().url).unwrap();
     assert_eq!(
         run(&c, &late.claim("c"), 2_600),
         Err(Refusal::OfferExpired {
@@ -61,5 +89,124 @@ fn used_expired_and_revoked_pairings_are_refused() {
             with_store(&home, |_| ()),
             Err(PairError::LooseFile(_))
         ));
+    }
+}
+
+// A store the door wrote loads with no capability and is not rewritten by
+// the read. The same key gains a grant only from a live gateway offer, and
+// a spent one leaves it alone.
+#[test]
+fn a_door_paired_device_gains_the_gateway_only_by_pairing_again() {
+    let (_dir, home) = home();
+    let phone = super::super::channel::generate_keypair().unwrap();
+    let id = device_id(&phone.public);
+    ensure_dir(&home).unwrap();
+    let legacy = format!(
+        r#"{{"devices":[{{"id":"{id}","name":"phone","public_key":"{}","paired_at":5}}],"offers":[]}}"#,
+        STANDARD.encode(phone.public)
+    );
+    write_private(&home.remote_devices_json(), legacy.as_bytes()).unwrap();
+
+    let old = with_store(&home, |s| s.devices.first().cloned())
+        .unwrap()
+        .unwrap();
+    assert!(old.capabilities.is_empty());
+    assert_eq!(old.scopes, [Scope::All]);
+    assert_eq!(old.transport, Transport::Door);
+    assert_eq!(old.last_seen_at, None);
+    let on_disk = std::fs::read_to_string(home.remote_devices_json()).unwrap();
+    assert_eq!(on_disk, legacy);
+    assert_eq!(
+        decide(
+            &old,
+            Capability::Observe,
+            &Target::MuxSession("main".into())
+        ),
+        Err(GrantRefusal::Lacks(Capability::Observe))
+    );
+
+    let at = gateway(&[Capability::Observe], &["project:fno"]);
+    let ticket = new_offer(&home, at, 600, now_unix()).unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    assert_eq!((offer.port, offer.path.as_str()), (443, "/gateway"));
+    let claim = offer.claim("ignored");
+    let paired = admit(&home, Transport::Gateway, &phone.public, &claim).unwrap();
+    assert_eq!(paired.capabilities, [Capability::Observe]);
+    assert_eq!(paired.scopes, [Scope::Project("fno".into())]);
+    assert_eq!(paired.transport, Transport::Gateway);
+    assert_eq!((paired.name.as_str(), paired.paired_at), ("phone", 5));
+    // The spent claim still opens a session, with the grant unchanged.
+    assert_eq!(
+        admit(&home, Transport::Gateway, &phone.public, &claim),
+        Ok(paired)
+    );
+
+    assert!(revoke(&home, &id, now_unix()).unwrap());
+    assert!(live_device(&home, &id, now_unix()).is_none());
+    assert!(admit(&home, Transport::Gateway, &phone.public, b"").is_err());
+    let trail = rows(&home);
+    let acts: Vec<_> = trail
+        .iter()
+        .map(|r| (r.action.as_str(), r.result))
+        .collect();
+    use audit::Outcome::{Ok as Done, Refused};
+    assert_eq!(
+        acts,
+        [
+            ("offer", Done),
+            ("pair", Done),
+            ("revoke", Done),
+            ("handshake", Refused)
+        ]
+    );
+    assert!(paths::is_file_mode_0600(&home.remote_audit_jsonl()));
+}
+
+// A scope covers what it names and nothing beside it: a chat with no
+// registry row, a mux session under a project scope and every machine-wide
+// read are outside.
+#[test]
+fn a_scope_covers_only_what_it_names() {
+    let chat = |place| Target::Chat {
+        key: "claude/x".into(),
+        place,
+    };
+    let here = chat(Some(Place {
+        project_root: "/code/fno".into(),
+        project_id: Some("fno".into()),
+        folder: "/code/fno/crates".into(),
+        session: Some("main".into()),
+    }));
+    let main = Target::MuxSession("main".into());
+    let fleet = Target::Machine("the fleet");
+    let cases: [(&str, [bool; 4]); 8] = [
+        // here, main, an unplaced chat, the fleet
+        ("*", [true, true, true, true]),
+        ("project:fno", [true, false, false, false]),
+        ("project:/code/fno", [true, false, false, false]),
+        ("project:other", [false, false, false, false]),
+        ("folder:/code/fno", [true, false, false, false]),
+        ("folder:/code/fn", [false, false, false, false]),
+        ("session:main", [true, true, false, false]),
+        ("session:work", [false, false, false, false]),
+    ];
+    for (scope, want) in cases {
+        let device = Device {
+            id: "d".into(),
+            name: "d".into(),
+            public_key: String::new(),
+            capabilities: vec![Capability::Observe],
+            scopes: vec![scope.parse().unwrap()],
+            transport: Transport::Gateway,
+            paired_at: 0,
+            last_seen_at: None,
+            revoked_at: None,
+        };
+        let got = [&here, &main, &chat(None), &fleet]
+            .map(|t| decide(&device, Capability::Observe, t).is_ok());
+        assert_eq!(got, want, "{scope}");
+    }
+    for bad in ["", "fno", "project:", "folder:rel/path", "host:x"] {
+        assert!(bad.parse::<Scope>().is_err(), "{bad:?}");
     }
 }

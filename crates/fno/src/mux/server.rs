@@ -69,7 +69,7 @@ use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
 pub(crate) mod agent_launch;
-mod agent_rows_apply;
+pub(crate) mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
 mod block_nav;
@@ -78,6 +78,8 @@ mod client_input;
 mod client_read;
 mod client_writer;
 mod composer_guard;
+mod dead_panes;
+use dead_panes::error as dead_pane;
 mod drift_retire;
 mod first_attach;
 mod first_message;
@@ -10941,14 +10943,6 @@ fn cwd_basename(cwd: &str) -> Option<String> {
             .unwrap_or(cwd)
             .to_string(),
     )
-}
-
-/// The canonical `Err` for a pane id no live pane owns (read/send/wait/kill).
-fn dead_pane(pane: u64) -> ServerMsg {
-    ServerMsg::Err {
-        code: err_code::DEAD_PANE,
-        msg: format!("no such pane: {pane}"),
-    }
 }
 
 /// The prefix+y copy source precedence (epic Locked 6 / cv-4ac072b6): the active

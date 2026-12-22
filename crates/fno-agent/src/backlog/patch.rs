@@ -119,6 +119,7 @@ enum Kind {
     NodeType,
     SizeWord,
     Float,
+    PositiveInteger,
     Flag,
     DeferredKind,
     ClearOnly,
@@ -149,6 +150,7 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
     ("type", Policy::Settable(Kind::NodeType)),
     ("size", Policy::Settable(Kind::SizeWord)),
     ("rank", Policy::Settable(Kind::Float)),
+    ("current_wave", Policy::Settable(Kind::PositiveInteger)),
     ("has_brief", Policy::Settable(Kind::Flag)),
     ("project", Policy::Settable(Kind::Text)),
     ("cwd", Policy::Settable(Kind::Text)),
@@ -311,6 +313,7 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
 /// itself is runtime code, so the list stays test-only.
 #[cfg(test)]
 const MODEL_EXTRA_KEYS: &[&str] = &[
+    "current_wave",
     "dispatch_command",
     "dispatch_brief",
     "model",
@@ -348,6 +351,12 @@ fn coerce(id: &str, field: &str, kind: Kind, raw: &str) -> Result<Value, PatchRe
         };
     }
     Ok(match kind {
+        Kind::PositiveInteger => Value::from(
+            raw.parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| refused(format!("{field} must be a positive integer")))?,
+        ),
         Kind::Text => Value::String(raw.to_string()),
         Kind::PriorityWord => {
             let word = Priority::parse(raw)
@@ -647,6 +656,11 @@ fn apply_sets(
         } else {
             field
         };
+        if field == "done_means" {
+            return Err(PatchRefusal::refused(format!(
+                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+            )));
+        }
         let policy = policy_for(field).ok_or_else(|| {
             PatchRefusal::refused(format!(
                 "refused: {id} unknown field '{field}'. Settable fields: {}",

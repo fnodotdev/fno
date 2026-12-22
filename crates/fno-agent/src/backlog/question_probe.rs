@@ -137,6 +137,13 @@ fn derive_core(core: &QuestionCore) -> Option<Probe> {
             return Probe::parse(explicit);
         }
     }
+    // A run named in a command says nothing about the held request.
+    if core
+        .subject
+        .contains(crate::thread_permission::SUBJECT_MARK)
+    {
+        return None;
+    }
     derive_from_text(&core.question, &core.subject)
 }
 
