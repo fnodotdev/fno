@@ -285,6 +285,9 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
+    if crate::gc_sweep::graph_snapshot::background() {
+        return Some(render(&query));
+    }
     let graph = crate::graph_get::default_graph_path();
     let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
     // A render reads the graph too, so its version rides the key here.

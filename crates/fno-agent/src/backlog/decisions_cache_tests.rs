@@ -325,3 +325,38 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
     crate::decision_index::drop_expired(&mut reopened, &graph);
     assert_eq!(reopened.rows.len(), 1);
 }
+
+#[test]
+fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let graph = crate::graph_get::default_graph_path();
+    let node = |closed| json!({"id":"x-0001", "slug":"n", "title":"n", "type":"feature", "priority":"p2", "status": if closed {"done"} else {"ready"}, "completed_at": if closed {Some("2026-12-19T00:00:00Z")} else {None}});
+    crate::graph_store::seed_rows(&graph, &[node(true)]).unwrap();
+    crate::backlog::api::decision_record(&crate::backlog::api::Store::new(&graph), json!({
+        "type":"operator_decision", "ts":"2026-12-20T00:00:00Z", "source":"backlog",
+        "data":{"decision_id":"d-00000077", "subject":"pr-hold:o/r#77", "decision":"hold", "lane":"law", "scope":"internal", "authority_source":"operator", "expiry_ref":{"kind":"node", "node_id":"x-0001"}}
+    })).unwrap();
+    let args = argv(&[
+        "backlog",
+        "decisions",
+        "pr-hold:o/r#77",
+        "--state",
+        "live",
+        "--json",
+    ]);
+    let count = || {
+        let Some(Answer::Bytes(bytes)) = payload(&args) else {
+            panic!("readable decisions")
+        };
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        value["decisions"].as_array().unwrap().len()
+    };
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    crate::graph_store::seed_rows(&graph, &[node(false)]).unwrap();
+    assert_eq!(crate::gc_sweep::graph_snapshot::advisory(count), 0);
+    assert_eq!(count(), 1, "exact authorization sees the reopened hold");
+}
