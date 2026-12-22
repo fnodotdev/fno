@@ -412,6 +412,8 @@ mod tests {
         // SAFETY: same live pollfd, nonblocking readiness check after discard.
         assert_eq!(unsafe { libc::poll(&mut ready, 1, 0) }, 0);
         master.write_all(b"n\n").unwrap();
+        // SAFETY: wait at most one second for the fresh canonical input line.
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 1000) }, 1);
         let mut answer = [0; 2];
         slave.read_exact(&mut answer).unwrap();
         assert_eq!(&answer, b"n\n");
