@@ -3953,7 +3953,23 @@ impl Root {
     }
 
     fn terminal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let (cw, ch) = (self.metrics.cell.width, self.metrics.cell.height);
+        let mut metrics = self.metrics.clone();
+        if self.watching_host().is_some() {
+            if let Some(frame) = self.frames.get(&self.layout.focus) {
+                let bounds = self.area.get();
+                let scale = (f32::from(bounds.size.width)
+                    / (f32::from(metrics.cell.width) * (f32::from(frame.cols) + 1.0)))
+                    .min(
+                        f32::from(bounds.size.height)
+                            / (f32::from(metrics.cell.height) * (f32::from(frame.rows) + 1.0)),
+                    )
+                    .clamp(0.1, 1.0);
+                metrics.cell.width = metrics.cell.width * scale;
+                metrics.cell.height = metrics.cell.height * scale;
+                metrics.font_size = metrics.font_size * scale;
+            }
+        }
+        let (cw, ch) = (metrics.cell.width, metrics.cell.height);
         let area = self.area.clone();
         let focus = self.focus.clone();
         let me = cx.entity();
@@ -3998,6 +4014,7 @@ impl Root {
         let rects_len = rects.len();
         for (id, rect) in rects {
             let view = self.pane_view(id, cx);
+            view.update(cx, |pane, _| pane.metrics = metrics.clone());
             let p = self.palette;
             // The grid starts half a cell in, and the server leaves one cell
             // between rects: a split's divider is one hairline down the middle
@@ -4032,7 +4049,11 @@ impl Root {
             // sits half the inset in from each side.
             let (padx, pady) = mouse::pad((f32::from(cw), f32::from(ch)));
             let (padx, pady) = (px(padx), px(pady));
-            let grid = mouse::inset(rect);
+            let grid = if self.watching_host().is_some() {
+                rect
+            } else {
+                mouse::inset(rect)
+            };
             let (gw, gh) = (cw * grid.cols as f32, ch * grid.rows as f32);
             let place = |d: gpui::Div| d.absolute().left(x + padx).top(y + pady).w(gw).h(gh);
             out =
