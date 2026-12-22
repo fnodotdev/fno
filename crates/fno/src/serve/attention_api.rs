@@ -857,7 +857,7 @@ mod tests {
                         loop {
                             let n = stream.read(&mut chunk).await.unwrap();
                             assert_ne!(n, 0, "WebSocket ended before its refusal frame");
-                            reply.extend_from_slice(&chunk[..n]);
+                            reply.extend_from_slice(chunk.get(..n).expect("read fits its buffer"));
                             if String::from_utf8_lossy(&reply).contains("unsupported_harness") {
                                 break;
                             }
