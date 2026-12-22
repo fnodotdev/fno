@@ -24,6 +24,7 @@ pub(super) fn working_tree_digest(git_bin: &str, cwd: &Path) -> Option<String> {
 
     let read = |args: &[&str]| {
         let output = Command::new(git_bin)
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .current_dir(cwd)
             .args(args)
             .output()
