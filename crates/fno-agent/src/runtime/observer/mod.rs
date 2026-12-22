@@ -17,7 +17,6 @@ mod sweep_lock;
 
 pub(crate) use fold::{
     calls_on_line, default_read_transcript, extract_skill_runs, typed_command, InvocationKind,
-    LineCall,
 };
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
