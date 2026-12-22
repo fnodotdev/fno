@@ -144,29 +144,7 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
         };
         if let Some(pending) = pending.filter(|p| p.code.is_some()) {
             let code = pending.code.as_deref().expect("code present");
-            println!(
-                "Unverified device name: {}\nDevice: {}\nComparison code: {}",
-                pending.device.name, pending.device.id, code
-            );
-            for capability in &pending.device.capabilities {
-                let description = match capability {
-                    Capability::Observe => "read sessions, chat, fleet and HQ",
-                    Capability::Answer => "answer questions",
-                    Capability::Message => "send messages to agents",
-                    Capability::Launch => "start and stop agents",
-                    Capability::Terminal => "type into terminals",
-                    Capability::Approve => "answer permission prompts",
-                    Capability::ManageDevices => "pair and revoke devices",
-                };
-                println!("Capability: {} ({description})", capability.word());
-            }
-            for scope in &pending.device.scopes {
-                println!("Scope: {scope}");
-            }
-            if pending.device.capabilities.contains(&Capability::Terminal) {
-                println!("This device can type anything, including answers to prompts.");
-            }
-            println!("Compare this code with the device. Allow pairing? [y/N]");
+            print!("{}", confirmation_prompt(&pending, code));
             let (send, receive) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut answer = String::new();
@@ -199,6 +177,45 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
+}
+
+fn confirmation_prompt(pending: &pairing::Pending, code: &str) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    writeln!(
+        text,
+        "Unverified device name: {}\nDevice: {}\nComparison code: {}",
+        pending.device.name, pending.device.id, code
+    )
+    .expect("string write");
+    for capability in &pending.device.capabilities {
+        let description = match capability {
+            Capability::Observe => "read sessions, chat, fleet and HQ",
+            Capability::Answer => "answer questions",
+            Capability::Message => "send messages to agents",
+            Capability::Launch => "start and stop agents",
+            Capability::Terminal => "type into terminals",
+            Capability::Approve => "answer permission prompts",
+            Capability::ManageDevices => "pair and revoke devices",
+        };
+        writeln!(text, "Capability: {} ({description})", capability.word()).expect("string write");
+    }
+    for scope in &pending.device.scopes {
+        writeln!(text, "Scope: {scope}").expect("string write");
+    }
+    if pending.device.capabilities.contains(&Capability::Terminal) {
+        writeln!(
+            text,
+            "This device can type anything, including answers to prompts."
+        )
+        .expect("string write");
+    }
+    writeln!(
+        text,
+        "Compare this code with the device. Allow pairing? [y/N]"
+    )
+    .expect("string write");
+    text
 }
 
 fn offer(
@@ -332,6 +349,54 @@ mod tests {
         args: PairArgs,
     }
 
+    #[test]
+    fn pairing_unattended_refuses_before_creating_offer() {
+        assert!(
+            fno_agent::remote::pairing_owner_proof().is_err(),
+            "test must run unattended"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(dir.path().join("agents"));
+        let args = Pair::try_parse_from(["pair"]).unwrap().args;
+        let mut tailnet = super::super::tailnet::FakeTailnet::up("mac.tail1.ts.net");
+        assert_eq!(pair(&home, &mut tailnet, &args), 1);
+        assert!(!home.remote_devices_json().exists());
+    }
+
+    #[test]
+    fn pairing_prompt_names_unverified_device_grant_and_default_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(dir.path().join("agents"));
+        let args = Pair::try_parse_from([
+            "pair",
+            "--grant",
+            "terminal,observe",
+            "--scope",
+            "session:main",
+        ])
+        .unwrap()
+        .args;
+        let ticket = offer(&home, "mac.tail1.ts.net", &args).unwrap();
+        let key = channel::generate_keypair().unwrap().public;
+        let claim = pairing::parse_offer(&ticket.url).unwrap().claim("phone");
+        pairing::prepare(&home, &key, &claim).unwrap();
+        let pending = pairing::with_store(&home, |s| s.offers[0].pending.clone())
+            .unwrap()
+            .unwrap();
+        let prompt = confirmation_prompt(&pending, "123456");
+        for expected in [
+            "Unverified device name: phone",
+            &pairing::device_id(&key),
+            "123456",
+            "read sessions, chat, fleet and HQ",
+            "session:main",
+            "type anything, including answers to prompts",
+            "[y/N]",
+        ] {
+            assert!(prompt.contains(expected), "missing {expected}");
+        }
+    }
+
     // The grant a person types on `pair` is the grant the device's row
     // carries, and `devices` shows every field but the key.
     #[test]
@@ -352,7 +417,10 @@ mod tests {
             .starts_with("fno-remote://mac.tail1.ts.net:443/gateway#"));
         let claim = pairing::parse_offer(&ticket.url).unwrap().claim("tab");
         let key = channel::generate_keypair().unwrap().public;
-        pairing::admit(&home, Transport::Gateway, &key, &claim).unwrap();
+        pairing::prepare(&home, &key, &claim).unwrap();
+        let id = pairing::device_id(&key);
+        assert!(pairing::record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+        assert!(pairing::confirm(&home, &ticket.offer, &id, "123456").unwrap());
 
         let rows = serde_json::to_value(shown(&home).unwrap()).unwrap();
         let paired_at = rows.pointer("/0/paired_at").cloned();
