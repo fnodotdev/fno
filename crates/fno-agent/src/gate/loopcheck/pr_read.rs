@@ -513,7 +513,7 @@ pub(super) fn node_done_terminal(
                 struct State {
                     state: String,
                 }
-                let state = read_pr_view_in(
+                let state = super::gh_read::read_pr_view_in(
                     gh_bin,
                     cwd,
                     Some(&selector),
