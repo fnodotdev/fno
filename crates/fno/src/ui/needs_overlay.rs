@@ -837,6 +837,7 @@ mod tests {
 }
 
 /// A device answer uses the same bounded needs command as the overlay.
+#[cfg(feature = "web")]
 pub(crate) async fn answer_remote(
     item: &str,
     option: u32,
