@@ -59,6 +59,29 @@ fn remote_window_keys_paste_tabs_and_resize_never_write(cx: &mut TestAppContext)
         assert!(root.chat.key.is_none());
         assert!(root.chat.draft.text().is_empty());
         assert!(root.chat.pending.is_empty());
+        root.layout.focus = 7;
+        root.layout.agents.push(proto::AgentRow {
+            name: "focused".into(),
+            pane_id: Some(7),
+            harness: Some("codex".into()),
+            harness_session_id: Some("focused-session".into()),
+            ..Default::default()
+        });
+        root.chat.key = Some(SessionKey {
+            harness: "codex".into(),
+            session_id: "focused-session".into(),
+            subagent: None,
+        });
+    });
+    cx.simulate_keystrokes("cmd-v enter");
+    root.update(cx, |root, _| {
+        assert_eq!(
+            root.chat.key.as_ref().unwrap().session_id,
+            "focused-session"
+        );
+        assert!(root.chat.draft.text().is_empty());
+        assert!(root.chat.pending.is_empty());
+        assert!(root.launch.state.draft.text().is_empty());
         root.main = MainView::Terminal;
     });
     cx.simulate_resize(size(px(900.0), px(600.0)));

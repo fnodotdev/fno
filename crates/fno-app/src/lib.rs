@@ -551,6 +551,7 @@ mod path_tests {
         saved.pinned = Some(fno::proto::chat_event::SessionKey {
             harness: "codex".into(),
             session_id: "remote-session".into(),
+            subagent: None,
         });
         assert_eq!(saved_pin(Some(&saved), Some("saved-host")), saved.pinned);
         assert_eq!(saved_pin(Some(&saved), Some("different-host")), None);
