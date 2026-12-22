@@ -735,8 +735,13 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        wire_window(root, window, cx);
+        Self::start_services(root, session, window, cx);
         Self::attach_link(root, session, sent_size, prewarmed, cx);
+    }
+
+    fn start_services(root: &mut Root, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Self::write_pid_file(session);
+        wire_window(root, window, cx);
         root.wire_alerts(cx);
         Self::start_usage_poll(cx);
         if root.watching_host().is_none() {
@@ -2155,6 +2160,15 @@ impl Root {
                 Event::Launch(u) => self.apply_launch_update(u, cx),
             }
         }
+        self.apply_frames(newest, relayout, cx);
+    }
+
+    fn apply_frames(
+        &mut self,
+        newest: HashMap<u64, Frame>,
+        relayout: bool,
+        cx: &mut Context<Self>,
+    ) {
         for (id, frame) in newest {
             let frame = Arc::new(frame);
             self.frames.insert(id, frame.clone());
@@ -3449,6 +3463,13 @@ impl Root {
     /// the view took the key.
     fn view_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.main == MainView::Chat {
+            if self.watching_host().is_some()
+                && key.key == "escape"
+                && self.chat.sheet.take().is_some()
+            {
+                cx.notify();
+                return true;
+            }
             if self.refuse_remote_action(cx) {
                 return true;
             }
@@ -4007,7 +4028,7 @@ impl Root {
         }
     }
 
-    fn terminal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn terminal_metrics(&self) -> Metrics {
         let mut metrics = self.metrics.clone();
         if self.watching_host().is_some() {
             if let Some(frame) = self.frames.get(&self.layout.focus) {
@@ -4024,6 +4045,32 @@ impl Root {
                 metrics.font_size = metrics.font_size * scale;
             }
         }
+        metrics
+    }
+
+    fn terminal_rects(&self) -> Vec<(u64, Rect)> {
+        if self.watching_host().is_some() {
+            self.frames
+                .get(&self.layout.focus)
+                .map(|frame| {
+                    vec![(
+                        self.layout.focus,
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            cols: frame.cols,
+                            rows: frame.rows,
+                        },
+                    )]
+                })
+                .unwrap_or_default()
+        } else {
+            self.layout.panes.clone()
+        }
+    }
+
+    fn terminal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let metrics = self.terminal_metrics();
         let (cw, ch) = (metrics.cell.width, metrics.cell.height);
         let area = self.area.clone();
         let focus = self.focus.clone();
@@ -4048,24 +4095,7 @@ impl Root {
                 .absolute()
                 .size_full(),
             );
-        let rects = if self.watching_host().is_some() {
-            self.frames
-                .get(&self.layout.focus)
-                .map(|frame| {
-                    vec![(
-                        self.layout.focus,
-                        Rect {
-                            x: 0,
-                            y: 0,
-                            cols: frame.cols,
-                            rows: frame.rows,
-                        },
-                    )]
-                })
-                .unwrap_or_default()
-        } else {
-            self.layout.panes.clone()
-        };
+        let rects = self.terminal_rects();
         let rects_len = rects.len();
         for (id, rect) in rects {
             let view = self.pane_view(id, cx);
@@ -4625,7 +4655,30 @@ impl Render for Root {
                         d.child(right_pane::render(self, cx))
                     }),
             )
-            .child(super::statusbar::render(self));
+            .child(super::statusbar::render(self))
+            .when(
+                self.watching_host().is_some() && self.closed.is_some(),
+                |page| {
+                    page.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(self.closed.clone().unwrap_or_default())
+                            .child(
+                                ui::button(
+                                    "remote-reconnect",
+                                    "Reconnect",
+                                    ui::Button::Primary,
+                                    &self.palette,
+                                )
+                                .on_click(
+                                    cx.listener(|root, _, _, cx| root.act(Action::Reconnect, cx)),
+                                ),
+                            ),
+                    )
+                },
+            );
         self.overlays(page, window, cx)
     }
 }

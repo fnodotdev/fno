@@ -28,10 +28,16 @@ pub fn run_error(
             path: "/gateway".into(),
             gateway_public: [0; 32],
             device_private: [0; 32],
-            session: "default".into(),
+            session: restored
+                .as_ref()
+                .and_then(|s| s.remote_session.clone())
+                .unwrap_or_else(|| "default".into()),
             paired_at: 0,
         },
-        session: "default".into(),
+        session: restored
+            .as_ref()
+            .and_then(|s| s.remote_session.clone())
+            .unwrap_or_else(|| "default".into()),
     };
     run_with_error(
         target,
@@ -53,7 +59,6 @@ fn run_with_error(
     restored: Option<crate::app_state::AppState>,
     startup_error: Option<String>,
 ) {
-    let session = target.session().to_owned();
     gpui_platform::application().run(move |cx: &mut App| {
         install_menus(cx);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
@@ -89,28 +94,10 @@ fn run_with_error(
                 ..Default::default()
             },
             move |window, cx| {
-                let font = font(family);
-                let font_size = px(font_size);
-                let text = window.text_system();
-                let id = text.resolve_font(&font);
-                let width = text
-                    .advance(id, font_size, 'm')
-                    .map(|s| s.width)
-                    .unwrap_or(font_size * 0.6);
-                // Snap the cell to whole device pixels, so cell edges never
-                // land between pixels and drift across a wide row.
-                let scale = window.scale_factor();
-                let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-                let metrics = Metrics {
-                    font,
-                    font_size,
-                    cell: size(snap(width), snap(font_size * 1.25)),
-                };
+                let metrics = launch_metrics(family, font_size, window);
                 cx.new(|cx| {
-                    let remote = target.remote_name().is_some();
-                    let build = if remote { Root::unstarted } else { Root::new };
-                    let mut root = build(
-                        session.clone(),
+                    let mut root = build_root(
+                        &target,
                         main,
                         pinned.clone(),
                         folds.clone(),
@@ -119,22 +106,10 @@ fn run_with_error(
                         board_next_w,
                         board_feed_w,
                         metrics,
+                        startup_error.clone(),
                         window,
                         cx,
                     );
-                    if remote {
-                        root.target = target.clone();
-                        if let Some(error) = startup_error.as_ref() {
-                            wire_window(&mut root, window, cx);
-                            root.closed = Some(error.clone());
-                            root.open_hosts(cx);
-                            if let Some(hosts) = root.hosts.as_mut() {
-                                hosts.note = Some(error.clone());
-                            }
-                        } else {
-                            Root::start(&mut root, &session, (0, 0), None, window, cx);
-                        }
-                    }
                     root.right.saved = right.clone();
                     // The exit paths read this snapshot; the mutation sites
                     // keep it current while the window lives.
@@ -176,4 +151,70 @@ fn run_with_error(
         })
         .detach();
     });
+}
+
+fn launch_metrics(family: String, font_size: f32, window: &Window) -> Metrics {
+    let font = font(family);
+    let font_size = px(font_size);
+    let text = window.text_system();
+    let id = text.resolve_font(&font);
+    let width = text
+        .advance(id, font_size, 'm')
+        .map(|s| s.width)
+        .unwrap_or(font_size * 0.6);
+    // Snap the cell to whole device pixels, so cell edges never
+    // land between pixels and drift across a wide row.
+    let scale = window.scale_factor();
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    Metrics {
+        font,
+        font_size,
+        cell: size(snap(width), snap(font_size * 1.25)),
+    }
+}
+
+pub(super) fn build_root(
+    target: &crate::link::Target,
+    main: MainView,
+    pinned: Option<SessionKey>,
+    folds: HashSet<String>,
+    group_by: GroupBy,
+    left_w: Option<f32>,
+    board_next_w: Option<f32>,
+    board_feed_w: Option<f32>,
+    metrics: Metrics,
+    startup_error: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<Root>,
+) -> Root {
+    let remote = target.remote_name().is_some();
+    let build = if remote { Root::unstarted } else { Root::new };
+    let session = target.session().to_owned();
+    let mut root = build(
+        session.clone(),
+        main,
+        pinned,
+        folds,
+        group_by,
+        left_w,
+        board_next_w,
+        board_feed_w,
+        metrics,
+        window,
+        cx,
+    );
+    if remote {
+        root.target = target.clone();
+        if let Some(error) = startup_error {
+            Root::start_services(&mut root, &session, window, cx);
+            root.closed = Some(error.clone());
+            root.open_hosts(cx);
+            if let Some(hosts) = root.hosts.as_mut() {
+                hosts.note = Some(error);
+            }
+        } else {
+            Root::start(&mut root, &session, (0, 0), None, window, cx);
+        }
+    }
+    root
 }
