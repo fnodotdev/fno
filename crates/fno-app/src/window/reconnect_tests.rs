@@ -62,6 +62,16 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         assert!(cloned_reader.peer_addr().is_ok());
         let mut byte = [0];
         assert_eq!(std::io::Read::read(&mut peer, &mut byte).unwrap(), 0);
+        root.apply(vec![Event::Closed("device revoked".into())], cx);
+        assert!(root._retry.is_some());
+        root._retry = None;
+        root.retry_attempt = 0;
+        for (attempt, seconds) in [1, 2, 4, 8, 15, 30, 30].into_iter().enumerate() {
+            assert_eq!(
+                super::attach::retry_delay(attempt),
+                Duration::from_secs(seconds)
+            );
+        }
         root.adopt_target_link(
             2,
             Err(crate::link::LinkError::Gateway(
@@ -86,6 +96,20 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         );
         assert!(root._retry.is_none());
         assert!(root.closed.as_deref().unwrap().contains("certificate"));
+        for error in [
+            crate::link::LinkError::Gateway(fno::app_api::gateway_dial::DialError::Gateway(
+                fno::app_api::gateway_dial::LinkError::Refused("device revoked".into()),
+            )),
+            crate::link::LinkError::TooOld(crate::link::ServerTooOld {
+                session: "remote-test".into(),
+                found: Some(130),
+                need: 131,
+            }),
+        ] {
+            root.adopt_target_link(2, Err(error), cx);
+            assert!(root._retry.is_none());
+            assert_eq!(root.watching_host(), Some("remote-test"));
+        }
         let (client, _peer) = UnixStream::pair().unwrap();
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
         root.adopt_target_link(2, Ok((Link::over(client), rx)), cx);

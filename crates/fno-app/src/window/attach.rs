@@ -297,16 +297,11 @@ impl Root {
     }
 
     pub(super) fn retry_target(&mut self, cx: &mut Context<Self>) {
-        let seconds = [1, 2, 4, 8, 15, 30]
-            .get(self.retry_attempt)
-            .copied()
-            .unwrap_or(30);
+        let delay = retry_delay(self.retry_attempt);
         self.retry_attempt += 1;
         let generation = self.target_generation;
         self._retry = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(seconds))
-                .await;
+            cx.background_executor().timer(delay).await;
             this.update(cx, |root, cx| {
                 if root.target_generation == generation {
                     root.dial_target(cx);
@@ -315,4 +310,8 @@ impl Root {
             .ok();
         }));
     }
+}
+
+pub(super) fn retry_delay(attempt: usize) -> Duration {
+    Duration::from_secs([1, 2, 4, 8, 15, 30].get(attempt).copied().unwrap_or(30))
 }

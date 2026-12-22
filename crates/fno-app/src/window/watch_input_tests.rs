@@ -1,0 +1,62 @@
+use super::*;
+use gpui::TestAppContext;
+use std::os::unix::net::UnixStream;
+
+#[gpui::test]
+fn remote_window_keys_paste_tabs_and_resize_never_write(cx: &mut TestAppContext) {
+    fno::ui::keys::install(fno::ui::keys::Keymap::default());
+    let (client, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let mut root = Root::unstarted(
+            "watch-test".into(),
+            MainView::Terminal,
+            None,
+            HashSet::new(),
+            GroupBy::Workspaces,
+            None,
+            None,
+            None,
+            Metrics {
+                font: gpui::font("Menlo"),
+                font_size: px(13.0),
+                cell: size(px(8.0), px(16.0)),
+            },
+            window,
+            cx,
+        );
+        root.target = crate::link::Target::Remote {
+            host: fno::app_api::gateway_dial::PairedHost {
+                name: "remote-test".into(),
+                host: "remote-test".into(),
+                port: 443,
+                path: "/gateway".into(),
+                gateway_public: [0; 32],
+                device_private: [0; 32],
+                session: "watch-test".into(),
+                paired_at: 0,
+            },
+            session: "watch-test".into(),
+        };
+        root.link = Some(Link::over(client));
+        root
+    });
+    cx.update(|window, cx| {
+        window.focus(&root.read(cx).focus, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("x enter ctrl-b c");
+    cx.write_to_clipboard(ClipboardItem::new_string("must not send".into()));
+    cx.simulate_keystrokes("cmd-v enter");
+    cx.simulate_resize(size(px(900.0), px(600.0)));
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        root.act(Action::Send(Command::NewTab), cx);
+        assert!(root.link.is_some());
+        assert!(root.chat.pending.is_empty());
+        assert!(root.notice.as_deref().unwrap().contains("only watches"));
+    });
+    assert!(proto::read_msg_sync::<_, ClientMsg>(&mut peer).is_err());
+}
