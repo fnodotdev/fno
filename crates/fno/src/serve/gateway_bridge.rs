@@ -17,7 +17,7 @@ use fno_agent::remote::pairing;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
-use tokio::sync::Mutex;
+use tokio::sync::{watch as grant_watch, Mutex};
 use tokio::time::timeout;
 
 use super::gateway::{unreadable, Lost, Pass};
@@ -160,12 +160,13 @@ where
     }
     let (from_device, to_device) = ch.into_split();
     let to_device = Mutex::new(to_device);
+    let (grant_tx, grant_rx) = grant_watch::channel(pass.device.clone());
     // Each arm runs for the whole session, so the select drops a half-read
     // message only when the session is over.
     let end = tokio::select! {
         end = device_to_mux(from_device, to_mux, &to_device, home, pass) => end,
-        end = mux_to_device(from_mux, &to_device, home, pass) => end,
-        end = watch(home, pass) => end,
+        end = mux_to_device(from_mux, &to_device, &grant_rx) => end,
+        end = watch(home, pass, grant_tx) => end,
     };
     if let End::Lost(lost) = &end {
         let bye = ServerMsg::Bye {
@@ -332,21 +333,15 @@ where
 async fn mux_to_device<S: AsyncWrite>(
     mut from: OwnedReadHalf,
     to: &Mutex<Sender<S>>,
-    home: &AgentsHome,
-    pass: &Pass,
+    grant: &grant_watch::Receiver<pairing::Device>,
 ) -> End {
     loop {
         let body = match proto::read_frame(&mut from).await {
             Ok(body) => body,
             Err(e) => return e.into(),
         };
-        if let Err(lost) = pass.check(home) {
-            return End::Lost(lost);
-        }
-        let Some(device) = pairing::live_device(home, &pass.device.id, pairing::now_unix()) else {
-            return End::DeviceLeft;
-        };
-        let body = if device.scopes.contains(&Scope::All) {
+        let whole = grant.borrow().scopes.contains(&Scope::All);
+        let body = if whole {
             body
         } else {
             match serde_json::from_slice::<ServerMsg>(&body) {
@@ -391,12 +386,29 @@ fn within_session(mut msg: ServerMsg) -> Option<ServerMsg> {
 }
 
 /// Re-read the device's right while the session only streams.
-async fn watch(home: &AgentsHome, pass: &Pass) -> End {
+async fn watch(
+    home: &AgentsHome,
+    pass: &Pass,
+    grant_tx: grant_watch::Sender<pairing::Device>,
+) -> End {
     let mut tick = tokio::time::interval(LIVE_CHECK);
     loop {
         tick.tick().await;
-        if let Err(lost) = pass.check(home) {
-            return End::Lost(lost);
+        let right = pairing::live_device(home, &pass.device.id, pairing::now_unix())
+            .ok_or(Lost::Revoked)
+            .and_then(|device| {
+                grant::decide(&device, Capability::Observe, &pass.target)
+                    .map(|()| device)
+                    .map_err(Lost::from)
+            });
+        match right {
+            Ok(device) => {
+                grant_tx.send_replace(device);
+            }
+            Err(lost) => {
+                audit::record(home, &pass.entry("session").refused(&lost.to_string()));
+                return End::Lost(lost);
+            }
         }
     }
 }

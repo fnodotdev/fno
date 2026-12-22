@@ -75,6 +75,11 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
             if !valid_id(&req.harness) || req.message.len() > 16000 {
                 return refused("invalid launch harness or message length");
             }
+            if req.model.as_deref().is_some_and(|pin| !valid_pin(pin))
+                || req.effort.as_deref().is_some_and(|pin| !valid_pin(pin))
+            {
+                return refused("invalid launch model or effort");
+            }
             Capability::Launch
         }
         GatewayAct::Stop { harness, session } => {
@@ -164,10 +169,16 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
 }
 
 fn valid_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
+    !id.starts_with('-')
+        && (1..=128).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+fn valid_pin(pin: &str) -> bool {
+    (1..=128).contains(&pin.len())
+        && !pin.starts_with('-')
+        && !pin.chars().any(|ch| ch.is_whitespace() || ch.is_control())
 }
 async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
     let (cap, target) = match &req.act {
@@ -414,5 +425,8 @@ async fn deny_thread(item: &str, option: u32) -> ActReply {
     else {
         return refused("permission ask has no worker");
     };
+    if !valid_id(row) {
+        return refused("invalid permission worker");
+    }
     crate::needs_overlay::deny_remote(row).await
 }

@@ -132,8 +132,17 @@ async fn answer_inner(
                     receipt: ActReceipt::Answered(format!("pane {pane}")),
                 }
             }
-            Ok(ServerMsg::Notice { text }) => return refused(text),
-            Ok(ServerMsg::Err { msg, .. }) => return refused(msg),
+            Ok(ServerMsg::Notice { text })
+                if matches!(
+                    text.as_str(),
+                    "pane closed - answer not sent"
+                        | "prompt changed - focus to answer"
+                        | "driven by relay - focus to answer"
+                ) || text.starts_with("answer not sent: ") =>
+            {
+                return refused(text)
+            }
+            Ok(ServerMsg::Err { .. }) => return ActReply::Unknown,
             Ok(ServerMsg::Bye { .. }) | Err(_) => return ActReply::Unknown,
             Ok(_) => (),
         }

@@ -385,8 +385,8 @@ fn launch(w: &World) -> ActRequest {
         act: GatewayAct::Launch(RemoteLaunch {
             folder: w.scratch.home_cwd(),
             harness: "codex".into(),
-            model: None,
-            effort: None,
+            model: Some("gpt-test".into()),
+            effort: Some("high".into()),
             message: "seed-private".into(),
             worktree: false,
         }),
@@ -440,6 +440,43 @@ async fn launch_refused() {
     assert!(
         matches!(w.open(&d).await.act(&req).await.unwrap(), ActReply::Refused { reason } if reason.contains("scope"))
     );
+    assert!(!w.scratch.0.join("calls").exists());
+    let d = w.device(vec![Capability::Launch], "*");
+    let mut ch = w.open(&d).await;
+    for field in ["id", "harness", "model", "effort", "session", "item"] {
+        for bad in [
+            String::new(),
+            "-force".to_owned(),
+            "has space".into(),
+            "has\ncontrol".into(),
+            "x".repeat(129),
+        ] {
+            let mut req = launch(&w);
+            if field == "id" {
+                req.id = bad;
+            } else if field == "session" {
+                req.act = GatewayAct::Stop {
+                    harness: "codex".into(),
+                    session: bad,
+                };
+            } else if field == "item" {
+                req.act = GatewayAct::Approve {
+                    item: bad,
+                    option: 3,
+                };
+            } else if let GatewayAct::Launch(l) = &mut req.act {
+                match field {
+                    "harness" => l.harness = bad,
+                    "model" => l.model = Some(bad),
+                    _ => l.effort = Some(bad),
+                }
+            }
+            assert!(
+                matches!(ch.act(&req).await.unwrap(), ActReply::Refused { reason } if reason.starts_with("invalid")),
+                "accepted {field}"
+            );
+        }
+    }
     assert!(!w.scratch.0.join("calls").exists());
 }
 fn stop() -> ActRequest {
@@ -633,7 +670,12 @@ async fn pane_approval_uses_published_keys_and_refuses_a_stale_prompt() {
     let w = World::new("act-pane-approval");
     let listener = tokio::net::UnixListener::bind(w.scratch.main_sock()).unwrap();
     let mux = tokio::spawn(async move {
-        for stale in [false, true] {
+        for (stale, notice) in [
+            (false, "answer sent"),
+            (false, "unrelated notice"),
+            (false, "prompt changed - focus to answer"),
+            (true, ""),
+        ] {
             let (mut listing, _) = listener.accept().await.unwrap();
             assert!(matches!(
                 proto::read_msg::<_, ClientMsg>(&mut listing).await.unwrap(),
@@ -710,7 +752,7 @@ async fn pane_approval_uses_published_keys_and_refuses_a_stale_prompt() {
                 proto::write_msg(
                     &mut connection,
                     &ServerMsg::Notice {
-                        text: "answer sent".into(),
+                        text: notice.into(),
                     },
                 )
                 .await
@@ -720,7 +762,12 @@ async fn pane_approval_uses_published_keys_and_refuses_a_stale_prompt() {
     });
     let d = w.device(vec![Capability::Approve], "*");
     let mut ch = w.open(&d).await;
-    for (id, fingerprint) in [("pane-current", [7; 32]), ("pane-stale", [8; 32])] {
+    for (id, fingerprint) in [
+        ("pane-current", [7; 32]),
+        ("pane-notice", [7; 32]),
+        ("pane-refused", [7; 32]),
+        ("pane-stale", [8; 32]),
+    ] {
         let reply = ch
             .act(&ActRequest {
                 id: id.into(),
@@ -735,6 +782,8 @@ async fn pane_approval_uses_published_keys_and_refuses_a_stale_prompt() {
             .unwrap();
         if id == "pane-current" {
             assert!(matches!(reply, ActReply::Done { .. }));
+        } else if id == "pane-notice" {
+            assert_eq!(reply, ActReply::Unknown);
         } else {
             assert!(
                 matches!(reply, ActReply::Refused { reason } if reason.contains("prompt changed"))
