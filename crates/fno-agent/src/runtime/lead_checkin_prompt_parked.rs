@@ -200,14 +200,13 @@ fn add_codex_rows(
         };
         for approval in record.pending {
             let line = format!(
-                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - a person answers: {}",
+                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - answer in the owning session",
                 entry.name,
                 approval.thread_id,
                 approval.headline(home),
                 approval.turn_id,
                 approval.item_id,
-                approval.offered(),
-                approval.answer_command(&entry.name)
+                approval.offered()
             );
             rows.push(json!({
                 "holder": entry.name,
