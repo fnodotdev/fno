@@ -16,6 +16,80 @@ use fno::proto::{
 };
 use fno::tree::Rect;
 
+#[derive(Clone)]
+pub enum Target {
+    Local {
+        session: String,
+    },
+    Remote {
+        host: fno::app_api::gateway_dial::PairedHost,
+        session: String,
+    },
+}
+impl Target {
+    pub fn local(session: &str) -> Self {
+        Self::Local {
+            session: session.into(),
+        }
+    }
+    pub fn session(&self) -> &str {
+        match self {
+            Self::Local { session } | Self::Remote { session, .. } => session,
+        }
+    }
+    pub fn remote_name(&self) -> Option<&str> {
+        match self {
+            Self::Local { .. } => None,
+            Self::Remote { host, .. } => Some(&host.name),
+        }
+    }
+    pub fn open(&self, first: &ClientMsg) -> Result<UnixStream, LinkError> {
+        match self {
+            Self::Local { session } => {
+                let path = proto::socket_path(session).map_err(LinkError::Session)?;
+                let mut stream = proto::connect_unix_timeout(&path, CONNECT_TIMEOUT)
+                    .map_err(|source| LinkError::Connect { path, source })?;
+                check_server_wire(
+                    session,
+                    fno::app_api::proto::server_wire(session),
+                    MIN_SERVER_PROTO,
+                )?;
+                proto::write_msg_sync(&mut stream, first).map_err(|source| LinkError::Write {
+                    what: "open",
+                    source,
+                })?;
+                Ok(stream)
+            }
+            Self::Remote { host, session } => {
+                use fno::app_api::gateway_dial::{dial, Endpoint, Keypair};
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|source| LinkError::Io {
+                        what: "gateway runtime",
+                        source,
+                    })?;
+                rt.block_on(dial(
+                    Endpoint {
+                        host: &host.host,
+                        port: host.port,
+                        path: &host.path,
+                        session,
+                    },
+                    &Keypair {
+                        private: host.device_private,
+                        public: [0; 32],
+                    },
+                    &host.gateway_public,
+                    &[],
+                    first,
+                ))
+                .map_err(LinkError::Gateway)
+            }
+        }
+    }
+}
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The oldest server wire the app drives. `PaneInset` (v131) is the newest
@@ -147,6 +221,8 @@ fn to_event(msg: ServerMsg) -> Option<Event> {
 /// shows and what `--probe` prints.
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
+    #[error(transparent)]
+    Gateway(#[from] fno::app_api::gateway_dial::DialError),
     #[error("{0}")]
     Session(String),
     #[error(transparent)]
@@ -166,6 +242,8 @@ pub enum LinkError {
         what: &'static str,
         source: ProtoError,
     },
+    #[error("this link only watches the remote host")]
+    Watching,
     #[error("the socket writer lock was poisoned")]
     Poisoned,
     #[error("no layout arrived within the warm budget")]
@@ -178,38 +256,35 @@ pub enum LinkError {
 /// which never resizes a pane: the probe uses that so it cannot disturb the
 /// user's layout.
 fn attach(session: &str, rows: u16, cols: u16) -> Result<UnixStream, LinkError> {
-    let path = proto::socket_path(session).map_err(LinkError::Session)?;
-    let mut stream = proto::connect_unix_timeout(&path, CONNECT_TIMEOUT)
-        .map_err(|source| LinkError::Connect { path, source })?;
-    check_server_wire(
-        session,
-        fno::app_api::proto::server_wire(session),
-        MIN_SERVER_PROTO,
-    )?;
     let cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    proto::write_msg_sync(
-        &mut stream,
-        &ClientMsg::Attach {
-            proto: PROTO_VERSION,
-            build: BUILD_VERSION.to_string(),
-            rows,
-            cols,
-            cwd,
-        },
-    )
-    .map_err(|source| LinkError::Write {
-        what: "attach write",
-        source,
-    })?;
-    Ok(stream)
+    Target::Local {
+        session: session.into(),
+    }
+    .open(&ClientMsg::Attach {
+        proto: PROTO_VERSION,
+        build: BUILD_VERSION.into(),
+        rows,
+        cols,
+        cwd,
+    })
 }
 
 /// A live attach. Every write goes through the one locked stream.
 #[derive(Clone)]
 pub struct Link {
     writer: Arc<Mutex<UnixStream>>,
+    watching: bool,
+}
+
+impl LinkError {
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect { .. } | Self::Io { .. } | Self::Closed(_)
+        )
+    }
 }
 
 impl Link {
@@ -219,12 +294,71 @@ impl Link {
         rows: u16,
         cols: u16,
     ) -> Result<(Link, UnboundedReceiver<Event>), LinkError> {
-        let stream = attach(session, rows, cols)?;
+        Self::connect_target(
+            &Target::Local {
+                session: session.into(),
+            },
+            rows,
+            cols,
+        )
+    }
+
+    pub fn connect_target(
+        target: &Target,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(Link, UnboundedReceiver<Event>), LinkError> {
+        let mut stream = if target.remote_name().is_some() {
+            target.open(&ClientMsg::Attach {
+                proto: PROTO_VERSION,
+                build: BUILD_VERSION.into(),
+                rows: 0,
+                cols: 0,
+                cwd: String::new(),
+            })?
+        } else {
+            attach(target.session(), rows, cols)?
+        };
+        let mut initial = None;
+        if target.remote_name().is_some() {
+            stream
+                .set_read_timeout(Some(CONNECT_TIMEOUT))
+                .map_err(|source| LinkError::Io {
+                    what: "layout deadline",
+                    source,
+                })?;
+            loop {
+                let msg = proto::read_msg_sync::<_, ServerMsg>(&mut stream).map_err(|source| {
+                    LinkError::Write {
+                        what: "first layout",
+                        source,
+                    }
+                })?;
+                if let ServerMsg::Layout { proto, .. } = &msg {
+                    check_server_wire(
+                        target.remote_name().unwrap_or(target.session()),
+                        *proto,
+                        MIN_SERVER_PROTO,
+                    )?;
+                    initial = to_event(msg);
+                    break;
+                }
+            }
+            stream
+                .set_read_timeout(None)
+                .map_err(|source| LinkError::Io {
+                    what: "layout deadline",
+                    source,
+                })?;
+        }
         let reader = stream.try_clone().map_err(|source| LinkError::Io {
             what: "socket clone",
             source,
         })?;
         let (tx, rx) = unbounded_channel();
+        if let Some(event) = initial {
+            let _ = tx.send(event);
+        }
         std::thread::Builder::new()
             .name("fno-app-reader".into())
             .spawn(move || read_loop(reader, tx))
@@ -235,6 +369,7 @@ impl Link {
         Ok((
             Link {
                 writer: Arc::new(Mutex::new(stream)),
+                watching: target.remote_name().is_some(),
             },
             rx,
         ))
@@ -246,10 +381,18 @@ impl Link {
     pub fn over(stream: UnixStream) -> Link {
         Link {
             writer: Arc::new(Mutex::new(stream)),
+            watching: false,
         }
     }
 
     pub fn send(&self, msg: &ClientMsg) -> Result<(), LinkError> {
+        if self.watching {
+            match msg {
+                ClientMsg::Observe(_) | ClientMsg::Detach => {}
+                ClientMsg::Resize { .. } | ClientMsg::PaneInset { .. } => return Ok(()),
+                _ => return Err(LinkError::Watching),
+            }
+        }
         let mut w = self.writer.lock().map_err(|_| LinkError::Poisoned)?;
         proto::write_msg_sync(&mut *w, msg).map_err(|source| LinkError::Write {
             what: "write",
@@ -506,5 +649,31 @@ mod server_wire_tests {
             check_server_wire("main", Some(MIN_SERVER_PROTO + 5), MIN_SERVER_PROTO),
             Ok(())
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    #[test]
+    fn remote_watch_gate_keeps_link_open_without_writes() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let mut link = Link::over(stream);
+        link.watching = true;
+        assert!(matches!(
+            link.send(&ClientMsg::Input { bytes: vec![b'x'] }),
+            Err(LinkError::Watching)
+        ));
+        link.send(&ClientMsg::Resize { rows: 20, cols: 80 })
+            .unwrap();
+        let mut byte = [0];
+        assert!(std::io::Read::read(&mut peer, &mut byte).is_err());
+        link.send(&ClientMsg::Detach).unwrap();
+        assert!(matches!(
+            proto::read_msg_sync::<_, ClientMsg>(&mut peer).unwrap(),
+            ClientMsg::Detach
+        ));
     }
 }
