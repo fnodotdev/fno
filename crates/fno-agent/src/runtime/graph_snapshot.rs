@@ -269,7 +269,7 @@ mod tests {
         let held = advisory(|| working_rows(&graph)).unwrap();
         crate::graph_store::seed_rows(
             &graph,
-            &[serde_json::json!({"id": "x-abcd", "status": "ready"})],
+            &[serde_json::json!({"id": "x-aaaa", "status": "ready"})],
         )
         .unwrap();
         let reused = advisory(|| working_rows(&graph)).unwrap();
