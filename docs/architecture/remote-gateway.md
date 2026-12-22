@@ -17,7 +17,7 @@ On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init s
 
 A refused, cancelled or expired request grants nothing. A second device cannot take over a pending offer. The third reconnect from the first device closes the offer. Start `fno config remote pair` again to make a new offer.
 
-The `terminal` capability permits arbitrary typing, including answers to prompts. The confirmation prompt names this risk. A terminal link can exercise the other capabilities in practice. Grant it only to a device you trust with a shell.
+The `terminal` capability permits arbitrary typing and can answer any prompt on screen. The confirmation prompt names this risk. A terminal link can exercise the other capabilities in practice. Grant it only to a device you trust with a shell.
 
 ## How it is built
 
