@@ -662,6 +662,7 @@ fn ask_style_door(argv: &[String], payload: &str) -> Option<std::process::Output
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    crate::runtime::arm_pass::note_launch();
     let payload = payload.to_string();
     let mut pipe = child.stdin.take();
     std::thread::spawn(move || {
