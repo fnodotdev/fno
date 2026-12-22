@@ -20,7 +20,20 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
         panic!("a second 46-word control send must overrun the 60-word window");
     };
     assert!(refusal.contains("running 46 + 46 over cap 60"), "{refusal}");
-    assert!(refusal.contains("drop the control: prefix"), "{refusal}");
+    assert!(
+        refusal.contains("14 words left including control:"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("drop the control: prefix"));
+    let tail = format!("control: {}", style_clean_body(13));
+    let Ok(reservation) = reserve_send_budget("a", "b", &tail, "msg-B") else {
+        panic!("the advertised allowance must fit");
+    };
+    let Err((full, 1)) = reserve_send_budget("a", "b", &tail, "msg-C") else {
+        panic!("the window is full");
+    };
+    assert!(full.contains("wait for a reply"), "{full}");
+    release_budget(&reservation);
     assert_eq!(release_budget_by_id("msg-A"), 1);
     assert_eq!(release_budget_by_id("msg-A"), 0);
     assert!(matches!(
