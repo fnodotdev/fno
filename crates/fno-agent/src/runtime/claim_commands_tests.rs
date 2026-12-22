@@ -609,6 +609,11 @@ fn idle_shared_host_witness_preserves_only_unexpired_leases() {
                     matches!(outcome, crate::claims::AcquireOutcome::HeldByOther { .. }),
                     "{outcome:?}"
                 );
+            } else {
+                assert!(
+                    matches!(outcome, crate::claims::AcquireOutcome::Acquired(_)),
+                    "{outcome:?}"
+                );
             }
         }
     });
