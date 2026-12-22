@@ -11,6 +11,14 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
         .unwrap_or_else(|e| e.into_inner());
     let scratch = tempfile::tempdir().unwrap();
     let _bus = EnvVarGuard::set("FNO_BUS_DIR", scratch.path().to_str().unwrap());
+    let inbound = |id: &str| {
+        let row = json!({
+            "from": "b", "to": "a", "kind": "send", "id": id,
+            "ts": chrono::Utc::now().to_rfc3339()
+        });
+        std::fs::write(scratch.path().join("messages.jsonl"), row.to_string()).unwrap();
+    };
+    inbound("first");
     let body = format!("control: {}", style_clean_body(45));
     assert!(matches!(
         reserve_send_budget("a", "b", &body, "msg-A"),
@@ -38,6 +46,11 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
     assert_eq!(release_budget_by_id("msg-A"), 0);
     assert!(matches!(
         reserve_send_budget("a", "b", &body, "msg-R"),
+        Ok(Some(_))
+    ));
+    inbound("second");
+    assert!(matches!(
+        reserve_send_budget("a", "b", &body, "after-reply"),
         Ok(Some(_))
     ));
 }
