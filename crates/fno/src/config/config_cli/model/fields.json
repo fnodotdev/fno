@@ -3468,6 +3468,10 @@
    "extra": "ignore",
    "fields": [
     {
+     "name": "extra_env",
+     "default": {}
+    },
+    {
      "name": "protocol",
      "default": "anthropic"
     },

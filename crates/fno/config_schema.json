@@ -1749,6 +1749,13 @@
    "ModelProvider": {
     "description": "One secondary model provider for role-based routing (z.ai, DeepSeek, ...).\n\nAnthropic-protocol only for the claude lane (the vendor's compatible\nendpoint, not its OpenAI ``/v4`` path); the key comes from\n``api_key_env`` / ``api_key_file``, never settings.yaml. ``zai`` is built\nin; list a provider here to override it or add another.",
     "properties": {
+     "extra_env": {
+      "additionalProperties": {"type": "string"},
+      "default": {},
+      "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+      "title": "Extra Env",
+      "type": "object"
+     },
      "protocol": {
       "default": "anthropic",
       "title": "Protocol",
