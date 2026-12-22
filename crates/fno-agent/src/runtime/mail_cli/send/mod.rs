@@ -972,18 +972,14 @@ fn budget_reserve(
         if let Some((reset_id, reset_ts)) =
             budget_last_inbound(display_sender, display_recipient, floor)
         {
-            let kept: Vec<Value> = entries
-                .iter()
-                .filter(|e| {
-                    if let Some(id) = e.get("inbound_id").and_then(Value::as_str) {
-                        id != reset_id
-                    } else {
-                        e.get("ts").and_then(Value::as_f64).unwrap_or(0.0) > reset_ts
-                    }
-                })
-                .cloned()
-                .collect();
-            entries = kept;
+            // A reservation already charged against this reply survives until the next one.
+            entries.retain(|e| {
+                if let Some(id) = e.get("inbound_id").and_then(Value::as_str) {
+                    id == reset_id
+                } else {
+                    e.get("ts").and_then(Value::as_f64).unwrap_or(0.0) > reset_ts
+                }
+            });
             inbound_id = Some(reset_id);
         }
         let running: i64 = entries
