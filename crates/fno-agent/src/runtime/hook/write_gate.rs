@@ -1795,7 +1795,7 @@ fn ci_regen_workflow(regen: &str) -> Option<&'static str> {
         "HELP_ROUTING_BLESS",
         "harness-matrix --write",
         "loops table",
-        "fno config schema",
+        "fno doctor schema",
     ];
     if DOCS.iter().any(|needle| regen.contains(needle)) {
         Some("docs-regen")

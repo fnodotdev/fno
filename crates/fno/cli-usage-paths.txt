@@ -157,10 +157,6 @@ backlog admin task
 backlog admin unarchive
 backlog advance
 backlog album
-backlog annotate
-backlog annotate add
-backlog annotate list
-backlog annotate resolve
 backlog archive
 backlog archive-dedupe-ids
 backlog backfill-deferred-kind
@@ -310,7 +306,7 @@ backlog wave-dispose
 backlog wave-notes
 backlog worked
 config accounts
-config active-backlog
+backlog active
 config assert-subagent-budget
 config build-dir
 config doctor
@@ -318,10 +314,8 @@ config get
 config history
 config plugin
 config project
-config rm
-config route
-config routing
-config schema
+config accounts route
+doctor schema
 config set
 config status-sinks
 config unset
@@ -390,7 +384,7 @@ doctor observer judge
 doctor observer replay
 doctor observer sweep
 doctor plugin-file
-doctor route
+config accounts route inventory
 doctor stalls
 doctor test
 doctor update

@@ -8,29 +8,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
-    // Every spelling the retired Python mounts answered: the config group's
-    // two (route and its routing alias), the bare root group, and the
-    // doctor's hidden read-only spelling (which pinned inventory mode).
-    let first = args.first().and_then(|s| s.to_str());
-    let second = args.get(1).and_then(|s| s.to_str());
-    match (first, second) {
-        (Some("config"), Some("route")) | (Some("config"), Some("routing")) => {
-            Some(args[2..].to_vec())
-        }
-        (Some("route"), _) => Some(args[1..].to_vec()),
-        (Some("doctor"), Some("route")) => Some(
-            std::iter::once(OsString::from("inventory"))
-                .chain(args[2..].iter().cloned())
-                .collect(),
-        ),
-        _ => None,
-    }
+    (args.get(0).is_some_and(|a| a == "config")
+        && args.get(1).is_some_and(|a| a == "accounts")
+        && args.get(2).is_some_and(|a| a == "route"))
+    .then(|| args[3..].to_vec())
 }
 
 pub fn run(args: &[OsString]) -> i32 {
     let op = args.first().and_then(|s| s.to_str()).unwrap_or("");
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
-        println!("Provider route lanes: ls / set ROLE PROVIDER/MODEL / unset ROLE / env SPEC / inventory / init / settings ls");
+        println!("fno config accounts route: ls / set ROLE PROVIDER/MODEL / unset ROLE / env SPEC / inventory / init / settings ls");
         return if args.is_empty() { 2 } else { 0 };
     }
     let mut door = Vec::new();
@@ -65,7 +52,7 @@ pub fn run(args: &[OsString]) -> i32 {
             .unwrap_or(0),
     ));
     if let Err(e) = std::fs::write(&payload_path, payload.to_string()) {
-        eprintln!("fno config route: could not write door payload: {e}");
+        eprintln!("fno config accounts route: could not write door payload: {e}");
         return 1;
     }
     let ran = Command::new(fno::digest_overlay::fno_agent_bin())
@@ -77,7 +64,7 @@ pub fn run(args: &[OsString]) -> i32 {
     let result = match ran {
         Ok(result) => result,
         Err(e) => {
-            eprintln!("fno config route: could not run fno-agent: {e}");
+            eprintln!("fno config accounts route: could not run fno-agent: {e}");
             return 1;
         }
     };

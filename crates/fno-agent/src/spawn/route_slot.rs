@@ -1602,7 +1602,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     sorted_rows.join(", ")
                 };
                 chain.push(json!(format!(
-                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config route inventory"
+                    "slot=config {rung} names no [[routing.models]] row '{row_name}'; declared rows: {declared}; see fno config accounts route inventory"
                 )));
                 return none(chain);
             }
@@ -2564,7 +2564,7 @@ pub(crate) fn journal_routing_refusal(payload: &Value, out: &Value) {
 }
 
 /// `route-slot audit`: read-only completion evidence for the routing policy
-///. The snapshot loader is Python (`fno config route
+///. The snapshot loader is Python (`fno config accounts route
 /// audit-snapshot`), which reads config, registry, journal and decision
 /// records through their established readers; the VERDICT is made here, the
 /// same owner that qualifies every launch, and repeats read exactly.

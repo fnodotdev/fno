@@ -468,7 +468,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
         && args.get(1).is_some_and(|op| {
             fno_agent::spawn::spawn_overlay::NESTED_OPS
                 .iter()
-                .any(|(name, _)| op == name)
+                .any(|(name, _)| op.as_str() == *name)
         });
     if !status_leaf && !nested_overlay_op && is_help_request(&args[1..]) {
         // A command with a full help body owns its --help; the one-line table

@@ -163,7 +163,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("active_backlog.enabled"),
-        reader: Some("fno config active-backlog"),
+        reader: Some("fno backlog active"),
     },
     ArmSpec {
         arm: "auto_continue",

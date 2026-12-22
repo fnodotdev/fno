@@ -48,7 +48,7 @@ REPO_ROOT="$TMP" bash "$REPO_ROOT/scripts/generate-skill-bundles.sh" >/dev/null
 # Capture parser output to a tempfile so we can check its rc; process
 # substitution `done < <(...)` would discard a non-zero parser exit and
 # silently report "fresh" on a malformed manifest.
-if ! python3 "$REPO_ROOT/scripts/lib/parse-bundle-manifest.py" "$REPO_ROOT/skill-bundles.yaml" > "$ROWS_FILE"; then
+if ! python3 "$REPO_ROOT/scripts/lib/parse-bundle-manifest.py" "$REPO_ROOT/skill-bundles.yaml" > "$ROWS_FILE" 2>/dev/null && ! uv run --no-project --with pyyaml python3 "$REPO_ROOT/scripts/lib/parse-bundle-manifest.py" "$REPO_ROOT/skill-bundles.yaml" > "$ROWS_FILE"; then
   echo "ERROR: parse-bundle-manifest.py failed" >&2
   exit 2
 fi

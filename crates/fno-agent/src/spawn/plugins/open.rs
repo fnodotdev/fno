@@ -1,4 +1,4 @@
-//! `fno config plugins open PACK/MOD`: show one switched-on mod here.
+//! `fno config plugin open PACK/MOD`: show one switched-on mod here.
 //!
 //! A feed mod draws its rows as a text table. This is the one renderer for a
 //! data-only mod: the mux opens it in a pane and the GPUI app draws that
@@ -207,7 +207,7 @@ fn resolve(root: &Path, target: &str) -> Result<Opened, OpenError> {
         .ok_or_else(|| OpenError::Target(format!("pack {pack_id} declares no mod {mod_id}")))?;
     if !pack.enabled(&found.id, found.runs_code()) {
         return Err(OpenError::Target(format!(
-            "{target} is off: fno config plugins enable {target}"
+            "{target} is off: fno config plugin enable {target}"
         )));
     }
     match found.render() {

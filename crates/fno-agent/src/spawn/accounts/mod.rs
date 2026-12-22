@@ -50,7 +50,7 @@ pub mod use_switch;
 pub mod window;
 pub mod writer;
 
-const USAGE: &str = "usage: fno config accounts show <id> [--print-binding]\n       fno config accounts add <id> -H <harness> -a <auth> [OPTIONS]\n       fno config accounts doctor [--json]\n       fno config accounts list [--json]\n       fno config accounts reconcile-slot [<harness>]\n       fno config accounts register <id> [-H <harness>] [--config-dir <path>] [OPTIONS]\n       fno config accounts remove <id> [--force] [--scope global|project]\n       fno config accounts usage [--refresh] [--logins] [--json]\n       fno config accounts pick [--combo <name>] [--exclude <id>]... [--json] [--print-env] [--if-armed]\n       fno config accounts use <id> [--scope project|global]\n       fno config accounts combos <add|list|remove|test|use|update> [ARGS]\n       fno config accounts window [--json] [--warn-seconds N]\n       fno config accounts required-bot-check [--json]\n       fno config accounts switch  (a JSON payload on stdin)\n       fno config accounts test <id> [--smoke]\n       fno config accounts benchmarks <refresh|show|tiers>\n       fno config accounts state <op>  (a JSON payload on stdin)\n       fno config accounts error-class  (a JSON payload on stdin)\n       fno config accounts claude-dirs";
+const USAGE: &str = "usage: fno config accounts show <id> [--print-binding]\n       fno config accounts add <id> -H <harness> -a <auth> [OPTIONS]\n       fno config accounts doctor [--json]\n       fno config accounts list [--json]\n       fno config accounts reconcile-slot [<harness>]\n       fno config accounts register <id> [-H <harness>] [--config-dir <path>] [OPTIONS]\n       fno config accounts remove <id> [--force] [--scope global|project]\n       fno config accounts usage [--refresh] [--logins] [--json]\n       fno config accounts pick [--combo <name>] [--exclude <id>]... [--json] [--print-env] [--if-armed]\n       fno config accounts use <id> [--scope project|global]\n       fno config accounts combos <add|list|remove|test|use|update> [ARGS]\n       fno config accounts route <ls|set|unset|env|inventory|init|settings>\n       fno config accounts required-bot-check [--json]\n       fno config accounts switch  (a JSON payload on stdin)\n       fno config accounts test <id> [--smoke]\n       fno config accounts benchmarks <refresh|show|tiers>\n       fno config accounts state <op>  (a JSON payload on stdin)\n       fno config accounts error-class  (a JSON payload on stdin)\n       fno config accounts claude-dirs";
 
 pub fn run(args: &[String]) -> i32 {
     if matches!(
@@ -79,7 +79,6 @@ pub fn run(args: &[String]) -> i32 {
         Some("use") => use_switch::run(&args[1..]),
         Some("switch") => use_switch::run_switch(&args[1..]),
         Some("combos") => combos::run(&args[1..]),
-        Some("window") => window::run(&args[1..]),
         Some("benchmarks") => benchmarks::run(&args[1..]),
         Some("required-bot-check") => required_bot::run(&args[1..]),
         Some("error-class") => error_class_door(),

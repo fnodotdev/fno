@@ -130,8 +130,15 @@ fn fno_tsv_rows_answer_help() {
         );
     }
     for args in [
+        vec!["config", "get", "--help"],
+        vec!["config", "set", "--help"],
+        vec!["config", "unset", "--help"],
+        vec!["config", "history", "--help"],
+        vec!["config", "setup", "--help"],
+        vec!["config", "doctor", "--help"],
+        vec!["config", "status-sinks", "--help"],
         vec!["config", "accounts", "--help"],
-        vec!["config", "plugins", "--help"],
+        vec!["config", "plugin", "--help"],
         vec!["config", "project", "--help"],
         vec!["doctor", "observer", "--help"],
         vec!["agent", "admit", "autonomy", "--help"],
@@ -155,6 +162,26 @@ fn fno_tsv_rows_answer_help() {
             args.join(" ")
         );
     }
+    for (old, new) in fno::command_names::moved_rows() {
+        let mut old_args: Vec<&str> = old.split_whitespace().collect();
+        old_args.push("--help");
+        let mut new_args: Vec<&str> = new.split_whitespace().collect();
+        new_args.push("--help");
+        let before = run(bin, &old_args);
+        let after = run(bin, &new_args);
+        assert_eq!(before.status.code(), after.status.code(), "{old} -> {new}");
+        assert_eq!(before.stdout, after.stdout, "{old} -> {new}");
+        let notice =
+            format!("fno {old} is now fno {new}; the old spelling goes after one release.\n");
+        assert_eq!(
+            String::from_utf8_lossy(&before.stderr),
+            format!("{notice}{}", String::from_utf8_lossy(&after.stderr)),
+            "{old}"
+        );
+    }
+    let bad = run(bin, &["config", "paths", "bogus"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("fno config doctor --paths"));
 }
 
 /// The transcript door's own command table, walked against the real binary:

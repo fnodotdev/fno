@@ -27,6 +27,13 @@ use crate::events::EventEmitter;
 /// The op door: `fno doctor observer <sweep|judge|replay> [flags]` execs
 /// here through `fno-agent spawn-overlay observer <op> [flags]`.
 pub fn run(args: &[String]) -> i32 {
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("usage: fno doctor observer <sweep|judge|replay> [flags]");
+        return 0;
+    }
     let Some(cmd) = args.first() else {
         eprintln!("usage: fno doctor observer <sweep|judge|replay> [flags]");
         return 2;

@@ -9,7 +9,7 @@
 #   skills/agent/references/launch-*.md                        harness-matrix --write
 #   docs/loops.md                                              loops table --markdown
 #   docs/configuration-guide.md, docs/config.example.toml,
-#   crates/fno/config.example.toml                             fno config schema --write
+#   crates/fno/config.example.toml                             fno doctor schema --write
 #   crates/fno/tests/golden/config_schema/*                    regen-config-schema-goldens.sh
 #
 # Run by .github/workflows/docs-regen.yml on a PR branch, which commits the

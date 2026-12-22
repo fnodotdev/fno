@@ -432,7 +432,7 @@ Task specification passed to subagents. Contains the specific task an agent shou
 
 ### config.toml
 
-Project-level configuration created by `/fno:setup`, layered over `~/.fno/config.toml`. The keys below are the ones a first run touches; `fno config schema --markdown` is the complete reference.
+Project-level configuration created by `/fno:setup`, layered over `~/.fno/config.toml`. The keys below are the ones a first run touches; `fno doctor schema --markdown` is the complete reference.
 
 ```toml
 [review]

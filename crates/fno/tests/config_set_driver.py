@@ -171,8 +171,8 @@ CASES: list[Case] = [
     Case("unset_optout_held", ["config", "unset", "review.self_review_required"], "optout_other", SESSION),
     Case("unset_help", ["config", "unset", "--help"]),
     Case("unset_missing", ["config", "unset"]),
-    Case("rm_alias", ["config", "rm", "review.max_rounds"], "scalar"),
-    Case("rm_help", ["config", "rm", "--help"]),
+    Case("rm_alias", ["config", "unset", "review.max_rounds"], "scalar"),
+    Case("rm_help", ["config", "unset", "--help"]),
 ]
 
 

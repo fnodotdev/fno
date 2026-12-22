@@ -62,7 +62,7 @@ pub enum MainView {
     Terminal,
     /// The command center board.
     Orchestration,
-    /// The mods and layouts from `fno config plugins ls`.
+    /// The mods and layouts from `fno config plugin ls`.
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,

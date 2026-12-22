@@ -51,7 +51,7 @@
 //!
 //! The `fno config accounts` commands ride the same action as argv ops,
 //! `spawn-overlay accounts <command>` (see `accounts::run`).
-//! The `fno config plugins` commands ride it too, as
+//! The `fno config plugin` commands ride it too, as
 //! `spawn-overlay plugins <command>` (see `plugins::cli::run`).
 
 use crate::harness::{AsHarness, Harness};
@@ -108,7 +108,7 @@ pub const NESTED_OPS: &[(&str, fn(&[String]) -> i32)] = &[
 pub fn run_spawn_overlay(args: &[String]) -> i32 {
     if let Some((_, run)) = NESTED_OPS
         .iter()
-        .find(|(op, _)| args.first().is_some_and(|arg| arg == op))
+        .find(|(op, _)| args.first().is_some_and(|arg| arg.as_str() == *op))
     {
         return run(&args[1..]);
     }
@@ -329,7 +329,7 @@ fn resolve_claude_route_kind(payload: &Value) -> Result<Value, String> {
 }
 
 /// The merged provider registry behind Python's `effective_providers` and
-/// `key_source`: one answer for the `fno config route ls` render, with the
+/// `key_source`: one answer for the `fno config accounts route ls` render, with the
 /// key column naming its source and never the value.
 fn resolve_providers_kind(payload: &Value) -> Result<Value, String> {
     let cwd = payload

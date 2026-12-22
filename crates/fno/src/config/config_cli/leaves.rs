@@ -51,7 +51,7 @@ const SINKS_HELP: &str = concat!(
 );
 
 const BACKLOG_HELP: &str = concat!(
-    "Usage: fno config active-backlog [OPTIONS]\n",
+    "Usage: fno backlog active [OPTIONS]\n",
     "\n",
     "  Print the active-backlog drain reading. Full contract:\n",
     "  docs/architecture/coordination.md#per-territory-team-cap\n",
@@ -546,7 +546,7 @@ fn merged_at_unpinned(root: &Path) -> Value {
     raw
 }
 
-/// `fno config active-backlog`: the drain reading rendered from the
+/// `fno backlog active`: the drain reading rendered from the
 /// fno-agent receipt door.
 pub fn run_active_backlog(args: &[OsString]) -> i32 {
     let tokens: Vec<String> = args
@@ -561,7 +561,7 @@ pub fn run_active_backlog(args: &[OsString]) -> i32 {
             }
             t => {
                 return usage_error(
-                    "fno config active-backlog [OPTIONS]",
+                    "fno backlog active [OPTIONS]",
                     &format!("Got unexpected extra argument ({t})"),
                 );
             }

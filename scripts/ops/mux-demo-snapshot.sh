@@ -95,7 +95,7 @@ FNO_DEMO_SECOND_WS=""
 # adoptable sessions and a comment, so the backlog views paint the full
 # detail panel without one live-system fact.
 BOARD_FAMILY=""
-# --install-card data|code runs a real `fno config plugins install` of a
+# --install-card data|code runs a real `fno config plugin install` of a
 # throwaway local pack in the first pane, so the shot shows its consent card.
 INSTALL_CARD=""
 # --mod-pane review-ledger activates the first-party pack and opens that feed

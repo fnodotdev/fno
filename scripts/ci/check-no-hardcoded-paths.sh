@@ -5,7 +5,7 @@
 # After Phase 03 of the path-config migration (plan 2026-05-14-path-config-impl),
 # all path resolution must go through:
 #   Rust: crates/fno-agent/src/paths.rs (state_dir, graph_json, ...)
-#   Bash: source "$(fno config paths shell-stub)"  then use $STATE_DIR and its emitted paths.
+#   Bash: source "$(fno config doctor --paths shell-stub)"  then use $STATE_DIR and its emitted paths.
 #
 # Run: bash scripts/ci/check-no-hardcoded-paths.sh
 # Exits 0 when no violations found; exits 1 with a report when violations detected.
@@ -146,9 +146,9 @@ add_violation "skills/ bare \$HOME/.fno violations:" "$SKILLS_SH_HITS"
 
 # ---------------------------------------------------------------------------
 # handoffs/ path joins: the canon handoff doc location is configured via
-# paths.handoffs_dir() and surfaced by `fno config paths handoff`. A skill or hook
+# paths.handoffs_dir() and surfaced by `fno config doctor --paths handoff`. A skill or hook
 # that composes a `handoffs/` path by hand re-hardcodes the convention the command
-# exists to retire. The command (`fno config paths handoff`) and the
+# exists to retire. The command (`fno config doctor --paths handoff`) and the
 # worktree-local succession brief (`.fno/artifacts/handoff/`, singular) do not
 # match this plural-slash form, so there are no legitimate hits to exclude.
 # ---------------------------------------------------------------------------
@@ -162,7 +162,7 @@ HANDOFFS_HITS=$(
     | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' \
     || true
 )
-add_violation "skills/ + hooks/ hardcoded handoffs/ joins (use 'fno config paths handoff'):" "$HANDOFFS_HITS"
+add_violation "skills/ + hooks/ hardcoded handoffs/ joins (use 'fno config doctor --paths handoff'):" "$HANDOFFS_HITS"
 
 # scripts/ directory: exclude scripts/tests/ (sandboxed) and scripts/ci/ (this script)
 # also exclude scripts/lib/paths.sh
@@ -194,7 +194,7 @@ fi
     echo "$REPORT"
     echo
     echo "To fix: route paths through crates/fno-agent/src/paths.rs (Rust)"
-    echo "        or source \"\$(fno config paths shell-stub)\" + \${STATE_DIR} (Bash)."
+    echo "        or source \"\$(fno config doctor --paths shell-stub)\" + \${STATE_DIR} (Bash)."
     echo "See: scripts/lib/paths.sh, crates/fno-agent/src/paths.rs"
 } >&2
 exit 1

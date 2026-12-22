@@ -1,12 +1,12 @@
-//! The `fno config plugins` feeds both hosts read: the mux settings tab and
+//! The `fno config plugin` feeds both hosts read: the mux settings tab and
 //! the desktop app's Mods view. One parser, one door to the `fno`
 //! front door, one pane launcher, so the two hosts show one list and the
 //! consent prompt stays the CLI's.
 
 use serde::Deserialize;
 
-pub const LS: [&str; 4] = ["config", "plugins", "ls", "--json"];
-pub const GALLERY: [&str; 4] = ["config", "plugins", "gallery", "--json"];
+pub const LS: [&str; 4] = ["config", "plugin", "ls", "--json"];
+pub const GALLERY: [&str; 4] = ["config", "plugin", "gallery", "--json"];
 
 /// One mod or layout row of `ls --json`, with its pack's install commit.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -74,7 +74,7 @@ struct GalleryRead {
     repos: Vec<Published>,
 }
 
-/// A failed `fno config plugins` read, as the one line a page paints.
+/// A failed `fno config plugin` read, as the one line a page paints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFailed(pub String);
 
@@ -122,12 +122,12 @@ fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
     exe
 }
 
-/// The argv of `fno config plugins <args>` through the one door, for a host
+/// The argv of `fno config plugin <args>` through the one door, for a host
 /// that execs it as a pane's own command.
 pub fn door_argv(args: &[&str]) -> Vec<String> {
     let mut argv = vec![fno_door().to_string_lossy().into_owned()];
     argv.extend(
-        ["config", "plugins"]
+        ["config", "plugin"]
             .iter()
             .chain(args)
             .map(|a| a.to_string()),
@@ -139,7 +139,7 @@ pub fn fno_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
     fno_json_inner(fno_door(), args, None)
 }
 
-/// Run a read-only `fno config plugins` command with a wall-clock limit.
+/// Run a read-only `fno config plugin` command with a wall-clock limit.
 pub fn fno_read_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
     fno_json_inner(fno_door(), args, Some(15))
 }
@@ -214,7 +214,7 @@ pub fn parse_gallery(bytes: &[u8]) -> Result<Vec<Published>, ReadFailed> {
 /// Turn `pack/id` on or off through `config plugins enable|disable`.
 pub fn switch(target: &str, on: bool) -> Result<(), ReadFailed> {
     let command = if on { "enable" } else { "disable" };
-    fno_json(&["config", "plugins", command, target]).map(|_| ())
+    fno_json(&["config", "plugin", command, target]).map(|_| ())
 }
 
 /// Fill a declared view's live blocks by running each read through the
@@ -243,10 +243,10 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
 /// Uninstall `pack` through `config plugins remove`: its URL install's tree
 /// and its record go. A built-in or active pack refuses with the reason.
 pub fn remove(pack: &str) -> Result<(), ReadFailed> {
-    fno_json(&["config", "plugins", "remove", pack]).map(|_| ())
+    fno_json(&["config", "plugin", "remove", pack]).map(|_| ())
 }
 
-/// The `mux pane run` argv that shows `fno config plugins <args>` in a pane
+/// The `mux pane run` argv that shows `fno config plugin <args>` in a pane
 /// split to the right of `anchor`, through `sh`, which keeps the pane open on
 /// the result until Enter. The argv rides as positional parameters, so no
 /// word of it is shell-parsed. A split needs an anchor: neither host is a
@@ -266,7 +266,7 @@ pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str
     argv
 }
 
-/// Run `fno config plugins <args>` in a new pane beside `anchor` and wait for
+/// Run `fno config plugin <args>` in a new pane beside `anchor` and wait for
 /// `pane run` to answer, so the caller reports the real result. Blocks: run it
 /// off the UI loop.
 pub fn run_in_pane(
@@ -305,7 +305,7 @@ mod tests {
         let err = parse_installed(Ok(b"Traceback: boom".to_vec())).unwrap_err();
         assert!(
             err.0
-                .starts_with("fno config plugins ls --json printed no listing:"),
+                .starts_with("fno config plugin ls --json printed no listing:"),
             "{err}"
         );
     }
@@ -329,7 +329,7 @@ mod tests {
         std::fs::write(&child, "#!/bin/sh\nsleep 5\n").unwrap();
         std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = fno_json_inner(child, &LS, Some(1)).unwrap_err();
-        assert_eq!(error.0, "fno config plugins ls --json gave no answer in 1s");
+        assert_eq!(error.0, "fno config plugin ls --json gave no answer in 1s");
         let _ = std::fs::remove_dir_all(dir);
     }
 

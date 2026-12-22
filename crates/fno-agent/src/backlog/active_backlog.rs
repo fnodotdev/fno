@@ -1446,7 +1446,7 @@ pub struct DrainResolve {
     pub failure: Option<String>,
 }
 
-/// Shell `fno config active-backlog --json` to discover enabled drain targets.
+/// Shell `fno backlog active --json` to discover enabled drain targets.
 /// Best-effort: any failure (missing fno, non-zero exit, unparseable output)
 /// yields an empty list, so the feature simply stays dormant.
 pub fn resolve_targets(config_cwd: &Path, registry_path: &Path) -> Vec<ResolvedTarget> {
@@ -1455,7 +1455,7 @@ pub fn resolve_targets(config_cwd: &Path, registry_path: &Path) -> Vec<ResolvedT
 
 /// The drain-target receipt, computed natively from the territory fact set
 /// (`territory::resolve_territories` + the `active_backlog` config block) -
-/// the same JSON shape the Python `fno config active-backlog --json` command
+/// the same JSON shape the Python `fno backlog active --json` command
 /// prints, so the supervisor and the passthroughs read one contract. An
 /// unreadable source is the Err naming it; never an empty list read as
 /// "nothing enabled".

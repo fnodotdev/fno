@@ -459,8 +459,8 @@ fn leaf_help_answers_natively() {
             "Usage: fno config build-dir [OPTIONS]",
         ),
         (
-            &["config", "active-backlog", "--help"][..],
-            "Usage: fno config active-backlog [OPTIONS]",
+            &["backlog", "active", "--help"][..],
+            "Usage: fno backlog active [OPTIONS]",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_fno"))
