@@ -166,6 +166,7 @@ fn rebind_refuses_before_any_write() {
 
 #[test]
 fn rebind_keeps_the_listed_job_id() {
+    rebind_repairs_the_manifest_after_the_registry_already_moved();
     rebind_moves_the_row_and_manifest_and_folds_the_stray();
     let td = tempfile::tempdir().unwrap();
     let _env = EnvGuard::new(td.path());
@@ -197,7 +198,6 @@ fn rebind_keeps_the_listed_job_id() {
     );
 }
 
-#[test]
 fn rebind_repairs_the_manifest_after_the_registry_already_moved() {
     let td = tempfile::tempdir().unwrap();
     let _guard = EnvGuard::new(td.path());
