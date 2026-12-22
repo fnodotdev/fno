@@ -718,7 +718,8 @@ pub fn menu(path: &[&str], node: &Node) -> String {
         "Retired spellings still answer for one release; they are not listed."
     };
     let mut text = format!(
-        "Usage: {} <command> [args]\n\n{}\n\nCommands:\n",
+        "Usage: {} <command> [args]\n\n{} - {}\n\nCommands:\n",
+        spelled(path),
         spelled(path),
         node.about
     );
