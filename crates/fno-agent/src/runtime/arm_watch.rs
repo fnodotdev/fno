@@ -324,9 +324,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         // beat already spends. In process now; the Ok wrap keeps the
         // settle branch's shape, since the read has no failure mode left.
         let org = Ok(crate::team_alarm::read_org_payload(&config_cwd));
-        if let Ok(payload) = &org {
-            crate::runtime::cpu_alarm::notify(payload);
-        }
+        crate::runtime::cpu_alarm::notify();
         let outcome = tick_with_heal(
             &mut rows,
             install_off_main,

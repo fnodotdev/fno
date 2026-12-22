@@ -134,6 +134,7 @@ pub(crate) struct Arm {
     pub interval: Duration,
     pub cpu_ns: u64,
     pub launches: u64,
+    pub total_launches: u64,
     pub cost_ns: u64,
     pub ended: Instant,
 }
@@ -311,7 +312,13 @@ impl Drop for Gate {
     }
 }
 
-pub(crate) type CpuReading = (Instant, u64, u64, BTreeMap<&'static str, u64>);
+pub(crate) type CpuReading = (
+    Instant,
+    u64,
+    u64,
+    BTreeMap<&'static str, u64>,
+    BTreeMap<&'static str, u64>,
+);
 
 pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
     static SAMPLES: OnceLock<Mutex<std::collections::VecDeque<CpuReading>>> = OnceLock::new();
@@ -325,11 +332,15 @@ pub(crate) fn cpu_window() -> Option<(CpuReading, CpuReading)> {
         .is_none_or(|sample| now.duration_since(sample.0) >= Duration::from_secs(30))
     {
         let (process, children) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+        let jobs = rows();
         samples.push_back((
             now,
             process,
             children,
-            rows().iter().map(|row| (row.name, row.cpu_ns)).collect(),
+            jobs.iter().map(|row| (row.name, row.cpu_ns)).collect(),
+            jobs.iter()
+                .map(|row| (row.name, row.total_launches))
+                .collect(),
         ));
         prune_cpu_window(&mut samples, now);
     }
@@ -445,10 +456,12 @@ impl Drop for PassCost {
             interval: self.interval,
             cpu_ns: 0,
             launches: 0,
+            total_launches: 0,
             cost_ns: 0,
             ended: Instant::now(),
         });
         row.launches = *self.launches.get_mut();
+        row.total_launches = row.total_launches.saturating_add(row.launches);
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
         let cost = cpu.saturating_add(self.launches.get_mut().saturating_mul(300_000_000));
         if cost >= 10_000_000 {
@@ -476,6 +489,15 @@ mod tests {
             .find(|row| row.name == "launch_cost_contract")
             .unwrap();
         assert!(row.cost_ns >= 900_000_000);
+        assert_eq!(row.total_launches, 3);
+        let next = Pass::enter("launch_cost_contract", Duration::from_secs(1));
+        note_launch();
+        drop(next);
+        let next = rows()
+            .into_iter()
+            .find(|row| row.name == "launch_cost_contract")
+            .unwrap();
+        assert_eq!((next.launches, next.total_launches), (1, 4));
         assert!(gap_for(row.name, row.interval, row.cost_ns, 0.08) > row.interval);
         let wake = Pass::enter("worker_wake", Duration::from_secs(1));
         note_launch();
@@ -583,7 +605,7 @@ mod cpu_window_tests {
     #[test]
     fn cpu_window_discards_old_baselines_even_after_long_gaps() {
         let now = Instant::now();
-        let reading = |at| (at, 0, 0, BTreeMap::new());
+        let reading = |at| (at, 0, 0, BTreeMap::new(), BTreeMap::new());
         let mut samples = std::collections::VecDeque::from([
             reading(now),
             reading(now + Duration::from_secs(3600)),
