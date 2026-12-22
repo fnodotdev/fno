@@ -3,8 +3,12 @@ use std::process::{Command, Stdio};
 /// `Command::output` is disallowed (spawn seams); this reproduces it
 /// through spawn + wait_with_output: stdin nulled, stdout/stderr piped.
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
+    let state = tempfile::tempdir().expect("isolated command state");
     Command::new(bin)
         .args(args)
+        .env("FNO_HOME", state.path())
+        .env("FNO_AGENT_HOME", state.path().join("agents"))
+        .env("FNO_STATE_DIR", state.path().join("state"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
