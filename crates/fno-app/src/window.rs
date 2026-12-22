@@ -133,6 +133,7 @@ pub enum Action {
     CloseSheet,
     Copy(String),
     SendChat,
+    AttachChat,
     /// Move the open question's pick to one row.
     PickChoice(usize),
     /// Answer the open question with the picked row.
@@ -193,6 +194,7 @@ fn click_id(action: &Action) -> &'static str {
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
         Action::SendChat => "send_chat",
+        Action::AttachChat => "attach_chat",
         Action::PickChoice(_) => "pick_choice",
         Action::AnswerChoice => "answer_choice",
         Action::SubmitLaunch => "submit_launch",
@@ -1383,6 +1385,7 @@ impl Root {
                 self.say(format!("copied {n} characters"), cx);
             }
             Action::SendChat => self.submit_chat(cx),
+            Action::AttachChat => self.pick_chat_attachment(cx),
             Action::PickChoice(i) => {
                 // A second click on the picked row answers with it.
                 if self.chat.pick == i {
@@ -1904,6 +1907,7 @@ impl Root {
                         return;
                     }
                     self.chat.draft.attach(Attachment {
+                        path: None,
                         format: image.format,
                         bytes: image.bytes.into(),
                     });
@@ -2786,7 +2790,7 @@ impl Root {
     }
 
     /// The caret moved or the text changed: repaint and scroll the caret in.
-    fn chat_moved(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn chat_moved(&mut self, cx: &mut Context<Self>) {
         self.chat.field.reveal.set(true);
         // The draft lives here, not in the pane, until submit_chat pastes
         // it: while text sits unsent, the hint opens the pane's USER draft
@@ -4938,6 +4942,9 @@ pub(super) fn root_for_shot(
                 notes: "The app now checks for new releases in the background and downloads a signed build. When one is ready, a card offers Restart.".to_string(),
             },
         });
+        if root.main == MainView::Chat && !empty_chat {
+            root.chat.draft.attach(Attachment::file(std::path::PathBuf::from("design-notes.pdf")));
+        }
         root.first_run = first_run == Some(crate::FirstRunShot::KeyCard);
         if empty_chat {
             root.shot_empty_chat = true;

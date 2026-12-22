@@ -1072,6 +1072,12 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .child(text);
     let send = send_button(root, p, cx);
     let mut bar = div()
+        .id("chat-attachment-drop")
+        .on_drop(cx.listener(|root, paths: &gpui::ExternalPaths, _, cx| {
+            if let Some(path) = paths.paths().first() {
+                root.attach_chat_path(path.clone(), cx);
+            }
+        }))
         .relative()
         .flex()
         .flex_col()
@@ -1087,7 +1093,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
                 .items_center()
                 .gap_1()
                 .text_color(rgb(p.muted))
-                .child(format!("[img {} KB]", att.bytes.len() / 1024)),
+                .child(att.label()),
         );
     }
     if let Some(pop) = root.chat.skill_view().and_then(|v| {
@@ -1108,6 +1114,13 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
             .flex_row()
             .items_end()
             .gap_2()
+            .child(
+                clickable("chat-attach".into(), Action::AttachChat, p, cx).child(ui::text(
+                    "+",
+                    Role::Hint,
+                    &p,
+                )),
+            )
             .child(field)
             .child(send),
     );

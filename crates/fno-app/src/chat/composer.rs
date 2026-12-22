@@ -14,8 +14,27 @@ use unicode_segmentation::UnicodeSegmentation;
 /// attachment crosses the pane as a keystroke, never as bytes in the stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
+    pub path: Option<std::path::PathBuf>,
     pub format: ImageFormat,
     pub bytes: Arc<Vec<u8>>,
+}
+
+impl Attachment {
+    pub fn file(path: std::path::PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            format: ImageFormat::Png,
+            bytes: Arc::new(Vec::new()),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("Image · {} KB", self.bytes.len() / 1024))
+    }
 }
 
 #[derive(Default, Clone)]
@@ -412,6 +431,7 @@ mod tests {
 
     fn png() -> Attachment {
         Attachment {
+            path: None,
             format: gpui::ImageFormat::Png,
             bytes: vec![1, 2, 3].into(),
         }
@@ -421,6 +441,14 @@ mod tests {
     fn an_attachment_rides_until_the_send_spends_it() {
         let mut d = Draft::default();
         assert!(d.attachment().is_none());
+        d.attach(Attachment::file(std::path::PathBuf::from(
+            "/tmp/design notes.pdf",
+        )));
+        assert_eq!(d.attachment().unwrap().label(), "design notes.pdf");
+        assert_eq!(
+            d.take_attachment().unwrap().path.unwrap().to_str(),
+            Some("/tmp/design notes.pdf")
+        );
         d.attach(png());
         assert!(d.attachment().is_some());
         d.replace_selection("look");
