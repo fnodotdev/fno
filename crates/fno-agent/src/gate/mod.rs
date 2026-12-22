@@ -134,3 +134,5 @@ pub mod test_smoke_registry;
 pub mod verify_advise;
 pub mod verify_evidence;
 pub(crate) mod wake_context;
+
+mod merge_reads;

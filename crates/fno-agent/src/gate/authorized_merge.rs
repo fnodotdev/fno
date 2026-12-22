@@ -2594,29 +2594,18 @@ impl Probes for RealProbes {
         // clear, held, or unreadable. The probe reads the PR's head ref
         // through the trait's gh read and answers IN PROCESS (d-e11b2b3e:
         // the seam crossing to the Python command retires with the Python leg).
-        let read = self.run_gh(
+        let read = crate::gate::pr_push::gh_api(
+            "gh",
             cwd,
-            &[
-                "pr".to_string(),
-                "view".to_string(),
-                pr.to_string(),
-                "--json".to_string(),
-                "headRefName,headRefOid,state".to_string(),
-            ],
-        );
-        let pr_json: Value = match read {
-            Ok((true, stdout)) => serde_json::from_str(&stdout).unwrap_or(Value::Null),
-            Ok((false, stdout)) => {
-                return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable (the PR read failed: {}); \
-refusing to assume no review is running",
-                    stdout.trim().chars().take(200).collect::<String>()
-                ));
-            }
+            &format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
+            &[],
+        )
+        .and_then(|body| super::merge_reads::head(&body).map_err(|error| error.to_string()));
+        let pr_json = match read {
+            Ok(value) => value,
             Err(error) => {
                 return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable ({error}); \
-refusing to assume no review is running"
+                    "review-activity-unreadable ({error}); refusing to assume no review is running"
                 ));
             }
         };
@@ -2909,11 +2898,30 @@ refusing to assume no review is running"
             "gh {}",
             args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
         ));
+        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+            return Ok(answer);
+        }
+        if let [command, view, number, json_flag, fields] = args {
+            if command == "pr" && view == "view" && json_flag == "--json" && fields == "labels" {
+                let body = crate::gate::pr_push::gh_api(
+                    "gh",
+                    cwd,
+                    &format!("repos/{{owner}}/{{repo}}/pulls/{number}"),
+                    &[],
+                )?;
+                let value = super::merge_reads::labels(&body).map_err(|error| error.to_string())?;
+                let answer = (true, value.to_string());
+                crate::gate::gh_files_cache::remember(args, answer.clone());
+                return Ok(answer);
+            }
+        }
         // pulls/<n>/files reads memoize per process: one decide pass
         // paginated the same PR files 3-4 times, and the gate pins the head,
         // so the answer is stable for the process. A failed read stores
         // nothing; the reviews read never memoizes.
-        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+        if let Some(answer) = super::merge_reads::files(cwd, args) {
+            let answer = (true, answer.map_err(|error| error.to_string())?);
+            crate::gate::gh_files_cache::remember(args, answer.clone());
             return Ok(answer);
         }
         // The decide path is polled, so its plain-GET reads ride the ETag
