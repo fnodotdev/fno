@@ -397,7 +397,11 @@ fn labels_spawn_argv(name: &str, prompt: &str, cwd: &Path) -> Result<Vec<String>
 
 fn spawn_judge(name: &str, prompt: &str) -> Result<(String, String), String> {
     let cwd = crate::evals::canonical_repo_root();
-    let argv = labels_spawn_argv(name, prompt, &cwd).map_err(|e| e.to_string())?;
+    spawn_judge_at(&cwd, name, prompt)
+}
+
+fn spawn_judge_at(cwd: &Path, name: &str, prompt: &str) -> Result<(String, String), String> {
+    let argv = labels_spawn_argv(name, prompt, cwd).map_err(|e| e.to_string())?;
     let (code, out, err) = crate::blueprint_judge::headless_spawn(&argv, JUDGE_TIMEOUT_S + 30)?;
     if code != 0 {
         return Err(format!("spawn exit {code}: {}", err.trim()));
@@ -561,7 +565,9 @@ fn max_sessions(repo: &Path) -> usize {
 }
 
 fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
-    score(state, now_ms(), max_sessions(repo), &spawn_judge)
+    score(state, now_ms(), max_sessions(repo), &|name, prompt| {
+        spawn_judge_at(repo, name, prompt)
+    })
 }
 
 /// The categorical recall floor a judge's hand pairs must clear per label
