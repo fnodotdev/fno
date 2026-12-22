@@ -739,6 +739,13 @@ fn a_pr_hold_ruling_refuses_text_that_is_neither_the_phrase_nor_a_release() {
 
 #[test]
 fn an_agent_pr_hold_refuses_a_wait_on_pr_and_names_blocked_by() {
+    assert!(text_names_another_pr(
+        "do not merge this pull request: waiting on #2"
+    ));
+    assert!(text_names_another_pr("wait for PR 288"));
+    assert!(!text_names_another_pr(
+        "do not merge this pull request: user look first"
+    ));
     let env = DoorEnv::new();
     crate::paths::pin_test_claims_root(env.0.path());
     let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
@@ -759,6 +766,27 @@ fn an_agent_pr_hold_refuses_a_wait_on_pr_and_names_blocked_by() {
         after, before,
         "nothing recorded for an agent wait-on-PR hold"
     );
+}
+
+#[test]
+fn an_agent_pr_hold_for_a_user_look_is_still_recorded() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    let before = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    let code = decide_door_write(
+        decide_argv(&[
+            "pr-hold:fixture/repo#1",
+            "do not merge this pull request: user look first",
+            "--authority",
+            "agent",
+            "--why",
+            "operator needs to review the change",
+        ]),
+        DecideIdentity::Forced(Some("cl-hold1")),
+    );
+    assert_eq!(code, 0);
+    let after = all_decision_rows().map(|r| r.0.len()).unwrap_or(0);
+    assert_eq!(after, before + 1, "the user-look hold was recorded");
 }
 
 #[test]

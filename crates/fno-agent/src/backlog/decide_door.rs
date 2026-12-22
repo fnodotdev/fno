@@ -883,6 +883,7 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
     // blocked_by so the hold clears with the referenced node.
     if crate::pr_admission::is_hold_subject(&subject)
         && provenance.authority_source.as_deref() == Some("agent")
+        && text_names_another_pr(&decision)
         && !crate::pr_admission::is_release_text(&decision)
     {
         eprintln!("decide: refused. An agent cannot record a pr-hold for a wait-on-PR condition; use blocked_by to name the blocking node. Nothing was recorded.");
@@ -1447,6 +1448,21 @@ Do NOT re-run decide; that records it twice.",
     );
     println!("{}", crate::numbers::display(&decision_id));
     0
+}
+
+fn text_names_another_pr(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| *byte == b'#' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit))
+        || text.split_whitespace().enumerate().any(|(index, word)| {
+            word.eq_ignore_ascii_case("pr")
+                && text
+                    .split_whitespace()
+                    .nth(index + 1)
+                    .is_some_and(|next| next.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        })
 }
 
 /// The work that follows a recorded ruling, at the door or at the drain.
