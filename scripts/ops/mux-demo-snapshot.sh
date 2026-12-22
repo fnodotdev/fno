@@ -6,7 +6,7 @@
 #       [--hold] [--group <axis>] [--remote-pane] [--web [--web-port <port>]]
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
 #       [--install-card data|code] [--mod-pane review-ledger] [--app [--app-theme <theme>]]
-#       [--app-mode chat|terminal] [--board-family]
+#       [--app-mode chat|terminal] [--board-family] [--worktree-thread]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
 # agent registry, view prefs and socket dir. It seeds invented backlog nodes,
@@ -90,6 +90,10 @@ FNO_DEMO_LEAD_NESTING=""
 # --second-workspace adds `notes` (open), `archive` (folded by hand) and `ledger`
 # (mostly exited, so it paints the live-only caret) beside the active `checkout`.
 FNO_DEMO_SECOND_WS=""
+# --worktree-thread adds a parent-folder workspace (~/code) and one working
+# thread in a linked worktree of the checkout that sits outside it, so the
+# shot shows which workspace the worktree session groups under.
+FNO_DEMO_WORKTREE_THREAD=""
 # --board-family seeds the epic family a board-frame doc shot needs: parents,
 # children, one completed child, plus a details node carrying plan, PR, two
 # adoptable sessions and a comment, so the backlog views paint the full
@@ -136,6 +140,8 @@ for a in "$@"; do
     :
   elif [ "$a" = "--second-workspace" ]; then
     export FNO_DEMO_SECOND_WS=1
+  elif [ "$a" = "--worktree-thread" ]; then
+    export FNO_DEMO_WORKTREE_THREAD=1
   elif [ "$a" = "--board-family" ]; then
     BOARD_FAMILY=1
   elif [ "$a" = "--lead-nesting" ]; then
@@ -187,6 +193,12 @@ cleanup() {
   for sp in "${WARM_PID:-}" "${SERVE_PID:-}" "${WEB_PID:-}"; do
     [ -n "$sp" ] && kill -TERM "$sp" 2>/dev/null || true
   done
+  # A pane run into a new folder opens a workspace whose first shell no run
+  # returned: the server's own list names it, and it is this rig's server.
+  for p in $("$FNO" mux pane ls --server "$SERVER" --json 2>/dev/null \
+    | python3 -c 'import json,sys; print(" ".join(str(p.get("pane_id", p.get("id", ""))) for p in json.load(sys.stdin)))' 2>/dev/null); do
+    PANES+=("$p")
+  done
   for p in "${PANES[@]+"${PANES[@]}"}"; do
     "$FNO" mux pane kill "$p" --server "$SERVER" >/dev/null 2>&1 || true
   done
@@ -218,11 +230,13 @@ cleanup() {
   # landing as the proof runs, so give the dying members a short grace
   # before reading the table; a member mid-death is not a stray. Killing a
   # real survivor by pattern could hit another session's process, so the
-  # root stays and the survivors are named instead.
-  local gi
-  for gi in 1 2 3 4 5 6 7 8; do
+  # root stays and the survivors are named instead. A killed keeper worker
+  # takes seconds to exit on a loaded host, so the grace runs to 10s.
+  local gi=0
+  while [ "$gi" -lt 40 ]; do
     pgrep -f -- "$ROOT/" >/dev/null 2>&1 || break
     sleep 0.25
+    gi=$((gi + 1))
   done
   if pgrep -f -- "$ROOT/" >/dev/null 2>&1; then
     echo "mux-demo-snapshot: processes this rig did not track still name $ROOT; root kept:" >&2
@@ -627,6 +641,11 @@ if [ -n "$FNO_DEMO_SECOND_WS" ]; then
     git init -q -b main "$ROOT/code/$extra"
   done
 fi
+if [ -n "$FNO_DEMO_WORKTREE_THREAD" ]; then
+  git -c user.name=demo -c user.email=demo@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m demo
+  git worktree add -q -b demo-wt "$ROOT/code/.trees/x-demo"
+fi
 # Invented work. The board's lanes come from priority, and its scope from
 # the server's project, so these stay unscoped.
 IDS=()
@@ -974,6 +993,9 @@ if [ -n "$FNO_DEMO_SECOND_WS" ]; then
   run --cwd "$ROOT/code/archive" -- sh -c "$(show opencode)"
   run --cwd "$ROOT/code/ledger" -- sh -c "$(show claude)"
 fi
+if [ -n "$FNO_DEMO_WORKTREE_THREAD" ]; then
+  run --cwd "$ROOT/code" -- sh -c "$(show claude)"
+fi
 # The registry seed skips the seat pane: its row count shifts by one.
 SEED_OFF=0
 if [ -n "$REMOTE_PANE" ] || [ -n "$INSTALL_CARD" ]; then
@@ -1273,6 +1295,14 @@ if os.environ.get("FNO_DEMO_DND"):
     with open(os.path.join(hold_dir, pager_sid + ".json"), "w") as f:
         json.dump({"session": pager_sid, "until": ceiling, "set_by": "user",
                    "reason": "sideline_menu", "clock": {"kind": "wall"}}, f)
+if os.environ.get("FNO_DEMO_WORKTREE_THREAD"):
+    code = cwd.rsplit("/", 1)[0]
+    agents += [
+        thread("wt-worker", "claude", "idle", attach="demo-wt-worker") | {
+            "cwd": code + "/.trees/x-demo",
+            "inside_leg": {"state": "working", "seq": 1, "received_at": now},
+            "harness_session_id": "demo-sid-wt-worker"},
+    ]
 if os.environ.get("FNO_DEMO_SECOND_WS"):
     ledger = cwd.rsplit("/", 1)[0] + "/ledger"
     agents += [
