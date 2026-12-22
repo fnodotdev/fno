@@ -130,6 +130,9 @@ fn a_door_paired_device_gains_the_gateway_only_by_pairing_again() {
     let offer = parse_offer(&ticket.url).unwrap();
     assert_eq!((offer.port, offer.path.as_str()), (443, "/gateway"));
     let claim = offer.claim("ignored");
+    prepare(&home, &phone.public, &claim).unwrap();
+    assert!(record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(confirm(&home, &ticket.offer, &id, "123456").unwrap());
     let paired = admit(&home, Transport::Gateway, &phone.public, &claim).unwrap();
     assert_eq!(paired.capabilities, [Capability::Observe]);
     assert_eq!(paired.scopes, [Scope::Project("fno".into())]);
@@ -243,13 +246,12 @@ fn pairing_legacy_grant_is_limited_to_observe() {
     )
     .unwrap();
     let offer = parse_offer(&ticket.url).unwrap();
-    let admitted = admit(
-        &home,
-        Transport::Gateway,
-        &key.public,
-        &offer.claim("phone"),
-    )
+    with_store(&home, |store| {
+        authorize(store, &key.public, &offer.claim("phone"), now)
+    })
+    .unwrap()
     .unwrap();
+    let admitted = admit(&home, Transport::Gateway, &key.public, b"").unwrap();
     assert_eq!(admitted.capabilities, vec![Capability::Observe]);
     assert_eq!(
         live_device(&home, &admitted.id, now).unwrap().capabilities,

@@ -354,7 +354,7 @@ fn claimed_name(claim: &[u8]) -> Option<String> {
 /// with a live offer's secret. Either way this call consumes the offer. A
 /// revoked key never passes, even with a fresh offer: that device must make
 /// a new key.
-pub fn authorize(
+fn authorize(
     store: &mut DeviceStore,
     key: &[u8; KEY_LEN],
     claim: &[u8],
@@ -429,6 +429,9 @@ pub fn prepare(
             .find(|o| Some(&o.secret_sha256) == hash.as_ref() && o.grant.is_some())
         {
             if offer.used_at.is_some() || offer.expires_at <= now {
+                if let Some(device) = store.devices.iter().find(|d| d.id == id) {
+                    return Ok(Admission::Paired(device.clone().live()));
+                }
                 return Err("pairing offer used or expired".to_string());
             }
             let attempts = match &offer.pending {
@@ -535,6 +538,7 @@ pub fn confirm(home: &AgentsHome, hash: &str, id: &str, code: &str) -> Result<bo
             }
             let mut device = pending.device.clone();
             if let Some(old) = store.devices.iter().find(|d| d.id == id) {
+                device.name = old.name.clone();
                 device.paired_at = old.paired_at;
                 device.last_seen_at = old.last_seen_at;
             }
@@ -584,6 +588,14 @@ pub fn admit(
     key: &[u8; KEY_LEN],
     claim: &[u8],
 ) -> Result<Device, Rejection> {
+    if via == Transport::Gateway {
+        return match prepare(home, key, claim)? {
+            Admission::Paired(device) => Ok(device),
+            Admission::Pending { .. } => Err(Rejection(
+                "owner confirmation required through the gateway".into(),
+            )),
+        };
+    }
     let now = now_unix();
     let verdict = with_store(home, |s| {
         if via == Transport::Door {
