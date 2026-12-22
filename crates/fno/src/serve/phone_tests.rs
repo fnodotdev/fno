@@ -333,13 +333,21 @@ async fn phone_answer_records_login_once_and_refuses_permission_without_writing(
         server.abort();
         permission = true;
     }
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: Provenance,
+    }
+    #[derive(serde::Deserialize)]
+    struct Provenance {
+        sink: String,
+        identity: String,
+        authority: String,
+    }
     let rows = rows.lock().unwrap();
-    assert_eq!(rows.first().unwrap()["data"]["sink"], "phone");
-    assert_eq!(
-        rows.first().unwrap()["data"]["identity"],
-        "operator@example.test"
-    );
-    assert_eq!(rows.first().unwrap()["data"]["authority"], "sink");
+    let row: Envelope = serde_json::from_value(rows.first().unwrap().clone()).unwrap();
+    assert_eq!(row.data.sink, "phone");
+    assert_eq!(row.data.identity, "operator@example.test");
+    assert_eq!(row.data.authority, "sink");
 }
 
 #[test]
