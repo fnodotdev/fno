@@ -482,21 +482,6 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
     }
 }
 
-/// [`question_sweep`] with the reading injected, so tests drive the stamp,
-/// the fold, and the writes against fixtures instead of the live graph.
-/// `pub(crate)`: the reading type is crate-private, so the crate's public
-/// surface never names it.
-pub(crate) fn question_sweep_in(
-    home: &AgentsHome,
-    emitter: &crate::events::EventEmitter,
-    now: i64,
-    read: &dyn Fn(&Path, &AgentsHome) -> RungFacts,
-    ladder: &LadderDoors,
-) -> usize {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    question_sweep_in_at(home, emitter, now, &cwd, read, ladder)
-}
-
 fn question_sweep_in_at(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,

@@ -76,9 +76,10 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
         vec![("x-done".to_string(), "done".to_string())],
         open_row("q-done", "x-done"),
     );
+    let cwd = home.root().parent().unwrap().to_path_buf();
 
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         0
     );
     assert!(!home.root().join("question-sweep.stamp").exists());
@@ -88,7 +89,7 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
 
     std::fs::remove_dir_all(blocked_store).unwrap();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_001, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_001, &cwd, &read, &TEST_LADDER),
         1
     );
     assert_eq!(
@@ -118,8 +119,9 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
         vec![("x-done".to_string(), 7)],
         format!("{user_row}\n{paint_row}\n{}", open_row("q-mach", "x-done")),
     );
+    let cwd = home.root().parent().unwrap().to_path_buf();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         1
     );
     let questions = crate::event_store::journal_text(
@@ -157,8 +159,9 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
         facts.pr_open.insert(("/repo".into(), 3212), true);
         facts
     };
+    let cwd = home.root().parent().unwrap().to_path_buf();
     assert_eq!(
-        question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
+        question_sweep_in_at(&home, &emitter, 1_000_000, &cwd, &read, &TEST_LADDER),
         1
     );
     let index = crate::provider_cap::questions_path(&home);
