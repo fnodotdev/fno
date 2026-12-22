@@ -241,7 +241,7 @@ fn send_switch(root: &mut Root, id: String, on: bool) {
     let project = page.project.clone();
     root.ext.ask(Ask::Claude(Work::Switch(project, id, on)));
 }
-fn launch(root: &mut Root, group: &str, command: &str, id: String) {
+fn launch(root: &mut Root, group: &str, action: &str, id: String) {
     if let Err(e) = feed::valid_id(&id) {
         root.ext.claude.notice = Some(e.0);
         return;
@@ -256,9 +256,9 @@ fn launch(root: &mut Root, group: &str, command: &str, id: String) {
         project,
         "claude".into(),
         group.into(),
-        command.into(),
+        action.into(),
     ];
-    if command != "list" {
+    if action != "list" {
         command.push(id);
     }
     root.ext.claude.pending.insert("pane".into());
