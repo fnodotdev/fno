@@ -345,17 +345,6 @@ pub(crate) fn fill(
     Ok(json!({"kept": kept.len(), "dropped": dropped, "pr": url}))
 }
 
-/// The bank checkout the PR is cut from, or None when no registered project
-/// carries one.
-pub(crate) fn bank_repo() -> Option<PathBuf> {
-    let has_bank = |p: &PathBuf| p.join("evals").join("bank").is_dir();
-    crate::provider::plugin_root()
-        .filter(|r| r.join(".git").exists())
-        .into_iter()
-        .chain(crate::backlog::settings::project_roots())
-        .find(has_bank)
-}
-
 /// The golden drafter's one-shot: routed through the reader route (profile
 /// `golden-drafter`) with the harness's tool-bearing form in the fence.
 fn spawn_reader(
