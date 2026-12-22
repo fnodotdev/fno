@@ -2904,9 +2904,9 @@ fn opencode_login_rows(logins_json: &[u8]) -> Vec<(String, String)> {
             let label = login.label?;
             let source = login
                 .sources?
-                .iter()
-                .find_map(|source| source.strip_prefix("opencode:"))?;
-            Some((source.to_string(), label))
+                .into_iter()
+                .find_map(|source| source.strip_prefix("opencode:").map(str::to_string))?;
+            Some((source, label))
         })
         .collect()
 }
