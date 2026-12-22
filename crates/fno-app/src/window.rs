@@ -1486,6 +1486,9 @@ impl Root {
     /// Open the composer over whatever view shows. A fresh open re-reads
     /// the harness catalog; a reopened one keeps its picks and draft.
     pub(super) fn open_launch(&mut self, kind: Option<launch::Kind>, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if !self.launch.open {
             self.launch.state.refresh_harnesses();
         }
