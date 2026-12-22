@@ -2018,6 +2018,15 @@
           "default": null,
           "title": "Engine"
         },
+        "extra_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+          "title": "Extra Env",
+          "type": "object"
+        },
         "haiku_model": {
           "anyOf": [
             {
