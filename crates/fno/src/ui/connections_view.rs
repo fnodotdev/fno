@@ -1318,86 +1318,66 @@ impl ConnectionsView {
             self.notice = Some("busy - one action at a time".to_string());
             return ConnIntent::Redraw;
         }
-        // A pending row: finalize its login into a managed record.
         if let Some(p) = self.selected_pending().cloned() {
-            let argv = vec![
-                "config".into(),
-                "accounts".into(),
-                "register".into(),
-                p.id.clone(),
-                "--harness".into(),
-                p.cli.clone(),
-            ];
-            self.acting = true;
-            self.notice = None;
-            return if p.cli.as_harness() == Harness::Claude && !p.dir.is_empty() {
-                ConnIntent::RunEnv {
-                    argv,
-                    env: vec![("CLAUDE_CONFIG_DIR".into(), p.dir.clone())],
-                }
-            } else {
-                ConnIntent::Run(argv)
-            };
+            return self.register_pending(p);
         }
         if let Some(integration) = self.selected_opencode_login() {
-            self.notice = Some(format!("OpenCode login pane opened for {integration}"));
-            return ConnIntent::SpawnLogin(vec![
-                "mux".into(),
-                "pane".into(),
-                "run".into(),
-                "opencode".into(),
-                "auth".into(),
-                "login".into(),
-                integration,
-            ]);
+            return self.open_opencode_login(integration);
         }
-        // A real managed record: re-register (refresh the snapshot).
-        let Some(acct) = self.selected_account() else {
+        let Some(account) = self.selected_account().cloned() else {
             return ConnIntent::Bell;
         };
-        if acct.auth == "api_key" {
-            let id = acct.id.clone();
-            let provider = acct.provider.clone().filter(|provider| provider != "zai");
-            let model = acct.model.clone();
-            let saved_env = acct.env.clone();
-            self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
-            let env_values = provider
-                .as_deref()
-                .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
-                .map(|provider| reconnect_env_values(&provider.env, &saved_env))
-                .unwrap_or_default();
-            self.wizard = Some(Wizard {
-                step: WizardStep::ApiKey,
-                id,
-                kind: if provider.is_some() {
-                    AddKind::Provider
-                } else {
-                    AddKind::ApiKeyGlm
-                },
-                dir: String::new(),
-                api_key: String::new(),
-                query: String::new(),
-                pick: 0,
-                provider,
-                model,
-                env_values,
-                env_sel: 0,
-                local: None,
-                base_url: String::new(),
-            });
-            self.notice = None;
-            return ConnIntent::Redraw;
+        self.register_account(account)
+    }
+
+    fn register_pending(&mut self, pending: PendingLogin) -> ConnIntent {
+        let argv = vec![
+            "config".into(),
+            "accounts".into(),
+            "register".into(),
+            pending.id.clone(),
+            "--harness".into(),
+            pending.cli.clone(),
+        ];
+        self.acting = true;
+        self.notice = None;
+        if pending.cli.as_harness() == Harness::Claude && !pending.dir.is_empty() {
+            ConnIntent::RunEnv {
+                argv,
+                env: vec![("CLAUDE_CONFIG_DIR".into(), pending.dir)],
+            }
+        } else {
+            ConnIntent::Run(argv)
         }
-        if acct.auth != "managed" {
-            self.notice = Some(format!("{} is not a managed account", acct.id));
+    }
+
+    fn open_opencode_login(&mut self, integration: String) -> ConnIntent {
+        self.notice = Some(format!("OpenCode login pane opened for {integration}"));
+        ConnIntent::SpawnLogin(vec![
+            "mux".into(),
+            "pane".into(),
+            "run".into(),
+            "opencode".into(),
+            "auth".into(),
+            "login".into(),
+            integration,
+        ])
+    }
+
+    fn register_account(&mut self, account: Account) -> ConnIntent {
+        if account.auth == "api_key" {
+            return self.reconnect_api_key(account);
+        }
+        if account.auth != "managed" {
+            self.notice = Some(format!("{} is not a managed account", account.id));
             return ConnIntent::Redraw;
         }
         // A config-dir account keeps its own login, away from the shared slot
         // that `use --login` writes.
-        if acct.spawn_only {
+        if account.spawn_only {
             self.notice = Some(format!(
                 "{} keeps its own login: sign in under its config dir",
-                acct.id
+                account.id
             ));
             return ConnIntent::Redraw;
         }
@@ -1407,11 +1387,11 @@ impl ConnectionsView {
         let refused = self
             .notice
             .as_deref()
-            .is_some_and(|n| n.contains(LOGIN_HINT) && n.contains(&format!("'{}'", acct.id)));
+            .is_some_and(|n| n.contains(LOGIN_HINT) && n.contains(&format!("'{}'", account.id)));
         // The usage probe can miss a spent login ("not measured yet"), so a
         // `use` refusal on this row also counts.
-        let needs_login = refused || acct.usage.as_ref().is_some_and(|u| u.relogin);
-        let (id, harness) = (acct.id.clone(), acct.harness.clone());
+        let needs_login = refused || account.usage.as_ref().is_some_and(|u| u.relogin);
+        let (id, harness) = (account.id, account.harness);
         // Re-authenticate a claude login: the two-step vault login, one browser
         // login per Keychain item, each proven before the store write. It puts
         // the account on the shared slot, so it asks first.
@@ -1462,6 +1442,39 @@ impl ConnectionsView {
         self.acting = true;
         self.notice = None;
         ConnIntent::Run(argv)
+    }
+
+    fn reconnect_api_key(&mut self, account: Account) -> ConnIntent {
+        let id = account.id;
+        let provider = account.provider.filter(|provider| provider != "zai");
+        let saved_env = account.env;
+        self.catalog = crate::model_catalog::load(&crate::model_catalog::state_dir()).ok();
+        let env_values = provider
+            .as_deref()
+            .and_then(|id| self.catalog.as_ref().and_then(|catalog| catalog.get(id)))
+            .map(|provider| reconnect_env_values(&provider.env, &saved_env))
+            .unwrap_or_default();
+        self.wizard = Some(Wizard {
+            step: WizardStep::ApiKey,
+            id,
+            kind: if provider.is_some() {
+                AddKind::Provider
+            } else {
+                AddKind::ApiKeyGlm
+            },
+            dir: String::new(),
+            api_key: String::new(),
+            query: String::new(),
+            pick: 0,
+            provider,
+            model: account.model,
+            env_values,
+            env_sel: 0,
+            local: None,
+            base_url: String::new(),
+        });
+        self.notice = None;
+        ConnIntent::Redraw
     }
 
     /// Handle a key while the add wizard is open. Text steps: printable appends,
@@ -2039,34 +2052,7 @@ impl ConnectionsView {
             if n > 0 {
                 out.push(String::new());
             }
-            let mut title = Spans::default();
-            title.add(&provider_title(key), type_scale::HEADING);
-            if selected_group.as_deref() == Some(key) {
-                title.add("   a: add account", type_scale::META);
-            }
-            if self.nav_sel == Some(nav_index) {
-                self.cursor_row.set(Some(out.len()));
-            }
-            nav_index += 1;
-            self.push_spans(out, title);
-            if let Some((_, label)) = self
-                .opencode_logins
-                .iter()
-                .find(|(integration, _)| opencode_provider_key(integration) == key.as_str())
-            {
-                if self.nav_sel == Some(nav_index) {
-                    self.cursor_row.set(Some(out.len()));
-                }
-                nav_index += 1;
-                let mut line = Spans::default();
-                line.add("  [ACTIVE]  ", type_scale::BADGE)
-                    .add("System default", type_scale::NAME)
-                    .add(
-                        &format!("   {label} (r: login in a pane)"),
-                        type_scale::META,
-                    );
-                self.push_spans(out, line);
-            }
+            self.render_provider_header(out, key, selected_group.as_deref(), &mut nav_index);
             let rows: Vec<(usize, &Account)> = self
                 .accounts
                 .iter()
@@ -2113,12 +2099,53 @@ impl ConnectionsView {
                 }
             }
         }
+        self.render_pending_rows(out, &mut nav_index);
+    }
+
+    fn render_provider_header(
+        &self,
+        out: &mut Vec<String>,
+        key: &str,
+        selected_group: Option<&str>,
+        nav_index: &mut usize,
+    ) {
+        let mut title = Spans::default();
+        title.add(&provider_title(key), type_scale::HEADING);
+        if selected_group == Some(key) {
+            title.add("   a: add account", type_scale::META);
+        }
+        if self.nav_sel == Some(*nav_index) {
+            self.cursor_row.set(Some(out.len()));
+        }
+        *nav_index += 1;
+        self.push_spans(out, title);
+        if let Some((_, label)) = self
+            .opencode_logins
+            .iter()
+            .find(|(integration, _)| opencode_provider_key(integration) == key)
+        {
+            if self.nav_sel == Some(*nav_index) {
+                self.cursor_row.set(Some(out.len()));
+            }
+            *nav_index += 1;
+            let mut line = Spans::default();
+            line.add("  [ACTIVE]  ", type_scale::BADGE)
+                .add("System default", type_scale::NAME)
+                .add(
+                    &format!("   {label} (r: login in a pane)"),
+                    type_scale::META,
+                );
+            self.push_spans(out, line);
+        }
+    }
+
+    fn render_pending_rows(&self, out: &mut Vec<String>, nav_index: &mut usize) {
         // Session-local pending logins render after the real records; `r`
         // registers the selected one into a managed account.
         for (j, p) in self.pending.iter().enumerate() {
             let selected = if self.nav_sel.is_some() {
-                let selected = self.nav_sel == Some(nav_index);
-                nav_index += 1;
+                let selected = self.nav_sel == Some(*nav_index);
+                *nav_index += 1;
                 selected
             } else {
                 self.accounts.len() + j == self.acct_sel
@@ -2835,6 +2862,8 @@ struct LoginsDoc {
 #[derive(serde::Deserialize)]
 struct LoginRow {
     label: Option<String>,
+    provider: Option<String>,
+    sources: Option<Vec<String>>,
     #[serde(flatten)]
     rest: serde_json::Value,
 }
@@ -2870,17 +2899,13 @@ fn opencode_login_rows(logins_json: &[u8]) -> Vec<(String, String)> {
     };
     doc.logins
         .into_iter()
-        .filter(|login| login.rest["provider"].as_str() == Some("opencode"))
+        .filter(|login| login.provider.as_deref() == Some("opencode"))
         .filter_map(|login| {
             let label = login.label?;
-            let source = login.rest["sources"]
-                .as_array()?
+            let source = login
+                .sources?
                 .iter()
-                .find_map(|source| {
-                    source
-                        .as_str()
-                        .and_then(|source| source.strip_prefix("opencode:"))
-                })?;
+                .find_map(|source| source.strip_prefix("opencode:"))?;
             Some((source.to_string(), label))
         })
         .collect()
