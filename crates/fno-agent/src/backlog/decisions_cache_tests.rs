@@ -254,7 +254,7 @@ fn the_store_key_moves_on_a_decision_or_a_certificate_and_on_no_other_graph_writ
 }
 
 #[test]
-fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
+fn advisory_closure_reuses_rows_but_exact_reads_observe_closure() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
     let hold = || crate::decision_index::Index {
@@ -264,12 +264,14 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         damaged: 0,
     };
     let mut unreadable = hold();
-    crate::decision_index::drop_expired_cached(&mut unreadable, &graph);
+    crate::decision_index::drop_expired(&mut unreadable, &graph);
     assert_eq!(unreadable.rows.len(), 1);
     let node = json!({"id": "x-0001", "slug": "x-0001", "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
     crate::graph_store::seed_rows(&graph, &[node.clone()]).unwrap();
     let mut first = hold();
-    crate::decision_index::drop_expired_cached(&mut first, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut first, &graph)
+    });
     assert_eq!(first.rows.len(), 1);
     let mut closed = node;
     closed
@@ -281,7 +283,9 @@ fn cached_closure_keeps_a_newly_closed_hold_and_unreadable_graph_keeps_holds() {
         ]);
     crate::graph_store::seed_rows(&graph, &[closed]).unwrap();
     let mut cached = hold();
-    crate::decision_index::drop_expired_cached(&mut cached, &graph);
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::decision_index::drop_expired(&mut cached, &graph)
+    });
     assert_eq!(
         cached.rows.len(),
         1,
@@ -308,7 +312,7 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         damaged: 0,
     };
     let mut closed = hold();
-    crate::decision_index::drop_expired_cached(&mut closed, &graph);
+    crate::decision_index::drop_expired(&mut closed, &graph);
     assert!(closed.rows.is_empty());
     node.as_object_mut()
         .expect("node fixture is an object")
@@ -318,6 +322,6 @@ fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
         ]);
     crate::graph_store::seed_rows(&graph, &[node]).unwrap();
     let mut reopened = hold();
-    crate::decision_index::drop_expired_cached(&mut reopened, &graph);
+    crate::decision_index::drop_expired(&mut reopened, &graph);
     assert_eq!(reopened.rows.len(), 1);
 }

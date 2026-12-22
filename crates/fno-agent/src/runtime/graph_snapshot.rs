@@ -1,15 +1,10 @@
-//! One whole-graph read serves every daemon arm until the graph changes.
-//!
-//! The change token is the store's content write counter (`api_version`,
-//! bumped by every row write) plus the stat of any extra files the read folds
-//! in and a fingerprint of the node claims. File stats of the graph store
-//! alone move on non-content stamps (`rendered_version`) and miss a peer's
-//! claim write under a remote primary; `node_claims_by_id` already reads
-//! through the primary, so the fingerprint follows it. The age cap bounds
-//! any input the token does not see (a clock-dependent default, an unwatched
-//! file): the finest clock threshold the defaults read is the lock TTL, in
-//! hours.
+//! One bounded-age graph source serves daemon advisory reads. Content and
+//! claim writes do not invalidate that source inside its freshness window.
+//! Exact source reads bypass it and never publish a replacement into it.
+//! Derived projections retain weak source identity, so they cannot keep an
+//! obsolete full graph alive or restart its age.
 
+use std::cell::Cell;
 use std::collections::{hash_map::DefaultHasher, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -134,9 +129,7 @@ impl<T: Clone> Snapshot<T> {
             let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((held, at, value)) = slot.as_ref() {
                 let valid = if background {
-                    held.graph == token.graph
-                        && held.version == token.version
-                        && at.elapsed() < Duration::from_secs(180)
+                    held.graph == token.graph && at.elapsed() < Duration::from_secs(180)
                 } else {
                     *held == token && at.elapsed() < MAX_AGE
                 };
@@ -158,8 +151,43 @@ impl<T: Clone> Snapshot<T> {
     }
 }
 
-fn background() -> bool {
-    crate::runtime::arm_pass::current_lane() == Some(crate::runtime::arm_pass::Lane::Background)
+thread_local! {
+    static ADVISORY: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+pub(crate) struct ReadScope {
+    previous: Option<bool>,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Drop for ReadScope {
+    fn drop(&mut self) {
+        ADVISORY.with(|mode| mode.set(self.previous));
+    }
+}
+
+pub(crate) fn advisory<T>(read: impl FnOnce() -> T) -> T {
+    let _scope = ReadScope {
+        previous: ADVISORY.with(|mode| mode.replace(Some(true))),
+        _thread: std::marker::PhantomData,
+    };
+    read()
+}
+
+pub(crate) fn exact() -> ReadScope {
+    ReadScope {
+        previous: ADVISORY.with(|mode| mode.replace(Some(false))),
+        _thread: std::marker::PhantomData,
+    }
+}
+
+pub(crate) fn background() -> bool {
+    ADVISORY.with(|mode| {
+        mode.get().unwrap_or_else(|| {
+            crate::runtime::arm_pass::current_lane()
+                == Some(crate::runtime::arm_pass::Lane::Background)
+        })
+    })
 }
 
 static READ_CPU: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
@@ -176,6 +204,9 @@ pub(crate) fn last_read_cpu_ns(graph: &Path) -> Option<u64> {
 pub(crate) fn working_rows(
     graph: &Path,
 ) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::api::ApiError> {
+    if !background() {
+        return read_working_rows(graph);
+    }
     type Rows = Arc<Vec<serde_json::Value>>;
     static ROWS: LazyLock<Mutex<HashMap<PathBuf, Arc<Snapshot<Rows>>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -185,40 +216,33 @@ pub(crate) fn working_rows(
         .entry(graph.to_path_buf())
         .or_insert_with(|| Arc::new(Snapshot::new()))
         .clone();
-    snapshot.read_with_age(token(graph, &[]), background(), || {
-        let started = crate::runtime::arm_pass::thread_cpu_ns();
-        let rows = crate::backlog::api::rows(&crate::backlog::api::Store::new(graph))?;
-        if let Some(cpu) = started
-            .zip(crate::runtime::arm_pass::thread_cpu_ns())
-            .map(|(start, end)| end.saturating_sub(start))
-        {
-            READ_CPU
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(graph.to_path_buf(), cpu);
-        }
-        Ok(Arc::new(rows))
-    })
+    // Advisory hits inspect no store version or claims. Writes cannot
+    // restart the window; exact reads never publish into this slot.
+    let token = SnapshotToken {
+        graph: graph.to_path_buf(),
+        version: 0,
+        files: Vec::new(),
+        claims: 0,
+        source: None,
+    };
+    snapshot.read_with_age(Some(token), true, || read_working_rows(graph))
 }
 
-/// The one daemon-wide slot of the whole graph rows. Every arm that reads
-/// the working graph plus archive shares it, so a hit is a refcount bump and
-/// one miss serves them all.
-pub(crate) fn shared_rows(
+fn read_working_rows(
     graph: &Path,
-    extra: &[PathBuf],
-    read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
-) -> Option<Arc<Vec<serde_json::Value>>> {
-    static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
-    // Weak identity invalidates derived caches on source refresh without
-    // retaining the old full graph or extending its freshness window.
-    let source = working_rows(graph).ok()?;
-    ROWS.read_with_age(
-        token(graph, extra).map(|t| t.with_source(source)),
-        false,
-        || read().map(Arc::new),
-    )
-    .ok()
+) -> Result<Arc<Vec<serde_json::Value>>, crate::backlog::api::ApiError> {
+    let started = crate::runtime::arm_pass::thread_cpu_ns();
+    let rows = crate::backlog::api::rows(&crate::backlog::api::Store::new(graph))?;
+    if let Some(cpu) = started
+        .zip(crate::runtime::arm_pass::thread_cpu_ns())
+        .map(|(start, end)| end.saturating_sub(start))
+    {
+        READ_CPU
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(graph.to_path_buf(), cpu);
+    }
+    Ok(Arc::new(rows))
 }
 
 #[cfg(test)]
@@ -242,6 +266,25 @@ mod tests {
         crate::graph_store::seed_rows(&graph, &[]).unwrap();
         assert_eq!(last_read_cpu_ns(&graph), None);
         assert!(working_rows(&graph).unwrap().is_empty());
+        let held = advisory(|| working_rows(&graph)).unwrap();
+        crate::graph_store::seed_rows(
+            &graph,
+            &[serde_json::json!({"id": "x-abcd", "status": "ready"})],
+        )
+        .unwrap();
+        let reused = advisory(|| working_rows(&graph)).unwrap();
+        assert!(Arc::ptr_eq(&held, &reused));
+        let fresh = advisory(|| {
+            let _exact = exact();
+            working_rows(&graph)
+        })
+        .unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert!(held.is_empty());
+        assert!(Arc::ptr_eq(
+            &held,
+            &advisory(|| working_rows(&graph)).unwrap()
+        ));
         let cost = last_read_cpu_ns(&graph);
         assert_eq!(
             cost.is_some(),
@@ -293,7 +336,7 @@ mod tests {
         changed.version += 1;
         assert_eq!(
             snap.read_with_age(Some(changed), true, || Ok::<_, ()>(6)),
-            Ok(6)
+            Ok(3)
         );
         if let Some((_, at, _)) = snap.slot.lock().unwrap().as_mut() {
             *at = Instant::now() - Duration::from_secs(180);

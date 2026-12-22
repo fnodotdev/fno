@@ -210,7 +210,7 @@ fn live_at(graph: &Path, jsonl: &Path) -> Result<crate::decision_index::Index, C
     match store_rows_at(graph, jsonl) {
         StoreRead::Rows(rows, damaged) => {
             let mut index = crate::decision_index::derive_rows(rows.as_ref().clone(), damaged);
-            crate::decision_index::drop_expired_cached(&mut index, graph);
+            crate::decision_index::drop_expired(&mut index, graph);
             Ok(index)
         }
         StoreRead::Unreadable(reason) => Err(CoreError::Read(reason)),
