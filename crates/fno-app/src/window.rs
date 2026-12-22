@@ -50,6 +50,10 @@ use fno::tree::Rect;
 
 #[cfg(test)]
 mod key_tests;
+#[cfg(test)]
+mod reconnect_tests;
+#[cfg(test)]
+mod remote_tests;
 
 mod attach;
 mod chat_attach;

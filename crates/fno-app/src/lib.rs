@@ -147,6 +147,12 @@ pub enum UpdateShot {
 /// The `--shot-ui` states.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiShot {
+    RemoteHosts,
+    RemoteCode,
+    RemoteChat,
+    RemoteTerminal,
+    RemoteOldServer,
+    RemoteReconnect,
     RowMenu,
     RowMenuNode,
     TabRename,
