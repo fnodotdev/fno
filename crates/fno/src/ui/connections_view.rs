@@ -1855,6 +1855,13 @@ impl ConnectionsView {
     /// Close the wizard and add the GLM api-key provider in one command.
     fn finish_api_key(&mut self) -> ConnIntent {
         let w = self.wizard.take().expect("wizard present");
+        if w.kind == AddKind::Provider && w.provider.is_none() {
+            self.notice = Some(format!(
+                "{} has no catalog key fields; choose a listed provider or local server",
+                w.id
+            ));
+            return ConnIntent::Redraw;
+        }
         self.acting = true;
         self.notice = None;
         if let Some(provider) = w.provider.as_deref() {
@@ -2642,9 +2649,10 @@ fn system_default_harness(key: &str) -> Option<&'static str> {
 /// The add wizard's first kind for a provider's card.
 fn add_kind_for(key: &str) -> AddKind {
     match key {
+        "anthropic" => AddKind::Claude,
         "openai" => AddKind::Codex,
         "zai" => AddKind::ApiKeyGlm,
-        _ => AddKind::Claude,
+        _ => AddKind::Provider,
     }
 }
 
@@ -4053,6 +4061,7 @@ mod tests {
         v.on_key(b'a');
         let out = v.render().join("\n");
         assert!(out.contains("Popular") && out.contains("OpenRouter"));
+        assert!(out.contains("Amazon Bedrock") && out.contains("OpenCode Go"));
         assert!(out.contains("Local") && out.contains("LM Studio"));
         assert!(!out.contains("runs in"));
         assert_eq!(
@@ -4060,6 +4069,9 @@ mod tests {
             (String::new(), Some("amazon-bedrock".into()))
         );
         assert_eq!(provider_picker_seed(Some("llama")), ("llama".into(), None));
+        assert_eq!(add_kind_for("anthropic"), AddKind::Claude);
+        assert_eq!(add_kind_for("amazon-bedrock"), AddKind::Provider);
+        assert_eq!(add_kind_for("llama"), AddKind::Provider);
     }
 
     // AC3-HP (default): the managed claude account shares ~/.claude - login runs
