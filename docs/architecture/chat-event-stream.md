@@ -94,6 +94,6 @@ The loopback attention door serves `/app` and the same `/v1/chat/{harness}/{sess
 
 `tail=N` limits the first batch to the last N events. When it drops earlier events it first sends `{"v":1,"earlier":true}`. `tail=0` or no `tail` sends all available events. `since` is inclusive. A reconnect sends the last received sequence plus one. Events before that sequence are not emitted again. The page also drops repeated sequences.
 
-A sink bearer retains its existing access. A phone login requires a loopback peer and bind, exact tailnet Host and a live owner invite with scope `*`. Origin must match Host when present. WebSockets require Origin. Cross-site fetches are refused. The socket checks revocation every second, including while a blocking transcript poll is pending, and closes with 1008 when access is removed.
+A sink bearer retains its existing access. A phone login requires a loopback peer and bind, exact tailnet Host and a live owner invite with scope `*`. When Origin is present, it must match Host. WebSockets require Origin. Cross-site fetches are refused. The socket checks revocation every second, including during a blocking transcript poll. When access is removed, it closes with 1008.
 
 Transcript content is untrusted. The page creates text nodes without HTML parsing. Links accept HTTPS only. Images accept HTTPS URLs or inline PNG, JPEG, GIF and WebP data. Thinking and injected context are folded. Tool input and output open in a sheet. Unknown events remain visible.

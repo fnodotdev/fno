@@ -219,7 +219,7 @@ The kept output covers only the pane you view. The browser can follow a whole-sc
 
 The phone page shows open questions, then sessions. Open a session to read its conversation. Thinking is folded. Select a tool row to read its input and output. Permission requests must be answered at the Mac. Sending messages to agents is not available on this page yet.
 
-The phone and Mac must be on the same tailnet, which is your private Tailscale network. Add the phone's Tailscale login to the trusted `web.invites` list with scope `*` and role `owner`. Preserve the existing rows when you change that list. No viewer, editor or node-scoped invite grants phone access.
+The phone and Mac must be on the same tailnet, which is your private Tailscale network. Add the phone's Tailscale login to the trusted `web.invites` list with scope `*` and role `owner`. When you change that list, preserve the existing rows. No viewer, editor or node-scoped invite grants phone access.
 
 Start the attention door beside the web bridge, then publish its path through Tailscale Serve:
 
@@ -232,11 +232,11 @@ Open `https://<tailnet-name>/phone/app` on the phone. Replace `<tailnet-name>` w
 
 The phone page needs no token. Every request checks the loopback connection, exact tailnet Host and current owner invite. A sent Origin must match Host. A WebSocket requires Origin. A browser POST requires Origin too. Requests marked `Sec-Fetch-Site: cross-site` are refused. No token and no login returns 401.
 
-An invite applies to every device with that login. Remove the device in Tailscale to revoke one lost phone. Remove the invite to revoke every phone with that login. An open chat checks the invite every second and closes with code 1008 when it is removed.
+An invite applies to every device with that login. Remove the device in Tailscale to revoke one lost phone. Remove the invite to revoke every phone with that login. An open chat checks the invite every second. When the invite is removed, the chat closes with code 1008.
 
 The chat opens on the last 300 events. **Load earlier events** reads the whole history. A reconnect requests the sequence after the last received event. A remote Mac's session stays in the list, with a reason that its chat cannot open here. A failed fleet read shows its reason and the age of the last good read.
 
-Question notifications can use `https://<tailnet-name>/phone/hq?question=<id>`. The attention door redirects that link to `app?q=<id>`. An already answered question is identified when opened.
+Question notifications can use `https://<tailnet-name>/phone/hq?question=<id>`. The attention door redirects that link to `app?q=<id>`. When you open an answered question, the page identifies it.
 
 Run `fno mux serve --web --status` to read the phone address and QR. A missing route, listener, or owner invite prints a setup hint. The QR is an address shortcut. It does not pair a device or carry a token.
 
