@@ -354,7 +354,11 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                     .unwrap_or(&e.0)
                     .replace("gave no answer in ", "no answer in ")
                     .replace("15s", "15 s");
-            format!("Could not refresh plugins ({reason}). Showing the last list.")
+            if page.plugins.is_empty() {
+                format!("Could not load plugins ({reason}).")
+            } else {
+                format!("Could not refresh plugins ({reason}). Showing the last list.")
+            }
         } else {
             e.0.clone()
         };
