@@ -209,7 +209,10 @@ fn rebind_repairs_the_manifest_after_the_registry_already_moved() {
         .join(format!("{SCOPE}.md"));
     let before = std::fs::read_to_string(&manifest).unwrap();
     let receipt = rebind(&repo, SCOPE, NEW, Some(OLD)).unwrap();
-    assert!(receipt[0].contains("manifest only"));
+    assert!(receipt
+        .first()
+        .expect("rebind receipt")
+        .contains("manifest only"));
     assert_eq!(
         std::fs::read_to_string(&manifest).unwrap(),
         before.replace(
@@ -219,9 +222,7 @@ fn rebind_repairs_the_manifest_after_the_registry_already_moved() {
     );
     let registry = crate::state::load_registry(&home.registry_json()).unwrap();
     assert_eq!(registry.entries.len(), 1);
-    assert_eq!(registry.entries[0].harness_session_id.as_deref(), Some(NEW));
-    assert!(registry.entries[0]
-        .predecessor_session_ids
-        .iter()
-        .any(|id| id == OLD));
+    let holder = registry.entries.first().expect("fixture registry row");
+    assert_eq!(holder.harness_session_id.as_deref(), Some(NEW));
+    assert!(holder.predecessor_session_ids.iter().any(|id| id == OLD));
 }

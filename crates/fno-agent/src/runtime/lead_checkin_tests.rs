@@ -767,6 +767,14 @@ fn explicit_checkin_heals_a_manifest_grant_before_resolving_the_level() {
         assert_eq!(scope, "fno");
         assert_eq!(level, Some(2));
         let registry = crate::state::load_registry(&home.registry_json()).unwrap();
-        assert_eq!(registry.entries[0].role_scope.as_deref(), Some("fno"));
+        assert_eq!(
+            registry
+                .entries
+                .first()
+                .expect("fixture registry row")
+                .role_scope
+                .as_deref(),
+            Some("fno")
+        );
     }
 }

@@ -362,7 +362,12 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
             .unwrap();
         });
         assert_eq!(
-            crate::state::load_registry(&path).unwrap().entries[0].role_level,
+            crate::state::load_registry(&path)
+                .unwrap()
+                .entries
+                .first()
+                .expect("ungranted registry row")
+                .role_level,
             None
         );
     }
@@ -397,8 +402,9 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
             .unwrap();
         });
         let refused = crate::state::load_registry(&path).unwrap();
-        assert_eq!(refused.entries[0].role_level, None);
-        assert_eq!(refused.entries[0].role_scope, None);
+        let ungranted = refused.entries.first().expect("ungranted registry row");
+        assert_eq!(ungranted.role_level, None);
+        assert_eq!(ungranted.role_scope, None);
     }
     // After `org done` vacates the role, the same grant is spent.
     let spent = write_registry(&dir, serde_json::json!([row]));
