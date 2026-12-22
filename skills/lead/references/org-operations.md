@@ -43,7 +43,7 @@ Every agent-to-agent AUTHORED payload carries the `<fno_mail>` envelope - lead t
 
 ## Control surfaces
 
-Canonical implementation worker launch. Seat teammates paneless, never in panes. Implementation runs on zai glm-5.3-flash[1m]. Spawn stays the one fno launch command. A claude worker launches by its own `claude --bg` line, and spawn prints that line for the lane.
+Build `$payload` from the [worker brief](#worker-brief) before launching an implementation worker. Seat teammates paneless, never in panes. Implementation runs on zai glm-5.3-flash[1m]. Spawn stays the one fno launch command. A claude worker launches by its own `claude --bg` line, and spawn prints that line for the lane.
 
 ```bash
 # Blueprints do NOT use this line; they run as native subagents on the planning session's own non-glm model.
@@ -111,17 +111,23 @@ Two states that are **not** death and must never be treated as such:
 
 ## Recipes
 
-**Spawn a teammate for a node (with the minion clause):**
+### Worker brief
+
+Quote the user’s own words about the goal, including any constraints. If you have no direct quote, write `No direct quote available` and keep your summary in the task line. List each item the user asked to remove from the deliverable. These cuts do not limit what the worker can investigate.
 
 Assemble the payload with a quoted heredoc so the clause's single and double quotes pass through literally (the clause carries single quotes in its `RESULT:` line and a double quote in `<help reason="...">`; a plain double-quoted payload terminates at that inner double quote and splits the argument list during spawn):
 
 ```bash
 read -r -d '' payload <<'CLAUSE' || true   # read -d '' exits 1 at EOF; absorb it so set -e does not abort
-Take node through /fno:think.
+Take node <id> through <phase command: /fno:think, /fno:blueprint, or /fno:target>.
+User framing: <verbatim user quote>
+Content to drop:
+<one requested cut per line, or None requested>
 <minion clause - paste verbatim from references/minion-clause.md>
 CLAUSE
-See the canonical implementation worker spawn under [Control surfaces](#control-surfaces).
 ```
+
+See the canonical implementation worker spawn under [Control surfaces](#control-surfaces).
 
 `--at current` anchors the teammate to the lead's own pane, so it lands in the lead's workspace and tab with no focus race. The `<minion clause>` is the canonical block in [minion-clause.md](minion-clause.md), not something you compose here - that is the whole point of the template. Capture the teammate's mail handle from the spawn receipt's `short_id` (a claude pane now carries its 8-hex jobId there).
 
