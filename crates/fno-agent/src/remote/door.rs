@@ -72,8 +72,8 @@ pub struct DoorStatus {
     pub devices: usize,
 }
 
-/// Bind a remote listener: the door or the gateway. Anything but a loopback address is refused before the
-/// socket exists.
+/// Bind a remote listener: the door or the gateway. Anything but a loopback
+/// address is refused before the socket exists.
 pub async fn bind(addr: SocketAddr) -> Result<TcpListener, DoorError> {
     if !addr.ip().is_loopback() {
         return Err(DoorError::NotLoopback(addr));

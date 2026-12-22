@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::tailnet::{Backend, Route, TailnetError, TailnetStatus};
 use crate::serve::gateway_link::PATH;
 
-/// A gateway beats every 60 seconds; two missed beats read as dead.
+/// A gateway beats every 60 seconds, so this is three missed beats.
 const BEAT_FRESH_SECS: u64 = 180;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
