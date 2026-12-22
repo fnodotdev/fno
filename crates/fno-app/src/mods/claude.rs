@@ -292,7 +292,7 @@ fn button(
 pub(super) fn sections(root: &Root, cx: &mut Context<Root>) -> Div {
     let mut out = div().flex().flex_row().gap_2().p_3();
     for (i, label) in [
-        "fno mods and layouts",
+        "Mods",
         "Claude plugins",
         "Connectors",
         "Skills",
