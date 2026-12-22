@@ -2600,29 +2600,12 @@ impl Probes for RealProbes {
             &format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
             &[],
         )
-        .map(|body| {
-            let rest: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-            let normalized = serde_json::json!({
-                "headRefName": rest.pointer("/head/ref").cloned().unwrap_or(Value::Null),
-                "headRefOid": rest.pointer("/head/sha").cloned().unwrap_or(Value::Null),
-                "state": rest.get("state").cloned().unwrap_or(Value::Null),
-            });
-            (true, normalized.to_string())
-        })
-        .map_err(|error| error.to_string());
-        let pr_json: Value = match read {
-            Ok((true, stdout)) => serde_json::from_str(&stdout).unwrap_or(Value::Null),
-            Ok((false, stdout)) => {
-                return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable (the PR read failed: {}); \
-refusing to assume no review is running",
-                    stdout.trim().chars().take(200).collect::<String>()
-                ));
-            }
+        .and_then(|body| super::merge_reads::head(&body).map_err(|error| error.to_string()));
+        let pr_json = match read {
+            Ok(value) => value,
             Err(error) => {
                 return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable ({error}); \
-refusing to assume no review is running"
+                    "review-activity-unreadable ({error}); refusing to assume no review is running"
                 ));
             }
         };
@@ -2917,15 +2900,14 @@ refusing to assume no review is running"
         ));
         if let [command, view, number, json_flag, fields] = args {
             if command == "pr" && view == "view" && json_flag == "--json" && fields == "labels" {
-                if let Ok(body) = crate::gate::pr_push::gh_api(
+                let body = crate::gate::pr_push::gh_api(
                     "gh",
                     cwd,
                     &format!("repos/{{owner}}/{{repo}}/pulls/{number}"),
                     &[],
-                ) {
-                    let rest: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    return Ok((true, serde_json::json!({"labels": rest.get("labels").cloned().unwrap_or(Value::Null)}).to_string()));
-                }
+                )?;
+                let value = super::merge_reads::labels(&body).map_err(|error| error.to_string())?;
+                return Ok((true, value.to_string()));
             }
         }
         // pulls/<n>/files reads memoize per process: one decide pass
