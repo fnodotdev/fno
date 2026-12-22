@@ -187,7 +187,14 @@ async fn a_gateway_scoped_device_cannot_read_the_fleet_here() {
     let ticket = pairing::new_offer(&home, at, 600, pairing::now_unix()).unwrap();
     let offer = pairing::parse_offer(&ticket.url).unwrap();
     let device = channel::generate_keypair().unwrap();
-    let mut ch = open(addr, &device, &offer.daemon_public, &offer.claim("tab"))
+    let id = pairing::device_id(&device.public);
+    assert!(matches!(
+        pairing::prepare(&home, &device.public, &offer.claim("tab")).unwrap(),
+        pairing::Admission::Pending { attempt: 0, .. }
+    ));
+    assert!(pairing::record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(pairing::confirm(&home, &ticket.offer, &id, "123456").unwrap());
+    let mut ch = open(addr, &device, &offer.daemon_public, b"")
         .await
         .unwrap();
     let req = serde_json::to_vec(&Request::new(1, "agent.list", json!({}))).unwrap();
