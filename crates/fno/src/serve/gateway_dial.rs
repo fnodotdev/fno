@@ -11,7 +11,6 @@ use tokio::net::TcpStream;
 use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector};
 
 pub use super::gateway_link::{GatewayLink, WsStream};
-use crate::proto::session_link::SessionLink;
 pub use crate::proto::session_link::{GatewayOpen, GatewayTarget};
 use crate::proto::{ClientMsg, ServerMsg};
 
@@ -32,6 +31,19 @@ pub enum DialError {
     Gateway(#[from] super::gateway_link::LinkError),
     #[error("gateway closed: {0}")]
     Closed(#[from] crate::proto::ProtoError),
+}
+
+impl DialError {
+    pub fn retryable(&self) -> bool {
+        !matches!(
+            self,
+            Self::Certificate(_)
+                | Self::Gateway(super::gateway_link::LinkError::Refused(_))
+                | Self::Gateway(super::gateway_link::LinkError::Channel(
+                    fno_agent::remote::channel::ChannelError::Refused(_)
+                ))
+        )
+    }
 }
 
 pub async fn dial(
@@ -70,7 +82,7 @@ pub async fn dial_with_code(
                 .build();
             match runtime {
                 Err(e) => {
-                    let _ = result_tx.send(Err(DialError::Unreachable(e)));
+                    drop(result_tx.send(Err(DialError::Unreachable(e))));
                 }
                 Ok(runtime) => runtime.block_on(async move {
                     let endpoint = Endpoint {
@@ -80,17 +92,17 @@ pub async fn dial_with_code(
                         session: &session,
                     };
                     let connection = connect(endpoint, &device, &public, &claim, &first, move |code| {
-                        let _ = code_tx.send(code.to_owned());
+                        drop(code_tx.send(code.to_owned()));
                     })
                     ;
                     let connection = tokio::select! { result = connection => result, _ = result_tx.closed() => return };
                     match connection {
                         Err(e) => {
-                            let _ = result_tx.send(Err(e));
+                            drop(result_tx.send(Err(e)));
                         }
                         Ok((app, task)) => {
-                            let _ = result_tx.send(Ok(app));
-                            let _ = task.await;
+                            drop(result_tx.send(Ok(app)));
+                            drop(task.await);
                         }
                     }
                 }),
@@ -150,8 +162,22 @@ pub async fn connect_with_tls(
         TlsConnector::from(config).connect(name, tcp),
     )
     .await
-    .map_err(|_| DialError::Certificate("TLS handshake exceeded 10 seconds".into()))?
-    .map_err(|e| DialError::Certificate(e.to_string()))?;
+    .map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "TLS handshake exceeded 10 seconds",
+        )
+    })?
+    .map_err(|error| {
+        if error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<tokio_rustls::rustls::Error>())
+        {
+            DialError::Certificate(error.to_string())
+        } else {
+            DialError::Unreachable(error)
+        }
+    })?;
     let uri = format!("wss://{}:{}{}", endpoint.host, endpoint.port, endpoint.path);
     let hello = GatewayOpen {
         proto: crate::proto::session_link::GATEWAY_PROTO,
@@ -161,7 +187,7 @@ pub async fn connect_with_tls(
             first: Box::new(first.clone()),
         },
     };
-    let mut link =
+    let link =
         GatewayLink::open_with_code(tls, &uri, device, public, claim, &hello, on_code).await?;
     let (app, relay) = UnixStream::pair()?;
     relay.set_nonblocking(true)?;

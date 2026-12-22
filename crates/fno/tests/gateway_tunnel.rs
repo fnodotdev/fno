@@ -316,6 +316,9 @@ async fn pairing_fixture(
         .await
         .unwrap();
         let code = channel.pairing_code().to_string();
+        if reason == Some("owner refused") {
+            return code;
+        }
         let hello: GatewayOpen = serde_json::from_slice(&channel.recv().await.unwrap()).unwrap();
         assert!(
             matches!(hello.target, GatewayTarget::Mux { first, .. } if matches!(*first, ClientMsg::Attach { rows: 0, cols: 0, .. }))
@@ -360,7 +363,10 @@ async fn remote_pairing_shows_code_and_stores_accepted_host() {
     assert_eq!(code, server.await.unwrap());
     assert_eq!(code.len(), 6);
     assert_eq!(host.host, offer.host);
-    assert_eq!(store.load().unwrap()[0].gateway_public, offer.daemon_public);
+    assert_eq!(
+        store.load().unwrap().first().unwrap().gateway_public,
+        offer.daemon_public
+    );
 }
 
 #[tokio::test]
@@ -375,7 +381,11 @@ async fn remote_pairing_refusals_store_nothing() {
             .await
             .err()
             .unwrap();
-        assert!(error.to_string().contains(reason));
+        assert!(error.to_string().contains(if reason == "owner refused" {
+            "The other Mac refused the pairing, or it expired"
+        } else {
+            reason
+        }));
         assert!(store.load().unwrap().is_empty());
         server.await.unwrap();
     }

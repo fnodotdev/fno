@@ -222,12 +222,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
                 "gateway upgrade exceeded 10 seconds",
             )
         })??;
-        let mut ch = channel::initiate(ws, device, gateway_public, claim).await?;
+        let mut ch = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            channel::initiate(ws, device, gateway_public, claim),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "gateway Noise handshake exceeded 10 seconds",
+            )
+        })??;
         if ch.pending() {
             on_code(ch.pairing_code());
         }
         ch.send(&serde_json::to_vec(hello)?).await?;
-        let verdict: GatewayVerdict = serde_json::from_slice(&ch.recv().await?)?;
+        let bound = if ch.pending() {
+            std::time::Duration::from_secs(600)
+        } else {
+            std::time::Duration::from_secs(10)
+        };
+        let body = tokio::time::timeout(bound, ch.recv())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway verdict timed out"))?;
+        let body = body.map_err(|error| {
+            if ch.pending() && error.is_eof() {
+                ChannelError::Refused("The other Mac refused the pairing, or it expired".into())
+            } else {
+                error
+            }
+        })?;
+        let verdict: GatewayVerdict = serde_json::from_slice(&body)?;
         match verdict {
             GatewayVerdict::Accepted { .. } => Ok(Self { ch }),
             GatewayVerdict::Refused { reason } => Err(LinkError::Refused(reason)),
