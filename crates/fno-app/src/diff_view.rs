@@ -19,7 +19,7 @@ use fno::proto::Color;
 
 /// One session's working diff, open in the main column.
 pub struct DiffView {
-    /// The session whose diff this is: the identity a send targets.
+    /// The session whose working diff this view reads.
     pub key: SessionKey,
     pub recipient: SessionKey,
     pub selected: Queue,
@@ -293,7 +293,7 @@ fn line_row(
         .filter(|c| c.path == path && c.line == no && c.deleted == deleted)
     {
         row = row.child(
-            div().flex().flex_row().w_full().pl(px(50.0)).child(
+            div().flex().flex_row().w_full().pl(px(74.0)).child(
                 ui::text(format!("· {}", c.text), Role::Meta, p)
                     .text_color(rgb(p.accent))
                     .min_w_0(),
@@ -327,7 +327,7 @@ fn field_row(v: &DiffView, path: &str, no: u64, deleted: bool, p: &Palette) -> D
         .flex()
         .flex_row()
         .w_full()
-        .pl(px(50.0))
+        .pl(px(74.0))
         .pr_2()
         .py_1()
         .gap(px(6.0))

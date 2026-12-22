@@ -225,6 +225,7 @@ mod tests {
     #[test]
     fn two_comments_batch_into_one_message_in_line_order_then_clear() {
         let mut q = Queue::default();
+        assert_eq!(q.batch(), None);
         // Queued out of line order: 40 first, 38 second. The batch must
         // still read the file's comments in line order.
         q.push(comment("src/app.rs", 40, "rename this"));
@@ -253,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn selection_toggles_by_file_line_and_side_and_batches_with_comments() {
+    fn selection_toggles_by_file_line_and_side() {
         let mut q = Queue::default();
         let old = Comment {
             deleted: true,
@@ -267,12 +268,6 @@ mod tests {
         assert_eq!(q.rows(), &[new]);
         assert!(q.batch().unwrap().contains("src/app.rs:38  +new"));
         q.clear();
-        assert_eq!(q.batch(), None);
-    }
-
-    #[test]
-    fn an_empty_queue_batches_nothing() {
-        let q = Queue::default();
         assert_eq!(q.batch(), None);
     }
 }
