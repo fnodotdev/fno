@@ -31,7 +31,7 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
           command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          command claude "$@"
+          command claude --settings '{"theme":"custom:fno:footnote-superscript"}' "$@"
         fi
         ;;
     esac
@@ -79,13 +79,21 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
           command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          command claude "$@"
+          command claude --settings '{"theme":"custom:fno:footnote-superscript"}' "$@"
         fi
         ;;
     esac
   }
 fi
 "#;
+
+fn ground_snippet(snippet: &str, ground: Option<&str>) -> String {
+    let theme = crate::theme::Theme::default_for(crate::digest_overlay::colorfgbg_is_light(ground));
+    snippet.replace(
+        "custom:fno:footnote-superscript",
+        crate::theme::claude_theme(&theme).expect("brand theme has a Claude twin"),
+    )
+}
 
 /// `fno mux shell-init <zsh|bash>`: print an eval-able OSC 133 snippet so a
 /// pane's shell emits command-block markers. A pane that never runs it still
@@ -111,6 +119,8 @@ pub fn shell_init(shell: Option<&str>, json: bool) -> i32 {
             return EXIT_USAGE;
         }
     };
+    let ground = std::env::var("COLORFGBG").ok();
+    let snippet = ground_snippet(snippet, ground.as_deref());
     let completion = completion.unwrap_or_default();
     // --json keeps the envelope additive: the snippet is byte-identical, and
     // the completion generated from the typed tree rides its own field. The
@@ -133,11 +143,11 @@ pub fn shell_init(shell: Option<&str>, json: bool) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
+    use super::{ground_snippet, BASH_SHELL_INIT, ZSH_SHELL_INIT};
 
     /// The shell-init hook is behavioral: with the pane's theme pinned, a
     /// plain `claude` call grows the `--settings` flag; a `--settings` the
-    /// user passed wins; nothing pinned passes through untouched. bash runs
+    /// user passed wins; nothing pinned uses the detected ground. bash runs
     /// everywhere this suite runs; zsh may be absent on CI images, and the
     /// zsh hook carries the same body. dash (the ubuntu /bin/sh) has no
     /// DEBUG trap, so the bash snippet runs under bash.
@@ -204,13 +214,32 @@ mod tests {
             "bash user-settings: the pinned theme must not leak past a user --settings: {stdout:?}"
         );
 
-        // Nothing pinned: passthrough, no injection.
-        let (ok, stdout) = run(BASH_SHELL_INIT, "", "--version", "bash");
-        assert!(ok, "bash unpinned: script failed");
-        assert!(
-            !stdout.contains("--settings"),
-            "bash unpinned: passthrough must not inject: {stdout:?}"
-        );
+        for (ground, expected) in [
+            (Some("0;15"), "footnote-paper"),
+            (Some("15;0"), "footnote-superscript"),
+            (None, "footnote-superscript"),
+        ] {
+            for (shell, snippet) in [("bash", BASH_SHELL_INIT), ("zsh", ZSH_SHELL_INIT)] {
+                if std::process::Command::new(shell)
+                    .arg("-c")
+                    .arg("exit 0")
+                    .status()
+                    .is_err()
+                {
+                    continue;
+                }
+                let snippet = ground_snippet(snippet, ground);
+                let (ok, stdout) = run(&snippet, "", "--version", shell);
+                assert!(ok, "{shell} unpinned: script failed");
+                assert!(
+                    stdout.contains(expected),
+                    "{shell} ground {ground:?}: {stdout:?}"
+                );
+                let (ok, stdout) = run(&snippet, "", "--settings=mine --version", shell);
+                assert!(ok && stdout.contains("--settings=mine"));
+                assert!(!stdout.contains("custom:fno:"), "{stdout:?}");
+            }
+        }
 
         if std::process::Command::new("zsh")
             .arg("-c")

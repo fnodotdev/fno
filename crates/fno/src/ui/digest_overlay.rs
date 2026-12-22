@@ -462,7 +462,7 @@ fn join_warnings(warnings: Vec<crate::keys::KeymapWarning>) -> Option<crate::key
 /// Whether `COLORFGBG` reports a light terminal background. The rxvt
 /// convention every terminal that sets the var follows: `fg;bg`, and a bg of
 /// 7 or 15 is white. Absent or unparseable means "no signal" -> dark.
-fn colorfgbg_is_light(v: Option<&str>) -> bool {
+pub(crate) fn colorfgbg_is_light(v: Option<&str>) -> bool {
     matches!(
         v.and_then(|s| s.split(';').next_back())
             .and_then(|b| b.parse::<u8>().ok()),
