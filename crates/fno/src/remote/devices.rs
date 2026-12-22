@@ -524,9 +524,14 @@ mod tests {
         })
         .unwrap();
         let displayed = shown(&home).unwrap();
-        assert_eq!(displayed[0].capabilities, [Capability::Observe]);
-        assert!(!displayed[0].confirmed);
-        assert!(displayed[0]
+        assert_eq!(
+            displayed.first().unwrap().capabilities,
+            [Capability::Observe]
+        );
+        assert!(!displayed.first().unwrap().confirmed);
+        assert!(displayed
+            .first()
+            .unwrap()
             .line(8)
             .contains("unconfirmed; pair again to confirm"));
         assert_eq!(
