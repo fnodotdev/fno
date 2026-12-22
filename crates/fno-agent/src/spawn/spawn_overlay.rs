@@ -110,7 +110,7 @@ pub fn run_spawn_overlay(args: &[String]) -> i32 {
         .iter()
         .find(|(op, _)| args.first().is_some_and(|arg| arg.as_str() == *op))
     {
-        return run(&args[1..]);
+        return run(args.get(1..).unwrap_or_default());
     }
     let mut payload = String::new();
     let read = if let Some(path) = args.iter().find_map(|a| a.strip_prefix("--payload-file=")) {

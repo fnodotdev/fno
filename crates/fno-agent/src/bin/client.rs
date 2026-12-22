@@ -470,7 +470,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
                 .iter()
                 .any(|(name, _)| op.as_str() == *name)
         });
-    if !status_leaf && !nested_overlay_op && is_help_request(&args[1..]) {
+    if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {

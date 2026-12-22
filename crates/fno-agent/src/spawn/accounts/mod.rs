@@ -60,7 +60,7 @@ pub fn run(args: &[String]) -> i32 {
     {
         println!(
             "usage: fno config accounts {} (JSON on stdin where required)",
-            args[0]
+            args.first().map(String::as_str).unwrap_or_default()
         );
         return 0;
     }

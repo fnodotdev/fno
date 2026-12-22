@@ -1126,7 +1126,11 @@ pub fn run(args: &[String]) -> i32 {
         }
         Some("emit-shell") => run_emit_shell(&args[1..]),
         Some("shell-stub") => {
-            if args.len() == 2 && matches!(args[1].as_str(), "--help" | "-h") {
+            if args.len() == 2
+                && args
+                    .get(1)
+                    .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
+            {
                 println!("usage: fno config doctor --paths shell-stub");
                 return 0;
             }
