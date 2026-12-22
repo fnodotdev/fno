@@ -190,7 +190,9 @@ impl Root {
         self._reader = None;
         self._chat = None;
         self.chat = Chat::default();
-        self.link = None;
+        if let Some(link) = self.link.take() {
+            link.close();
+        }
         self.layout = Layout::default();
         self.frames.clear();
         self.panes.clear();
@@ -223,15 +225,17 @@ impl Root {
     fn dial_target(&mut self, cx: &mut Context<Self>) {
         let target = self.target.clone();
         let generation = self.target_generation;
+        let sent_size = self.sent_size;
         self.closed = Some("Connecting…".into());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Link::connect_target(&target, 24, 80) })
+                .spawn(async move { Link::connect_target(&target, sent_size.0, sent_size.1) })
                 .await;
-            let _ = this.update(cx, |root, cx| {
+            this.update(cx, |root, cx| {
                 root.adopt_target_link(generation, result, cx);
-            });
+            })
+            .ok();
         })
         .detach();
     }
@@ -243,18 +247,35 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         if self.target_generation != generation {
+            if let Ok((link, _)) = result {
+                link.close();
+            }
             return;
         }
         match result {
             Ok((link, rx)) => {
-                self.link = Some(link);
+                if let Some(old) = self.link.replace(link) {
+                    old.close();
+                }
                 self.closed = None;
+                self._retry = None;
+                if self.watching_host().is_none() {
+                    self.send(ClientMsg::PaneInset {
+                        rows: mouse::INSET.0,
+                        cols: mouse::INSET.1,
+                    });
+                }
                 self.retry_attempt = 0;
                 self.spawn_reader(Vec::new(), rx, cx);
+                if self.watching_host().is_some() && self.chat.key.is_some() {
+                    self.open_chat(cx);
+                }
             }
             Err(error) => {
                 self.closed = Some(error.to_string());
-                if error.retryable() {
+                if self.watching_host().is_none() && crate::first_run::offers_start(&error) {
+                    self.offer = Some(crate::first_run::Offer::Ask);
+                } else if error.retryable() {
                     self.retry_target(cx);
                 }
             }
@@ -263,18 +284,22 @@ impl Root {
     }
 
     pub(super) fn retry_target(&mut self, cx: &mut Context<Self>) {
-        let seconds = [1, 2, 4, 8, 15, 30][self.retry_attempt.min(5)];
+        let seconds = [1, 2, 4, 8, 15, 30]
+            .get(self.retry_attempt)
+            .copied()
+            .unwrap_or(30);
         self.retry_attempt += 1;
         let generation = self.target_generation;
         self._retry = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(seconds))
                 .await;
-            let _ = this.update(cx, |root, cx| {
+            this.update(cx, |root, cx| {
                 if root.target_generation == generation {
                     root.dial_target(cx);
                 }
-            });
+            })
+            .ok();
         }));
     }
 }

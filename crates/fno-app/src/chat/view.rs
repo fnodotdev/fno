@@ -1023,6 +1023,9 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
 
 fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
     let p = root.palette;
+    if root.chat.closed.is_some() {
+        return closed_bar(root, p, cx);
+    }
     if let Some(host) = root.watching_host() {
         return Some(
             ui::role(div(), Role::Hint, &p)

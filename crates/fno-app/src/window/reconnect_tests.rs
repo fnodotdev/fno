@@ -54,10 +54,12 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         root.target_generation = 2;
         root.closed = Some("current host".into());
         let (client, mut peer) = UnixStream::pair().unwrap();
+        let cloned_reader = client.try_clone().unwrap();
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
         root.adopt_target_link(1, Ok((Link::over(client), rx)), cx);
         assert!(root.link.is_none());
         assert_eq!(root.closed.as_deref(), Some("current host"));
+        assert!(cloned_reader.peer_addr().is_ok());
         let mut byte = [0];
         assert_eq!(std::io::Read::read(&mut peer, &mut byte).unwrap(), 0);
         root.adopt_target_link(

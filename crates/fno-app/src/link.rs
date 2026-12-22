@@ -322,13 +322,11 @@ fn read_remote_layout(stream: &mut UnixStream, host: &str) -> Result<Vec<Event>,
 
 impl LinkError {
     pub fn retryable(&self) -> bool {
-        matches!(
-            self,
-            Self::Connect { .. }
-                | Self::Io { .. }
-                | Self::Closed(_)
-                | Self::Gateway(fno::app_api::gateway_dial::DialError::Unreachable(_))
-        )
+        match self {
+            Self::TooOld(_) | Self::Session(_) | Self::Watching => false,
+            Self::Gateway(error) => error.retryable(),
+            _ => true,
+        }
     }
 }
 
@@ -400,6 +398,12 @@ impl Link {
         Link {
             writer: Arc::new(Mutex::new(stream)),
             watching: false,
+        }
+    }
+
+    pub fn close(&self) {
+        if let Ok(stream) = self.writer.lock() {
+            stream.shutdown(std::net::Shutdown::Both).ok();
         }
     }
 

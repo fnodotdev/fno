@@ -72,11 +72,12 @@ impl Root {
         }));
         self._chat_wait = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(chat::EMPTY_AFTER).await;
-            let _ = this.update(cx, |root, cx| {
+            this.update(cx, |root, cx| {
                 if root.target_generation == generation {
                     cx.notify();
                 }
-            });
+            })
+            .ok();
         }));
     }
 }
