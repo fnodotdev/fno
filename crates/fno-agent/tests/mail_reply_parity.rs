@@ -641,13 +641,11 @@ fn reply_to_a_system_arm_sender_lands_on_the_bus() {
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .filter(|r| r["id"] != "msg-caparm")
             .collect();
-        assert_eq!(
-            replies.len(),
-            1,
-            "the reply landed as one bus row: {output}"
-        );
-        assert_eq!(replies[0]["to"], expected, "{output}");
-        assert_eq!(replies[0]["in_reply_to"], "msg-caparm");
+        let [reply] = replies.as_slice() else {
+            panic!("expected one reply, got {replies:?}: {output}");
+        };
+        assert_eq!(reply["to"], expected, "{output}");
+        assert_eq!(reply["in_reply_to"], "msg-caparm");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
