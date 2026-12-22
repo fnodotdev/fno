@@ -29,6 +29,8 @@ No "keep the all-done epic selectable" exception is needed: an epic closes autom
 
 Append a timestamped progress note to a node, and DELIVER it.
 
+Archived nodes accept notes by ID, slug, or display number. The note stays in the node thread and preserves its archived state. Use `fno backlog note <id> "text" --quiet` to record a note without sending mail.
+
 A worker reads its node ONCE, at dispatch. So a note appended after that lands in a store no consumer re-reads: the write succeeds, the author believes the finding is delivered, and nothing reports the gap. That pairing is the worst one, because a silent success is indistinguishable from delivery from where the author stands. Measured on 2026-09-08: of seven notes written across four nodes, six were hand-relayed by a separate mail send and one was not, and the missing one's later retraction WAS relayed - so a live worker received the retraction of a finding it had never received.
 
 So the command mails what it wrote. The worker chain runs for the node and again for its owner (``contained_in`` when set, else ``parent``), and the first arm that yields a live reader wins within a run:
