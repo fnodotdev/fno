@@ -188,9 +188,16 @@ impl Noise {
 pub struct Channel<S> {
     stream: S,
     noise: Noise,
+    code: String,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    pub fn pairing_code(&self) -> &str {
+        &self.code
+    }
+    pub fn stream_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
     /// Seal one frame body and send it.
     pub async fn send(&mut self, body: &[u8]) -> Result<(), ChannelError> {
         self.noise.seal(&mut self.stream, body).await
@@ -252,6 +259,8 @@ impl<S: AsyncWrite> Sender<S> {
 struct Verdict {
     ok: bool,
     #[serde(default)]
+    pending: bool,
+    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -262,6 +271,15 @@ fn verdict_payload(refusal: Option<&Rejection>) -> Vec<u8> {
         Some(r) => json!({"ok": false, "reason": r.0}),
     };
     v.to_string().into_bytes()
+}
+
+fn pairing_code(hash: &[u8]) -> String {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"fno-remote-pairing-code/1");
+    digest.update(hash);
+    let bytes = digest.finalize();
+    let n = u32::from_be_bytes(bytes.as_bytes()[..4].try_into().expect("four bytes"));
+    format!("{:06}", n % 1_000_000)
 }
 
 /// Device side: open a session to the door at the other end of `stream`.
@@ -286,12 +304,14 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     let m = hs.read_message(&msg, &mut reply)?;
     let verdict: Verdict = serde_json::from_slice(upto(&reply, m)?)
         .map_err(|e| ChannelError::Refused(format!("unreadable door verdict: {e}")))?;
+    let _pending = verdict.pending;
     if !verdict.ok {
         let reason = verdict.reason.unwrap_or_else(|| "no reason given".into());
         return Err(ChannelError::Refused(reason));
     }
     Ok(Channel {
         stream,
+        code: pairing_code(hs.get_handshake_hash()),
         noise: Noise::new(hs.into_transport_mode()?),
     })
 }
@@ -328,6 +348,7 @@ where
         Ok(t) => Ok((
             Channel {
                 stream,
+                code: pairing_code(hs.get_handshake_hash()),
                 noise: Noise::new(hs.into_transport_mode()?),
             },
             t,
