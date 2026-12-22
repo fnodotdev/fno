@@ -182,7 +182,10 @@ impl Page {
     }
 }
 pub(super) fn act(root: &mut Root, click: Click) {
-    let project = super::super::palette::project_dir(&root.layout).unwrap_or_default();
+    let Some(project) = super::super::palette::project_dir(&root.layout) else {
+        root.ext.claude.notice = Some("No focused project. Select a project first.".into());
+        return;
+    };
     let page = &mut root.ext.claude;
     if project != page.project {
         *page = Page {
@@ -191,6 +194,10 @@ pub(super) fn act(root: &mut Root, click: Click) {
             install: LineField::new(512),
             ..Page::default()
         };
+        if !matches!(click, Click::Section(_)) {
+            page.notice = Some("The project changed. Select a section to refresh.".into());
+            return;
+        }
     }
     match click {
         Click::Section(section) => {
@@ -298,6 +305,15 @@ pub(super) fn sections(root: &Root, cx: &mut Context<Root>) -> Div {
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
     let page = &root.ext.claude;
     let p = root.palette;
+    if !root.shot
+        && super::super::palette::project_dir(&root.layout).as_ref() != Some(&page.project)
+    {
+        return div().p_3().child(ui::text(
+            "The project changed. Select a section to refresh.",
+            Role::Body,
+            &p,
+        ));
+    }
     let mut out = div()
         .id("claude-mods-list")
         .flex()
