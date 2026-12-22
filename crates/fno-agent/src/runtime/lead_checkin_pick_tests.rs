@@ -90,25 +90,24 @@ fn an_offer_is_reactive_until_taken_or_answered() {
     assert_eq!(*at(&answered, "pick"), "planned it");
     a_seat_entry_offers_the_seat_command_first();
     an_outside_offer_is_the_pick_and_an_answer_ends_after_a_day();
-    an_answered_blueprint_start_does_not_block_the_next_pick();
+    an_answered_blueprint_yields_to_the_next_start();
     a_failed_blueprint_reading_names_the_failure_instead_of_dropping_the_line();
 }
 
-fn an_answered_blueprint_start_does_not_block_the_next_pick() {
-    let id = "x-bp";
-    let command = format!("fno agent spawn \"/fno:blueprint subagent {id}\"");
-    let reading = json!({"starts": [id], "target_ready": [], "plan_ready": [], "skips": []});
+fn an_answered_blueprint_yields_to_the_next_start() {
+    let first = "x-bp1";
+    let next = "x-bp2";
+    let first_command = format!("fno agent spawn \"/fno:blueprint subagent {first}\"");
+    let next_command = format!("fno agent spawn \"/fno:blueprint subagent {next}\"");
+    let reading = json!({"starts": [first, next], "target_ready": ["x-target"], "plan_ready": [], "skips": []});
     let answers = vec![Answer {
-        node: id.to_string(),
-        command,
+        node: first.into(),
+        command: first_command,
         ts: 1_000,
     }];
     let mut data = Map::new();
     annotate(&mut data, Some(&reading), None, None, None, &answers);
-    assert_eq!(
-        *at(&data, "pick_offered"),
-        format!("fno agent spawn \"/fno:blueprint subagent {id}\"")
-    );
+    assert_eq!(*at(&data, "pick_offered"), next_command);
 }
 
 /// A failed blueprint reading renders its failure instead of dropping
