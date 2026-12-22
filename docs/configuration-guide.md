@@ -455,3 +455,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `mail.hold.max_minutes` | int | `480` | never | Longest a mail hold may last, in minutes. Capped at one week. |
 | `providers.active` | str (optional) | _(none)_ | never | The provider the autonomous route falls back to when a node names none. |
 | `reclaim.backups_retention_days` | int | `14` | never | Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins. |
+| `fnod.url` | str | `http://127.0.0.1:8008` | never | URL of the fnod service. An empty value disables scoring. |
+| `fnod.timeout_ms` | int | `500` | never | Timeout in milliseconds for fnod scoring. |
+| `fnod.questions` | dict[str, Any] | `{}` | never | Question overrides keyed by question id. |
+| `fnod.judge.tags_file` | str | `` | never | Path to the judge decision tags file. |
