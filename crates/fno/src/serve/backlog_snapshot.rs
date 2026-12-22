@@ -978,6 +978,22 @@ mod tests {
         let start = page.find(marker).unwrap() + marker.len();
         let end = page[start..].find("</script>").unwrap() + start;
         let payload: Value = serde_json::from_str(&page[start..end]).unwrap();
+        let mut legacy_payload = payload.clone();
+        for row in &inputs.rows {
+            let id = row.id().unwrap();
+            legacy_payload["nodes"][id] =
+                capped_view(backlog_model::node(&inputs, id).unwrap()).unwrap();
+        }
+        assert_eq!(
+            page.as_bytes(),
+            snapshot_page(
+                &crate::web_core::house(crate::web_core::BACKLOG_PAGE),
+                &legacy_payload
+            )
+            .unwrap()
+            .as_bytes(),
+            "the indexed views must leave the complete page byte-identical"
+        );
         let search = payload.get("search").expect("the search maps ride");
         assert!(search.get("x-s1").is_some() && search.get("x-s2").is_some());
         assert_eq!(
