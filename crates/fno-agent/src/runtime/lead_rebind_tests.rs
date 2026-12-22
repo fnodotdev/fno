@@ -85,7 +85,6 @@ fn seed(root: &Path, stray: bool) -> PathBuf {
     repo
 }
 
-#[test]
 fn rebind_moves_the_row_and_manifest_and_folds_the_stray() {
     let td = tempfile::tempdir().unwrap();
     let _guard = EnvGuard::new(td.path());
@@ -167,6 +166,7 @@ fn rebind_refuses_before_any_write() {
 
 #[test]
 fn rebind_keeps_the_listed_job_id() {
+    rebind_moves_the_row_and_manifest_and_folds_the_stray();
     let td = tempfile::tempdir().unwrap();
     let _env = EnvGuard::new(td.path());
     seed(td.path(), true);
