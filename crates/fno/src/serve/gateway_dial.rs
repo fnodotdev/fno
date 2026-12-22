@@ -245,6 +245,13 @@ pub async fn pair_with_tls(
     }
     let key = generate_keypair()?;
     let claim = offer.claim("fno-app");
+    let first = ClientMsg::Attach {
+        proto: crate::proto::PROTO_VERSION,
+        build: crate::proto::BUILD_VERSION.into(),
+        rows: 0,
+        cols: 0,
+        cwd: String::new(),
+    };
     let connection = connect_with_tls(
         Endpoint {
             host: &offer.host,
@@ -255,13 +262,7 @@ pub async fn pair_with_tls(
         &key,
         &offer.daemon_public,
         &claim,
-        &ClientMsg::Attach {
-            proto: crate::proto::PROTO_VERSION,
-            build: crate::proto::BUILD_VERSION.into(),
-            rows: 0,
-            cols: 0,
-            cwd: String::new(),
-        },
+        &first,
         on_code,
         config,
     );
