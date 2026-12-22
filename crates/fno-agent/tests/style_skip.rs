@@ -1,6 +1,10 @@
 use std::process::Command;
 
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "The test runner bounds the local binary and the assertion checks stderr."
+)]
 fn skipped_inputs_refuse_with_a_recovery_for_the_input_mode() {
     let dir = tempfile::tempdir().unwrap();
     let body = "style-exception: legacy";
