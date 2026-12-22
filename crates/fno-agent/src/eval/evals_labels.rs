@@ -813,7 +813,9 @@ pub fn run(args: &[String]) -> i32 {
     }
     if args.iter().any(|a| a == "--pass") {
         let repo = crate::evals::canonical_repo_root();
-        return match score(&state, now_ms(), max_sessions(&repo), &spawn_judge) {
+        return match score(&state, now_ms(), max_sessions(&repo), &|name, prompt| {
+            spawn_judge(&repo, name, prompt)
+        }) {
             Ok(receipt) => {
                 println!("{receipt}");
                 0
