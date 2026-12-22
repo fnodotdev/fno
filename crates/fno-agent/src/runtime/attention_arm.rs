@@ -351,9 +351,7 @@ pub fn tick_pages(
             // its frontmatter; the live item's title is already clean, so
             // the index serves it instead of the stored words.
             let title = match open_by_id.get(page.front.question_id.as_str()) {
-                Some(item) if !item.title.trim().is_empty() => {
-                    attention_file::page_title(&item.title)
-                }
+                Some(item) if !item.title.trim().is_empty() => attention_file::index_title(item),
                 _ => attention_file::unescape_text(&page.front.title),
             };
             open_entries.push(IndexEntry {
@@ -373,7 +371,7 @@ pub fn tick_pages(
         open_entries.push(IndexEntry {
             stem: stem.clone(),
             id: item.id.clone(),
-            title: numbered(&item.id, attention_file::page_title(&item.title)),
+            title: numbered(&item.id, attention_file::index_title(item)),
             kind: item.kind.clone(),
             blocks: item.blocks.clone(),
             lead: routing.lead.clone().unwrap_or_else(|| "none".to_string()),

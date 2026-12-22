@@ -177,6 +177,17 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
         reattach_waiting_threads(&ctx).await;
         assert!(!gone().await, "the waiting thread has a live actor again");
         ctx.codex_threads.lock().await.remove("t-here");
+
+        // Startup can fail before a handle exists. Retry when the cwd returns.
+        let moved = home.root().join("moved");
+        std::fs::rename(&worktree, &moved).unwrap();
+        recover_codex_threads(&ctx).await;
+        assert!(crate::codex_approval::is_waiting(&home, "t-here"));
+        assert!(gone().await);
+        std::fs::rename(&moved, &worktree).unwrap();
+        reattach_waiting_threads(&ctx).await;
+        assert!(!gone().await);
+        ctx.codex_threads.lock().await.remove("t-here");
         std::fs::remove_dir_all(home.root()).ok();
     })
     .await;
