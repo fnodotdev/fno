@@ -407,17 +407,9 @@ fn asks_about_words(title: &str) -> bool {
     ["wording", "name", "names", "call"]
         .iter()
         .any(|word| words.contains(word))
-        && ![
-            "page",
-            "screen",
-            "layout",
-            "color",
-            "font",
-            "appearance",
-            "screenshot",
-        ]
-        .iter()
-        .any(|word| words.contains(word))
+        && !["layout", "color", "font", "appearance", "screenshot"]
+            .iter()
+            .any(|word| words.contains(word))
 }
 
 fn node_pr_touches_paint(req: &IntakeRequest) -> bool {

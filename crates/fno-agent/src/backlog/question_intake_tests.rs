@@ -945,6 +945,7 @@ fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
         ("How does the new page look in PR 1585?", true),
         ("Should PR 1585 call it Mods or Extensions?", false),
         ("Does this wording sound right?", false),
+        ("What name fits the new page in PR 1585?", false),
         ("Does this wording look right in PR 1585?", false),
         ("Should I look up a new name for PR 1585?", false),
     ] {
