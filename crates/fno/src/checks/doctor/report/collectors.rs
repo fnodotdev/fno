@@ -45,15 +45,7 @@ impl Report {
         let deployed_config_keys = deployed_config_keys();
         let source_config_keys = source_config_keys(src.as_deref());
         let components = component_convergence(src.as_deref(), &rust, &probes);
-        let component_statuses: Vec<(String, String)> = components
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c.get("component")?.as_str()?.to_string(),
-                    c.get("status")?.as_str()?.to_string(),
-                ))
-            })
-            .collect();
+        let component_statuses = component_statuses(&components);
 
         let mut head = verdict(
             source_resolved,
@@ -320,6 +312,18 @@ fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
 // ---------------------------------------------------------------------------
 // Advisory collectors
 // ---------------------------------------------------------------------------
+
+fn component_statuses(components: &[Value]) -> Vec<(String, String)> {
+    components
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("component")?.as_str()?.to_string(),
+                c.get("status")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
 
 fn index_lock_warning() -> Value {
     fno_agent::runtime::index_lock::lock_path(&canonical_repo_root())
