@@ -3003,6 +3003,15 @@ where
     R: tokio::io::AsyncRead + Unpin,
     T: DeserializeOwned,
 {
+    decode_body(&read_frame(r).await?)
+}
+
+/// One message's JSON body, undecoded: a relay forwards it as it came.
+#[cfg(feature = "async")]
+pub async fn read_frame<R>(r: &mut R) -> Result<Vec<u8>, ProtoError>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let mut len_buf = [0u8; 4];
     match r.read_exact(&mut len_buf).await {
         Ok(_) => {}
@@ -3016,7 +3025,7 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Err(ProtoError::Closed),
         Err(e) => return Err(e.into()),
     }
-    decode_body(&body)
+    Ok(body)
 }
 
 /// Sync twin of [`write_msg`] for plain `std` streams (tests, simple tools).

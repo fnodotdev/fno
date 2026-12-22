@@ -1,34 +1,91 @@
-//! A transport-neutral session link envelope for remote gateway clients.
+//! The session link: the mux messages a client and a server trade, apart
+//! from the transport that carries them, and the hello that opens one
+//! through the remote gateway.
+//!
+//! A local client speaks [`ClientMsg`] and [`ServerMsg`] over the mux's Unix
+//! socket. A paired device speaks the same messages through the gateway,
+//! which seals each one as the body of one Noise frame. The gateway first
+//! reads one [`GatewayOpen`] and answers one [`GatewayVerdict`]; after an
+//! `Accepted` for [`GatewayTarget::Mux`], every frame is one mux message.
 
 use crate::{read_msg, write_msg, ClientMsg, ProtoError, ServerMsg};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// Version of the gateway envelope, independent of the mux wire version.
+/// Version of the gateway hello, apart from the mux wire's `PROTO_VERSION`.
 pub const GATEWAY_PROTO: u32 = 1;
+/// The oldest gateway hello this build answers.
+pub const GATEWAY_MIN_PROTO: u32 = 1;
 
-/// First request carried by a gateway connection.
+/// The first frame a device sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum GatewayOpen {
+pub struct GatewayOpen {
+    pub proto: u32,
+    /// The client's build, for the refusal text only.
+    pub build: String,
+    pub target: GatewayTarget,
+}
+
+/// What the device wants to open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GatewayTarget {
+    /// One mux session. `first` is the message a local client would send
+    /// first: an `Attach` or a `ChatTail`.
     Mux { session: String, first: ClientMsg },
+    /// The daemon's allow-listed fleet reads, one request per frame.
     Daemon,
+    /// The HQ model: each frame the device sends asks for a fresh one.
     Hq,
 }
 
-/// Gateway's response to an open request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The gateway's answer to a [`GatewayOpen`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GatewayVerdict {
-    Accepted {
-        proto: u32,
-    },
-    Refused {
-        client_proto: u32,
-        server_proto: u32,
-        reason: String,
-    },
+    Accepted { proto: u32, build: String },
+    Refused { reason: String },
 }
 
-/// A link that carries the existing mux messages over a byte stream.
+/// A hello below the floor. `Display` names both versions, like
+/// [`crate::AttachRefused`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatewayRefused {
+    pub client_proto: u32,
+    pub client_build: String,
+    pub server_build: String,
+}
+
+impl std::fmt::Display for GatewayRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "gateway version mismatch: client {} speaks v{}, gateway {} speaks \
+             v{GATEWAY_PROTO}. The client is below the compatibility floor \
+             v{GATEWAY_MIN_PROTO} - update it and connect again.",
+            self.client_build, self.client_proto, self.server_build
+        )
+    }
+}
+
+impl std::error::Error for GatewayRefused {}
+
+/// The version decision for one hello, the twin of
+/// [`crate::check_attach_version`].
+pub fn check_gateway_version(
+    client_proto: u32,
+    client_build: &str,
+    server_build: &str,
+) -> Result<(), GatewayRefused> {
+    if client_proto >= GATEWAY_MIN_PROTO {
+        return Ok(());
+    }
+    Err(GatewayRefused {
+        client_proto,
+        client_build: client_build.to_owned(),
+        server_build: server_build.to_owned(),
+    })
+}
+
+/// One open session, whatever carries it.
 pub trait SessionLink {
     fn send(
         &mut self,
@@ -37,7 +94,7 @@ pub trait SessionLink {
     fn recv(&mut self) -> impl std::future::Future<Output = Result<ServerMsg, ProtoError>> + Send;
 }
 
-/// Length-prefixed JSON link over any async stream.
+/// The mux socket's framing over any byte stream.
 pub struct StreamLink<S>(pub S);
 
 impl<S> SessionLink for StreamLink<S>
