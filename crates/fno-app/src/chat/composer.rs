@@ -28,6 +28,16 @@ impl Attachment {
         }
     }
 
+    pub fn quoted_path(&self) -> Option<String> {
+        self.path.as_ref().map(|path| {
+            let escaped = path
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        })
+    }
+
     pub fn label(&self) -> String {
         self.path
             .as_ref()
@@ -474,6 +484,15 @@ mod tests {
             d.files().iter().map(Attachment::label).collect::<Vec<_>>(),
             ["one.pdf", "three.xyz"]
         );
+        let screenshot = Attachment::file(std::path::PathBuf::from(
+            "Screenshot 12.30.00\u{202f}PM.png",
+        ));
+        assert_eq!(
+            screenshot.quoted_path().as_deref(),
+            Some("\"Screenshot 12.30.00\u{202f}PM.png\"")
+        );
+        let escaped = Attachment::file(std::path::PathBuf::from("a\\b\".pdf"));
+        assert_eq!(escaped.quoted_path().as_deref(), Some("\"a\\\\b\\\".pdf\""));
         assert_eq!(d.take_files().len(), 2);
         assert!(d.files().is_empty());
         d.attach(png());

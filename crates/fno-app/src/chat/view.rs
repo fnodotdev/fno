@@ -1136,11 +1136,12 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
             .items_end()
             .gap_2()
             .child(
-                clickable("chat-attach".into(), Action::AttachChat, p, cx).child(ui::text(
-                    "+",
-                    Role::Hint,
-                    &p,
-                )),
+                clickable("chat-attach".into(), Action::AttachChat, p, cx)
+                    .size(px(36.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::left_pane::plus_mark(&p)),
             )
             .child(field)
             .child(send),

@@ -98,11 +98,11 @@ impl Root {
         let files = self.chat.draft.take_files();
         let mut text = self.chat.draft.take();
         for file in files {
-            if let Some(path) = file.path {
+            if let Some(path) = file.quoted_path() {
                 if !text.is_empty() {
                     text.push(' ');
                 }
-                text.push_str(&format!("{:?}", path.to_string_lossy()));
+                text.push_str(&path);
             }
         }
         let sent = text.clone();
