@@ -491,15 +491,18 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
 }
 
 /// Resolve resident rows before consulting the separate archive stores.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, String> {
-    if let Some(row) = graph_store::read_one(graph, query).map_err(|e| e.to_string())? {
+fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, graph_store::StoreError> {
+    if let Some(row) = graph_store::read_one(graph, query)? {
         return Ok(Some(row));
     }
-    let rows = graph_store::read_rows(graph).map_err(|e| e.to_string())?;
+    let rows = graph_store::read_rows(graph)?;
     Ok(resolve_tiers(&rows, query).cloned())
 }
 
-fn note_entry(graph: &Path, query: &str) -> Result<Option<(std::path::PathBuf, Value)>, String> {
+fn note_entry(
+    graph: &Path,
+    query: &str,
+) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
     if let Some(row) = live_entry(graph, query)? {
         return Ok(Some((graph.to_path_buf(), row)));
     }

@@ -88,6 +88,7 @@ fn archived_id_and_slug_append_without_restoring_the_node() {
         );
     }
     let rows = graph_store::read_rows(&graph).unwrap();
-    assert_eq!(rows[0]["progress_notes"].as_array().unwrap().len(), 2);
-    assert_eq!(rows[0]["archived_at"], "2026-10-10T09:01:00Z");
+    let row = rows.first().expect("archived node remains stored");
+    assert_eq!(row["progress_notes"].as_array().unwrap().len(), 2);
+    assert_eq!(row["archived_at"], "2026-10-10T09:01:00Z");
 }
