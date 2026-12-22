@@ -181,6 +181,17 @@ fn status_deferred_clears_the_lock_and_needs_a_reason() {
     assert!(row.get("locked_by").map_or(true, Value::is_null));
     assert!(row.get("locked_at").map_or(true, Value::is_null));
     assert!(row.get("deferred_at").and_then(Value::as_str).is_some());
+    let (author, _) = crate::claims::resolve_identity();
+    assert_eq!(
+        row.get("deferred_by").and_then(Value::as_str),
+        author.as_deref()
+    );
+    let mut leave = req("x-3", None, &[]);
+    leave.leave = Some("deferred".into());
+    apply(&graph, &leave).expect("undeferred");
+    let rows = crate::graph_store::read_rows(&graph).unwrap();
+    let row = rows.iter().find(|e| field_eq(e, "id", "x-3")).unwrap();
+    assert!(row.get("deferred_by").map_or(true, Value::is_null));
 }
 
 // AC12-EDGE: contention across every attempt exhausts the retries and
@@ -348,5 +359,35 @@ fn wave_projection_accepts_only_positive_integer_or_clear() {
     );
     for invalid in ["0", "-1", "1.5", "unknown"] {
         assert!(coerce("node", "current_wave", Kind::PositiveInteger, invalid).is_err());
+    }
+}
+
+#[test]
+fn deferral_uses_session_identity_for_guard_and_authorship() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _vendor_guards: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .map(|key| crate::claims::EnvVarGuard::set(key, ""))
+        .collect();
+    let _harness = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "codex");
+    let _session = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "worker");
+    for (holder, refuse) in [("worker", true), ("lead", false)] {
+        let mut row = node(
+            "x-aaaa",
+            json!({"locked_by":holder, "deferred_reason":"waiting"}),
+        );
+        let result = stamp_deferred(&mut row, "x-aaaa", &mut Vec::new());
+        if refuse {
+            assert!(result
+                .unwrap_err()
+                .message
+                .contains("may not defer the node it holds"));
+            assert!(row.get("deferred_at").is_none());
+        } else {
+            result.unwrap();
+            assert_eq!(row.get("deferred_by"), Some(&json!("worker")));
+        }
     }
 }

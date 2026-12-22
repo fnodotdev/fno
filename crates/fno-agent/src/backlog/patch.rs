@@ -269,6 +269,10 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
         "deferred_at",
         Policy::Owned("--status deferred, or --leave deferred"),
     ),
+    (
+        "deferred_by",
+        Policy::Owned("--status deferred, or --leave deferred"),
+    ),
     ("plan_path", Policy::Owned("plan_path=<path>")),
     ("pr_number", Policy::Owned("pr_number=<n>")),
     ("pr_url", Policy::Owned("pr_number=<n>")),
@@ -634,6 +638,7 @@ fn clear_park_facts(rows: &mut [Value], idx: usize, changes: &mut Vec<Change>) {
         .to_string();
     let obj = rows[idx].as_object_mut().unwrap();
     put_key(obj, changes, &id, "deferred_at", Value::Null);
+    put_key(obj, changes, &id, "deferred_by", Value::Null);
     put_key(obj, changes, &id, "deferred_reason", Value::Null);
     put_key(obj, changes, &id, "deferred_kind", Value::Null);
     // The borrow of rows[idx] ends here; the supersession clear re-enters
@@ -709,7 +714,7 @@ fn apply_sets(
 /// `deferred_at`, clear the lock and completion facts. The reason must
 /// already be present (via `--set`), and it is checked HERE so every defer
 /// leg refuses a blank reason.
-fn stamp_deferred(
+pub(crate) fn stamp_deferred(
     entry: &mut Value,
     id: &str,
     changes: &mut Vec<Change>,
@@ -719,7 +724,7 @@ fn stamp_deferred(
     // node ownerless; the refusal names the routed step instead. A
     // lead (any other session, or an unattributed ambient) defers as
     // today.
-    let (_, my_session) = crate::claims::resolve_identity();
+    let (my_session, _) = crate::claims::resolve_identity();
     let holder_ids = [
         entry
             .get("locked_by_harness_session")
@@ -754,6 +759,13 @@ fn stamp_deferred(
     // skipped clear makes deferring a done node a silent no-op.
     put_key(obj, changes, id, "completed_at", Value::Null);
     put_key(obj, changes, id, "deferred_at", json!(now_isoformat()));
+    put_key(
+        obj,
+        changes,
+        id,
+        "deferred_by",
+        json!(my_session.filter(|s| !s.trim().is_empty())),
+    );
     Ok(())
 }
 

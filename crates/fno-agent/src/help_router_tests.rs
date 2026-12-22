@@ -784,3 +784,46 @@ fn route_body_names_the_asking_harness_session() {
     );
     assert!(body.ends_with("\nasker: none"));
 }
+
+#[test]
+fn a_deferred_nodes_help_arms_no_route() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    let graph = crate::graph_get::graph_path_for(dir.path());
+    crate::graph_store::seed_rows(
+        &graph,
+        &[serde_json::json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "priority":"p2",
+            "deferred_at":"2026-06-05T00:00:00Z", "deferred_reason":"waiting"
+        })],
+    )
+    .unwrap();
+    for class in [HelpClass::Wait, HelpClass::Question] {
+        route_emitted_distress(
+            dir.path(),
+            "run",
+            Some("worker"),
+            Some("x-park"),
+            class,
+            "waiting",
+            None,
+            0,
+            "turn-park",
+        );
+    }
+    for route in ["timer", "off-session"] {
+        let row = aged_row(
+            3600,
+            "run",
+            "x-park",
+            json!({"route":route,"class":"wait","turn":"turn-park","backoff_secs":0}),
+        );
+        act_on_route_row(&home, dir.path(), &row, now_epoch());
+    }
+    assert!(!journal_text(&home).contains("turn-park"));
+}

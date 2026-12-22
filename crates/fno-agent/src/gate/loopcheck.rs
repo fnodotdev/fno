@@ -854,8 +854,15 @@ pub(crate) fn decide_with_payload(
     // kind, after the same finding, local-work and probe holds. Batched and
     // plan units keep their own folds. A failed store read or an open node
     // keeps the REST read (fail-open).
+    let mut deferred_local_hold = false;
     if !manifest.batched && !manifest.planned {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
+        if let Some(node_terminal) = node_done_terminal(
+            &cwd,
+            node_id.as_deref(),
+            harness_session.as_deref(),
+            &parsed.gh_bin,
+            &repo_slug,
+        ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -883,9 +890,18 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let unshipped_or_dirty = unshipped_or_dirty(remoteless, &local_output);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let unshipped_or_dirty = if deferred {
+                local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
+                    || (!remoteless
+                        && local_output(&["rev-list", "HEAD", "--not", "--remotes"])
+                            .is_none_or(|s| !s.is_empty()))
+            } else {
+                unshipped_or_dirty(remoteless, &local_output)
+            };
+            deferred_local_hold = deferred && unshipped_or_dirty;
             let mut shortcut_holds = !held_by_findings && !unshipped_or_dirty;
-            if shortcut_holds {
+            if shortcut_holds && !deferred {
                 shortcut_holds = !matches!(
                     evaluate_done_probes(
                         manifest.plan_path.as_deref(),
@@ -933,6 +949,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
+                    DoneNodeTerminal::Deferred => (
+                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                        TerminationReason::DoneAdvisory,
+                        "DoneAdvisory",
+                    ),
                     DoneNodeTerminal::NoPr => (
                         format!(
                             "node {} done with no PR record; closed node accepted as advisory without the REST read",
@@ -993,6 +1014,7 @@ pub(crate) fn decide_with_payload(
     let gh_available = !matches!(gh_probe.as_ref(), Some(GhProbeOutcome::Absent));
 
     if !gh_available
+        && !deferred_local_hold
         && matches!(
             generic,
             crate::delivery_completion::DeliveryCompletion::Inactive
@@ -1394,6 +1416,27 @@ pub(crate) fn decide_with_payload(
         }
         emit("loop_check", row);
     };
+
+    if deferred_local_hold {
+        let message = "node deferred; commit and push this work, open no PR";
+        if backstop_tripped {
+            term_row("NoProgress", message);
+            fire_row(
+                "allow",
+                "backstop",
+                false,
+                serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+            );
+            return terminal("allow", Some(TerminationReason::NoProgress), message);
+        }
+        fire_row(
+            "block",
+            "none",
+            false,
+            serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+        );
+        return terminal("block", None, message);
+    }
 
     // Run done() on active generic delivery, intent, backstop, or mute-probe; malformed findings cannot block.
     if generic.is_active()
