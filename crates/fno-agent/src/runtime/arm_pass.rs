@@ -33,10 +33,56 @@ struct PassCost {
     name: &'static str,
     interval: Duration,
     cpu: std::sync::atomic::AtomicU64,
+    launches: std::sync::atomic::AtomicU64,
 }
 
 thread_local! {
     static CURRENT: RefCell<Option<Context>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn note_launch() {
+    CURRENT.with(|current| {
+        if let Some(context) = current.borrow().as_ref() {
+            context
+                .0
+                .launches
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn current_launches() -> Option<u64> {
+    CURRENT.with(|current| {
+        current.borrow().as_ref().map(|context| {
+            context
+                .0
+                .launches
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
+    })
+}
+
+pub(crate) fn launches_for(name: &str) -> Option<u64> {
+    CURRENT
+        .with(|current| {
+            current
+                .borrow()
+                .as_ref()
+                .filter(|context| context.0.name == name)
+                .map(|context| {
+                    context
+                        .0
+                        .launches
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                })
+        })
+        .or_else(|| {
+            rows()
+                .into_iter()
+                .find(|row| row.name == name)
+                .map(|row| row.launches)
+        })
 }
 
 pub(crate) fn current_lane() -> Option<Lane> {
@@ -87,6 +133,7 @@ pub(crate) struct Arm {
     pub name: &'static str,
     pub interval: Duration,
     pub cpu_ns: u64,
+    pub launches: u64,
     pub cost_ns: u64,
     pub ended: Instant,
 }
@@ -220,6 +267,7 @@ pub(crate) async fn measured<F: std::future::Future>(
     let context = Context(std::sync::Arc::new(PassCost {
         name,
         interval,
+        launches: std::sync::atomic::AtomicU64::new(0),
         cpu: std::sync::atomic::AtomicU64::new(0),
     }));
     std::future::poll_fn(|cx| {
@@ -285,7 +333,13 @@ fn background_budget() -> f64 {
         .filter(|(name, _)| lane(name) != Lane::Wake)
         .map(|(name, cpu)| cpu.saturating_sub(first.3.get(name).copied().unwrap_or(0)))
         .sum();
-    let other = last.1.saturating_sub(first.1).saturating_sub(background) as f64 / 1e9 / elapsed;
+    let other = last
+        .1
+        .saturating_sub(first.1)
+        .saturating_sub(background)
+        .saturating_add(last.2.saturating_sub(first.2)) as f64
+        / 1e9
+        / elapsed;
     (0.40 - other).max(0.08)
 }
 
@@ -333,6 +387,7 @@ impl Pass {
         Self::inherit(Context(std::sync::Arc::new(PassCost {
             name,
             interval,
+            launches: std::sync::atomic::AtomicU64::new(0),
             cpu: std::sync::atomic::AtomicU64::new(0),
         })))
     }
@@ -362,12 +417,15 @@ impl Drop for PassCost {
             name: self.name,
             interval: self.interval,
             cpu_ns: 0,
+            launches: 0,
             cost_ns: 0,
             ended: Instant::now(),
         });
+        row.launches = *self.launches.get_mut();
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
-        if cpu >= 10_000_000 {
-            row.cost_ns = cpu;
+        let cost = cpu.saturating_add(self.launches.get_mut().saturating_mul(300_000_000));
+        if cost >= 10_000_000 {
+            row.cost_ns = cost;
             row.ended = Instant::now();
         }
         row.interval = self.interval;
@@ -377,6 +435,27 @@ impl Drop for PassCost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launched_children_charge_the_pass_even_without_thread_cpu() {
+        let pass = Pass::enter("launch_cost_contract", Duration::from_secs(1));
+        for _ in 0..3 {
+            note_launch();
+        }
+        assert_eq!(current_launches(), Some(3));
+        drop(pass);
+        let row = rows()
+            .into_iter()
+            .find(|row| row.name == "launch_cost_contract")
+            .unwrap();
+        assert!(row.cost_ns >= 900_000_000);
+        assert!(gap_for(row.name, row.interval, row.cost_ns, 0.08) > row.interval);
+        let wake = Pass::enter("worker_wake", Duration::from_secs(1));
+        note_launch();
+        assert_eq!(current_launches(), Some(1));
+        assert!(admit("worker_wake"));
+        drop(wake);
+    }
 
     #[test]
     fn small_demands_keep_their_cadence_and_heavy_arms_share_the_rest() {
@@ -418,6 +497,7 @@ mod tests {
         let context = Context(std::sync::Arc::new(PassCost {
             name,
             interval: Duration::from_secs(60),
+            launches: std::sync::atomic::AtomicU64::new(0),
             cpu: std::sync::atomic::AtomicU64::new(12_000_000),
         }));
         let helper = context.clone();
@@ -434,6 +514,7 @@ mod tests {
         drop(PassCost {
             name,
             interval: Duration::from_secs(60),
+            launches: std::sync::atomic::AtomicU64::new(0),
             cpu: std::sync::atomic::AtomicU64::new(1_000_000),
         });
         let row = rows().into_iter().find(|row| row.name == name).unwrap();

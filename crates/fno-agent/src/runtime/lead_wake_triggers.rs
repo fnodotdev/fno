@@ -789,6 +789,7 @@ fn projection_rows(questions_path: &Path, mode: &str, query: &Value) -> Result<V
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("projection door spawn failed: {e}"))?;
+    crate::runtime::arm_pass::note_launch();
     use std::io::Write as _;
     if let Some(stdin) = child.stdin.as_mut() {
         let _ = stdin.write_all(query.to_string().as_bytes());
@@ -905,7 +906,9 @@ fn dispatch_walk_detached(
         .stderr(std::process::Stdio::null())
         .process_group(0)
         .spawn();
-    spawned.map(|_| ()).map_err(|_| "walk-spawn-failed")
+    spawned
+        .map(|_| crate::runtime::arm_pass::note_launch())
+        .map_err(|_| "walk-spawn-failed")
 }
 
 /// The walk binary: this daemon's own executable, so a drift-retired
