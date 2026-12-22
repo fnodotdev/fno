@@ -161,9 +161,18 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let payload: String = conn
         .query_row("SELECT line FROM events LIMIT 1", [], |row| row.get(0))
         .unwrap();
-    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
-    assert_eq!(payload["data"]["harness"], "claude");
-    assert_eq!(payload["data"]["session_id"], "target-run");
+    #[derive(serde::Deserialize)]
+    struct ReviewIdentity {
+        harness: String,
+        session_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct ReviewRow {
+        data: ReviewIdentity,
+    }
+    let payload: ReviewRow = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload.data.harness, "claude");
+    assert_eq!(payload.data.session_id, "target-run");
 
     let stale = "0".repeat(40);
     refused(&rig.emit(&stale, "feature/x"), "head_sha");
