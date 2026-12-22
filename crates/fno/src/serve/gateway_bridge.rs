@@ -3,9 +3,8 @@
 //! queue. Each message is one awaited write, so a slow phone slows the
 //! socket read, and the server's newest-frame-wins map does the dropping.
 //!
-//! The device only watches. Its attach goes in at 0x0, which the server
-//! treats as an observer that resizes nothing, and every message past the
-//! read set is refused here and never reaches the mux.
+//! An attach at 0x0 resizes nothing. A device with terminal permission can
+//! link to one pane. Other writes use the act channel.
 
 use std::time::Duration;
 
@@ -98,8 +97,7 @@ enum Route {
     Forward,
     /// A second open. The mux drops a client that sends one.
     Reopen,
-    /// A write, and the capability it would need. No write is routed yet,
-    /// whatever the device holds.
+    /// A write outside the terminal link stream, and its capability.
     Write(Capability),
 }
 

@@ -395,7 +395,10 @@ fn launch(w: &World) -> ActRequest {
 #[tokio::test]
 async fn launch_allowed() {
     let w = World::new("act-launch");
-    let d = w.device(vec![Capability::Launch], "*");
+    let d = w.device(
+        vec![Capability::Launch],
+        &format!("folder:{}", w.scratch.home_cwd()),
+    );
     let req = launch(&w);
     let mut ch = w.open(&d).await;
     let reply = ch.act(&req).await.unwrap();
@@ -521,6 +524,7 @@ async fn approve_refused() {
         ],
         "*",
     );
+    let identity = pairing::device_id(&d.key.public);
     let mut ch = w.open(&d).await;
     for option in [1, 2] {
         assert!(
@@ -532,6 +536,17 @@ async fn approve_refused() {
         matches!(w.open(&d).await.act(&approve(3)).await.unwrap(), ActReply::Refused { reason } if reason.contains("approve"))
     );
     assert!(!w.scratch.0.join("calls").exists());
+    let audit = std::fs::read_to_string(w.home.remote_audit_jsonl()).unwrap();
+    let denied: Vec<Entry> = audit
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|e: &Entry| e.reason.as_deref() == Some("remote thread approval only permits deny"))
+        .collect();
+    assert_eq!(denied.len(), 2);
+    assert!(denied
+        .iter()
+        .all(|e| e.target.as_deref() == Some("q-permission")
+            && e.device.as_deref() == Some(identity.as_str())));
 }
 fn mux_target() -> GatewayTarget {
     GatewayTarget::Mux {
@@ -610,4 +625,121 @@ async fn terminal_refused() {
     assert!(std::fs::read_to_string(w.home.remote_audit_jsonl())
         .unwrap()
         .contains("terminal"));
+}
+
+#[tokio::test]
+async fn pane_approval_uses_published_keys_and_refuses_a_stale_prompt() {
+    use fno::proto::{self, AgentRow, AnswerOption, AnswerablePrompt, ClientMsg, ServerMsg};
+    let w = World::new("act-pane-approval");
+    let listener = tokio::net::UnixListener::bind(w.scratch.main_sock()).unwrap();
+    let mux = tokio::spawn(async move {
+        for stale in [false, true] {
+            let (mut listing, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                proto::read_msg::<_, ClientMsg>(&mut listing).await.unwrap(),
+                ClientMsg::Control {
+                    command: proto::ControlCommand::PaneLs,
+                    ..
+                }
+            ));
+            let pane = serde_json::from_value(serde_json::json!({"pane_id":1,"squad_id":1,"tab_id":1,"cwd":"/tmp","child_pid":42,"title":null})).unwrap();
+            proto::write_msg(&mut listing, &ServerMsg::PaneList { panes: vec![pane] })
+                .await
+                .unwrap();
+            drop(listing);
+            let (mut connection, _) = listener.accept().await.unwrap();
+            assert!(matches!(
+                proto::read_msg::<_, ClientMsg>(&mut connection)
+                    .await
+                    .unwrap(),
+                ClientMsg::Attach {
+                    rows: 0,
+                    cols: 0,
+                    ..
+                }
+            ));
+            let row = AgentRow {
+                pane_id: Some(1),
+                answerable: Some(AnswerablePrompt {
+                    prompt: "pick".into(),
+                    fingerprint: [7; 32],
+                    region_lines: 2,
+                    options: vec![AnswerOption {
+                        idx: "1".into(),
+                        label: "yes".into(),
+                        keystroke: b"pinned-option".to_vec(),
+                    }],
+                }),
+                ..Default::default()
+            };
+            let layout: ServerMsg = serde_json::from_value(serde_json::json!({"Layout":{"squads":[],"active_squad":1,"panes":[],"focus":1,"area":[24,80],"agents":[row]}})).unwrap();
+            proto::write_msg(&mut connection, &layout).await.unwrap();
+            if stale {
+                assert!(
+                    proto::read_msg::<_, ClientMsg>(&mut connection)
+                        .await
+                        .is_err(),
+                    "stale fingerprint writes no link or keys"
+                );
+            } else {
+                match proto::read_msg::<_, ClientMsg>(&mut connection)
+                    .await
+                    .unwrap()
+                {
+                    ClientMsg::Link(hello) => {
+                        assert_eq!(hello.identity, "pid:42");
+                        assert_eq!((hello.rows, hello.cols), (0, 0));
+                    }
+                    other => panic!("expected link, got {other:?}"),
+                }
+                match proto::read_msg::<_, ClientMsg>(&mut connection)
+                    .await
+                    .unwrap()
+                {
+                    ClientMsg::PaneAnswer {
+                        pane,
+                        fingerprint,
+                        region_lines,
+                        keystroke,
+                    } => {
+                        assert_eq!((pane, fingerprint, region_lines), (1, [7; 32], 2));
+                        assert_eq!(keystroke, b"pinned-option");
+                    }
+                    other => panic!("expected answer, got {other:?}"),
+                }
+                proto::write_msg(
+                    &mut connection,
+                    &ServerMsg::Notice {
+                        text: "answer sent".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+    });
+    let d = w.device(vec![Capability::Approve], "*");
+    let mut ch = w.open(&d).await;
+    for (id, fingerprint) in [("pane-current", [7; 32]), ("pane-stale", [8; 32])] {
+        let reply = ch
+            .act(&ActRequest {
+                id: id.into(),
+                act: GatewayAct::PaneAnswer {
+                    session: "main".into(),
+                    pane: 1,
+                    fingerprint,
+                    option: 1,
+                },
+            })
+            .await
+            .unwrap();
+        if id == "pane-current" {
+            assert!(matches!(reply, ActReply::Done { .. }));
+        } else {
+            assert!(
+                matches!(reply, ActReply::Refused { reason } if reason.contains("prompt changed"))
+            );
+        }
+    }
+    timeout(BOUND, mux).await.unwrap().unwrap();
 }

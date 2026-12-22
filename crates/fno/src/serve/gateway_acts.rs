@@ -131,9 +131,20 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
         Ok(target) => target,
         Err(reason) => return refused(reason),
     };
-    let Some(device) = pairing::live_device(home, id, pairing::now_unix()) else {
+    let Some(mut device) = pairing::live_device(home, id, pairing::now_unix()) else {
         return refused("device revoked");
     };
+    if matches!(prepared, GatewayAct::Launch(_) | GatewayAct::Stop { .. }) {
+        device.scopes.retain_mut(|scope| {
+            if let Scope::Folder(folder) = scope {
+                match std::fs::canonicalize(&*folder) {
+                    Ok(path) => *folder = path.to_string_lossy().into_owned(),
+                    Err(_) => return false,
+                }
+            }
+            true
+        });
+    }
     if let Err(e) = grant::decide(&device, cap, &target) {
         return refused(e);
     }
@@ -160,11 +171,14 @@ fn valid_id(id: &str) -> bool {
 }
 async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
     let (cap, target) = match &req.act {
-        GatewayAct::Launch(_) => (Capability::Launch, "launch".into()),
-        GatewayAct::Stop { .. } => (Capability::Launch, "stop".into()),
-        GatewayAct::PaneAnswer { .. } | GatewayAct::Approve { .. } => {
-            (Capability::Approve, "approval".into())
+        GatewayAct::Launch(launch) => (Capability::Launch, format!("folder:{}", launch.folder)),
+        GatewayAct::Stop { harness, session } => {
+            (Capability::Launch, format!("{harness}/{session}"))
         }
+        GatewayAct::PaneAnswer { session, pane, .. } => {
+            (Capability::Approve, format!("{session}/pane:{pane}"))
+        }
+        GatewayAct::Approve { item, .. } => (Capability::Approve, item.clone()),
         GatewayAct::Message {
             harness, session, ..
         } => (
@@ -192,6 +206,11 @@ async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
     audit::record(
         home,
         &match &reply {
+            ActReply::Refused { reason }
+                if reason == "remote thread approval only permits deny" =>
+            {
+                entry.refused(reason)
+            }
             ActReply::Refused { .. } => entry.refused("act refused"),
             ActReply::Unknown => entry.refused("outcome unknown"),
             _ => entry,
@@ -220,12 +239,17 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
             });
         }
         GatewayAct::Stop { harness, session } => {
-            let place = super::gateway::place_of(SessionKey {
+            let mut place = super::gateway::place_of(SessionKey {
                 harness: harness.clone(),
                 session_id: session.clone(),
                 subagent: None,
             })
             .await;
+            if let Some(place) = &mut place {
+                place.folder = std::fs::canonicalize(&place.folder)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+            }
             if place.is_none() {
                 return Err("stop target unavailable");
             }
