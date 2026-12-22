@@ -315,8 +315,8 @@ launch_flags = [
   "--no-daemon",
 ]
 # codex's `@` search inserts a bare path; an image rides its `--image` flag.
-# The thread lane carries no --image (passthrough below), so an image launch
-# needs `--as pane`; the spawn door says so.
+# The thread lane carries it onto the seed turn as a `localImage` input item
+# (app-server TurnStartParams, measured on codex-cli 0.179.0, 2026-12-21).
 composer_attach = { file = "path", image = "--image" }
 resume = "native-thread"
 # A codex thread lives on the SHARED `codex app-server daemon`, which owns it.
@@ -405,7 +405,7 @@ headless = "argv-add-dir"
 # paneless start.
 [harness.codex.thread]
 carries = ["model", "yolo", "permission_mode", "effort", "add_dir"]
-passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode"]
+passthrough = ["-c", "--config", "--add-dir", "-m", "--model", "--effort", "--permission-mode", "--image", "-i"]
 
 # Keys answer a codex PANE's prompt. A thread answers the app-server's
 # requestApproval by its request id (runtime/codex_approval.rs).
