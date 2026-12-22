@@ -189,13 +189,16 @@ pub fn switch(project: &Path, id: &str, on: bool) -> Result<(), ReadFailed> {
     .map(|_| ())
 }
 
-pub fn skill_count(plugin: &Plugin) -> usize {
-    std::fs::read_dir(Path::new(&plugin.install_path).join("skills"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().join("SKILL.md").is_file())
-        .count()
+pub fn skill_count(plugin: &Plugin) -> Option<usize> {
+    let entries = std::fs::read_dir(Path::new(&plugin.install_path).join("skills")).ok()?;
+    let mut count = 0;
+    for entry in entries {
+        let entry = entry.ok()?;
+        if entry.path().join("SKILL.md").is_file() {
+            count += 1;
+        }
+    }
+    Some(count)
 }
 
 #[cfg(test)]
