@@ -173,6 +173,7 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
                     super::gateway::place_of(SessionKey {
                         harness: harness.clone(),
                         session_id: session.clone(),
+                        subagent: None,
                     })
                     .await
                 },
@@ -196,6 +197,7 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
                         super::gateway::place_of(SessionKey {
                             harness: h.clone(),
                             session_id: s.clone(),
+                            subagent: None,
                         })
                         .await
                     }
