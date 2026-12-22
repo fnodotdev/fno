@@ -177,19 +177,11 @@ fn basic_help(words: &[&str]) -> Option<String> {
             };
             return Some(format!("Usage: fno doctor {command} {usage}\n"));
         }
-        ["config", "paths", "--help" | "-h"] => {
-            return Some(
-                "Usage: fno config paths <emit-shell|shell-stub|verify|handoff> [args]\n".into(),
-            );
-        }
-        ["config", command @ ("project" | "route"), "--help" | "-h"] => {
-            let usage = match *command {
-                "project" => "<init|resolve|map|sandbox> [args]",
-                "route" => "<ls|set|unset|env|inventory|init|settings> [args]",
-                _ => "<command> [args]",
-            };
-            let (_, note) = CONFIG.iter().find(|(name, _)| name == command)?;
-            return Some(format!("Usage: fno config {command} {usage}\n\n{note}\n"));
+        ["config", "project", "--help" | "-h"] => {
+            let (_, note) = CONFIG.iter().find(|(name, _)| *name == "project")?;
+            return Some(format!(
+                "Usage: fno config project <init|resolve|map|sandbox> [args]\n\n{note}\n"
+            ));
         }
         _ => None,
     }
