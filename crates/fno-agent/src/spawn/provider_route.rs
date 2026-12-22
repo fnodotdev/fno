@@ -375,12 +375,9 @@ impl From<&toml::Table> for RawRecord {
                 .get("tier_models")
                 .and_then(toml::Value::as_table)
                 .cloned(),
-            extra_env: table
-                .get("extra_env")
-                .and_then(toml::Value::as_table)
+            extra_env: block::<BTreeMap<String, toml::Value>>(table, "extra_env")
                 .into_iter()
-                .flat_map(|extra| extra.iter())
-                .filter_map(|(key, value)| scalar_string(value).map(|value| (key.clone(), value)))
+                .filter_map(|(key, value)| scalar_string(&value).map(|value| (key, value)))
                 .collect(),
             decl: ServerDecl::from_table(table),
         }
