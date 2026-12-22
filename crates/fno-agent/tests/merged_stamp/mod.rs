@@ -376,7 +376,10 @@ esac"#
             },
         );
         let git_script = if author == "dirty" {
-            "echo dirty"
+            r#"case "$*" in
+*ls-files*) ;;
+*) echo dirty ;;
+esac"#
         } else {
             r#"case "$*" in
 *porcelain*) ;;
@@ -424,10 +427,10 @@ esac"#
             assert!(decision.message.contains("open no PR"));
             let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
             let now_index = args.iter().position(|s| s == "--now").unwrap() + 1;
-            for minute in [32, 34, 36, 38] {
+            for minute in [35, 40, 45, 50] {
                 args[now_index] = format!("2026-06-05T00:{minute}:00Z");
                 let (_, next) = fire(&args.iter().map(String::as_str).collect::<Vec<_>>());
-                if minute == 38 {
+                if minute == 50 {
                     assert_eq!(next.termination_reason.as_deref(), Some("NoProgress"));
                 }
             }
