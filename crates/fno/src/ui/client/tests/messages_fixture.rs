@@ -320,9 +320,14 @@ async fn messages_reply_board_contracts() {
     assert_eq!(owners3[onit_i], Some(1), "{owners3:?}");
     assert_eq!(owners3[landed_i], Some(3), "{owners3:?}");
     // The shared row builder: a field no source holds prints nothing.
-    let mut rows2 = Vec::new();
-    super::super::feed_detail::info_row("x", None, &mut rows2);
-    assert!(rows2.is_empty());
+    let (mut rows2, mut values2) = (Vec::new(), Vec::new());
+    assert!(!super::super::feed_detail::field_entry(
+        "x",
+        None,
+        &mut rows2,
+        &mut values2
+    ));
+    assert!(rows2.is_empty() && values2.is_empty());
 
     // Audit gate: protects row navigation, receiver-first recipient choice,
     // exact reply prefill, and the tap hit map plus no-pane refusal. A cursor,

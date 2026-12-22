@@ -195,15 +195,28 @@ pub(crate) fn modal(view: &View, item: FeedItem) -> FeedDetailModal {
     }
 }
 
-/// The one label-and-value row builder both modals share: a value the
-/// source lacks prints nothing (the ruling that retired NOT RECORDED).
-pub(crate) fn info_row(label: &str, value: Option<String>, rows: &mut Vec<PopupRow>) {
-    if let Some(v) = value.filter(|v| !v.is_empty()) {
-        rows.push(PopupRow::Info {
-            label: label.to_string(),
-            value: v,
-        });
-    }
+/// The one label-and-value row builder both modals share. It pushes an
+/// enabled Entry, so the arrow keys reach every field, not only the rows that
+/// act, and the field's copyable value goes into `values` at the same target
+/// index. A value the source lacks prints nothing (the ruling that retired
+/// NOT RECORDED), and the return says whether a row landed.
+pub(crate) fn field_entry(
+    label: &str,
+    value: Option<String>,
+    rows: &mut Vec<PopupRow>,
+    values: &mut Vec<String>,
+) -> bool {
+    let Some(v) = value.filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    rows.push(PopupRow::Entry {
+        glyph: label.to_string(),
+        label: v.clone(),
+        hint: String::new(),
+        enabled: true,
+    });
+    values.push(v);
+    true
 }
 
 /// The modal's three parallel lists, grown together: the popup rows, and for
@@ -217,15 +230,12 @@ struct Parts {
 }
 
 impl Parts {
-    /// One recorded field the cursor can land on. It is an Entry row so the
-    /// arrow keys reach every field, not only the rows that act; it renders
-    /// as the same two columns an [`info_row`] does. An empty value prints
-    /// nothing.
+    /// One recorded field the cursor can land on, through the shared
+    /// [`field_entry`]. An empty value prints nothing.
     fn field(&mut self, label: &str, value: Option<String>) {
-        let Some(v) = value.filter(|v| !v.is_empty()) else {
-            return;
-        };
-        self.entry(label, v.clone(), FeedAction::Field, v);
+        if field_entry(label, value, &mut self.rows, &mut self.values) {
+            self.actions.push(FeedAction::Field);
+        }
     }
 
     /// One selectable target: its row, its action and its copyable value.
