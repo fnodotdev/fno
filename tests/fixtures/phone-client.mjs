@@ -30,7 +30,7 @@ async function fixture(blockedStorage=false){
   await flush();
   return {root,document,created,context,events,posts,replies,question};
 }
-const card=f=>f.document.getElementById('q-demo');
+const card=f=>f.document.getElementById('q-q-demo');
 const input=f=>walk(card(f),n=>n.tagName==='textarea');
 const button=(f,text)=>walk(card(f),n=>n.tagName==='button'&&n.textContent===text);
 const type=(f,text)=>{input(f).value=text;input(f).oninput();};
