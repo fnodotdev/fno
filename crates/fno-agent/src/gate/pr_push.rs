@@ -2161,9 +2161,9 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (5d) The scoped test-delta gate, the same `--scopes
     // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
-    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
-    // paths, so a branch that adds such a test passes the unscoped cap and
-    // dies only in CI without this. A malformed table refuses too: a cap
+    // Scope G3 caps net additions over plan/lead/review/pr_/eval paths, so a
+    // branch that exceeds its cap passes the unscoped cap and dies only in
+    // CI without this. A malformed table refuses too: a cap
     // that cannot be read is never read as no cap, and CI would refuse the
     // same branch one full round later.
     if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
