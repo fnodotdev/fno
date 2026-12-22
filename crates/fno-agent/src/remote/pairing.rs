@@ -248,6 +248,7 @@ pub enum Refusal {
     Revoked { device: String },
     UnknownDevice { device: String },
     OfferUnknown { device: String },
+    WrongListener { device: String },
     OfferUsed { device: String },
     OfferExpired { device: String },
 }
@@ -261,6 +262,9 @@ impl std::fmt::Display for Refusal {
                     f,
                     "device {device}: not paired and no pairing secret offered"
                 )
+            }
+            Refusal::WrongListener { device } => {
+                write!(f, "device {device}: gateway offers require the gateway")
             }
             Refusal::OfferUnknown { device } => {
                 write!(f, "device {device}: pairing secret matches no offer")
@@ -378,6 +382,21 @@ pub fn admit(
 ) -> Result<Device, Rejection> {
     let now = now_unix();
     let verdict = with_store(home, |s| {
+        if via == Transport::Door {
+            if let Ok(claim) = serde_json::from_slice::<PairClaim>(claim) {
+                if let Ok(secret) = URL_SAFE_NO_PAD.decode(claim.pair.as_bytes()) {
+                    let hash = secret_hash(&secret);
+                    if s.offers
+                        .iter()
+                        .any(|offer| offer.secret_sha256 == hash && offer.grant.is_some())
+                    {
+                        return Err(Refusal::WrongListener {
+                            device: device_id(key),
+                        });
+                    }
+                }
+            }
+        }
         let before = s.devices.clone();
         authorize(s, key, claim, now).map(|dev| (!before.contains(&dev), dev))
     });

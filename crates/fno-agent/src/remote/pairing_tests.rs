@@ -210,3 +210,21 @@ fn a_scope_covers_only_what_it_names() {
         assert!(bad.parse::<Scope>().is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn pairing_door_refuses_gateway_offer_without_consuming_it() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let now = now_unix();
+    let ticket = new_offer(&home, gateway(&[Capability::Observe], &["*"]), 600, now).unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    assert!(admit(&home, Transport::Door, &key.public, &offer.claim("phone")).is_err());
+    with_store(&home, |store| {
+        assert!(store.devices.is_empty());
+        assert!(store.offers[0].used_at.is_none());
+    })
+    .unwrap();
+    assert!(rows(&home)
+        .iter()
+        .any(|row| row.result == audit::Outcome::Refused));
+}
