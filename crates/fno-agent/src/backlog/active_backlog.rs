@@ -1713,25 +1713,37 @@ fn fanout_tick_command(fno_bin: &str, agent: Option<PathBuf>) -> tokio::process:
     }
 }
 
+fn fanout_wait(
+    last: Option<std::time::Instant>,
+    interval: u64,
+    now: std::time::Instant,
+) -> Duration {
+    last.map(|last| Duration::from_secs(interval.max(60)).saturating_sub(now.duration_since(last)))
+        .unwrap_or(Duration::ZERO)
+}
+
 async fn fanout_loop(
     targets: Arc<std::sync::Mutex<Vec<FanoutTarget>>>,
     fno_bin: String,
     shutdown: Arc<AtomicBool>,
 ) {
+    let mut completed = HashMap::new();
     loop {
         if shutdown.load(Ordering::SeqCst) {
             break;
         }
         let current = targets.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let interval = Duration::from_secs(
-            current
-                .iter()
-                .map(|t| t.interval_seconds)
-                .min()
-                .unwrap_or(60)
-                .max(60),
-        );
-        for target in current {
+        completed.retain(|project, _| current.iter().any(|target| &target.project == project));
+        for target in &current {
+            if !fanout_wait(
+                completed.get(&target.project).copied(),
+                target.interval_seconds,
+                std::time::Instant::now(),
+            )
+            .is_zero()
+            {
+                continue;
+            }
             if shutdown.load(Ordering::SeqCst) {
                 return;
             }
@@ -1743,7 +1755,20 @@ async fn fanout_loop(
                     target.project
                 );
             }
+            completed.insert(target.project.clone(), std::time::Instant::now());
         }
+        let now = std::time::Instant::now();
+        let interval = current
+            .iter()
+            .map(|target| {
+                fanout_wait(
+                    completed.get(&target.project).copied(),
+                    target.interval_seconds,
+                    now,
+                )
+            })
+            .min()
+            .unwrap_or(Duration::from_secs(60));
         sleep_interruptible(interval, &shutdown).await;
     }
 }
@@ -2338,6 +2363,16 @@ mod tests {
     /// The supervisor updates one shared loop and stops it when no sinks remain.
     #[tokio::test]
     async fn the_supervisor_pass_updates_and_stops_fanout_loops() {
+        let now = std::time::Instant::now();
+        assert_eq!(fanout_wait(None, 90, now), Duration::ZERO);
+        assert_eq!(
+            fanout_wait(Some(now), 90, now + Duration::from_secs(60)),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            fanout_wait(Some(now), 5, now + Duration::from_secs(60)),
+            Duration::ZERO
+        );
         let parse = |json: &[u8]| -> Vec<FanoutTarget> { serde_json::from_slice(json).unwrap() };
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut tasks: FanoutTasks = HashMap::new();
