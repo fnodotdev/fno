@@ -332,12 +332,12 @@ fn glm_base_url() -> String {
         .expect("model_reach.toml carries the zai anthropic endpoint")
 }
 
-fn glm_key_argv(w: &Wizard, item: &str) -> Vec<String> {
+fn glm_key_argv(account_id: &str, item: &str) -> Vec<String> {
     vec![
         "config".into(),
         "accounts".into(),
         "add".into(),
-        w.id.clone(),
+        account_id.into(),
         "--harness".into(),
         "claude".into(),
         "--auth".into(),
@@ -412,28 +412,34 @@ impl ConnectionsView {
         {
             return Err("enter at least one key, secret, token or password".into());
         }
-        let mut items = std::collections::BTreeMap::new();
+        let mut env = Vec::new();
         for (name, value) in &w.env_values {
-            if secret_env_name(name) && !value.is_empty() {
-                let item = write_api_key(&w.id, name, value)?;
-                items.insert(name.clone(), item);
+            if value.is_empty() {
+                continue;
             }
+            let value = if secret_env_name(name) {
+                let item = write_api_key(&w.id, name, value)?;
+                format!("${{KEYCHAIN:{item}}}")
+            } else {
+                value.clone()
+            };
+            env.push((name.clone(), value));
         }
-        catalog_key_argv(w, provider, &items)
+        Ok(catalog_key_argv(&w.id, provider, &w.model, &env))
     }
 }
 
 fn catalog_key_argv(
-    w: &Wizard,
+    account_id: &str,
     provider: &str,
-    items: &std::collections::BTreeMap<String, String>,
-) -> Result<Vec<String>, String> {
-    let model = &w.model;
+    model: &str,
+    env: &[(String, String)],
+) -> Vec<String> {
     let mut argv = vec![
         "config".into(),
         "accounts".into(),
         "add".into(),
-        w.id.clone(),
+        account_id.into(),
         "--harness".into(),
         "opencode".into(),
         "--auth".into(),
@@ -442,21 +448,10 @@ fn catalog_key_argv(
         "--route".into(),
         format!("{provider}/{model}"),
     ];
-    for (name, value) in &w.env_values {
-        if value.is_empty() {
-            continue;
-        }
-        let value = if secret_env_name(name) {
-            let item = items
-                .get(name)
-                .ok_or_else(|| format!("Keychain item for {name} was not written"))?;
-            format!("${{KEYCHAIN:{item}}}")
-        } else {
-            value.clone()
-        };
+    for (name, value) in env {
         argv.extend(["--env".into(), format!("{name}={value}")]);
     }
-    Ok(argv)
+    argv
 }
 
 /// The model ids a local server reports, read with a short-bound curl. An
@@ -1826,7 +1821,7 @@ impl ConnectionsView {
                 return ConnIntent::Redraw;
             }
         };
-        ConnIntent::Run(glm_key_argv(&w, &item))
+        ConnIntent::Run(glm_key_argv(&w.id, &item))
     }
 
     fn move_sel(&mut self, delta: isize) -> ConnIntent {
@@ -3930,11 +3925,14 @@ mod tests {
             .cloned()
             .unwrap();
         v.wizard.as_mut().unwrap().model = selected_model;
-        let items = std::collections::BTreeMap::from([(
-            "XAI_API_KEY".to_string(),
-            "fno-xai-XAI_API_KEY".to_string(),
-        )]);
-        let argv = catalog_key_argv(v.wizard.as_ref().unwrap(), "xai", &items).unwrap();
+        let env = vec![
+            (
+                "XAI_API_KEY".to_string(),
+                "${KEYCHAIN:fno-xai-XAI_API_KEY}".to_string(),
+            ),
+            ("AWS_REGION".to_string(), "us-west-2".to_string()),
+        ];
+        let argv = catalog_key_argv("xai", "xai", "grok-4-mini", &env);
         assert_eq!(
             argv[3..],
             [
@@ -4131,7 +4129,7 @@ mod tests {
             local: None,
             base_url: String::new(),
         };
-        let argv = glm_key_argv(&wizard, "fno-glm-account-ANTHROPIC_API_KEY");
+        let argv = glm_key_argv(&wizard.id, "fno-glm-account-ANTHROPIC_API_KEY");
         assert_eq!(argv[0..3], ["config", "accounts", "add"]);
         assert!(argv.contains(&"api_key".to_string()));
         assert!(argv.iter().any(|a| a.contains("ANTHROPIC_BASE_URL=")));
