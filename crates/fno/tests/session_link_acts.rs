@@ -153,7 +153,20 @@ async fn message_allowed() {
     assert_eq!(ch.act(&req).await.unwrap(), reply);
     let calls = std::fs::read_to_string(w.scratch.0.join("calls")).unwrap();
     assert_eq!(calls.lines().filter(|s| *s == "send").count(), 1);
-    assert!(calls.contains(&format!("device-{}", pairing::device_id(&d.key.public))));
+    let sender = format!("device-{}", pairing::device_id(&d.key.public));
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "agents",
+            "mail",
+            "send",
+            "--from-name",
+            sender.as_str(),
+            "--",
+            "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+            "private-text",
+        ]
+    );
     let mut changed = req;
     changed.act = GatewayAct::Message {
         harness: "claude".into(),
