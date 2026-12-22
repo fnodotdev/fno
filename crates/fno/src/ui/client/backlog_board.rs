@@ -967,11 +967,10 @@ fn flow_line(flow: &Value) -> String {
 }
 
 /// The persistent filter bar's cells: Search, Status, Type, Priority,
-/// Milestone (the epic set), Labels, then Project and Lead when set.
+/// Milestone (the epic set), Labels, then Project or Scope and Lead.
 /// Cells join with ` │ ` and the caller wraps them by width. When no node
 /// carries a tag, the Labels cell says so.
 pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TLine> {
-    let _ = w;
     let mut cells: Vec<(&str, String)> = Vec::new();
     let q = b.query.q.as_deref().unwrap_or("any");
     match find_input(b) {
@@ -997,10 +996,17 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
     } else {
         cells.push(("Labels", labels));
     }
-    if !set("project").is_empty() || !set("lead").is_empty() {
+    // An explicit project replaces the scope latched at mux startup.
+    let scoped = matches!(
+        b.inputs.as_ref().map(|inputs| &inputs.scope),
+        Some(crate::backlog_view::BoardScope::Projects(_))
+    );
+    if scoped && b.query.sets.get("project").is_none_or(Vec::is_empty) {
+        cells.push(("Scope", board.scope.clone()));
+    } else {
         cells.push(("Project", set("project")));
-        cells.push(("Lead", set("lead")));
     }
+    cells.push(("Lead", set("lead")));
     let mut lines: Vec<TLine> = Vec::new();
     let mut line = TLine::plain(String::new());
     let mut used = 0usize;
