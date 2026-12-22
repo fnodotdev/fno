@@ -9,7 +9,7 @@ struct DeadlineDecision {
 
 #[test]
 fn stuck_read_is_unknown_and_completed_read_cancels_deadline() {
-    const CHILD: &str = "FNO_LEAD_DEADLINE_TEST_CHILD";
+    const CHILD: &str = "FNO_TEST_LEAD_DEADLINE_CHILD";
     if let Ok(mode) = std::env::var(CHILD) {
         let deadline = LeadDeadline::with_limit(Duration::from_millis(40));
         deadline.mark("history");
