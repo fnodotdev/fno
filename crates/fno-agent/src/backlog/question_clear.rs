@@ -1581,7 +1581,7 @@ fn applied_answer(req: &ClearRequest, qid: &str) -> Option<(String, String)> {
     let (asked, _) = crate::question_intake::question_rows(&req.index_path);
     let item = asked
         .get(qid)
-        .and_then(|row| crate::attention::item_from_question_row(row.pointer("/data")?, ""));
+        .and_then(|row| crate::attention::question_item(row.pointer("/data")?, ""));
     let text = crate::attention_reply::render_answer_text(
         item.as_ref(),
         answer.option,

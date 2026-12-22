@@ -489,11 +489,15 @@ fn strip_marker_bracket(line: &str) -> &str {
     }
 }
 
+pub(crate) fn question_item(row: &Value, ts: &str) -> Option<AttentionItem> {
+    item_from_question_row(row, ts)
+}
+
 /// Build one item from an `operator_question` row (`data` fields read
 /// envelope-agnostically). `data.context`, when present, carries the
 /// structured context fields the Rust intake writes (wave 3); bare
 /// `options` strings arrive without `next`/`pros`/`cons` and read not-ready.
-pub(crate) fn item_from_question_row(row: &Value, ts: &str) -> Option<AttentionItem> {
+fn item_from_question_row(row: &Value, ts: &str) -> Option<AttentionItem> {
     let qid = str_field(row, "question_id")?;
     let question = str_field(row, "question").unwrap_or("");
     let title = display_title(question);
