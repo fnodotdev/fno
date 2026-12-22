@@ -1329,7 +1329,7 @@ jobs:
           cargo test --test agent_launcher_client_e2e
           --test process_admission_e2e --test script_api_e2e
           --test workspace_persistence_e2e --test client_e2e
-          --test multiclient_e2e --test proto_socket
+          --test multiclient_e2e --test proto_socket --test session_link_contract
           --test idle_reaper_e2e --test mux_config_e2e --test keymap_e2e
           --test mux_restore_shell_cwd_e2e --test cli_registry
           --test test_owned_keeper_reap --test agent_launcher_journey
