@@ -934,6 +934,7 @@ fn a_generated_question_file_is_admitted() {
 
 #[test]
 fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
     let home = tmp_home("visual-taste");
     let root = tmp_root("visual-taste");
     for (title, visual) in [
@@ -944,6 +945,8 @@ fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
         ("How does the new page look in PR 1585?", true),
         ("Should PR 1585 call it Mods or Extensions?", false),
         ("Does this wording sound right?", false),
+        ("Does this wording look right in PR 1585?", false),
+        ("Should I look up a new name for PR 1585?", false),
     ] {
         let question = QUESTION_FILE
             .replace("recommend: 1", "recommend: 1\nclass: taste")

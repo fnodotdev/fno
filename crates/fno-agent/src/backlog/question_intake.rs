@@ -382,6 +382,9 @@ fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
         return true;
     }
     let t = title.to_ascii_lowercase();
+    if asks_about_words(&t) {
+        return false;
+    }
     let visual = [
         "visual hold",
         "visual approval",
@@ -390,15 +393,31 @@ fn asks_visual_approval(subject: Option<&str>, title: &str) -> bool {
         "looks right",
         "look good",
         "looks good",
-        " look",
-        "looks",
         "appearance",
         "layout",
         "screenshot",
     ]
     .iter()
     .any(|w| t.contains(w));
-    visual && names_a_pr(&t)
+    (visual || (t.starts_with("how ") && t.contains("look"))) && names_a_pr(&t)
+}
+
+fn asks_about_words(title: &str) -> bool {
+    let words: Vec<_> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    ["wording", "name", "names", "call"]
+        .iter()
+        .any(|word| words.contains(word))
+        && ![
+            "page",
+            "screen",
+            "layout",
+            "color",
+            "font",
+            "appearance",
+            "screenshot",
+        ]
+        .iter()
+        .any(|word| words.contains(word))
 }
 
 fn node_pr_touches_paint(req: &IntakeRequest) -> bool {
@@ -1020,10 +1039,11 @@ with why_user: <class> in the question file.",
         answer.exit_code = 2;
         return answer;
     }
-    let visual = asks_visual_approval(
-        req.subject.as_deref(),
-        &title_of(&req.question, &parsed.title),
-    ) || (parsed.class.trim() == "taste" && node_pr_touches_paint(req));
+    let title = title_of(&req.question, &parsed.title).to_ascii_lowercase();
+    let visual = asks_visual_approval(req.subject.as_deref(), &title)
+        || (parsed.class.trim() == "taste"
+            && !asks_about_words(&title)
+            && node_pr_touches_paint(req));
     if visual
         && !req.images.is_empty()
         && req
