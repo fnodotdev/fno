@@ -357,7 +357,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.eval_events.enabled"),
-        reader: Some("fno-agent evals events"),
+        reader: Some("fno agent internal evals evals events"),
     },
     ArmSpec {
         arm: "usage_events",
@@ -365,7 +365,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.usage_events.enabled"),
-        reader: Some("fno-agent evals events --usage"),
+        reader: Some("fno agent internal evals evals events --usage"),
     },
     ArmSpec {
         arm: "usage_report",

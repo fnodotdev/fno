@@ -19,7 +19,6 @@ docs/architecture/provider-cap-failover.md	1
 docs/config.example.toml	4
 docs/configuration-guide.md	4
 docs/guides/how-done-is-decided.md	2
-docs/loops.md	2
 docs/state-root-inventory.md	1
 docs/telemetry.md	1
 docs/test-audit/scopes.tsv	1

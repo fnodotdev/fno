@@ -34,8 +34,8 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `attention` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
 | `heal` | `launchd:sh.fno.pr-watcher` | 600 | `auto_heal.enabled` | `pr_heal_tick` | `fno do pr watch status` |
 | `otlp_export` | `daemon` | 300 | `telemetry.otlp.enabled` | `control_plane_tick` | `fno agent feed --otlp` |
-| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno-agent evals events` |
-| `usage_events` | `daemon` | 300 | `telemetry.usage_events.enabled` | `control_plane_tick` | `fno-agent evals events --usage` |
+| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events` |
+| `usage_events` | `daemon` | 300 | `telemetry.usage_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events --usage` |
 | `usage_report` | `daemon` | 3600 | `telemetry.usage_report.enabled` | `control_plane_tick` | `fno doctor telemetry status` |
 | `evals` | `daemon` | 60 | always | `control_plane_tick` | `fno agent loops table` |
 | `pane_loop` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
@@ -164,11 +164,11 @@ Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in th
 
 ### eval_events
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno-agent evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
 
 ### usage_events
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno-agent evals events --usage`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_events.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events --usage`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_events.enabled true`.
 
 ### usage_report
 
