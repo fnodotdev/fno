@@ -808,6 +808,9 @@ pub(super) fn read_pr_info(
     // the emitted review_coverage row). The local attestation axis reads the
     // project rotations plus the global journal's slug-scoped mirrors; any
     // git failure answers not-tiled and today's rule stands alone.
+    let pinned_identity =
+        node_pr_repo.map(|slug| format!("github.com/{}", slug.trim_start_matches("github.com/")));
+    let repo_slug = pinned_identity.as_deref().unwrap_or(repo_slug);
     let events_text = review_journal_text(events_path, global_events_path, repo_slug);
     let mut tiling = compute_range_tiling(
         git_bin,
@@ -1000,9 +1003,14 @@ pub(super) fn read_pr_info(
     // scan filters on the number; the events file is project-wide) stands
     // in, so a re-read from a manifest-less cwd classifies against the
     // historical author instead of landing every local verdict Unmeasured.
-    let carried_author = author_session
-        .map(str::to_string)
-        .or_else(|| carry_author_session_forward(&events_text, number));
+    let carried_author = author_session.map(str::to_string).or_else(|| {
+        carry_author_session_forward(
+            &events_text,
+            number,
+            repo_slug,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        )
+    });
     let author_session = carried_author.as_deref();
     let (
         latest_review_ts,

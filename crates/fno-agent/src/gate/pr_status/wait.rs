@@ -879,7 +879,8 @@ impl WaitCall<'_> {
         let on_red = |payload: &Value| {
             step.set("the red-run cancel");
             let head = payload.get("head").and_then(Value::as_str).unwrap_or("");
-            cancel_in_flight("gh", cwd, pr, head)
+
+            cancel_in_flight("gh", cwd, pr, head, self.slug_override.as_deref())
         };
         wait_status(
             pr,
@@ -1023,7 +1024,17 @@ pub(crate) fn cancel_in_flight(
     cwd: &Path,
     pr: u64,
     head: &str,
+    repo: Option<&str>,
 ) -> Option<Vec<String>> {
+    if let (Some(asked), Some(local)) = (repo, super::cache::git_slug(cwd)) {
+        if !crate::backlog::pr_link::same_repo_slug(
+            asked,
+            &local,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        ) {
+            return Some(Vec::new());
+        }
+    }
     let short: String = head.chars().take(8).collect();
     // pr.cancel_red_run = false leaves the runs in flight everywhere: the
     // wait reads the red verdict as final and cancels nothing (a sharded

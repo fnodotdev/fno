@@ -831,3 +831,32 @@ fn rerun_recovery_reads_each_earlier_attempt_by_number() {
         ]
     );
 }
+
+#[test]
+fn a_foreign_checkout_read_carries_no_local_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let probe = FakeGh::from_fixture("green_settled");
+    let (_, payload, _) = status_payload(&probe, dir.path(), 42, None, "Owner/Repo", None, None);
+    assert_eq!(payload["verdict"], "green");
+    assert_eq!(payload["ready"], false);
+    assert_eq!(payload["ready_blockers"], json!(["foreign_checkout"]));
+    assert!(payload["merge_authority"].is_null());
+    assert!(payload["merge_execution"].is_null());
+    assert_eq!(payload["review_coverage"]["coverage"], "not_asked");
+}

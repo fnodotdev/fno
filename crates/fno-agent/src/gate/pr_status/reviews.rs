@@ -451,12 +451,13 @@ fn shape_review_coverage(data: &Value, head: Option<&str>, approval_satisfies: b
 }
 
 /// Latest `review_coverage` data for a PR across both journals: the project
-/// log unscoped, the global log scoped by the repo slug. Newest ts wins; a
+/// and global logs scoped by the repo slug. Newest ts wins; a
 /// same-ts tie takes the SAFER word (the uncovered one).
-fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Value>, String) {
+fn latest_coverage_row(cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Value>, String) {
     // A row for this PR carries its number's digits; the substring test
     // skips the JSON parse of every other PR's rows on each status read.
     let pr_digits = pr.to_string();
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
     let scan = |journal: &Path, repo_scope: Option<&str>| -> (Option<Value>, String) {
         let text = crate::event_store::journal_text(journal, &["review_coverage"]);
         let mut latest: Option<Value> = None;
@@ -479,8 +480,14 @@ fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<V
                 continue;
             }
             if let Some(slug) = repo_scope {
-                if data.get("repo").and_then(Value::as_str) != Some(slug) {
-                    continue;
+                if let Some(recorded) = data.pointer("/repo").and_then(Value::as_str) {
+                    if !crate::backlog::pr_link::same_repo_slug(
+                        recorded.trim_start_matches("github.com/"),
+                        slug.trim_start_matches("github.com/"),
+                        &aliases,
+                    ) {
+                        continue;
+                    }
                 }
             }
             latest = Some(data);
@@ -492,7 +499,7 @@ fn latest_coverage_row(_cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<V
         }
         (latest, latest_ts)
     };
-    let (mut best, mut best_ts) = scan(&inputs.project_events, None);
+    let (mut best, mut best_ts) = scan(&inputs.project_events, Some(inputs.repo_slug.as_str()));
     let (other, other_ts) = scan(&inputs.global_events, Some(inputs.repo_slug.as_str()));
     let covered = |v: &Option<Value>| {
         v.as_ref()

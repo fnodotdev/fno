@@ -91,3 +91,19 @@ fn every_golden_table_row_derives_its_expected_word() {
         assert_eq!(shaped["review_state"], *expected, "{}", row["name"]);
     }
 }
+
+#[test]
+fn a_same_number_coverage_row_of_another_repo_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.jsonl");
+    let global = dir.path().join("global.jsonl");
+    let mut inputs =
+        resolve_review_inputs(dir.path(), Some(&project), Some(&global), None, None, None);
+    inputs.repo_slug = "github.com/Docs/Repo".into();
+    std::fs::write(&project, concat!(
+        "{\"type\":\"review_coverage\",\"ts\":\"1\",\"data\":{\"pr\":469,\"repo\":\"github.com/Docs/Repo\",\"coverage\":\"uncovered\"}}\n",
+        "{\"type\":\"review_coverage\",\"ts\":\"2\",\"data\":{\"pr\":469,\"repo\":\"github.com/Code/Repo\",\"coverage\":\"covered\"}}\n",
+    )).unwrap();
+    let (row, _) = latest_coverage_row(dir.path(), &inputs, 469);
+    assert_eq!(row.unwrap()["coverage"], "uncovered");
+}
