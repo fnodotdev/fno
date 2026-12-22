@@ -1074,7 +1074,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
     let mut bar = div()
         .id("chat-attachment-drop")
         .on_drop(cx.listener(|root, paths: &gpui::ExternalPaths, _, cx| {
-            if let Some(path) = paths.paths().first() {
+            for path in paths.paths() {
                 root.attach_chat_path(path.clone(), cx);
             }
         }))
@@ -1085,6 +1085,17 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
         .py_2()
         .rounded(px(8.0))
         .bg(rgb(p.raised));
+    for (index, att) in root.chat.draft.files().iter().enumerate() {
+        bar = bar.child(
+            clickable(
+                format!("chat-file-{index}").into(),
+                Action::RemoveChatFile(index),
+                p,
+                cx,
+            )
+            .child(format!("{}  ×", att.label())),
+        );
+    }
     if let Some(att) = root.chat.draft.attachment() {
         bar = bar.child(
             div()
@@ -1093,7 +1104,11 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
                 .items_center()
                 .gap_1()
                 .text_color(rgb(p.muted))
-                .child(att.label()),
+                .child(att.label())
+                .child(
+                    clickable("chat-image-remove".into(), Action::RemoveChatImage, p, cx)
+                        .child("×"),
+                ),
         );
     }
     if let Some(pop) = root.chat.skill_view().and_then(|v| {

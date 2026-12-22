@@ -134,6 +134,8 @@ pub enum Action {
     Copy(String),
     SendChat,
     AttachChat,
+    RemoveChatFile(usize),
+    RemoveChatImage,
     /// Move the open question's pick to one row.
     PickChoice(usize),
     /// Answer the open question with the picked row.
@@ -195,6 +197,8 @@ fn click_id(action: &Action) -> &'static str {
         Action::Copy(_) => "copy",
         Action::SendChat => "send_chat",
         Action::AttachChat => "attach_chat",
+        Action::RemoveChatFile(_) => "remove_chat_file",
+        Action::RemoveChatImage => "remove_chat_image",
         Action::PickChoice(_) => "pick_choice",
         Action::AnswerChoice => "answer_choice",
         Action::SubmitLaunch => "submit_launch",
@@ -1386,6 +1390,14 @@ impl Root {
             }
             Action::SendChat => self.submit_chat(cx),
             Action::AttachChat => self.pick_chat_attachment(cx),
+            Action::RemoveChatFile(index) => {
+                self.chat.draft.remove_file(index);
+                self.chat_moved(cx);
+            }
+            Action::RemoveChatImage => {
+                self.chat.draft.take_attachment();
+                self.chat_moved(cx);
+            }
             Action::PickChoice(i) => {
                 // A second click on the picked row answers with it.
                 if self.chat.pick == i {
@@ -1766,44 +1778,6 @@ impl Root {
         // the current match by identity.
         self.find_rescan(cx);
         cx.notify();
-    }
-
-    /// Send the draft as the TUI reply path does: a paste addressed to the
-    /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing. The draft leaves
-    /// the composer only after the pane resolved, so a refused send keeps it.
-    fn submit_chat(&mut self, cx: &mut Context<Self>) {
-        if self.chat.closed.is_some() {
-            return;
-        }
-        let attach_now = self.chat.draft.attachment().cloned();
-        if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
-            return;
-        }
-        let Some(key) = self.chat.key.clone() else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let Some(((pane, identity), link)) = chat::target_pane(self, &key).zip(self.link.clone())
-        else {
-            self.say(Self::PANE_SEND_REFUSAL.into(), cx);
-            return;
-        };
-        let attachment = self.chat.draft.take_attachment();
-        let text = self.chat.draft.take();
-        let sent = text.clone();
-        self.deliver_feedback(
-            pane,
-            identity,
-            link,
-            text,
-            attachment,
-            key.harness.clone(),
-            cx,
-        );
-        if !sent.is_empty() {
-            self.chat.pending.push(sent);
-        }
     }
 
     /// Answer the open question with the picked row. Where the mux already

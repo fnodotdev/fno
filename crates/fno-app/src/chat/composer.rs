@@ -45,6 +45,7 @@ pub struct Draft {
     marked: Option<Range<usize>>,
     /// The pasted image, held until the send.
     attachment: Option<Attachment>,
+    files: Vec<Attachment>,
     /// Bumped on every text change, so a stored layout can tell it is stale.
     revision: u64,
 }
@@ -65,7 +66,11 @@ impl Draft {
     /// Attach the clipboard's image. The draft holds one image, so a second
     /// paste replaces it: the newer paste is the one the user means.
     pub fn attach(&mut self, image: Attachment) {
-        self.attachment = Some(image);
+        if image.path.is_some() {
+            self.files.push(image);
+        } else {
+            self.attachment = Some(image);
+        }
         self.revision += 1;
     }
 
@@ -78,6 +83,22 @@ impl Draft {
     pub fn take_attachment(&mut self) -> Option<Attachment> {
         self.revision += 1;
         self.attachment.take()
+    }
+
+    pub fn files(&self) -> &[Attachment] {
+        &self.files
+    }
+
+    pub fn remove_file(&mut self, index: usize) {
+        if index < self.files.len() {
+            self.files.remove(index);
+            self.revision += 1;
+        }
+    }
+
+    pub fn take_files(&mut self) -> Vec<Attachment> {
+        self.revision += 1;
+        std::mem::take(&mut self.files)
     }
 
     pub fn marked(&self) -> Option<Range<usize>> {
@@ -112,6 +133,7 @@ impl Draft {
         self.reversed = false;
         self.marked = None;
         self.attachment = None;
+        self.files.clear();
         self.revision += 1;
         std::mem::take(&mut self.text)
     }
@@ -279,7 +301,9 @@ impl Draft {
 
     pub fn backspace(&mut self) {
         if self.text.is_empty() {
-            if self.attachment.is_some() {
+            if self.files.pop().is_some() {
+                self.revision += 1;
+            } else if self.attachment.is_some() {
                 self.attachment = None;
                 self.revision += 1;
             }
@@ -441,14 +465,17 @@ mod tests {
     fn an_attachment_rides_until_the_send_spends_it() {
         let mut d = Draft::default();
         assert!(d.attachment().is_none());
-        d.attach(Attachment::file(std::path::PathBuf::from(
-            "/tmp/design notes.pdf",
-        )));
-        assert_eq!(d.attachment().unwrap().label(), "design notes.pdf");
+        for name in ["one.pdf", "two.png", "three.xyz"] {
+            d.attach(Attachment::file(std::path::PathBuf::from(name)));
+        }
+        assert_eq!(d.files().len(), 3);
+        d.remove_file(1);
         assert_eq!(
-            d.take_attachment().unwrap().path.unwrap().to_str(),
-            Some("/tmp/design notes.pdf")
+            d.files().iter().map(Attachment::label).collect::<Vec<_>>(),
+            ["one.pdf", "three.xyz"]
         );
+        assert_eq!(d.take_files().len(), 2);
+        assert!(d.files().is_empty());
         d.attach(png());
         assert!(d.attachment().is_some());
         d.replace_selection("look");
