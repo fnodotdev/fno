@@ -898,6 +898,68 @@ fn command_text(message: &TranscriptMessage) -> Option<(&str, &str)> {
     Some((xml_block(text, "<command-name>", "</command-name>")?, text))
 }
 
+pub(crate) struct LineCall {
+    pub kind: InvocationKind,
+    pub name: String,
+    pub args: String,
+}
+
+pub(crate) fn typed_command(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    if !(text.starts_with("<command-message>") || text.starts_with("<command-name>")) {
+        return None;
+    }
+    let name = xml_block(text, "<command-name>", "</command-name>")?;
+    let name = name.strip_prefix('/')?;
+    let args = xml_block(text, "<command-args>", "</command-args>").unwrap_or("");
+    Some((name, args))
+}
+
+pub(crate) fn calls_on_line(line: &str) -> Vec<LineCall> {
+    let Ok(parsed) = serde_json::from_str::<TranscriptLine>(line) else {
+        return Vec::new();
+    };
+    if parsed.is_sidechain == Some(true) || parsed.is_meta == Some(true) {
+        return Vec::new();
+    }
+    let Some(message) = parsed.message else {
+        return Vec::new();
+    };
+    let mut calls = Vec::new();
+    match message.content {
+        Some(MessageContent::Text(text)) if parsed.kind == Some(LineKind::User) => {
+            if let Some((name, args)) = typed_command(&text) {
+                calls.push(LineCall {
+                    kind: InvocationKind::Command,
+                    name: name.to_string(),
+                    args: args.to_string(),
+                });
+            }
+        }
+        Some(MessageContent::Blocks(blocks)) if parsed.kind == Some(LineKind::Assistant) => {
+            for block in blocks {
+                if block.kind != Some(BlockKind::ToolUse) || block.name.as_deref() != Some("Skill")
+                {
+                    continue;
+                }
+                let Some(ToolInput::Args(args)) = block.input else {
+                    continue;
+                };
+                let Some(name) = args.skill.filter(|name| !name.is_empty()) else {
+                    continue;
+                };
+                calls.push(LineCall {
+                    kind: InvocationKind::Skill,
+                    name,
+                    args: args.args.unwrap_or_default(),
+                });
+            }
+        }
+        _ => {}
+    }
+    calls
+}
+
 /// The kind=skill slice of [`invocations_from_transcript`]: the `input.skill`
 /// id of each Skill `tool_use` block, in transcript order.
 fn skills_from_transcript(lines: &[&str]) -> Vec<String> {
