@@ -450,7 +450,7 @@ enum Role {
     /// tree: refused by name, pointing at the reader, before the Python
     /// fallback answers with typer's near-miss guess.
     MailWrongCommand(String),
-    /// `fno config paths <native-command>`: the native paths command. Args from the
+    /// `fno config doctor --paths <native-command>`: the native paths command. Args from the
     /// command name onward; the worker's --paths-exec lane answers, the other
     /// paths commands still forward to Python (one command per PR,
     /// d-450caaeb).
@@ -3350,7 +3350,7 @@ mod tests {
             Role::PluginsCli(os(&["-J", "ls"]))
         );
         assert_ne!(
-            decide_role(&os(&["config", "plugins", "claude"]), false),
+            decide_role(&os(&["config", "plugin", "claude"]), false),
             Role::PluginsCli(os(&["claude"]))
         );
         // The project group is native whole, under both spellings.

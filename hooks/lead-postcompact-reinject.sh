@@ -98,7 +98,7 @@ Read this file: ${BRIEF}"
 # The canon doc the PreCompact hook wrote, then this team's FAQ entries. Both
 # degrade to no line: no resolvable doc, no FAQ entry, never a failed hook.
 if [[ -n "$TEAM_SCOPE" ]]; then
-    CANON_PATH="$(fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
+    CANON_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
     if [[ -n "$CANON_PATH" && -f "$CANON_PATH" ]]; then
         # The opener rotates like a spinner word, picked by the doc's recall
         # word, so the line never reads as boilerplate the lead skims past.

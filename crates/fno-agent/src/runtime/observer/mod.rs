@@ -1093,7 +1093,7 @@ fn read_scratch_cost(scratch: &Path) -> f64 {
 }
 
 /// `_write_workdir_settings` (cli.py:911): preventive isolation - redirect
-/// all mutable fno config paths into the scratch worktree's own throwaway
+/// all mutable fno config doctor --paths into the scratch worktree's own throwaway
 /// `.fno/`.
 fn write_workdir_settings(workdir: &Path) {
     let fno_dir = workdir.join(".fno");

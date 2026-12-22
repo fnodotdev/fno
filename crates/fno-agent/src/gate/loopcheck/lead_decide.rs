@@ -729,7 +729,7 @@ fn stale_team_doc_gate(
     // lead_checkin uses, so the two cannot drift.
     let out = match run_bounded(
         std::ffi::OsStr::new(fno_bin),
-        &["config", "paths", "handoff", "--scope", scope],
+        &["config", "doctor", "--paths", "handoff", "--scope", scope],
         cwd,
         stopgate_read_timeout(),
     ) {

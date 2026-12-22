@@ -920,7 +920,7 @@ YAML
   git -C "$PACK" -c commit.gpgsign=false \
     commit --quiet -m "demo pack"
   run --cwd "$ROOT/code/checkout" -- \
-    sh -c "'$FNO' config plugins install 'file://$PACK'; while :; do sleep 1; done"
+    sh -c "'$FNO' config plugin install 'file://$PACK'; while :; do sleep 1; done"
   run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
     sh -c "$(show codex)"
   RUN_AT="${PANES[1]}"
@@ -948,9 +948,9 @@ with open(f"{root}/.fno/events.jsonl", "w") as f:
             "verdict": verdict, "review_round": rnd,
             "findings_blocking": blocking, "findings_nonblocking": 0}}) + "\n")
 PY
-  "$FNO" config plugins activate "$REPO_ROOT/plugins/fno-panels" >/dev/null
+  "$FNO" config plugin activate "$REPO_ROOT/plugins/fno-panels" >/dev/null
   run --cwd "$ROOT/code/checkout" -- \
-    sh -c "'$FNO' config plugins open fno-panels/review-ledger; while :; do sleep 1; done"
+    sh -c "'$FNO' config plugin open fno-panels/review-ledger; while :; do sleep 1; done"
   run --cwd "$ROOT/code/checkout" --tab 1 --at "${PANES[0]}" --split right -- \
     sh -c "$(show codex)"
   RUN_AT="${PANES[1]}"

@@ -103,7 +103,7 @@ pub fn shell_words(argv: &[String]) -> String {
 }
 
 /// The one door to the plugins owner: every read and pane runs the fno front
-/// door, which hands `config plugins` to fno-agent.
+/// door, which hands `config plugin` to fno-agent.
 fn fno_door() -> std::path::PathBuf {
     door_for(crate::server::fno_bin())
 }
@@ -211,7 +211,7 @@ pub fn parse_gallery(bytes: &[u8]) -> Result<Vec<Published>, ReadFailed> {
         .map_err(|e| ReadFailed(format!("fno {} printed no gallery: {e}", GALLERY.join(" "))))
 }
 
-/// Turn `pack/id` on or off through `config plugins enable|disable`.
+/// Turn `pack/id` on or off through `config plugin enable|disable`.
 pub fn switch(target: &str, on: bool) -> Result<(), ReadFailed> {
     let command = if on { "enable" } else { "disable" };
     fno_json(&["config", "plugin", command, target]).map(|_| ())
@@ -240,7 +240,7 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
     }
 }
 
-/// Uninstall `pack` through `config plugins remove`: its URL install's tree
+/// Uninstall `pack` through `config plugin remove`: its URL install's tree
 /// and its record go. A built-in or active pack refuses with the reason.
 pub fn remove(pack: &str) -> Result<(), ReadFailed> {
     fno_json(&["config", "plugin", "remove", pack]).map(|_| ())
@@ -253,7 +253,7 @@ pub fn remove(pack: &str) -> Result<(), ReadFailed> {
 /// pane, so FNO_PANE is unset and the focused pane rides as `--at`. `server`
 /// names the mux server the pane opens on.
 pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str>) -> Vec<String> {
-    let script = r#"fno="$1"; shift; "$fno" config plugins "$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
+    let script = r#"fno="$1"; shift; "$fno" config plugin "$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
     let mut argv: Vec<String> = ["mux", "pane", "run"].map(String::from).into();
     if let Some(server) = server {
         argv.extend(["--server".to_string(), server.to_string()]);

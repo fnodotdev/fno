@@ -33,8 +33,8 @@ HELP_ROUTING_BLESS=1 cargo test --quiet --manifest-path crates/fno-agent/Cargo.t
 "$agent" loops table --markdown > docs/loops.md
 
 # An empty home keeps the schema render independent of the runner's own config.
-FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" config schema --markdown --write
-FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" config schema --toml --write
+FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" doctor schema --markdown --write
+FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)" "$fno" doctor schema --toml --write
 
 # The goldens render from the fno just built, so it leads PATH.
 PATH="$PWD/crates/fno/target/debug:$PATH" bash scripts/ci/regen-config-schema-goldens.sh
