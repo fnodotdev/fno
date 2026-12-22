@@ -1037,10 +1037,14 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             outcome
         };
         sample.verdict = Some(outcome.verdict.clone());
-        let _ = journal.append(
-            "machine_sample",
-            sample.to_data(&outcome.verdict, busy_band, LOAD_PER_CORE_BAND),
-        );
+        let mut data = sample.to_data(&outcome.verdict, busy_band, LOAD_PER_CORE_BAND);
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert(
+                "daemon_cpu_alarm".into(),
+                serde_json::json!(crate::runtime::cpu_alarm::reading()),
+            );
+        }
+        let _ = journal.append("machine_sample", data);
         // The capacity loop reads the same sample the arm just took: one
         // machine, one reader, the AIMD state the gate and the gauges share.
         let now_epoch = chrono::Utc::now().timestamp();
