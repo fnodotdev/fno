@@ -740,9 +740,11 @@ fn explicit_checkin_heals_a_manifest_grant_before_resolving_the_level() {
     let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", dir.path().to_str().unwrap());
     let spaces = dir.path().join("spaces");
     let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+    let _identity: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .map(|name| crate::claims::EnvVarGuard::unset(name))
+        .collect();
     let _session = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", session);
-    let _codex = crate::claims::EnvVarGuard::unset("CODEX_THREAD_ID");
-    let _opencode = crate::claims::EnvVarGuard::unset("OPENCODE_SESSION_ID");
     let leads = spaces.join("fixture/leads");
     std::fs::create_dir_all(&leads).unwrap();
     std::fs::write(leads.join("fno.md"), format!(
