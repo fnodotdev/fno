@@ -10,6 +10,7 @@ pub mod backlog_view;
 pub(crate) mod band_remap;
 #[cfg(feature = "app")]
 pub mod chrome;
+pub(crate) mod claude_feed;
 #[cfg(feature = "app")]
 pub mod client;
 #[cfg(feature = "app")]
