@@ -224,7 +224,13 @@ pub async fn pair_with_tls(
         &key,
         &offer.daemon_public,
         &claim,
-        &ClientMsg::Detach,
+        &ClientMsg::Attach {
+            proto: crate::proto::PROTO_VERSION,
+            build: crate::proto::BUILD_VERSION.into(),
+            rows: 0,
+            cols: 0,
+            cwd: String::new(),
+        },
         on_code,
         config,
     );
