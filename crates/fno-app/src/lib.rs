@@ -498,7 +498,7 @@ mod path_tests {
     fn remote_probe_is_local_unless_explicitly_named() {
         let saved: app_state::AppState = serde_json::from_value(serde_json::json!({
             "version": app_state::STATE_VERSION, "remote_host": "saved-host", "remote_session": "nightly",
-            "view": "chat", "bounds": {"mode":"windowed","x":0.0,"y":0.0,"w":1200.0,"h":800.0},
+            "view": "Chat", "bounds": {"mode":"windowed","x":0.0,"y":0.0,"w":1200.0,"h":800.0},
             "pinned": null
         })).expect("saved target");
         assert_eq!(restored_remote(None, None, true, Some(&saved)), None);
