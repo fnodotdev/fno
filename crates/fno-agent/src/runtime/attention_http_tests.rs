@@ -522,6 +522,17 @@ fn push_titles_lead_with_the_qid_and_carry_no_hex() {
     assert!(title.starts_with("q-cc2ebe33: "), "{title}");
     assert!(!title.contains("2f9c974f"), "{title}");
     assert!(title.contains("look right"), "{title}");
+    item.subject = Some("worker permission ask req".into());
+    item.title = "git show  deadbeef1234".into();
+    let mut phone = ntfy_sink();
+    for full in [true, false] {
+        phone.full_body = full;
+        let push: Value = serde_json::from_str(&ntfy_body(&item, &phone, &did)).unwrap();
+        for field in ["title", "message"] {
+            assert!(push[field].as_str().unwrap().contains(&item.title));
+        }
+        phone.answer_base_url = None;
+    }
     let mut painted = crate::attention::AttentionItem::default();
     painted.id = "q-a93a95fd".to_string();
     painted.kind = "question".to_string();
