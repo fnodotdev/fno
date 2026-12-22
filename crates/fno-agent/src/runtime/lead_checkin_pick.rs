@@ -193,7 +193,9 @@ pub(crate) fn annotate(
     let now: Vec<&(String, String)> = offered
         .iter()
         .filter(|(_, command)| {
-            refused_axis.is_none() && !answers.iter().any(|a| a.command == *command)
+            refused_axis.is_none()
+                && (command.contains("/fno:blueprint")
+                    || !answers.iter().any(|a| a.command == *command))
         })
         .collect();
     let reactive = last
