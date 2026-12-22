@@ -284,13 +284,15 @@ fn render_request_within_locks(
         written: Vec::new(),
         failed: Vec::new(),
     };
+    let node_index = backlog_model::NodeIndex::new(&inputs);
     for target in &request.targets {
         let scope = target
             .scope
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "all");
-        match render_one(
+        match render_one_indexed(
             &inputs,
+            &node_index,
             scope,
             request.vault.as_deref(),
             leads_at,
@@ -347,8 +349,29 @@ fn cap_sessions(view: &mut Value) {
 /// Render one target's page from the gathered inputs. A failed source read
 /// refuses the target (the caller leaves the last good page byte-unchanged,
 /// the Python renderer's rule).
+#[cfg(test)]
 fn render_one(
     inputs: &backlog_model::Inputs,
+    scope: Option<&str>,
+    vault: Option<&str>,
+    leads_at: Option<u64>,
+    public: bool,
+    requests: Option<&PublicRequests>,
+) -> Result<(String, usize), String> {
+    render_one_indexed(
+        inputs,
+        &backlog_model::NodeIndex::new(inputs),
+        scope,
+        vault,
+        leads_at,
+        public,
+        requests,
+    )
+}
+
+fn render_one_indexed(
+    inputs: &backlog_model::Inputs,
+    node_index: &backlog_model::NodeIndex<'_>,
     scope: Option<&str>,
     vault: Option<&str>,
     leads_at: Option<u64>,
@@ -400,8 +423,9 @@ fn render_one(
         if nodes.contains_key(id) {
             continue;
         }
-        let node =
-            backlog_model::node(inputs, id).ok_or_else(|| format!("node read failed for {id}"))?;
+        let node = node_index
+            .node(id)
+            .ok_or_else(|| format!("node read failed for {id}"))?;
         let plan_path = node.plan_path.clone();
         let mut view = capped_view(node).map_err(|e| format!("node serialization failed: {e}"))?;
         if let (Some(vault), Some(plan)) = (vault, plan_path.as_deref()) {
