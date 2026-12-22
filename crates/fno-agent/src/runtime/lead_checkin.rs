@@ -8,8 +8,7 @@
 //!
 //! Python resolves the paths Python owns (journals, graph, handoffs, FAQs)
 //! and relays here, the same split `lead-history` applies; the caller's
-//! team scope, level and board state are resolved NATIVELY when `--scope`
-//! is not passed (the scope fold's `resolve_scope`); the gather and
+//! team scope, level and board state use the native scope resolver; the gather and
 //! the row write are native so the Python-tree ratchet holds. The scope fold
 //! is the `org-fold` fold in process, the previous row comes through the
 //! `lead-history` scan, and the board is the `board` payload read in
@@ -3019,8 +3018,7 @@ fn finish_checkin(
 // entry
 
 /// Fill in the caller-team inputs the retired Python shell used to resolve:
-/// the scope when `--scope` was not passed (refusing when the team cannot
-/// be resolved), the team level from the registry row holding that scope,
+/// the scope and any granted role, the team level from its registry row,
 /// and the board-state manifest for the named scope when one exists. The
 /// registry read tolerates unknown keys, so a row carrying a field this
 /// binary predates no longer blinds the resolution.
@@ -3040,9 +3038,10 @@ fn resolve_missing_team_inputs(
             *scope = wider;
         }
     }
-    if scope.is_empty() {
-        *scope = crate::lead_verdict_inputs::resolve_scope(None, &registry_path)?;
-    }
+    *scope = crate::lead_verdict_inputs::resolve_scope(
+        (!scope.is_empty()).then_some(scope.as_str()),
+        &registry_path,
+    )?;
     if level.is_none() {
         match crate::state::load_registry(&registry_path) {
             Ok(registry) => {
