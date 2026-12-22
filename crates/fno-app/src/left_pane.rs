@@ -1626,7 +1626,7 @@ pub(super) fn render(
         .show
         .as_deref()
         .zip(root.launch.show_task.as_deref());
-    let rows = rows(
+    let mut rows = rows(
         &root.layout,
         &root.board,
         now_secs,
@@ -1635,6 +1635,17 @@ pub(super) fn render(
         shown,
         launched,
     );
+    if root.watching_host().is_some() {
+        for row in &mut rows {
+            if let Row::Item {
+                mark: Mark::Current(label),
+                ..
+            } = row
+            {
+                *label = "watched host";
+            }
+        }
+    }
     let max_name = rows
         .iter()
         .filter_map(|r| match r {

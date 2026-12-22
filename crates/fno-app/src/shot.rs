@@ -1024,6 +1024,7 @@ impl crate::window::Root {
             | crate::UiShot::RemoteTerminal
             | crate::UiShot::RemoteOldServer
             | crate::UiShot::RemoteReconnect => {
+                self.board = fno::app_api::web_hq::Board::default();
                 self.target = crate::link::Target::Remote {
                     host: fno::app_api::gateway_dial::PairedHost {
                         name: "demo-host".into(),
@@ -1048,12 +1049,14 @@ impl crate::window::Root {
                         if ui == crate::UiShot::RemoteCode {
                             if let Some(state) = self.hosts.as_mut() {
                                 state.pairing = true;
-                                state.note = Some("123456 · Check that the other Mac shows this code, then answer y there".into());
+                                state.code = Some("123456".into());
+                                state.note = None;
                             }
                         }
                     }
-                    crate::UiShot::RemoteOldServer => self.closed = Some("demo-host speaks wire v130; fno-app needs v131. Update fno and restart the remote mux.".into()),
-                    crate::UiShot::RemoteReconnect => self.closed = Some("demo-host disconnected. Reconnecting…".into()),
+                    crate::UiShot::RemoteOldServer => self.closed = Some("fno on demo-host is too old for this app. Update fno there, then restart it.
+Server v130 · app needs v131".into()),
+                    crate::UiShot::RemoteReconnect => { self.closed = Some("demo-host disconnected. Reconnecting…".into()); self._retry = Some(gpui::Task::ready(())); },
                     _ => {}
                 }
             }

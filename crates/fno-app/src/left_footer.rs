@@ -155,14 +155,19 @@ pub(super) fn render(p: &Palette, host: Option<&str>) -> Div {
             ui::clickable(
                 div()
                     .id("left-footer-hosts")
-                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .max_w(px(220.0))
                     .p(px(3.0))
                     .rounded(px(4.0)),
                 p,
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowHosts), cx))
             .child(host_mark(p))
-            .children(host.map(|name| ui::text(format!("Watching {name}"), Role::Hint, p))),
+            .children(host.map(|name| ui::clamp(format!("Watching {name}"), Role::Hint, p))),
         )
         .child(
             ui::clickable(

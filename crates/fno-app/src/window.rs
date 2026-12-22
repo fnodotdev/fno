@@ -1138,6 +1138,9 @@ impl Root {
     /// the board live, so a dropped question hides it at once.
     /// The Inbox lists the question itself, so it never toasts there.
     fn question_toast_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.watching_host().is_some() {
+            return None;
+        }
         self.question_toast
             .as_ref()
             .filter(|_| self.main != MainView::Inbox)
@@ -4582,6 +4585,52 @@ impl Root {
     }
 }
 
+impl Root {
+    fn remote_status(&self, page: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        page.children(
+            self.watching_host()
+                .filter(|_| self.main == MainView::Terminal)
+                .map(|host| {
+                    ui::text(
+                        format!("Watching {host}. You can look, not type."),
+                        ui::Role::Hint,
+                        &self.palette,
+                    )
+                    .px_4()
+                    .py_2()
+                }),
+        )
+        .child(super::statusbar::render(self))
+        .when(
+            self.watching_host().is_some() && self.closed.is_some(),
+            |page| {
+                page.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_3()
+                        .child(self.closed.clone().unwrap_or_default())
+                        .when(self._retry.is_none(), |row| {
+                            row.child(
+                                ui::button(
+                                    "remote-reconnect",
+                                    "Reconnect",
+                                    ui::Button::Primary,
+                                    &self.palette,
+                                )
+                                .on_click(
+                                    cx.listener(|root, _, _, cx| root.act(Action::Reconnect, cx)),
+                                ),
+                            )
+                        }),
+                )
+            },
+        )
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_render(window, cx);
@@ -4660,31 +4709,8 @@ impl Render for Root {
                     .when(right_pane::mounted(self), |d| {
                         d.child(right_pane::render(self, cx))
                     }),
-            )
-            .child(super::statusbar::render(self))
-            .when(
-                self.watching_host().is_some() && self.closed.is_some(),
-                |page| {
-                    page.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(self.closed.clone().unwrap_or_default())
-                            .child(
-                                ui::button(
-                                    "remote-reconnect",
-                                    "Reconnect",
-                                    ui::Button::Primary,
-                                    &self.palette,
-                                )
-                                .on_click(
-                                    cx.listener(|root, _, _, cx| root.act(Action::Reconnect, cx)),
-                                ),
-                            ),
-                    )
-                },
             );
+        let page = self.remote_status(page, cx);
         self.overlays(page, window, cx)
     }
 }
@@ -4692,6 +4718,9 @@ impl Render for Root {
 impl Root {
     /// The corner toast for a closed link or a notice, if either is set.
     fn corner_toast(&self) -> Option<gpui::Div> {
+        if self.watching_host().is_some() {
+            return None;
+        }
         // A closed link and a failed notice use the error color; a notice
         // is muted and expires. Neither takes a row: the toast floats over the corner.
         // In chat mode a closed stream's bar already carries the exit

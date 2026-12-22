@@ -1028,9 +1028,12 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
     }
     if let Some(host) = root.watching_host() {
         return Some(
-            ui::role(div(), Role::Hint, &p)
-                .py_3()
-                .child(format!("Watching {host}")),
+            column(ui::text(
+                format!("Watching {host}. You can look, not type."),
+                Role::Hint,
+                &p,
+            ))
+            .py_3(),
         );
     }
     root.chat.key.as_ref()?;

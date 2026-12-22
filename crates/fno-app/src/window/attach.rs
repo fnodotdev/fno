@@ -203,6 +203,8 @@ impl Root {
         self._reader = None;
         self._chat = None;
         self.chat = Chat::default();
+        self.question_toast = None;
+        self._question_toast = None;
         if let Some(link) = self.link.take() {
             link.close();
         }
