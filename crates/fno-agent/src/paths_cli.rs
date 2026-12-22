@@ -1,4 +1,4 @@
-//! `fno config paths emit-shell` and `shell-stub`: generate paths.sh natively.
+//! `fno config doctor --paths emit-shell` and `shell-stub`: generate paths.sh natively.
 //!
 //! One command per PR (law d-450caaeb): this file serves `emit-shell` and
 //! and `handoff`; only `verify` still answers in Python
@@ -236,16 +236,16 @@ fn run_emit_shell(args: &[String]) -> i32 {
             "--output" => match it.next() {
                 Some(v) => output = Some(PathBuf::from(v)),
                 None => {
-                    eprintln!("fno config paths emit-shell: --output needs a path");
+                    eprintln!("fno config doctor --paths emit-shell: --output needs a path");
                     return 2;
                 }
             },
             "--help" | "-h" => {
-                println!("usage: fno config paths emit-shell [--output P]");
+                println!("usage: fno config doctor --paths emit-shell [--output P]");
                 return 0;
             }
             other => {
-                eprintln!("fno config paths emit-shell: unknown argument {other:?}");
+                eprintln!("fno config doctor --paths emit-shell: unknown argument {other:?}");
                 return 2;
             }
         }
@@ -255,7 +255,7 @@ fn run_emit_shell(args: &[String]) -> i32 {
         None => match repo_root() {
             Some(root) => root.join("scripts/lib/paths.sh"),
             None => {
-                eprintln!("fno config paths emit-shell: no repo root; pass --output");
+                eprintln!("fno config doctor --paths emit-shell: no repo root; pass --output");
                 return 1;
             }
         },
@@ -269,7 +269,7 @@ fn write_stub(out: &std::path::Path) -> i32 {
     if let Some(parent) = out.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             eprintln!(
-                "fno config paths emit-shell: cannot create {}: {e}",
+                "fno config doctor --paths emit-shell: cannot create {}: {e}",
                 parent.display()
             );
             return 1;
@@ -278,13 +278,13 @@ fn write_stub(out: &std::path::Path) -> i32 {
     let tmp = out.with_extension(format!("sh.tmp.{}", std::process::id()));
     if let Err(e) = std::fs::write(&tmp, &content) {
         eprintln!(
-            "fno config paths emit-shell: cannot write {}: {e}",
+            "fno config doctor --paths emit-shell: cannot write {}: {e}",
             tmp.display()
         );
         return 1;
     }
     if let Err(e) = std::fs::rename(&tmp, out) {
-        eprintln!("fno config paths emit-shell: cannot rename into place: {e}");
+        eprintln!("fno config doctor --paths emit-shell: cannot rename into place: {e}");
         let _ = std::fs::remove_file(&tmp);
         return 1;
     }
@@ -355,7 +355,7 @@ fn handoff_out(args: &[String], cwd: &Path, home: Option<&Path>) -> Result<Strin
             "--name-only" => name_only = true,
             "--help" | "-h" => {
                 return Ok(
-                    "usage: fno config paths handoff [--session-id S | --slug S | --scope S] [--name-only]"
+                    "usage: fno config doctor --paths handoff [--session-id S | --slug S | --scope S] [--name-only]"
                         .into(),
                 )
             }
@@ -490,7 +490,7 @@ fn run_handoff(args: &[String], cwd: &Path, home: Option<&Path>) -> i32 {
             0
         }
         Err(msg) => {
-            eprintln!("fno config paths handoff: {msg}");
+            eprintln!("fno config doctor --paths handoff: {msg}");
             2
         }
     }
@@ -1011,7 +1011,7 @@ fn finish_live_stub(cwd: &Path, mut lines: Vec<String>, handoffs_line: &str) -> 
 }
 
 /// `shell-stub`: write the live stub to a fresh temp file and print its
-/// path; bash callers `source "$(fno config paths shell-stub)"` and every
+/// path; bash callers `source "$(fno config doctor --paths shell-stub)"` and every
 /// call regenerates from the current settings.
 fn write_shell_stub(cwd: &Path) -> Result<PathBuf, String> {
     let content = emit_paths_sh_live(cwd)?;
@@ -1028,7 +1028,7 @@ fn run_shell_stub() -> i32 {
     let cwd = match std::env::current_dir() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("fno config paths shell-stub: no working directory: {e}");
+            eprintln!("fno config doctor --paths shell-stub: no working directory: {e}");
             return 1;
         }
     };
@@ -1038,7 +1038,7 @@ fn run_shell_stub() -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("fno config paths shell-stub: {e}");
+            eprintln!("fno config doctor --paths shell-stub: {e}");
             1
         }
     }
@@ -1052,16 +1052,16 @@ fn run_verify(args: &[String]) -> i32 {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--help" | "-h" => {
-                println!("usage: fno config paths verify [PATH]");
+                println!("usage: fno config doctor --paths verify [PATH]");
                 return 0;
             }
             other => {
                 if other.starts_with('-') {
-                    eprintln!("fno config paths verify: unknown argument {other:?}");
+                    eprintln!("fno config doctor --paths verify: unknown argument {other:?}");
                     return 2;
                 }
                 if path.is_some() {
-                    eprintln!("fno config paths verify: takes at most one PATH");
+                    eprintln!("fno config doctor --paths verify: takes at most one PATH");
                     return 2;
                 }
                 path = Some(PathBuf::from(other));
@@ -1073,14 +1073,14 @@ fn run_verify(args: &[String]) -> i32 {
         None => match repo_root() {
             Some(root) => root.join("scripts/lib/paths.sh"),
             None => {
-                eprintln!("fno config paths verify: no repo root; pass PATH");
+                eprintln!("fno config doctor --paths verify: no repo root; pass PATH");
                 return 1;
             }
         },
     };
     if !target.exists() {
         eprintln!(
-            "error: {} does not exist. Generate it with: fno config paths emit-shell",
+            "error: {} does not exist. Generate it with: fno config doctor --paths emit-shell",
             target.display()
         );
         return 1;
@@ -1089,7 +1089,7 @@ fn run_verify(args: &[String]) -> i32 {
         Ok(b) => b,
         Err(e) => {
             eprintln!(
-                "fno config paths verify: cannot read {}: {e}",
+                "fno config doctor --paths verify: cannot read {}: {e}",
                 target.display()
             );
             return 1;
@@ -1105,7 +1105,7 @@ fn run_verify(args: &[String]) -> i32 {
         0
     } else {
         eprintln!(
-            "--- expected (from schema)\n+++ checked-in\nschema hash:  {derived}\nfile hash:    {checked}\n\nHashes differ. Regenerate with:\n  fno config paths emit-shell"
+            "--- expected (from schema)\n+++ checked-in\nschema hash:  {derived}\nfile hash:    {checked}\n\nHashes differ. Regenerate with:\n  fno config doctor --paths emit-shell"
         );
         1
     }
@@ -1118,10 +1118,24 @@ fn hex(bytes: &[u8]) -> String {
 /// Worker lane entry for `--paths-exec <command> [args...]`.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
+        Some("--help" | "-h") => {
+            println!(
+                "usage: fno config doctor --paths [emit-shell|shell-stub|verify|handoff] [args...]"
+            );
+            0
+        }
         Some("emit-shell") => run_emit_shell(&args[1..]),
         Some("shell-stub") => {
+            if args.len() == 2
+                && args
+                    .get(1)
+                    .is_some_and(|arg| matches!(arg.as_str(), "--help" | "-h"))
+            {
+                println!("usage: fno config doctor --paths shell-stub");
+                return 0;
+            }
             if args.len() > 1 {
-                eprintln!("fno config paths shell-stub: takes no arguments");
+                eprintln!("fno config doctor --paths shell-stub: takes no arguments");
                 return 2;
             }
             run_shell_stub()
@@ -1134,7 +1148,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("verify") => run_verify(&args[1..]),
         _ => {
             eprintln!(
-                "usage: fno agent internal runtime worker --paths-exec <emit-shell|shell-stub|verify|handoff> [args...]"
+                "usage: fno config doctor --paths <emit-shell|shell-stub|verify|handoff> [args...]"
             );
             2
         }

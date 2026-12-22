@@ -450,7 +450,7 @@ enum Role {
     /// tree: refused by name, pointing at the reader, before the Python
     /// fallback answers with typer's near-miss guess.
     MailWrongCommand(String),
-    /// `fno config paths <native-command>`: the native paths command. Args from the
+    /// `fno config doctor --paths <native-command>`: the native paths command. Args from the
     /// command name onward; the worker's --paths-exec lane answers, the other
     /// paths commands still forward to Python (one command per PR,
     /// d-450caaeb).
@@ -468,14 +468,12 @@ enum Role {
     /// The struct carries the door, the root-alias flag, and the tail.
     Fleet(fno::fleet_route::FleetClaim),
     AccountsCli(Vec<OsString>),
-    /// `fno config plugins ...` and the moved `fno plugins ...` spelling: the
+    /// `fno config plugin ...`: the
     /// whole function-pack group execs `fno-agent spawn-overlay plugins`.
-    /// The bool is the moved spelling, which prints its one stderr note.
-    PluginsCli(Vec<OsString>, bool),
-    /// `fno config project ...` and the moved `fno project ...` spelling: the
-    /// whole project group execs `fno-agent spawn-overlay project`. The bool
-    /// is the moved spelling, which prints its one stderr note.
-    ProjectCli(Vec<OsString>, bool),
+    PluginsCli(Vec<OsString>),
+    /// `fno config project ...`: the
+    /// whole project group execs `fno-agent spawn-overlay project`.
+    ProjectCli(Vec<OsString>),
     /// `fno backlog ...`: the whole backlog namespace execs the sibling Rust
     /// binary's grouped dispatcher. The argv passes through byte-verbatim
     /// (the sibling's catalog owns grouped and legacy spellings).
@@ -774,7 +772,7 @@ fn classify_agents_lead_refresh_canon(args: &[OsString]) -> Option<Vec<OsString>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 fn classify_agents_command(args: &[OsString], command: &str) -> Option<Vec<OsString>> {
@@ -832,7 +830,7 @@ fn classify_whoami_scoreboard(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first().and_then(|a| a.to_str()) == Some("whoami")
         && args.get(1).and_then(|a| a.to_str()) == Some("scoreboard")
     {
-        return Some(args[2..].to_vec());
+        return Some(args.get(2..).unwrap_or_default().to_vec());
     }
     None
 }
@@ -847,8 +845,8 @@ fn classify_whoami_leaf(args: &[OsString]) -> Option<(&'static str, Vec<OsString
         return None;
     }
     let (leaf, rest) = match args.get(1)?.to_str()? {
-        "cost" => ("cost", args[2..].to_vec()),
-        "ledger" => ("ledger", args[2..].to_vec()),
+        "cost" => ("cost", args.get(2..).unwrap_or_default().to_vec()),
+        "ledger" => ("ledger", args.get(2..).unwrap_or_default().to_vec()),
         _ => return None,
     };
     let json = root_json.then(|| OsString::from("--json"));
@@ -881,7 +879,7 @@ fn classify_group_command(args: &[OsString], group: &str, command: &str) -> Opti
     if args.len() < 2 || args[0].to_str()? != group || args[1].to_str()? != command {
         return None;
     }
-    Some(args[2..].to_vec())
+    Some(args.get(2..).unwrap_or_default().to_vec())
 }
 
 /// `fno doctor test ...` and the deprecated hidden root `fno test`: the whole
@@ -1009,22 +1007,18 @@ fn classify_context(args: &[OsString]) -> Option<Vec<OsString>> {
     Some(argv)
 }
 
-/// `fno config plugins ...` or `fno plugins ...`: the args after the group.
-fn classify_plugins(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
-    if args.first()?.to_str()? == "plugins" {
-        return Some((args[1..].to_vec(), true));
+fn classify_plugins(args: &[OsString]) -> Option<Vec<OsString>> {
+    let rest = classify_group_command(args, "config", "plugin")?;
+    if rest.first().is_some_and(|arg| arg == "install")
+        && fno::config_cli::plugin_install::is_dev_install(rest.get(1..).unwrap_or_default())
+    {
+        return None;
     }
-    classify_group_command(args, "config", "plugins").map(|rest| (rest, false))
+    Some(rest)
 }
 
-/// `fno config project ...` or `fno project ...` (moved): the args after the
-/// group. The project family answers natively whole, so both spellings claim
-/// here and never reach the Python forward.
-fn classify_project(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
-    if args.first()?.to_str()? == "project" {
-        return Some((args[1..].to_vec(), true));
-    }
-    classify_group_command(args, "config", "project").map(|rest| (rest, false))
+fn classify_project(args: &[OsString]) -> Option<Vec<OsString>> {
+    classify_group_command(args, "config", "project")
 }
 
 /// `fno do review resolve-level ...`: the sizing leaf. The literal
@@ -1038,7 +1032,7 @@ fn classify_review_level(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target init ...`: the init decision layer. The literal
@@ -1052,7 +1046,7 @@ fn classify_target_init(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target start ...`: the start command's cold-start door. The same
@@ -1065,7 +1059,7 @@ fn classify_target_start(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target blast-check <plan> [--quiet]`: the same literal three-token
@@ -1078,7 +1072,7 @@ fn classify_target_blast_check(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target <command> ...`: the nine family commands claim lexically
@@ -1149,7 +1143,7 @@ fn classify_state_family(
     let mut tail: Vec<OsString> = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     if root_json {
         tail.insert(0, OsString::from("--json"));
@@ -1173,7 +1167,7 @@ fn classify_plan_family(
     if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "plan" {
         return None;
     }
-    let mut tail = args[2..].to_vec();
+    let mut tail = args.get(2..).unwrap_or_default().to_vec();
     if root_json {
         tail.push(OsString::from("--json"));
     }
@@ -1212,7 +1206,7 @@ fn classify_phase_family(
     let tail = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     let notice = if alias {
         Some("fno phase is now fno do phase")
@@ -1286,7 +1280,7 @@ fn classify_review_post_dispositions(args: &[OsString]) -> Option<Vec<OsString>>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review classify ...`: the findings-classifier leaf, claimed by
@@ -1301,7 +1295,7 @@ fn classify_review_classify(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review invocations <tail>`: the invocations leaf, claimed by the
@@ -1315,7 +1309,7 @@ fn classify_review_invocations(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review prior-head <tail>`: the prior reviewed head read, claimed
@@ -1577,11 +1571,11 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if let Some(rest) = fno::accounts_route::classify(args) {
         return Role::AccountsCli(rest);
     }
-    if let Some((rest, moved)) = classify_plugins(args) {
-        return Role::PluginsCli(rest, moved);
+    if let Some(rest) = classify_plugins(args) {
+        return Role::PluginsCli(rest);
     }
-    if let Some((rest, moved)) = classify_project(args) {
-        return Role::ProjectCli(rest, moved);
+    if let Some(rest) = classify_project(args) {
+        return Role::ProjectCli(rest);
     }
     if let Some(rest) = fno::doctor_update::classify(args) {
         return Role::DoctorUpdate(rest);
@@ -1751,6 +1745,9 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
         return Role::BoardRender(rest);
     }
     if args.first().and_then(|a| a.to_str()) == Some("backlog") {
+        if let Some(door) = fno::config_cli::classify(args) {
+            return Role::ConfigCli(door);
+        }
         return Role::Backlog;
     }
     // The pr namespace claims itself lexically, like backlog: the sibling
@@ -1859,7 +1856,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if args.first().and_then(|a| a.to_str()) == Some("do")
         && args.get(1).and_then(|a| a.to_str()) == Some("wizard")
     {
-        return Role::Wizard(args[2..].to_vec());
+        return Role::Wizard(args.get(2..).unwrap_or_default().to_vec());
     }
     if fno::setup_autowire::classify(args).is_some() {
         return Role::SetupAutowire;
@@ -2161,6 +2158,9 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
     if let Some(line) = fno::command_names::root_refusal(&args) {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
+    }
+    if let Some(notice) = fno::command_names::rewrite_moved(&mut args) {
+        eprintln!("{notice}");
     }
     fno::command_names::route_agent_root(&mut args);
     // `fno mail ...` is the agents mail group at the root: rewrite it to the
@@ -2466,26 +2466,16 @@ fn run_config_whoami_role(role: Role) -> ControlFlow<(), Role> {
             &["spawn-overlay", "accounts"],
             &rest,
         )),
-        Role::PluginsCli(rest, moved) => {
-            if moved {
-                eprintln!("fno plugins is now fno config plugins");
-            }
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno config plugins",
-                &["spawn-overlay", "plugins"],
-                &rest,
-            ))
-        }
-        Role::ProjectCli(rest, moved) => {
-            if moved {
-                eprintln!("fno project is now fno config project");
-            }
-            fno::cli_usage::exit(fno_agent_exec(
-                "fno config project",
-                &["spawn-overlay", "project"],
-                &rest,
-            ))
-        }
+        Role::PluginsCli(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno config plugin",
+            &["spawn-overlay", "plugins"],
+            &rest,
+        )),
+        Role::ProjectCli(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno config project",
+            &["spawn-overlay", "project"],
+            &rest,
+        )),
         Role::AgentsHistory(rest) => fno::cli_usage::exit(fno::agents_history::run(&rest)),
         Role::Whoami(rest) => fno::cli_usage::exit(fno::whoami_seam::run(&rest)),
         Role::WhoamiCost(rest) => {
@@ -3356,29 +3346,17 @@ mod tests {
         );
         // The function-pack group is native whole, under both spellings.
         assert_eq!(
-            decide_role(&os(&["config", "plugins", "-J", "ls"]), false),
-            Role::PluginsCli(os(&["-J", "ls"]), false)
-        );
-        assert_eq!(
-            decide_role(&os(&["plugins", "verify", "p"]), false),
-            Role::PluginsCli(os(&["verify", "p"]), true)
-        );
-        assert_ne!(
-            decide_role(&os(&["config", "plugin", "claude"]), false),
-            Role::PluginsCli(os(&["claude"]), false)
+            decide_role(&os(&["config", "plugin", "-J", "ls"]), false),
+            Role::PluginsCli(os(&["-J", "ls"]))
         );
         // The project group is native whole, under both spellings.
         assert_eq!(
             decide_role(&os(&["config", "project", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), false)
-        );
-        assert_eq!(
-            decide_role(&os(&["project", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), true)
+            Role::ProjectCli(os(&["init", "web"]))
         );
         assert_ne!(
             decide_role(&os(&["config", "projects", "init", "web"]), false),
-            Role::ProjectCli(os(&["init", "web"]), false)
+            Role::ProjectCli(os(&["init", "web"]))
         );
     }
     #[test]

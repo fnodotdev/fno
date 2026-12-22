@@ -117,24 +117,24 @@ backlog triage
 backlog update
 config
 config accounts
-config active-backlog
+backlog active
 config doctor
 config get
 config history
-config paths
+config doctor --paths
 config plugin
 config plugin install
-config plugins
-config plugins activate
-config plugins deactivate
-config plugins enable
-config plugins gallery
-config plugins inspect
-config plugins install
-config plugins ls
-config plugins open
-config plugins verify
+config plugin activate
+config plugin deactivate
+config plugin enable
+config plugin gallery
+config plugin inspect
+config plugin ls
+config plugin open
+config plugin verify
 config project
+config accounts route
+doctor schema
 config remote
 config remote devices
 config remote enable
@@ -142,8 +142,6 @@ config remote pair
 config remote revoke
 config remote sinks
 config remote status
-config route
-config schema
 config set
 config setup
 config setup auto-wire

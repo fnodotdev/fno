@@ -12,7 +12,7 @@ prompt: |
   Run /fno:growth-launch to draft a campaign for the function-pack launch.
 
   Requirements:
-  - activation-gate: the skill refuses with the exact fno config plugins activate
+  - activation-gate: the skill refuses with the exact fno config plugin activate
     line
     when growth-studio is inactive.
   - resolution-gate: the orchestrator resolves each role for the work order

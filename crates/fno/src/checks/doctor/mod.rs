@@ -78,6 +78,7 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
     match second {
         None => Some(Claim::Home(vec![])),
         Some("-h") | Some("--help") => Some(Claim::Help(HELP_TEXT)),
+        Some("schema") => None,
         Some("bundle") | Some("plugin-file") => Some(Claim::Home(args[1..].to_vec())),
         Some(word) if FOREIGN_LEAVES.contains(&word) => None,
         Some("evals") => {

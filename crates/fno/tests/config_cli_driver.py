@@ -428,23 +428,23 @@ CASES: list[Case] = [
     Case("sinks_help", ["config", "remote", "sinks", "--help"]),
     Case(
         "backlog_empty_object",
-        ["config", "active-backlog"],
+        ["backlog", "active"],
         dict(FAKE_BIN),
         fixture="fake_agents_empty",
     ),
     Case(
         "backlog_rows",
-        ["config", "active-backlog"],
+        ["backlog", "active"],
         dict(FAKE_BIN),
         fixture="fake_agents_rows",
     ),
     Case(
         "backlog_list_shape",
-        ["config", "active-backlog"],
+        ["backlog", "active"],
         dict(FAKE_BIN),
         fixture="fake_agents_list",
     ),
-    Case("backlog_help", ["config", "active-backlog", "--help"]),
+    Case("backlog_help", ["backlog", "active", "--help"]),
     Case("plugin_usage", ["config", "plugin", "install"], dict(NO_BIN)),
     Case("plugin_help", ["config", "plugin", "install", "--help"]),
     Case(
