@@ -1014,7 +1014,7 @@ pub fn roster_reap(
     scope: crate::agents_config::RosterScope,
     dry_run: bool,
 ) -> RosterReapSummary {
-    let roster = crate::claude_roster::read_all_agents_union();
+    let roster = crate::claude_roster::read_all_agents_union_fresh();
     let registry = match crate::state::load_registry(&home.registry_json()) {
         Ok(registry) => registry,
         Err(e) => {

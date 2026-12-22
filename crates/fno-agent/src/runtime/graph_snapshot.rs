@@ -134,7 +134,9 @@ impl<T: Clone> Snapshot<T> {
             let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((held, at, value)) = slot.as_ref() {
                 let valid = if background {
-                    held.graph == token.graph && at.elapsed() < Duration::from_secs(180)
+                    held.graph == token.graph
+                        && held.version == token.version
+                        && at.elapsed() < Duration::from_secs(180)
                 } else {
                     *held == token && at.elapsed() < MAX_AGE
                 };
@@ -208,9 +210,6 @@ pub(crate) fn shared_rows(
     read: impl FnOnce() -> Result<Vec<serde_json::Value>, ()>,
 ) -> Option<Arc<Vec<serde_json::Value>>> {
     static ROWS: Snapshot<Arc<Vec<serde_json::Value>>> = Snapshot::new();
-    if background() {
-        return read().map(Arc::new).ok();
-    }
     // Weak identity invalidates derived caches on source refresh without
     // retaining the old full graph or extending its freshness window.
     let source = working_rows(graph).ok()?;
@@ -289,6 +288,12 @@ mod tests {
         assert_eq!(
             snap.read_with_age(Some(tok(2)), false, || Err::<u32, _>(())),
             Ok(3)
+        );
+        let mut changed = tok(2);
+        changed.version += 1;
+        assert_eq!(
+            snap.read_with_age(Some(changed), true, || Ok::<_, ()>(6)),
+            Ok(6)
         );
         if let Some((_, at, _)) = snap.slot.lock().unwrap().as_mut() {
             *at = Instant::now() - Duration::from_secs(180);

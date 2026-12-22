@@ -866,6 +866,18 @@ fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
     None
 }
 
+fn manifest_identity(manifest: &Path) -> String {
+    let text = std::fs::read_to_string(manifest).unwrap_or_default();
+    let field =
+        |key| crate::hook::stop::first_raw_field(&text, &[key]).unwrap_or_else(|| "?".into());
+    format!(
+        "manifest={}  session_id={}  harness_session_id={}",
+        manifest.display(),
+        field("session_id"),
+        field("harness_session_id")
+    )
+}
+
 /// The manifest's claimed `graph_node_id`, or None if absent/null/unreadable.
 fn manifest_node_id(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
@@ -1468,9 +1480,10 @@ fn bind_worktree(
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| "?".to_string());
         println!(
-            "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}",
+            "worktree={}  base={}  node=already-claimed holder={holder} state={state_word}  {}",
             wt_path.display(),
             truthful_base(wt_path, base_label, false),
+            manifest_identity(&manifest),
         );
         if beastmode {
             warn_if_authority_not_granted(wt_path);
@@ -2336,10 +2349,11 @@ fn start_codex_native(
                 .unwrap_or_else(|| "?".to_string());
             println!(
                 "worktree={}  app-owned=codex  .fno=ok  base={}  node=already-claimed \
-                 holder={holder} state={}",
+                 holder={holder} state={}  {}",
                 cwd.display(),
                 truthful_base(cwd, &base, true),
                 codex_resume_state_word(node),
+                manifest_identity(&manifest),
             );
             if args.beastmode {
                 warn_if_authority_not_granted(cwd);

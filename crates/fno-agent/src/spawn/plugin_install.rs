@@ -2998,10 +2998,17 @@ fn run_pi_arm(harness: &str, status: bool, json: bool, extension_src: Option<&st
         Ok(v) if !v.trim().is_empty() => "env",
         _ => "default",
     };
+    if !status {
+        if let Some(hint) = std::env::var_os("CLAUDE_PLUGIN_ROOT").filter(|h| !h.is_empty()) {
+            adopt_plugin_root_hint(Path::new(&hint), &plugin_root_pointer());
+        }
+    }
     let skills = match crate::provider::plugin_root() {
         Some(root) if root.join("skills").is_dir() => format!("{}/skills", root.display()),
         Some(root) => format!("unresolved: {} names no skills dir", root.display()),
-        None => "unresolved: no plugin-root pointer".to_string(),
+        None => "unresolved: no fno plugin tree yet; install Claude Code, then run \
+                 `fno config setup run --only harness-wiring`"
+            .to_string(),
     };
     if status {
         let mut installed = dest.is_file();
@@ -3286,18 +3293,41 @@ fn install_harness(
 /// install. The stage is a self-contained copy (no `.git`), so unlike a
 /// worktree root it is safe as the machine-global value.
 fn prime_plugin_root_pointer(stage: &Path) {
+    prime_plugin_root_pointer_at(stage, &plugin_root_pointer());
+}
+
+fn plugin_root_pointer() -> PathBuf {
+    let anchor = match std::env::var_os("FNO_HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => state_root(),
+    };
+    crate::state_layout::place(&anchor, "plugin-root")
+}
+
+fn prime_plugin_root_pointer_at(stage: &Path, ptr: &Path) {
     if !stage.join(".claude-plugin").join("plugin.json").is_file() {
         return;
     }
-    let anchor = match std::env::var_os("FNO_HOME") {
-        Some(home) if !home.is_empty() => std::path::PathBuf::from(home),
-        _ => state_root(),
-    };
-    let ptr = crate::state_layout::place(&anchor, "plugin-root");
     if let Some(parent) = ptr.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&ptr, format!("{}\n", stage.display()));
+    std::fs::write(ptr, format!("{}\n", stage.display())).ok();
+}
+
+/// Persist a plugin root a caller hands in by env hint, so a later pi session
+/// finds it through the pointer. A pointer that already names a valid root
+/// stays, and a linked worktree never becomes the machine-global value.
+fn adopt_plugin_root_hint(root: &Path, ptr: &Path) {
+    let names_valid_root = std::fs::read_to_string(ptr).is_ok_and(|text| {
+        Path::new(text.trim())
+            .join(".claude-plugin")
+            .join("plugin.json")
+            .is_file()
+    });
+    if names_valid_root || root.join(".git").is_file() {
+        return;
+    }
+    prime_plugin_root_pointer_at(root, ptr);
 }
 
 /// The env retraction as (line, is_error) pairs, so an arm that must keep
@@ -4644,6 +4674,35 @@ mod tests {
         assert_eq!(muse_pack_status(&ledger), Some("missing".to_string()));
         std::fs::write(&ledger, r#"{"plugins":{"fno":{"version":"1"}}}"#).unwrap();
         assert_eq!(muse_pack_status(&ledger), Some("ok".to_string()));
+    }
+
+    #[test]
+    fn a_plugin_root_hint_fills_a_missing_pointer_and_never_moves_a_valid_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = |name: &str| {
+            let root = dir.path().join(name);
+            std::fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+            std::fs::write(root.join(".claude-plugin/plugin.json"), "{}").unwrap();
+            root
+        };
+        let (first, second) = (tree("first"), tree("second"));
+        let ptr = dir.path().join("install/plugin-root");
+        adopt_plugin_root_hint(&first, &ptr);
+        assert_eq!(
+            std::fs::read_to_string(&ptr).unwrap(),
+            format!("{}\n", first.display())
+        );
+        adopt_plugin_root_hint(&second, &ptr);
+        assert_eq!(
+            std::fs::read_to_string(&ptr).unwrap(),
+            format!("{}\n", first.display())
+        );
+        std::fs::remove_dir_all(&first).unwrap();
+        adopt_plugin_root_hint(&second, &ptr);
+        assert_eq!(
+            std::fs::read_to_string(&ptr).unwrap(),
+            format!("{}\n", second.display())
+        );
     }
 
     /// A CLI-only install (release tarball) has no stage and no plugin root,

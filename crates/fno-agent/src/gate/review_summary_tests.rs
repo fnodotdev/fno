@@ -73,3 +73,55 @@ fn evidence_splits_clean_from_missing() {
     assert_eq!(out["items"][0]["finding_precision"], "pass");
     assert_eq!(out["items"][1]["finding_precision"], Value::Null);
 }
+
+#[test]
+fn typed_read_prints_what_the_full_read_prints_in_every_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let journal = dir.path().join("events.jsonl");
+    let posted = r#"{"type": "review_posted", "data": {"branch": "feature/x-1111", "head_sha": "bbb2222", "review_url": "https://example.test/r/1"}}"#;
+    let noise = r#"{"type": "agent_heartbeat", "data": {"branch": "feature/x-1111", "head_sha": "bbb2222"}}"#;
+    let rows = [
+        noise.to_string(),
+        attestation("feature/x-1111", "aaa1111", "fail", Some(1), 2),
+        noise.to_string(),
+        attestation("feature/x-1111", "bbb2222", "pass", Some(2), 0),
+        posted.to_string(),
+        attestation("feature/x-2222", "ccc3333", "pass", Some(1), 0),
+        noise.to_string(),
+    ];
+    std::fs::write(&journal, rows.join("\n") + "\n").expect("write journal");
+
+    let full = crate::loopcheck::event_lines(&journal)
+        .expect("full read")
+        .join("\n");
+    let typed = |types: &[&str]| {
+        crate::loopcheck::event_lines_of(&journal, types)
+            .expect("typed read")
+            .join("\n")
+    };
+    assert!(typed(ATTESTATION_TYPES)
+        .lines()
+        .all(|l| l.contains("review_attestation")));
+
+    let line_full = summary_line(&full, "feature/x-1111", "bbb2222");
+    assert_eq!(
+        line_full,
+        summary_line(&typed(SUMMARY_TYPES), "feature/x-1111", "bbb2222")
+    );
+    assert!(line_full
+        .expect("line")
+        .contains("(review https://example.test/r/1)"));
+
+    let attest = typed(ATTESTATION_TYPES);
+    assert_eq!(ledger(&full, LEDGER_ROWS), ledger(&attest, LEDGER_ROWS));
+    let items: Vec<Value> = serde_json::from_str(
+        r#"[{"node":"x-1111","pr_number":1},{"node":"x-2222","pr_number":2},{"node":"x-9","pr_number":3}]"#,
+    )
+    .expect("items");
+    assert_eq!(evidence(&full, &items), evidence(&attest, &items));
+    let flags = r#"["--verify-fixes"]"#;
+    assert_eq!(
+        declared_round(flags, &full, "feature/x-1111", "bbb2222"),
+        declared_round(flags, &attest, "feature/x-1111", "bbb2222"),
+    );
+}

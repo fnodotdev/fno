@@ -695,8 +695,13 @@ fn wake(
     text: &str,
     runner: crate::burn_watch::Runner<'_>,
 ) -> Result<Receipt, SweepError> {
-    let (delivered, via) =
-        crate::burn_watch::wake_with_text(&park.session_id, false, text, "burn-watch", runner);
+    let (delivered, via) = crate::burn_watch::wake_with_text(
+        &park.session_id,
+        false,
+        text,
+        crate::burn_watch::SENDER,
+        runner,
+    );
     if crate::burn_watch::wake_reached(delivered, via) {
         Ok(Receipt::Woken(delivered, via))
     } else {

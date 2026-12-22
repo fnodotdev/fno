@@ -398,6 +398,7 @@ lenient_object! {
         /// The waves the bound plan's Execution Strategy declares, stamped
         /// when the plan binds. Absent means the plan declares none.
         waves_declared: u64 = "waves_declared",
+        current_wave: u64 = "current_wave",
         /// The store-minted short number (`x-5555`), served as `_number`.
         number_label: String = "_number",
         cwd: String = "cwd",

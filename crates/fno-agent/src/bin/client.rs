@@ -311,8 +311,7 @@ fn run_transport_doors(args: &[String]) {
         fno_agent::usage_events::exit_cli(fno_agent::terminal_vocab::run_terminals(&args[1..]));
     }
     // `remote`: the tailnet door's family (serve, pair, devices, revoke,
-    // status). People reach it as `fno agent workspace remote`; `serve`
-    // builds its own runtime.
+    // status), which its launchd agent runs; `serve` builds its own runtime.
     if args.first().map(String::as_str) == Some("remote") {
         fno_agent::usage_events::exit_cli(fno_agent::remote::run(
             args.get(1..).unwrap_or_default(),

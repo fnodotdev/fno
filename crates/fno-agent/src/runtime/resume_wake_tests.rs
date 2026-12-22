@@ -1231,13 +1231,20 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     assert!(!launch.contains("--substrate"), "{launch}");
     assert!(launch.contains("continue the work"), "{launch}");
 
-    // An adopted row is named by its short id; the relaunch takes the
-    // newest title the user set in the harness instead.
+    // A recorded worker name wins over a short-id row and transcript title.
     std::fs::write(
             &transcript,
             "{\"type\":\"custom-title\",\"customTitle\":\"old-name\"}\n{\"type\":\"custom-title\",\"customTitle\":\"mods-think\"}\n",
         )
         .unwrap();
+    std::fs::create_dir_all(home.root()).unwrap();
+    crate::wake_name::record_at(
+        &home.root().join("wake_names.json"),
+        uuid,
+        &crate::wake_name::Carried::named("t-recorded"),
+        1,
+    )
+    .unwrap();
     std::fs::write(&launch_log, "").unwrap();
     std::env::set_var("PATH", &path);
     let code = relaunch_exited_claude_with(
@@ -1247,7 +1254,7 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
         "0a1b2c3d",
         uuid,
         wt_str,
-        None,
+        Some("mail wake"),
         (None, None),
         &entry,
         &[],
@@ -1257,9 +1264,10 @@ fn an_absent_full_roster_row_relaunches_the_transcript() {
     assert_eq!(code, 0);
     let launch = std::fs::read_to_string(&launch_log).unwrap();
     assert!(
-        launch.contains("--bg --name mods-think --resume"),
+        launch.contains("--bg --name t-recorded --resume"),
         "{launch}"
     );
+    assert!(launch.contains("mail wake"), "{launch}");
 
     // No transcript anywhere: the refusal stands, the child never runs.
     std::fs::remove_file(&transcript).unwrap();

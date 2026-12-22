@@ -12,10 +12,10 @@ pub const POPULAR: [(&str, &str); 8] = [
     ("openai", "OpenAI"),
     ("openrouter", "OpenRouter"),
     ("zai", "zai"),
-    ("bedrock", "Amazon Bedrock"),
+    ("amazon-bedrock", "Amazon Bedrock"),
     ("deepseek", "DeepSeek"),
-    ("opencode", "OpenCode"),
-    ("llama", "Llama"),
+    ("opencode", "OpenCode Zen"),
+    ("opencode-go", "OpenCode Go"),
 ];
 
 /// A local model server: it takes a base URL, not a key.

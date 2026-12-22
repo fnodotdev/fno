@@ -325,11 +325,27 @@ fn boundary_refusal(
     payload: &[String],
 ) -> String {
     let quote = |s: &str| crate::client_commands::shlex_quote(s);
+    let is_name = |t: &String| t == "--name" || t.starts_with("--name=");
+    let named = rest[..i0].iter().any(is_name) || moved.iter().any(is_name);
+    let positionals = &rest[i0..i1];
+    // A spawn takes one positional, the prompt, and the agent name rides
+    // --name. Unnamed, the first positional is the name; every other one
+    // joins into the single quoted prompt.
+    let (name, prompt) = match positionals.split_first() {
+        Some((first, tail)) if !named && !tail.is_empty() => (Some(first), tail.join(" ")),
+        _ => (None, positionals.join(" ")),
+    };
     let mut corrected: Vec<String> = Vec::new();
     corrected.extend(rest[..i0].iter().map(|s| quote(s)));
     corrected.extend(moved.iter().map(|s| quote(s)));
-    corrected.extend(rest[i0..i1].iter().map(|s| quote(s)));
-    corrected.push("--".to_string());
+    if let Some(name) = name {
+        corrected.push("--name".to_string());
+        corrected.push(quote(name));
+    }
+    corrected.push(quote(&prompt));
+    if !kept.is_empty() || !payload.is_empty() {
+        corrected.push("--".to_string());
+    }
     corrected.extend(kept.iter().map(|s| quote(s)));
     corrected.extend(payload.iter().map(|s| quote(s)));
     format!(
@@ -359,7 +375,7 @@ pub fn owns(token: &str) -> bool {
 /// from the tail; the next release refuses.
 pub fn seed_fence_warning(tail: &[String]) -> String {
     let quote = |s: &str| crate::client_commands::shlex_quote(s);
-    let seed = tail.iter().map(|s| quote(s)).collect::<Vec<_>>().join(" ");
+    let seed = quote(&tail.join(" "));
     format!(
         "fno agent spawn: a prompt after the -- is harness argv, never a seed; \
          this release still seeds from it, and the next release refuses. \

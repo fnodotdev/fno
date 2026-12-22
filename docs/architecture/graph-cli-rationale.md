@@ -2,9 +2,7 @@
 
 <!-- style-exception: verbatim relocation of code-comment essays under the file-budget ratchet; rewriting the prose would break the provenance contract between these paragraphs and the review threads that produced them. -->
 
-Long-form rationale moved out of `cli/src/fno/graph/cli.py` so the code
-keeps a one-line pointer and the tree stays under the Python allowance.
-Text is verbatim; the anchor names the function the essay belongs to.
+This historical rationale preserves the original essays. The anchor names the function each essay described.
 
 ## cmd_decompose (formerly at line 2220)
 
@@ -141,14 +139,7 @@ instead of naming what each one is waiting on.
 
 ## _joined_open_candidates (formerly at line 4307)
 
-: How long an external selector's `node:<id>` claim protects the node it just
-: handed out. It is a SELECTION window, not a work lease: the winner is handed
-: to a caller that has yet to launch anything, and the worker replaces this
-: hold with its own the moment `fno target init` runs. Sized to match the spawn
-: handover window for the same reason - both cover launch-to-init, and the
-: selector's caller has strictly less to do before init than a spawn does. Short
-: on purpose: a selector that never dispatches must not wedge the node, and an
-: expired claim is provably dead so the node self-heals.
+: An external selector's `node:<id>` claim protects the node until a worker takes over. It is a selection window, not a work lease. When `fno do target init` runs, the worker replaces it. Its duration matches the spawn handover window. An expired claim is dead, so the node can self-heal.
 
 ## cmd_next (formerly at line 4424)
 

@@ -318,12 +318,18 @@ config get
 config history
 config plugin
 config project
+config remote
+config remote devices
+config remote enable
+config remote pair
+config remote revoke
+config remote sinks
+config remote status
 config rm
 config route
 config routing
 config schema
 config set
-config status-sinks
 config unset
 do ci
 do ci status

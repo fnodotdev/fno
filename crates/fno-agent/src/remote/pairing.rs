@@ -10,7 +10,9 @@
 //! with a 32-byte key, a 32-byte secret and an 8-byte big-endian unix expiry.
 //! The device opens Noise IK to the door with the secret in its first
 //! message. The store keeps only the secret's SHA-256, marks it used on
-//! first success, and never accepts it again.
+//! first success, and never accepts it again. A gateway offer carries the
+//! gateway's path after the port, so a client that knows only the door
+//! refuses it instead of opening the wrong wire.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -20,7 +22,9 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::channel::{key32, Keypair, KEY_LEN};
+use super::audit::{self, Entry};
+use super::channel::{key32, Keypair, Rejection, KEY_LEN};
+use super::grant::{Capability, Grant, Scope};
 use crate::paths::{self, AgentsHome};
 
 /// URL scheme of a pairing offer.
@@ -29,6 +33,9 @@ const SECRET_LEN: usize = 32;
 /// Used and expired offers are kept this long so a late device reads
 /// "used" or "expired" instead of "unknown", then pruned.
 const OFFER_KEEP_SECS: u64 = 24 * 60 * 60;
+/// A device's `last_seen_at` moves at most this often, so a polling phone
+/// does not rewrite the store on every request.
+const SEEN_STAMP_SECS: u64 = 60;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairError {
@@ -114,7 +121,7 @@ struct KeyFile {
 /// commands are separate processes; the lock keeps a pairing and a revoke
 /// from losing each other's write, and keeps a first-run door and pair
 /// from minting two different daemon keys.
-fn lock_remote(home: &AgentsHome) -> Result<std::fs::File, PairError> {
+pub(super) fn lock_remote(home: &AgentsHome) -> Result<std::fs::File, PairError> {
     ensure_dir(home)?;
     let lock_path = home.remote_devices_json().with_extension("json.lock");
     let lock = std::fs::OpenOptions::new()
@@ -154,16 +161,52 @@ pub fn load_or_create_daemon_key(home: &AgentsHome) -> Result<Keypair, PairError
     Ok(kp)
 }
 
-/// One paired device.
+/// The listener a device paired through.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    /// A store row with no transport was written by the door.
+    #[default]
+    Door,
+    Gateway,
+}
+
+/// The scope of a store row written before scopes existed.
+fn whole_machine() -> Vec<Scope> {
+    vec![Scope::All]
+}
+
+/// One paired device. The defaults are what a door-paired row reads as: no
+/// capability, so an upgrade alone never widens what a phone can see.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub id: String,
     pub name: String,
     /// Base64 of the device's X25519 static public key.
     pub public_key: String,
+    #[serde(default)]
+    pub capabilities: Vec<Capability>,
+    #[serde(default = "whole_machine")]
+    pub scopes: Vec<Scope>,
+    #[serde(default)]
+    pub transport: Transport,
     pub paired_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+}
+
+impl Device {
+    /// Take the grant of the offer this device just redeemed. A door offer
+    /// carries none and leaves the device as it was.
+    fn take_grant(&mut self, grant: Option<Grant>) {
+        if let Some(grant) = grant {
+            self.capabilities = grant.capabilities;
+            self.scopes = grant.scopes;
+            self.transport = Transport::Gateway;
+        }
+    }
 }
 
 /// One pairing offer. Only the secret's hash is stored.
@@ -173,6 +216,9 @@ pub struct Offer {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_at: Option<u64>,
+    /// What the pairing device inherits. None on a door offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,10 +282,54 @@ pub struct PairClaim {
     pub name: Option<String>,
 }
 
-/// Decide one handshake against the store. A paired key passes and its
-/// claim is ignored. An unknown key passes only with a live offer's
-/// secret, which this call consumes. A revoked key never passes, even with
-/// a fresh offer: that device must make a new key.
+/// Spend the live offer `claim` names and return the grant it carries.
+fn redeem(
+    offers: &mut [Offer],
+    claim: &[u8],
+    now: u64,
+    device: &str,
+) -> Result<Option<Grant>, Refusal> {
+    let device = || device.to_string();
+    let unknown = || Refusal::UnknownDevice { device: device() };
+    let claim: PairClaim = serde_json::from_slice(claim).map_err(|_| unknown())?;
+    let secret = URL_SAFE_NO_PAD
+        .decode(claim.pair.as_bytes())
+        .map_err(|_| unknown())?;
+    let hash = secret_hash(&secret);
+    let Some(offer) = offers.iter_mut().find(|o| o.secret_sha256 == hash) else {
+        return Err(Refusal::OfferUnknown { device: device() });
+    };
+    if offer.used_at.is_some() {
+        return Err(Refusal::OfferUsed { device: device() });
+    }
+    if offer.expires_at <= now {
+        return Err(Refusal::OfferExpired { device: device() });
+    }
+    offer.used_at = Some(now);
+    Ok(offer.grant.clone())
+}
+
+/// The most characters of a device's own name the store keeps.
+const NAME_CHARS: usize = 64;
+
+/// The name a claim gives its device, safe to print: the device chose it,
+/// and `devices` writes it to a terminal.
+fn claimed_name(claim: &[u8]) -> Option<String> {
+    let name = serde_json::from_slice::<PairClaim>(claim).ok()?.name?;
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_CHARS)
+        .collect();
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// Decide one handshake against the store. A paired key passes whatever it
+/// claims; a live gateway offer in the claim also replaces its grant, which
+/// is how a door-paired phone gains the gateway. An unknown key passes only
+/// with a live offer's secret. Either way this call consumes the offer. A
+/// revoked key never passes, even with a fresh offer: that device must make
+/// a new key.
 pub fn authorize(
     store: &mut DeviceStore,
     key: &[u8; KEY_LEN],
@@ -248,37 +338,94 @@ pub fn authorize(
 ) -> Result<Device, Refusal> {
     let id = device_id(key);
     let encoded = STANDARD.encode(key);
-    if let Some(dev) = store.devices.iter().find(|d| d.public_key == encoded) {
-        return match dev.revoked_at {
-            Some(_) => Err(Refusal::Revoked { device: id }),
-            None => Ok(dev.clone()),
-        };
+    let known = store.devices.iter_mut().find(|d| d.public_key == encoded);
+    if let Some(dev) = known {
+        if dev.revoked_at.is_some() {
+            return Err(Refusal::Revoked { device: id });
+        }
+        // A phone may resend its spent claim on every connect, so a claim
+        // that redeems nothing is not a refusal here.
+        if let Ok(grant) = redeem(&mut store.offers, claim, now, &id) {
+            dev.take_grant(grant);
+        }
+        return Ok(dev.clone());
     }
-    let unknown = || Refusal::UnknownDevice { device: id.clone() };
-    let claim: PairClaim = serde_json::from_slice(claim).map_err(|_| unknown())?;
-    let secret = URL_SAFE_NO_PAD
-        .decode(claim.pair.as_bytes())
-        .map_err(|_| unknown())?;
-    let hash = secret_hash(&secret);
-    let Some(offer) = store.offers.iter_mut().find(|o| o.secret_sha256 == hash) else {
-        return Err(Refusal::OfferUnknown { device: id });
-    };
-    if offer.used_at.is_some() {
-        return Err(Refusal::OfferUsed { device: id });
-    }
-    if offer.expires_at <= now {
-        return Err(Refusal::OfferExpired { device: id });
-    }
-    offer.used_at = Some(now);
-    let device = Device {
+    let grant = redeem(&mut store.offers, claim, now, &id)?;
+    let mut device = Device {
         id: id.clone(),
-        name: claim.name.unwrap_or_else(|| format!("device-{id}")),
+        name: claimed_name(claim).unwrap_or_else(|| format!("device-{id}")),
         public_key: encoded,
+        capabilities: Vec::new(),
+        scopes: whole_machine(),
+        transport: Transport::Door,
         paired_at: now,
+        last_seen_at: None,
         revoked_at: None,
     };
+    device.take_grant(grant);
     store.devices.push(device.clone());
     Ok(device)
+}
+
+/// [`authorize`] for a listener: one handshake against the store on disk,
+/// with an audit row for a refusal and for a pairing. The rejection text
+/// goes to the device.
+pub fn admit(
+    home: &AgentsHome,
+    via: Transport,
+    key: &[u8; KEY_LEN],
+    claim: &[u8],
+) -> Result<Device, Rejection> {
+    let now = now_unix();
+    let verdict = with_store(home, |s| {
+        let before = s.devices.clone();
+        authorize(s, key, claim, now).map(|dev| (!before.contains(&dev), dev))
+    });
+    let id = device_id(key);
+    let entry = Entry::new(via, "handshake").device(&id);
+    match verdict {
+        Ok(Ok((paired, dev))) => {
+            if paired {
+                audit::record(home, &Entry::new(via, "pair").device(&id));
+            }
+            Ok(dev)
+        }
+        Ok(Err(refusal)) => {
+            audit::record(home, &entry.refused(&refusal.to_string()));
+            Err(Rejection(refusal.to_string()))
+        }
+        Err(e) => {
+            eprintln!("fno remote: device store: {e}");
+            Err(Rejection("device store unavailable".into()))
+        }
+    }
+}
+
+/// A device's current record while it is paired and unrevoked, stamping
+/// `last_seen_at`. A listener reads this per request, so a revoke or a
+/// narrower grant reaches an open session. An unreadable store reads as
+/// not live.
+pub fn live_device(home: &AgentsHome, id: &str, now: u64) -> Option<Device> {
+    let read = with_store(home, |s| {
+        let dev = s
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id && d.revoked_at.is_none())?;
+        if dev
+            .last_seen_at
+            .is_none_or(|at| at.saturating_add(SEEN_STAMP_SECS) <= now)
+        {
+            dev.last_seen_at = Some(now);
+        }
+        Some(dev.clone())
+    });
+    match read {
+        Ok(dev) => dev,
+        Err(e) => {
+            eprintln!("fno remote: device store: {e}");
+            None
+        }
+    }
 }
 
 /// Run `f` on the device store under the remote lock, writing it back
@@ -312,14 +459,29 @@ pub struct Ticket {
     pub expires_at: u64,
 }
 
-/// Mint an offer for `host:port` that lives `ttl_secs`.
+/// Where an offer sends its device.
+pub struct Endpoint<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    /// The gateway's path and the grant the device inherits. None is the
+    /// door.
+    pub gateway: Option<(&'a str, Grant)>,
+}
+
+/// Mint an offer for `at` that lives `ttl_secs`.
 pub fn new_offer(
     home: &AgentsHome,
-    host: &str,
-    port: u16,
+    at: Endpoint<'_>,
     ttl_secs: u64,
     now: u64,
 ) -> Result<Ticket, PairError> {
+    let Endpoint {
+        host,
+        port,
+        gateway,
+    } = at;
+    let (path, grant) = gateway.unzip();
+    let path = path.unwrap_or_default();
     let daemon = load_or_create_daemon_key(home)?;
     let mut secret = [0u8; SECRET_LEN];
     getrandom::fill(&mut secret).map_err(|e| PairError::Random(e.to_string()))?;
@@ -333,15 +495,22 @@ pub fn new_offer(
             secret_sha256: secret_hash(&secret),
             expires_at,
             used_at: None,
+            grant,
         });
     })?;
+    let via = if path.is_empty() {
+        Transport::Door
+    } else {
+        Transport::Gateway
+    };
+    audit::record(home, &Entry::new(via, "offer"));
     let mut blob = Vec::with_capacity(KEY_LEN + SECRET_LEN + 8);
     blob.extend_from_slice(&daemon.public);
     blob.extend_from_slice(&secret);
     blob.extend_from_slice(&expires_at.to_be_bytes());
     Ok(Ticket {
         url: format!(
-            "{OFFER_SCHEME}{host}:{port}#{}",
+            "{OFFER_SCHEME}{host}:{port}{path}#{}",
             URL_SAFE_NO_PAD.encode(blob)
         ),
         expires_at,
@@ -353,6 +522,8 @@ pub fn new_offer(
 pub struct ParsedOffer {
     pub host: String,
     pub port: u16,
+    /// The gateway's path with its leading slash; empty for a door offer.
+    pub path: String,
     pub daemon_public: [u8; KEY_LEN],
     pub secret: [u8; SECRET_LEN],
     pub expires_at: u64,
@@ -376,6 +547,7 @@ pub fn parse_offer(url: &str) -> Result<ParsedOffer, PairError> {
         .strip_prefix(OFFER_SCHEME)
         .ok_or_else(|| bad("not a fno-remote:// url"))?;
     let (addr, frag) = rest.split_once('#').ok_or_else(|| bad("no # fragment"))?;
+    let (addr, path) = addr.split_at(addr.find('/').unwrap_or(addr.len()));
     let (host, port) = addr.rsplit_once(':').ok_or_else(|| bad("no :port"))?;
     let port: u16 = port.parse().map_err(|_| bad("port is not a number"))?;
     let blob = URL_SAFE_NO_PAD
@@ -388,6 +560,7 @@ pub fn parse_offer(url: &str) -> Result<ParsedOffer, PairError> {
     Ok(ParsedOffer {
         host: host.to_string(),
         port,
+        path: path.to_string(),
         daemon_public: *key,
         secret: *secret,
         expires_at: u64::from_be_bytes(expiry),
@@ -396,19 +569,18 @@ pub fn parse_offer(url: &str) -> Result<ParsedOffer, PairError> {
 
 /// Mark a device revoked. False when no live device has that id.
 pub fn revoke(home: &AgentsHome, id: &str, now: u64) -> Result<bool, PairError> {
-    with_store(home, |store| {
-        match store
+    let via = with_store(home, |store| {
+        let dev = store
             .devices
             .iter_mut()
-            .find(|d| d.id == id && d.revoked_at.is_none())
-        {
-            Some(dev) => {
-                dev.revoked_at = Some(now);
-                true
-            }
-            None => false,
-        }
-    })
+            .find(|d| d.id == id && d.revoked_at.is_none())?;
+        dev.revoked_at = Some(now);
+        Some(dev.transport)
+    })?;
+    if let Some(via) = via {
+        audit::record(home, &Entry::new(via, "revoke").device(id));
+    }
+    Ok(via.is_some())
 }
 
 /// The offer URL as a terminal QR, light modules drawn dark so it scans on

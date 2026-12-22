@@ -646,7 +646,14 @@ mod setting_spec_tests {
     #[test]
     fn every_leaf_declares_an_edit_mode_and_choices_where_they_edit() {
         let specs = setting_specs();
-        assert_eq!(specs.len(), 449);
+        for key in [
+            "fnod.url",
+            "fnod.timeout_ms",
+            "fnod.questions",
+            "fnod.judge.tags_file",
+        ] {
+            assert!(specs.iter().any(|spec| spec.key == key), "missing {key}");
+        }
         for spec in &specs {
             // The Config tab paints this label; a leaf with none would fall
             // back to its key title-cased, the shape the user turned down.

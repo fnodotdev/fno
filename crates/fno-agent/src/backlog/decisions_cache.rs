@@ -251,10 +251,7 @@ impl Soft {
 fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Soft> {
     let subject = subject?;
     let subject = subject.trim();
-    if !crate::backlog::node_ref::is_wellformed_node_id(subject)
-        && subject.contains(':')
-        && lane.is_some_and(|lane| lane != "coord")
-    {
+    if !crate::backlog::node_ref::is_wellformed_node_id(subject) && subject.contains(':') {
         return None;
     }
     match super::decisions_cli::soft_scope(subject, lane) {
@@ -369,12 +366,13 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
     // The law listing (no subject) needs the graph when any row reads it:
     // the cached read answers with no store clone and one graph read per
     // store version, instead of one per render.
-    let cached_read =
-        if soft.is_none() && super::decisions_cli::any_row_reads_graph(rows, query.lane) {
-            Some(cached_graph_entries())
-        } else {
-            None
-        };
+    let cached_read = if soft.is_none()
+        && super::decisions_cli::any_row_reads_graph(rows, query.subject, query.lane)
+    {
+        Some(cached_graph_entries())
+    } else {
+        None
+    };
     let (graph_rows, unread) = match cached_read {
         Some(Ok(rows)) => (Some(rows), None),
         Some(Err(e)) => (None, Some(e.to_string())),

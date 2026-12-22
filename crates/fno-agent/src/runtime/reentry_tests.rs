@@ -656,7 +656,36 @@ fn resume_replays_only_the_recorded_mode() {
 }
 
 #[test]
-fn revive_rows() {
+fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
+    let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+    for state in ["working", "stopped"] {
+        let mut job = ClaudeAgentRow::new("436aaa74", Some(state));
+        job.session_id = Some(session.into());
+        let mut entry = row("arlo");
+        entry.harness_session_id = Some(session.into());
+        entry.short_id = "9dd72851".into();
+        let dir = tempfile::tempdir().unwrap();
+        let home = ClaudeHome::at(dir.path())
+            .with_listing(ClaudeAgentsSnapshot::known(vec![job]))
+            .with_live_sessions(vec![]);
+        let plan = resolve_reentry_with(
+            &reg(vec![entry]),
+            "arlo",
+            ReentryTransition::Revive,
+            None,
+            &binding_ok,
+            &home,
+            None,
+        )
+        .unwrap();
+        if state == "working" {
+            assert_eq!(plan.argv, vec!["claude", "attach", "436aaa74"]);
+        } else {
+            assert_eq!(plan.mechanism, "respawn");
+            assert_eq!(plan.argv.last().unwrap(), "436aaa74");
+        }
+    }
+
     // fno's rows decide an unread listing. A finished row resumes, and
     // the old unconditional refusal survives only for a row fno cannot
     // decide - a bg resume of a session that is in fact live still
@@ -743,6 +772,22 @@ fn revive_rows() {
     codex.harness = Some("codex".into());
     codex.status = crate::AgentStatus::Exited;
     codex.harness_session_id = Some("aaaabbbb-cccc-dddd-eeee-ffff00001111".into());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    let uuid = "12345678-cccc-dddd-eeee-ffff00001111";
+    crate::wake_name::record_at(
+        &dir.path().join("wake_names.json"),
+        uuid,
+        &crate::wake_name::Carried::named("t-recorded"),
+        1,
+    )
+    .unwrap();
+    let mut short = row("12345678");
+    short.harness_session_id = Some(uuid.into());
+    assert_eq!(
+        wake_spawn_name(&reg(vec![short]), &path, uuid),
+        "t-recorded"
+    );
     let named = reg(vec![orphaned, codex]);
     let reg_path = std::path::Path::new("/nonexistent/fno/wake-test/registry.json");
     assert_eq!(

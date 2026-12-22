@@ -452,6 +452,52 @@ pub fn read(ctx: &Ctx<'_>, now: f64) -> Vec<Login> {
     let mut rows = claude_logins(ctx, now);
     rows.extend(codex_login(ctx, now));
     rows.extend(api_key_logins(ctx, now));
+    rows.extend(opencode_logins(now));
+    rows
+}
+
+/// Read OpenCode credential metadata without selecting the credential value.
+/// A NULL `active` value is retained because OpenCode stores it for some
+/// integrations and the row still represents a saved login.
+pub fn opencode_logins(now: f64) -> Vec<Login> {
+    opencode_logins_from_stores(crate::runtime::opencode_transcript::opencode_stores(), now)
+}
+
+fn opencode_logins_from_stores(
+    paths: impl IntoIterator<Item = std::path::PathBuf>,
+    now: f64,
+) -> Vec<Login> {
+    let mut rows = Vec::new();
+    for path in paths {
+        let Ok(conn) = crate::runtime::opencode_transcript::open_read_only(&path) else {
+            continue;
+        };
+        let Ok(mut stmt) = conn.prepare("SELECT integration_id, label, active FROM credential")
+        else {
+            continue;
+        };
+        let Ok(found) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<bool>>(2)?,
+            ))
+        }) else {
+            continue;
+        };
+        for row in found.flatten() {
+            let (integration, label, active) = row;
+            if active != Some(false) {
+                rows.push(login(
+                    "opencode",
+                    "subscription",
+                    label,
+                    format!("opencode:{integration}"),
+                    now,
+                ));
+            }
+        }
+    }
     rows
 }
 

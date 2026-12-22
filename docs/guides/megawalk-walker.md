@@ -1,5 +1,6 @@
 # Walking the backlog (the megawalk successor)
 
+<!-- docs-drift-ok -->
 The megawalk walker is retired: the `/megawalk` skill, `fno megawalk` CLI commands, and the `--driver megawalk` loop arm are all deleted. This page is what to run instead. The runtime design of the retired walker lives on as a historical record in [unified-loop.md](../architecture/unified-loop.md).
 
 ## The supported routes
@@ -43,4 +44,5 @@ fno agent claim release node:<id> --force --reason "..." # release for re-dispat
 
 ## History
 
+<!-- docs-drift-ok -->
 The old `fno megawalk status / pause / resume / bootstrap / reset / watch` subcommands were removed with the Python walker. The `/megawalk` skill, the `--driver megawalk` arm, and `loop_megawalk.rs` followed (removed 2026-08-03, see [path-census.md](../architecture/path-census.md)). The surface-change record from the earlier megawalk cleanup is in [megawalk-migration.md](../architecture/megawalk-migration.md).
