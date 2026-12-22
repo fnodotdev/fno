@@ -1668,19 +1668,7 @@ pub(crate) fn settled_questions(
                 {
                     let detail = rungs
                         .iter()
-                        .map(|&(n, s)| {
-                            let mut detail = format!("{n} {s}");
-                            if let Some(prs) = facts.merged_prs.get(n).filter(|prs| !prs.is_empty())
-                            {
-                                let listed = prs
-                                    .iter()
-                                    .map(|pr| format!("PR {pr}"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                detail.push_str(&format!(" ({listed} merged)"));
-                            }
-                            detail
-                        })
+                        .map(|&(n, s)| closed_node_detail(n, s, facts))
                         .collect::<Vec<_>>()
                         .join(", ");
                     reason = Some(format!("node-closed: {detail}"));
@@ -1709,6 +1697,22 @@ pub(crate) fn settled_questions(
         }
     }
     out
+}
+
+fn closed_node_detail(
+    node: &str,
+    status: &str,
+    facts: &crate::question_sweep::RungFacts,
+) -> String {
+    let Some(prs) = facts.merged_prs.get(node).filter(|prs| !prs.is_empty()) else {
+        return format!("{node} {status}");
+    };
+    let listed = prs
+        .iter()
+        .map(|pr| format!("PR {pr}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{node} {status} ({listed} merged)")
 }
 
 /// One question the node-closed rule holds because a PR it names reads open.
