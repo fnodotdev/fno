@@ -110,9 +110,9 @@ case "$RECEIPT" in
   *) fail "receipt lacks run identity and attester: $RECEIPT" ;;
 esac
 if grep -q '[[:space:]]run_harness=' <<<"$RECEIPT"; then
-  fail "receipt carries a bare harness= token: $RECEIPT"
+  fail "receipt carries a manifest run_harness= token: $RECEIPT"
 else
-  pass "receipt has no bare harness= token"
+  pass "receipt has no manifest run_harness= token"
 fi
 case "$RECEIPT" in
   *"review_level=self"*) pass "receipt names review_level=self on an inline round" ;;
