@@ -109,6 +109,54 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         }
     }
     let n = v.queue.len();
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .px_3()
+        .pb_2()
+        .overflow_hidden()
+        .child(header)
+        .child(body)
+        .child(recipient_picker(root, v, cx))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .pt_1()
+                .child(ui::text(
+                    match n {
+                        0 => format!(
+                            "{} lines selected · click text to comment",
+                            v.selected.len()
+                        ),
+                        1 => format!("{} lines selected · 1 comment queued", v.selected.len()),
+                        n => format!("{} lines selected · {n} comments queued", v.selected.len()),
+                    },
+                    Role::Meta,
+                    &p,
+                ))
+                .child(
+                    ui::button(
+                        ElementId::Name("diff-send".into()),
+                        "Send feedback",
+                        ui::Button::Primary,
+                        &p,
+                    )
+                    .on_click(
+                        cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx)),
+                    ),
+                ),
+        )
+}
+
+fn recipient_picker(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
+    let p = root.palette;
     let mut recipients =
         div()
             .flex()
@@ -148,49 +196,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
             })),
         );
     }
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .px_3()
-        .pb_2()
-        .overflow_hidden()
-        .child(header)
-        .child(body)
-        .child(recipients)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(12.0))
-                .pt_1()
-                .child(ui::text(
-                    match n {
-                        0 => format!(
-                            "{} lines selected · click text to comment",
-                            v.selected.len()
-                        ),
-                        1 => format!("{} lines selected · 1 comment queued", v.selected.len()),
-                        n => format!("{} lines selected · {n} comments queued", v.selected.len()),
-                    },
-                    Role::Meta,
-                    &p,
-                ))
-                .child(
-                    ui::button(
-                        ElementId::Name("diff-send".into()),
-                        "Send feedback",
-                        ui::Button::Primary,
-                        &p,
-                    )
-                    .on_click(
-                        cx.listener(move |root, _, _, cx| root.act(Action::SendFeedback, cx)),
-                    ),
-                ),
-        )
+    recipients
 }
 
 /// One file's block: its path over each hunk's lines. An entry with no
