@@ -530,7 +530,7 @@ if [[ -f "$PLAN_DIR" ]]; then
             # Runtime executes each item as a command string. Mapping items
             # are not commands and must not pass as probe declarations.
             if [[ "$_entry" =~ ^[[:alpha:]_][[:alnum:]_-]*:[[:space:]] ]]; then
-                error "done_probes/close_probes items must be command strings; mapping-form items are unsupported"
+                error "done_probes/close_probes items must be command strings; mapping-form items are unsupported; use a single command string (for example, quote the shell command instead of using name/command fields)"
                 continue
             fi
             # Plain-grep rules run on the entry with git grep stripped, so a
