@@ -4915,7 +4915,8 @@
       "type": "integer",
       "default": 500,
       "description": "Timeout in milliseconds for fnod scoring.",
-      "title": "Timeout Ms"
+      "title": "Timeout Ms",
+      "minimum": 0
      },
      "questions": {
       "type": "object",
