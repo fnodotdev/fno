@@ -54,6 +54,8 @@ mod key_tests;
 mod reconnect_tests;
 #[cfg(test)]
 mod remote_tests;
+#[cfg(test)]
+mod watch_input_tests;
 
 mod attach;
 mod chat_attach;
