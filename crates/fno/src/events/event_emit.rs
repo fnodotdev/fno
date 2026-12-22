@@ -504,12 +504,17 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             Some(payload.to_string().into_bytes()),
             45,
         ) {
-            Ok(receipt) => eprintln!(
-                "{}",
-                receipt["receipt"]
-                    .as_str()
-                    .unwrap_or("bot-review: skipped (no receipt)")
-            ),
+            Ok(answer) => {
+                eprintln!(
+                    "{}",
+                    answer["receipt"]
+                        .as_str()
+                        .unwrap_or("bot-review: skipped (no receipt)")
+                );
+                if let Some(round) = answer["round"].as_str() {
+                    eprintln!("{round}");
+                }
+            }
             Err(error) => eprintln!("bot-review: skipped (mirror error: {error})"),
         }
     }
