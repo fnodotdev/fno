@@ -77,7 +77,13 @@ impl Draft {
     /// paste replaces it: the newer paste is the one the user means.
     pub fn attach(&mut self, image: Attachment) {
         if image.path.is_some() {
-            self.files.push(image);
+            if !self
+                .files
+                .iter()
+                .any(|existing| existing.path == image.path)
+            {
+                self.files.push(image);
+            }
         } else {
             self.attachment = Some(image);
         }

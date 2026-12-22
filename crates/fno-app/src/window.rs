@@ -4917,7 +4917,9 @@ pub(super) fn root_for_shot(
             },
         });
         if root.main == MainView::Chat && !empty_chat {
-            root.chat.draft.attach(Attachment::file(std::path::PathBuf::from("design-notes.pdf")));
+            for name in ["design-notes.pdf", "screenshot.png", "report.csv", "draft.txt", "archive.zip", "A very long attachment name that wraps beyond the composer width.pdf"] {
+                root.chat.draft.attach(Attachment::file(std::path::PathBuf::from(name)));
+            }
         }
         root.first_run = first_run == Some(crate::FirstRunShot::KeyCard);
         if empty_chat {

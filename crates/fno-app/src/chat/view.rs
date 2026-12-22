@@ -1023,17 +1023,32 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
 
 fn attachment_chips(root: &Root, mut bar: Stateful<Div>, cx: &mut Context<Root>) -> Stateful<Div> {
     let p = root.palette;
+    let mut chips = div()
+        .id("attachment-chips")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_1()
+        .max_h(px(112.0))
+        .overflow_y_scroll();
     for (index, att) in root.chat.draft.files().iter().enumerate() {
-        bar = bar.child(
+        chips = chips.child(
             clickable(
                 format!("chat-file-{index}").into(),
                 Action::RemoveChatFile(index),
                 p,
                 cx,
             )
-            .child(format!("{}  ×", att.label())),
+            .debug_selector(move || format!("chat-file-{index}"))
+            .max_w(px(220.0))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().min_w_0().truncate().child(att.label()))
+            .child("×"),
         );
     }
+    bar = bar.child(chips);
     if let Some(att) = root.chat.draft.attachment() {
         bar = bar.child(
             div()
@@ -1104,6 +1119,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
     let send = send_button(root, p, cx);
     let mut bar = div()
         .id("chat-attachment-drop")
+        .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(rgb(p.hover)))
         .on_drop(cx.listener(|root, paths: &gpui::ExternalPaths, _, cx| {
             for path in paths.paths() {
                 root.attach_chat_path(path.clone(), cx);
