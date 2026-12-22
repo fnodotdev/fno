@@ -96,6 +96,13 @@ pub fn run(rest: &[String]) -> i32 {
 /// The style rules the send gate enforces, stated where senders read: one
 /// copy of the paragraph (STYLE_RULES), so help and lint cannot drift.
 fn print_style_rules() {
+    println!(
+        "\nFor a stop, resume, or scope change, start with control: (counts as one word).\n\
+Control mail skips the style check and shares a rolling limit of {} words per\n\
+sender-recipient pair over {} minutes. A reply from the recipient resets it.",
+        send::BUDGET_CONTROL_CAP,
+        send::BUDGET_WINDOW_MINUTES
+    );
     println!("\nStyle (checked before send):");
     println!("{}", crate::backlog::style_check::STYLE_RULES);
     println!("Preview a body: fno doctor lint style --surface mail --stdin");

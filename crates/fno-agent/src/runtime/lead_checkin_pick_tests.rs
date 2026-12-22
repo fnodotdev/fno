@@ -43,6 +43,16 @@ fn an_offer_is_reactive_until_taken_or_answered() {
         "fno agent spawn \"/fno:target x-aaaa\""
     );
     assert!(!data.contains_key("reactive"));
+    let graph = vec![json!({"id": "x-aaaa", "title": "Ship | readable reports"})];
+    let rendered = titled_lines(&data, Ok(&graph)).join("\n");
+    assert!(rendered.contains("| node | title |"));
+    assert!(rendered.contains("| x-aaaa | Ship \\| readable reports |"));
+    assert!(titled_lines(&data, Ok(&[]))
+        .join("\n")
+        .contains("| x-aaaa | - |"));
+    assert!(titled_lines(&data, Err("offline"))
+        .join("\n")
+        .contains("READER FAILED pick titles: offline"));
 
     let prior = json!({"pick_offered": start("x-aaaa"), "pick_node": "x-aaaa"});
     let mut open = Map::new();

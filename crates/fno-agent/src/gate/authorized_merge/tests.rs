@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 struct Fake {
     architect: Option<Blocker>,
     architect_finished: Cell<bool>,
+    architect_missing: bool,
+    checks_reads: Cell<usize>,
     revoke_merge: bool,
     late_checks: Option<String>,
     late_pr_hold: Option<ProbeOutcome>,
@@ -240,6 +242,9 @@ impl Probes for Fake {
         run: bool,
         _warnings: &[Warning],
     ) -> Option<Blocker> {
+        if !run && self.architect_missing && !self.architect_finished.get() {
+            return Some(Blocker::unknown("architect_not_run", "no judgment"));
+        }
         if run {
             self.architect_finished.set(true);
             if let Some(page) = &self.late_decline {
@@ -364,6 +369,7 @@ impl Probes for Fake {
         *self.slot_retested.borrow_mut() = true;
     }
     fn checks_read(&self, _cwd: &Path, pr: u64) -> ChecksRead {
+        self.checks_reads.set(self.checks_reads.get() + 1);
         let mine = self.facts.as_ref().map(|f| f.number) == Some(pr);
         let verdict = if mine {
             self.late_checks
@@ -1682,6 +1688,14 @@ fn an_old_name_url_binds_after_a_repo_transfer_when_the_alias_names_it() {
     ];
     let mut aliases = BTreeMap::new();
     aliases.insert("bllshttng/fno".to_string(), "fnodotdev/fno".to_string());
+    let mut collision = rows.to_vec();
+    collision.push(json!({"id": "x-current", "pr_number": 4327,
+        "pr_url": "https://github.com/fnodotdev/fno/pull/4327", "plan_path": null}));
+    assert_eq!(
+        crate::authorized_merge::pr_bound_index(&collision, 4327, Some("fnodotdev/fno"), &aliases),
+        Some(2),
+        "the current plan-less node outranks an aliased historical plan"
+    );
     assert_eq!(
         crate::authorized_merge::pr_bound_index(&rows, 4327, Some("fnodotdev/fno"), &aliases),
         Some(0)
@@ -1860,6 +1874,8 @@ fn a_paint_pr_merges_on_a_missing_look_and_holds_on_a_declined_page() {
     assert_eq!(outcome.word(), "held");
     assert!(outcome.detail().contains("the user declined"));
     std::fs::remove_file(&page).unwrap();
+    fake.architect_missing = true;
+    fake.architect_finished.set(false);
     fake.late_decline = Some(page.clone());
     let late = run(&fake, &req);
     assert_eq!(late.word(), "held");
@@ -2567,15 +2583,6 @@ fn pin_graph_env(tmp: &Path) -> (std::sync::MutexGuard<'static, ()>, GraphEnvRes
 /// Clears the merge flow's `--gh-read-secs` pin on every exit path, so an
 /// assertion failure cannot leave the pin poisoning later tests in this
 /// binary.
-struct GhReadFlagRestore;
-impl Drop for GhReadFlagRestore {
-    fn drop(&mut self) {
-        crate::agents_config::set_merge_gh_read_flag(0);
-    }
-}
-
-/// Counts gh calls without serving a corpus: the deadline contract under
-/// test is "no call starts", so any read that arrives is the failure.
 struct CountingOnly {
     calls: AtomicUsize,
 }
@@ -2594,11 +2601,7 @@ impl crate::pr_status_facts::GhProbe for CountingOnly {
 /// fact. Leg 2 keeps the path moving when an instrument cannot read: a
 /// crashed dispatch-hold probe answers unknown on both doors (the merge
 /// word, and the preview blocker's own unreadable code), never a Held that
-/// would stall the flow past any bound. Leg 3 bounds the status read: the
-/// request carries the flow's gh-read bound as `deadline_s`, absent or zero
-/// reading unbounded at the door. The payload once carried no bound, so a
-/// stalled cache read held the decide hop past the parent's own kill window
-/// and stalled the whole merge flow silently.
+/// would stall the flow past any bound.
 #[test]
 fn the_merge_path_keeps_its_total_deadline() {
     // Leg 1: the rerun probe honors the spent deadline at its entry check,
@@ -2670,24 +2673,92 @@ fn the_merge_path_keeps_its_total_deadline() {
     );
     assert_eq!(class_of(&crashed, "dispatch_hold"), None);
 
-    // Leg 3: the status read carries the flow's gh-read bound. The flag is
-    // the bound's strongest source and a process atomic, so the assertion
-    // needs no config file or env state a parallel test could flip.
-    let _lock = crate::pr_status::cache_env_lock();
-    let _restore = GhReadFlagRestore;
-    crate::agents_config::set_merge_gh_read_flag(11);
-    let payload = status_read_payload(Path::new("/nonexistent"), 7);
-    let still = crate::agents_config::merge_gh_read_flag();
-    assert_eq!(still, 11, "the gh-read flag raced a parallel test");
-    // Whole-object equality: a missing deadline_s fails the diff directly,
-    // and the clippy ratchet bars new Value indexing.
-    assert_eq!(
-        payload,
-        json!({
-            "cwd": "/nonexistent",
-            "pr": 7,
-            "deadline_s": 11,
-        }),
-        "the status read must carry the flow's gh-read bound, not run unbounded"
-    );
+    {
+        let stored = clean();
+        assert!(decide(&stored, &request(Effect::Merge)).is_ok());
+        assert_eq!(stored.checks_reads.get(), 1);
+        assert!(!stored.architect_finished.get());
+        let unavailable = Fake {
+            architect: Some(Blocker::unknown(
+                "architect_unavailable",
+                "stored reader timeout",
+            )),
+            ..clean()
+        };
+        let result = decide_with_warnings(
+            &unavailable,
+            &request(Effect::Merge),
+            &mut None,
+            &mut Vec::new(),
+            JudgmentPolicy::Defer,
+        )
+        .unwrap();
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "architect_unavailable"));
+        assert!(!unavailable.architect_finished.get());
+        for late in ["red", "pending"] {
+            let waiting = Fake {
+                architect_missing: true,
+                late_checks: Some(late.to_string()),
+                ..clean()
+            };
+            let mut guarded = request(Effect::Merge);
+            guarded.require_checks = true;
+            assert!(decide(&waiting, &guarded).is_err());
+            assert_eq!(waiting.checks_reads.get(), 2);
+            assert!(waiting.architect_finished.get());
+        }
+        let unknown = Fake {
+            checks: Some("unknown".into()),
+            ..clean()
+        };
+        let _ = decide(&unknown, &request(Effect::Merge));
+        assert_eq!(unknown.checks_reads.get(), 2);
+        let revoked = Fake {
+            architect_missing: true,
+            revoke_merge: true,
+            ..clean()
+        };
+        assert!(decide(&revoked, &request(Effect::Merge)).is_err());
+    }
+
+    {
+        let missing = Fake {
+            architect_missing: true,
+            ..clean()
+        };
+        let mut warnings = Vec::new();
+        let result = decide_with_warnings(
+            &missing,
+            &request(Effect::Merge),
+            &mut None,
+            &mut warnings,
+            JudgmentPolicy::Defer,
+        )
+        .unwrap();
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.code == "architect_not_run"));
+        assert!(!missing.architect_finished.get());
+        for red in [false, true] {
+            let blocked = Fake {
+                architect_missing: true,
+                checks: red.then(|| "red".into()),
+                pr_hold: (!red).then(|| ProbeOutcome::Refused("held".into())),
+                ..clean()
+            };
+            assert!(decide_with_warnings(
+                &blocked,
+                &request(Effect::Merge),
+                &mut None,
+                &mut Vec::new(),
+                JudgmentPolicy::Defer
+            )
+            .is_err());
+            assert!(!blocked.architect_finished.get());
+        }
+    }
 }

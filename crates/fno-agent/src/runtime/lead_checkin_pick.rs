@@ -230,6 +230,39 @@ pub(crate) fn lines(data: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(crate) fn titled_lines(
+    data: &Map<String, Value>,
+    graph: Result<&[Value], &str>,
+) -> Vec<String> {
+    let mut out = lines(data);
+    let Some(node) =
+        crate::announce::row_str(&Value::Object(data.clone()), "pick_node").map(str::to_owned)
+    else {
+        return out;
+    };
+    let rows = match graph {
+        Ok(rows) => rows,
+        Err(error) => {
+            out.push(format!("READER FAILED pick titles: {error}"));
+            return out;
+        }
+    };
+    let title = rows
+        .iter()
+        .find(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+        .and_then(|row| crate::announce::row_str(row, "title"))
+        .filter(|title| !title.is_empty())
+        .unwrap_or("-");
+    out.push("| node | title |".to_string());
+    out.push("|---|---|".to_string());
+    out.push(format!(
+        "| {} | {} |",
+        node.replace('|', "\\|"),
+        title.replace('|', "\\|")
+    ));
+    out
+}
+
 #[cfg(test)]
 #[path = "lead_checkin_pick_tests.rs"]
 mod tests;

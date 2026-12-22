@@ -2218,8 +2218,8 @@ fn peel_agent_spawn(mut args: Vec<OsString>) -> Vec<OsString> {
             eprintln!(
                 "fno agent spawn --floor N: set [agents.capacity] floor in the user config, \
                  then spawn if a name or payload follows.\n\
-                 fno agent spawn --mux: show a headless one-shot (--once) in the mux while \
-                 it runs; without it the run keeps no registry row.\n\
+                 fno agent spawn --mux: give a headless one-shot (--once) a place in the mux \
+                 while it runs; without it the run keeps its registry row off the sideline.\n\
                  The front door reads these flags, so the list below does not show them."
             );
         }

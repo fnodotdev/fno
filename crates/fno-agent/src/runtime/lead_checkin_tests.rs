@@ -8,6 +8,38 @@ include!("lead_checkin_readings_tests.rs");
 
 include!("lead_checkin_attention_ledger_tests.rs");
 
+#[test]
+fn many_blueprint_skips_still_journal_a_checkin() {
+    let skips: Vec<Value> = (0..500)
+        .map(|i| json!({"id": format!("x-{i:04}"), "reason": format!("x-{i:04} is not scoped: --done-means is required; --audience is required {}", "x".repeat(150))}))
+        .collect();
+    let blueprint = json!({"skips": skips});
+    let readings = vec![Reading::took("blueprint", blueprint.clone())];
+    let mut data = build_data(&readings, "x-bbbb");
+    data.insert("change".into(), json!("no change"));
+    let summary = data.get("blueprint_skips").unwrap();
+    assert_eq!(summary.get("total"), Some(&json!(500)));
+    let missing = summary.get("missing_fields").unwrap();
+    assert_eq!(missing.get("done_means"), Some(&json!(500)));
+    assert_eq!(missing.get("audience"), Some(&json!(500)));
+    assert_eq!(
+        summary.get("samples").unwrap().as_array().unwrap().len(),
+        10
+    );
+    assert!(crate::lead_checkin_blueprint::render_lines(&blueprint)
+        .iter()
+        .any(|line| line.contains("500 skips")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    assert!(emit_row(&path, "loop", &data));
+    let rows = crate::event_store::query_events(&path, &crate::event_store::EventQuery::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let event: Value = serde_json::from_str(&rows.first().unwrap().line).unwrap();
+    assert_eq!(event.get("type"), Some(&json!("lead_checkin")));
+    assert_eq!(event.get("data"), Some(&json!(data)));
+}
+
 /// A repo fixture whose escalations dir resolves deterministically through
 /// the vault branch: `[project] id` names the project, `[obsidian]`
 /// enabled+vault names the vault root under `home`.

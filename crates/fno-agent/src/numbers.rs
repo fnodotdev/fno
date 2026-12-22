@@ -871,6 +871,69 @@ pub(crate) fn standalone(text: &str, span: std::ops::Range<usize>) -> bool {
     open && close
 }
 
+fn inside_command_context(text: &str, span: std::ops::Range<usize>) -> bool {
+    let line_start = text[..span.start]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let line_end = text[span.end..]
+        .find('\n')
+        .map_or(text.len(), |newline| span.end + newline);
+    let line = &text[line_start..line_end];
+    let before = &line[..span.start - line_start];
+    let id_start = span.start - line_start;
+    let id_end = span.end - line_start;
+    let mut backticks = line.char_indices().peekable();
+    let mut open_span = None;
+    while let Some((start, ch)) = backticks.next() {
+        if ch != '`' {
+            continue;
+        }
+        let mut width = 1;
+        while backticks.peek().is_some_and(|(_, next)| *next == '`') {
+            backticks.next();
+            width += 1;
+        }
+        if let Some((open_start, open_width)) = open_span {
+            if width == open_width {
+                if open_start < id_start && id_end <= start {
+                    return true;
+                }
+                open_span = None;
+            }
+        } else if start < id_start {
+            let escaped = line[..start]
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'\\')
+                .count()
+                % 2
+                == 1;
+            if !escaped {
+                open_span = Some((start, width));
+            }
+        }
+    }
+
+    let fno_end = before
+        .match_indices("fno")
+        .filter(|(start, _)| {
+            let before_word = before[..*start].chars().next_back();
+            let after_word = before[*start + 3..].chars().next();
+            before_word.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+                && after_word.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+        })
+        .map(|(start, _)| start + 3)
+        .last();
+    let Some(fno_end) = fno_end else {
+        return false;
+    };
+    let between = before[fno_end..].as_bytes();
+    !between.contains(&b';')
+        && !between
+            .windows(2)
+            .any(|pair| matches!(pair, [b'.' | b'?' | b'!', b' ']))
+}
+
 fn annotate_with(text: &str, held: &HashMap<String, String>) -> String {
     static HASH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let hash = HASH.get_or_init(|| {
@@ -896,7 +959,9 @@ fn annotate_with(text: &str, held: &HashMap<String, String>) -> String {
             // A node ref inside paths and branches keeps its hash; a
             // standalone one gains the number beside it.
             Some(number)
-                if !text[..found.start()].ends_with('(') && standalone(text, found.range()) =>
+                if !text[..found.start()].ends_with('(')
+                    && standalone(text, found.range())
+                    && !inside_command_context(text, found.range()) =>
             {
                 out.push_str(&format!("{number} ({})", found.as_str()));
             }

@@ -231,7 +231,7 @@ fn teamed_row(extra: Value) -> Value {
         "created_at": "2026-09-01T00:00:00Z",
         "status": "idle",
         "harness": "claude",
-        "harness_session_id": "ses-team",
+        "harness_session_id": "ses-team-001",
         "role_level": 2,
         "role_scope": "probe fleet",
     });
@@ -253,7 +253,7 @@ fn with_teamed_identity<T>(f: impl FnOnce() -> T) -> T {
         std::env::remove_var(marker);
     }
     std::env::set_var("FNO_HARNESS_NAME", "claude");
-    std::env::set_var("FNO_HARNESS_SESSION_ID", "ses-team");
+    std::env::set_var("FNO_HARNESS_SESSION_ID", "ses-team-001");
     let out = f();
     std::env::remove_var("FNO_HARNESS_NAME");
     std::env::remove_var("FNO_HARNESS_SESSION_ID");
@@ -339,6 +339,9 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
     let path = write_registry(&dir, serde_json::json!([row.clone()]));
     for refused in [
         law("lead-a792", ""),
+        law("ses-tean on host-1", "user in chat: promote"),
+        law("ses-tea on host-1", "user in chat: promote"),
+        law("ses-team on host-1 or another", "user in chat: promote"),
         law("someone-else", "user in chat: promote someone-else"),
     ] {
         with_teamed_identity(|| {
@@ -346,17 +349,17 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
                 .expect_err("no grant names this row");
         });
     }
-    let granted = law(
-        "lead-a792",
-        "user in chat: promote lead-a792 over fno-books",
-    );
-    with_teamed_identity(|| {
-        let scope = resolve_scope_in(None, &path, &grants(&dir, vec![granted]), &no_transcript)
-            .expect("heals");
-        assert_eq!(scope, crate::territory::canonical_scope("fno-books"));
-    });
-    let healed = crate::state::load_registry(&path).unwrap();
-    assert_eq!(healed.entries[0].role_level, Some(2));
+    for decision in ["lead-a792", "ses-team on host-1"] {
+        let path = write_registry(&dir, serde_json::json!([row.clone()]));
+        let granted = law(decision, "user in chat: promote lead-a792 over fno-books");
+        with_teamed_identity(|| {
+            let scope = resolve_scope_in(None, &path, &grants(&dir, vec![granted]), &no_transcript)
+                .expect("heals");
+            assert_eq!(scope, crate::territory::canonical_scope("fno-books"));
+        });
+        let healed = crate::state::load_registry(&path).unwrap();
+        assert_eq!(healed.entries[0].role_level, Some(2));
+    }
     // After `org done` vacates the role, the same grant is spent.
     let spent = write_registry(&dir, serde_json::json!([row]));
     let later = |_: &str| parse_ts("2026-10-28T13:00:00Z");

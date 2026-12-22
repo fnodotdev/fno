@@ -11,6 +11,14 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
         .unwrap_or_else(|e| e.into_inner());
     let scratch = tempfile::tempdir().unwrap();
     let _bus = EnvVarGuard::set("FNO_BUS_DIR", scratch.path().to_str().unwrap());
+    let inbound = |id: &str| {
+        let row = json!({
+            "from": "b", "to": "a", "kind": "send", "id": id,
+            "ts": chrono::Utc::now().to_rfc3339()
+        });
+        std::fs::write(scratch.path().join("messages.jsonl"), row.to_string()).unwrap();
+    };
+    inbound("first");
     let body = format!("control: {}", style_clean_body(45));
     assert!(matches!(
         reserve_send_budget("a", "b", &body, "msg-A"),
@@ -20,11 +28,29 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
         panic!("a second 46-word control send must overrun the 60-word window");
     };
     assert!(refusal.contains("running 46 + 46 over cap 60"), "{refusal}");
-    assert!(refusal.contains("drop the control: prefix"), "{refusal}");
+    assert!(
+        refusal.contains("14 words left including the control: prefix"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("drop the control: prefix"));
+    let tail = format!("control: {}", style_clean_body(13));
+    let Ok(reservation) = reserve_send_budget("a", "b", &tail, "msg-B") else {
+        panic!("the advertised allowance must fit");
+    };
+    let Err((full, 1)) = reserve_send_budget("a", "b", &tail, "msg-C") else {
+        panic!("the window is full");
+    };
+    assert!(full.contains("wait for a reply"), "{full}");
+    release_budget(&reservation);
     assert_eq!(release_budget_by_id("msg-A"), 1);
     assert_eq!(release_budget_by_id("msg-A"), 0);
     assert!(matches!(
         reserve_send_budget("a", "b", &body, "msg-R"),
+        Ok(Some(_))
+    ));
+    inbound("second");
+    assert!(matches!(
+        reserve_send_budget("a", "b", &body, "after-reply"),
         Ok(Some(_))
     ));
 }

@@ -105,6 +105,18 @@ pub(crate) fn run_labeled(
     }
 }
 
+/// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
+/// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
+/// another binary (a test's staged fake) always gets that binary.
+fn curl_read(gh_bin: &str, args: &[&str], cwd: &Path) -> Option<(bool, String, String)> {
+    if gh_bin != "gh" {
+        return None;
+    }
+    let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
+    let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
+    crate::gate::gh_curl::get(cwd, &literal, READ_TIMEOUT)
+}
+
 /// Process-wide memo of each cwd's resolved `owner/repo`, so a heal tick
 /// that reads several PRs from one root pays `git remote get-url` once.
 /// `None` means resolution was tried and failed - a stable negative, not a
@@ -183,8 +195,10 @@ pub(crate) fn gh_api(
             if let Some(door_path) = door_path(cwd, path) {
                 let (ok, body, err) =
                     crate::gh_etag::conditional_api_get(cwd, &door_path, |args| {
-                        let (ok, out, err) =
-                            run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
+                        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+                            Some(answer) => answer,
+                            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+                        };
                         Ok((ok, out.into_bytes(), err))
                     })?;
                 if ok {
@@ -198,7 +212,10 @@ pub(crate) fn gh_api(
         }
         let mut args: Vec<&str> = vec!["api", "--allow-escape-sequences", path];
         args.extend_from_slice(extra);
-        let (ok, out, err) = run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?;
+        let (ok, out, err) = match curl_read(gh_bin, &args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?,
+        };
         if ok {
             return Ok(out);
         }
@@ -263,7 +280,10 @@ pub(crate) fn gh_api_pages_conditional(
             .map_err(|e| format!("gh api {path} pages unserializable: {e}"))
     };
     let spawn = |args: &[&str]| -> Result<(bool, Vec<u8>, String), String> {
-        let (ok, out, err) = run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
+        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
+            Some(answer) => answer,
+            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
+        };
         Ok((ok, out.into_bytes(), err))
     };
     let (ok, raw, err) =
@@ -1290,6 +1310,10 @@ fn unknown_flag(other: &str) -> String {
     format!("unknown flag: {other}")
 }
 
+fn in_flight_hint() -> &'static str {
+    "to replace that run with your commit, run fno do pr push --force-ci-cancel."
+}
+
 /// The state-root `push-stamps` folder under `${FNO_HOME:-~/.fno}`,
 /// answered by the layout table. The git-protection hook reads the stamps
 /// this command writes through this same function, so the registration
@@ -2137,9 +2161,9 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (5d) The scoped test-delta gate, the same `--scopes
     // docs/test-audit/scopes.tsv` table the guards workflow reads in CI.
-    // Scope G3 caps net additions at 0 over plan/lead/review/pr_/eval
-    // paths, so a branch that adds such a test passes the unscoped cap and
-    // dies only in CI without this. A malformed table refuses too: a cap
+    // Scope G3 caps net additions over plan/lead/review/pr_/eval paths, so a
+    // branch that exceeds its cap passes the unscoped cap and dies only in
+    // CI without this. A malformed table refuses too: a cap
     // that cannot be read is never read as no cap, and CI would refuse the
     // same branch one full round later.
     if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
@@ -2326,9 +2350,10 @@ pub fn run_push(argv: &[String]) -> i32 {
             Ok(Some(flight)) if !flight.red => {
                 eprintln!(
                     "pr-push: a run is in flight on the remote head, nothing pushed: \
-                     check '{}' job {}.",
+                     check '{}' job {}. {}",
                     flight.check,
-                    flight.job.as_deref().unwrap_or("?")
+                    flight.job.as_deref().unwrap_or("?"),
+                    in_flight_hint()
                 );
                 return 2;
             }
@@ -2434,8 +2459,9 @@ pub fn run_push(argv: &[String]) -> i32 {
         PushOutcome::InFlight { check, job } => {
             eprintln!(
                 "pr-push: a run is in flight on the remote head, nothing pushed: \
-                 check '{check}' job {}.",
-                job.as_deref().unwrap_or("?")
+                 check '{check}' job {}. {}",
+                job.as_deref().unwrap_or("?"),
+                in_flight_hint()
             );
             2
         }

@@ -68,6 +68,12 @@ fn a_status_error_is_a_transition_error_the_budget_can_retry() {
     assert!(restart_transition_error(&RestartError::DaemonStatusError {
         message: "warming up".into(),
     }));
+    assert!(restart_transition_error(&RestartError::Client(
+        ClientError::DaemonUnresponsive {
+            method: "status".into(),
+            timeout: std::time::Duration::from_secs(1),
+        }
+    )));
     assert!(!restart_transition_error(&RestartError::StatusMissingPid));
     assert!(!restart_transition_error(&RestartError::DidNotDie {
         pid: 1

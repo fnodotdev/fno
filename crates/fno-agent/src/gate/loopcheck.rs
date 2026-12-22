@@ -236,14 +236,15 @@ use watch_lease::{CODEX_UNROUTABLE_REFUSAL, EMIT_FAILED_REFUSAL};
 
 /// The fno binary every loop-check surface shells, resolved through the same
 /// env seam the hint and fidelity probes use (`FNO_LOOPCHECK_FNO_BIN`,
-/// default `fno`). One resolver so a stubbed test and a live gate cannot
+/// default the sibling front door). One resolver so a stubbed test and a live gate cannot
 /// disagree about which binary answered. Under `cfg!(test)` an unset var
 /// answers a path that cannot exec (`scrape::declared_fno`): a lib unit
 /// test gets only the porcelain it declared.
 pub(crate) fn loopcheck_fno_bin() -> String {
-    crate::scrape::declared_fno(
-        std::env::var_os("FNO_LOOPCHECK_FNO_BIN").map(|v| v.to_string_lossy().into_owned()),
-    )
+    std::env::var_os("FNO_LOOPCHECK_FNO_BIN")
+        .unwrap_or_else(crate::scrape::fno_bin)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `$HOME/.fno/events.jsonl`, the global-log fallback every direct-dispatch
@@ -1096,17 +1097,28 @@ pub(crate) fn decide_with_payload(
     // Fire history is JOURNAL truth: fires, the trailing shared fingerprint,
     // and its pr_state/ci come from one local read; no PR read routes. A
     // generic-delivery fire OBSERVED its world, so its streak counts against
-    // the observed revision; every other fire reads the journal's newest fp.
+    // the observed revision; pre-PR fires also observe local edits.
     let backstop_n: u64 = if manifest.attended { 5 } else { 3 };
     let min_fire_gap = min_fire_gap_secs();
     let generic_observed = generic.is_active();
-    let no_pr_fp =
-        || generic.delivery_fingerprint(make_fingerprint(&head_sha, "none", "none", "none"));
-    let observed_fp = no_pr_fp();
     let fires = read_session_fires(&project_events, &session_id);
+    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let observe_tree = !generic_observed && last_pr_state == "none";
+    let tree = observe_tree
+        .then(|| fire_history::working_tree_digest(git_bin, &cwd))
+        .flatten();
+    let no_pr_fp = || {
+        let mut fp = make_fingerprint(&head_sha, "none", "none", "none");
+        if let Some(tree) = &tree {
+            fp.push('|');
+            fp.push_str(tree);
+        }
+        generic.delivery_fingerprint(fp)
+    };
+    let observed_fp = no_pr_fp();
     let (prior_fires, journal_streak, last_recorded_fp, streak_window) = read_prior_fires(
         fires.as_ref(),
-        if generic_observed {
+        if generic_observed || observe_tree {
             Some(&observed_fp)
         } else {
             None
@@ -1122,15 +1134,15 @@ pub(crate) fn decide_with_payload(
     // observations of idleness. One fire per wake: after this fire lands in
     // the journal the newest wake is older than the newest fire and the
     // grace is spent.
-    let journal_streak = if woke_since_last_fire(&project_events, &session_id) {
-        0
-    } else {
-        journal_streak
-    };
-    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let journal_streak =
+        if (observe_tree && tree.is_none()) || woke_since_last_fire(&project_events, &session_id) {
+            0
+        } else {
+            journal_streak
+        };
     // A fire that does not run done() inherits the last recorded fingerprint,
-    // so its row stays comparable with its neighbors; only done() can move it.
-    let fingerprint = if generic_observed {
+    // so its row stays comparable with its neighbors; pre-PR edits also move it.
+    let fingerprint = if generic_observed || observe_tree {
         observed_fp
     } else {
         last_recorded_fp.clone().unwrap_or_else(no_pr_fp)
@@ -1745,12 +1757,16 @@ pub(crate) fn decide_with_payload(
                 // here first, and the journal streak counted against the last
                 // recorded fingerprint needs no recount when the result
                 // matches it.
-                let done_fp = make_fingerprint(
-                    &head_sha,
-                    pr_info.state.as_str(),
-                    &pr_info.ci_conclusion.render(),
-                    &pr_info.latest_review_ts,
-                );
+                let done_fp = if observe_tree && pr_info.state == PrState::None {
+                    no_pr_fp()
+                } else {
+                    make_fingerprint(
+                        &head_sha,
+                        pr_info.state.as_str(),
+                        &pr_info.ci_conclusion.render(),
+                        &pr_info.latest_review_ts,
+                    )
+                };
                 let (fingerprint, consecutive_after, streak_window) = if done_fp != fingerprint {
                     (done_fp, 1, 0)
                 } else {

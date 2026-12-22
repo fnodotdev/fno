@@ -449,7 +449,7 @@ fn file_recovery(home: &AgentsHome, store: &Path, id: &str, v: &Verdict, f: &Fac
 /// no live claim must never take one. An unreadable listing reads as running:
 /// a skipped restart is recoverable, a killed lead is not.
 fn claude_job_runs(job: &str) -> bool {
-    listing_shows_running(&crate::claude_roster::read_all_agents_union(), job)
+    listing_shows_running(&crate::claude_roster::read_all_agents_union_fresh(), job)
 }
 
 fn listing_shows_running(listing: &crate::claude_roster::ClaudeAgentsSnapshot, job: &str) -> bool {

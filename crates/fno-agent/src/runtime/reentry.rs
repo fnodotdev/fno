@@ -431,18 +431,15 @@ fn resolve_reentry_inner(
             "row {name:?} records no harness session id; nothing to re-enter"
         ));
     }
-    // The claude jobId IS sessionId[:8] by construction, so a SELECTED id
-    // derives its own short id: on a two-id row, `recover --session <related>`
-    // must resolve the RELATED transport key, not the primary's cached one.
-    // `entry.short_id` is only a cache of the primary's derivation.
-    let short_id = if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref())
-    {
-        derived_short_id(&session_id)
-    } else if !entry.short_id.is_empty() {
-        entry.short_id.clone()
-    } else {
-        derived_short_id(&session_id)
-    };
+    // A resumed background job keeps its transport id when its session changes.
+    let mut short_id =
+        if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref()) {
+            derived_short_id(&session_id)
+        } else if !entry.short_id.is_empty() {
+            entry.short_id.clone()
+        } else {
+            derived_short_id(&session_id)
+        };
     // Route evidence: a recorded path must still hold a route.
     if let Some(path) = entry.route_settings_path.as_deref() {
         if !path.is_empty() {
@@ -476,7 +473,10 @@ fn resolve_reentry_inner(
         JobListing::Unread
     } else {
         let root = binding.clone().and_then(|b| b.ok().flatten());
-        claude_home.listed_job(&short_id, root.as_deref().map(Path::new))
+        let (job, listing) =
+            claude_home.resolve_job(&session_id, &short_id, root.as_deref().map(Path::new));
+        short_id = job;
+        listing
     };
     // fno's rows decide a revive; the vendor listing is a check. An Unread
     // listing refused unconditionally, so a cold `claude agents` daemon hung
@@ -930,7 +930,19 @@ pub(crate) fn revival_identity(
         }
         return carried;
     }
-    if let Some(carried) = crate::wake_name::lookup_beside(registry_path, session_id) {
+    if let Some(mut carried) = crate::wake_name::lookup_beside(registry_path, session_id)
+        .filter(|carried| !crate::wake_name::is_session_id_name(&carried.name, session_id))
+    {
+        if registry.entries.iter().any(|entry| {
+            entry.status.is_drive_eligible()
+                && (entry.harness_session_id.as_deref() == Some(session_id)
+                    || entry
+                        .predecessor_session_ids
+                        .iter()
+                        .any(|p| p == session_id))
+        }) {
+            carried.fno_id = None;
+        }
         return carried;
     }
     if let Some(name) =
@@ -955,6 +967,7 @@ fn named_row<'a>(
 ) -> Option<&'a crate::state::RegistryEntry> {
     registry.entries.iter().rev().find(|e| {
         !e.name.is_empty()
+            && !crate::wake_name::is_session_id_name(&e.name, session_id)
             && (e.harness_session_id.as_deref() == Some(session_id)
                 || e.predecessor_session_ids.iter().any(|p| p == session_id))
     })

@@ -119,6 +119,7 @@ fn install_and_restart(cwd: &Path, before: Option<&str>) -> Result<Installed, In
         .stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut restart, 0);
     restart.spawn().map_err(InstallError::Spawn)?;
+    crate::runtime::arm_pass::note_launch();
     Ok(Installed::Moved { restarted: true })
 }
 

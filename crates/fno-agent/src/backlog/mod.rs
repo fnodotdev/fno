@@ -1096,6 +1096,16 @@ pub fn set_rendered_version(graph: &Path, value: &str) -> Result<(), StoreDbErro
     stamp_meta(&connection, "rendered_version", value)
 }
 
+/// Owe the canonical view pass for a change the version counter cannot see
+/// (the stranded arm's provenance cache). Forgetting the stamp returns the
+/// store to the state a newborn counter is in, so the next settled trigger
+/// renders.
+pub fn owe_render(graph: &Path) -> Result<(), StoreDbError> {
+    let connection = open(graph)?;
+    connection.execute("DELETE FROM graph_meta WHERE key = 'rendered_version'", [])?;
+    Ok(())
+}
+
 /// Publish rows to the sole graph store and return its content digest.
 pub fn authoritative_sync(
     graph: &Path,
