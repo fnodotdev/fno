@@ -17,12 +17,12 @@ class Element {
 }
 const walk=(node,test)=>test(node)?node:node.children.map(c=>walk(c,test)).find(Boolean);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-async function fixture(){
+async function fixture(blockedStorage=false){
   const root=new Element('root'),created=[],events={},storage=new Map(),posts=[],replies=[];
   for(const [,tag,id]of source.matchAll(/<([a-z]+)[^>]*\bid="([^"]+)"/g)){const node=new Element(tag);node.id=id;root.append(node);}
   const document={hidden:false,getElementById:id=>walk(root,n=>n.id===id),createElement:tag=>{const node=new Element(tag);created.push(node);return node;},addEventListener:(type,fn)=>events[type]=fn,body:{scrollHeight:100}};
   const question={id:'q-demo',title:'Sample question',state:'open',options:[{n:1,text:'First option'},{n:2,text:'Second option'}]};
-  const context=vm.createContext({document,console,URL,crypto:webcrypto,setTimeout,clearTimeout,location:{href:'https://demo.tail.ts.net/phone/app',protocol:'https:'},history:{},window:{addEventListener:()=>{},scrollTo:()=>{},innerHeight:844,scrollY:0},sessionStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},WebSocket:class{},fetch:async(url,options)=>{
+  const context=vm.createContext({document,console,URL,crypto:webcrypto,setTimeout,clearTimeout,location:{href:'https://demo.tail.ts.net/phone/app',protocol:'https:'},history:{},window:{addEventListener:()=>{},scrollTo:()=>{},innerHeight:844,scrollY:0},sessionStorage:{getItem:key=>{if(blockedStorage)throw new Error('Storage blocked');return storage.get(key);},setItem:(key,value)=>{if(blockedStorage)throw new Error('Storage blocked');storage.set(key,value);}},WebSocket:class{},fetch:async(url,options)=>{
     if(url.pathname.endsWith('/answer')){posts.push(JSON.parse(options.body));const reply=replies.shift();if(reply instanceof Error)throw reply;return {ok:reply.status<400,status:reply.status,json:async()=>reply.body};}
     return {ok:true,status:200,json:async()=>url.pathname.endsWith('/fleet')?{seats:[],error:null}:{items:[question]}};
   }});
@@ -56,5 +56,8 @@ const type=(f,text)=>{input(f).value=text;input(f).oninput();};
   const f=await fixture();vm.runInContext("const probe=document.createElement('div');markdown(probe,'**Bold** and `code`\\n- bullet\\n| A | B |\\n| --- | --- |\\n| one | two |');document.getElementById('events').append(probe);content(probe,[{type:'image',image:{type:'url',url:'https://example.invalid/private.png'}}]);",f.context);
   for(const tag of ['strong','code','ul','li','table','th','td'])assert.ok(f.created.some(n=>n.tagName===tag),tag);
   assert.equal(f.created.some(n=>n.tagName==='img'&&n.src),false);assert.ok(f.created.some(n=>n.tagName==='a'&&n.textContent==='Open remote image'));
+}
+{
+  const f=await fixture(true);assert.equal(f.document.getElementById('draft-storage-note').hidden,false);type(f,'Memory-only draft');f.events.visibilitychange();await flush();assert.equal(input(f).value,'Memory-only draft');assert.match(f.document.getElementById('draft-storage-note').textContent,/Keep this tab open/);
 }
 console.log('phone client: drafts, replay, 4xx recovery, receipts, markdown and remote-image opt-in passed');
