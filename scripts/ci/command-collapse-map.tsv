@@ -181,8 +181,8 @@ config history	T1	config history	1
 config project	T1	config project	9
 config accounts route	T1	config accounts route	16
 doctor schema	T1	doctor schema	10
+config remote sinks	T1	config remote sinks	2
 config set	KEEP	config set	43	deliberate readability slack for a high-traffic distinct operation
-config status-sinks	T1	config status-sinks	2
 config unset	T1	config unset	5
 cost	KEEP	cost	7	single-leaf group
 delivery evaluate	KEEP	delivery evaluate	7	single-leaf group

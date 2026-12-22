@@ -230,7 +230,7 @@ fn render_plist(fno_binary: &str, web_port: u16, attention_port: u16, label: &st
 /// PATH, else the bare name. A dev-worktree binary dies with its worktree,
 /// which is exactly the corpse this fix answers (a dead worktree path in the
 /// bridge state file after a reboot).
-fn resolve_binary(explicit: Option<&str>) -> String {
+pub(crate) fn resolve_binary(explicit: Option<&str>) -> String {
     explicit
         .map(str::to_string)
         .or_else(|| which("fno"))

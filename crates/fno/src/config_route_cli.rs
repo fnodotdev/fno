@@ -11,7 +11,7 @@ pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
     (args.get(0).is_some_and(|a| a == "config")
         && args.get(1).is_some_and(|a| a == "accounts")
         && args.get(2).is_some_and(|a| a == "route"))
-    .then(|| args[3..].to_vec())
+    .then(|| args.get(3..).unwrap_or_default().to_vec())
 }
 
 pub fn run(args: &[OsString]) -> i32 {

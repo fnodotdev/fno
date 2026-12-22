@@ -135,6 +135,13 @@ config plugin verify
 config project
 config accounts route
 doctor schema
+config remote
+config remote devices
+config remote enable
+config remote pair
+config remote revoke
+config remote sinks
+config remote status
 config set
 config setup
 config setup auto-wire
@@ -144,7 +151,6 @@ config setup plan
 config setup post-merge
 config setup run
 config setup shim-check
-config status-sinks
 config unset
 do
 do ci

@@ -1,6 +1,6 @@
 # Config commands
 
-Run `fno config --help` to see the configuration menu: `get`, `set`, `unset`, `history`, `setup`, `project`, `doctor`, `accounts`, `plugin`, and `status-sinks`. The remote gateway change replaces `status-sinks` with `remote` in the same slot.
+Run `fno config --help` to see the configuration menu: `get`, `set`, `unset`, `history`, `setup`, `project`, `doctor`, `accounts`, `plugin`, and `remote`. Manage status sinks with `fno config remote sinks`.
 
 Read and write settings with `fno config get KEY`, `fno config set KEY VALUE`, and `fno config unset KEY`. Use `fno config history` to inspect changes.
 

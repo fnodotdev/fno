@@ -84,7 +84,7 @@ enum Role {
     ConfigRoute(Vec<OsString>),
     ConfigSchema(Vec<String>),
     /// The native `config` doors (get, history, build-dir,
-    /// assert-subagent-budget, status-sinks, active-backlog, plugin install,
+    /// assert-subagent-budget, remote, active-backlog, plugin install,
     /// doctor, set, unset, rm). One classify and one dispatch in
     /// `config_cli::`; the doctor body sits in `config_doctor::`.
     ConfigCli(fno::config_cli::Door),
@@ -176,6 +176,10 @@ enum Role {
     /// recorded start token, then SIGINTs (the bridge's graceful exit) with a
     /// SIGKILL escalation for a wedged one.
     MuxWeb(fno::web::WebArgs),
+    /// `mux serve --gateway [--bind <loopback>] [--port <n>]`: the remote
+    /// gateway a paired device connects through. `fno config remote enable`
+    /// keeps it up.
+    MuxGateway(fno::serve::gateway::GatewayArgs),
     /// `mux serve --share --pane <id> [--steer] [--tunnel] [--port <n>]`: show
     /// one pane, masked, to admitted viewers on its own loopback listener. Needs
     /// a TTY: the driver admits viewers and approves steers by typing.
@@ -617,6 +621,22 @@ fn parse_web_args(rest: &[OsString]) -> Option<fno::web::WebArgs> {
     (web || args.stop || args.status || args.attention_api).then_some(args)
 }
 
+/// Parse `serve --gateway` flags. An unknown flag or a bad address or port
+/// is `None`, which the caller maps to usage.
+fn parse_gateway_args(rest: &[OsString]) -> Option<fno::serve::gateway::GatewayArgs> {
+    let mut args = fno::serve::gateway::GatewayArgs::default();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.to_str()? {
+            "--gateway" => {}
+            "--bind" => args.bind = it.next()?.to_str()?.parse().ok()?,
+            "--port" => args.port = it.next()?.to_str()?.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(args)
+}
+
 /// Parse `serve --share` flags into [`fno::share::ShareArgs`]. `--pane` is
 /// required and numeric with no default (fail closed); a missing value, an
 /// unknown flag or a bad number is `None`, which the caller maps to usage.
@@ -752,7 +772,7 @@ fn classify_agents_lead_refresh_canon(args: &[OsString]) -> Option<Vec<OsString>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 fn classify_agents_command(args: &[OsString], command: &str) -> Option<Vec<OsString>> {
@@ -810,7 +830,7 @@ fn classify_whoami_scoreboard(args: &[OsString]) -> Option<Vec<OsString>> {
     if args.first().and_then(|a| a.to_str()) == Some("whoami")
         && args.get(1).and_then(|a| a.to_str()) == Some("scoreboard")
     {
-        return Some(args[2..].to_vec());
+        return Some(args.get(2..).unwrap_or_default().to_vec());
     }
     None
 }
@@ -825,8 +845,8 @@ fn classify_whoami_leaf(args: &[OsString]) -> Option<(&'static str, Vec<OsString
         return None;
     }
     let (leaf, rest) = match args.get(1)?.to_str()? {
-        "cost" => ("cost", args[2..].to_vec()),
-        "ledger" => ("ledger", args[2..].to_vec()),
+        "cost" => ("cost", args.get(2..).unwrap_or_default().to_vec()),
+        "ledger" => ("ledger", args.get(2..).unwrap_or_default().to_vec()),
         _ => return None,
     };
     let json = root_json.then(|| OsString::from("--json"));
@@ -859,7 +879,7 @@ fn classify_group_command(args: &[OsString], group: &str, command: &str) -> Opti
     if args.len() < 2 || args[0].to_str()? != group || args[1].to_str()? != command {
         return None;
     }
-    Some(args[2..].to_vec())
+    Some(args.get(2..).unwrap_or_default().to_vec())
 }
 
 /// `fno doctor test ...` and the deprecated hidden root `fno test`: the whole
@@ -990,7 +1010,7 @@ fn classify_context(args: &[OsString]) -> Option<Vec<OsString>> {
 fn classify_plugins(args: &[OsString]) -> Option<Vec<OsString>> {
     let rest = classify_group_command(args, "config", "plugin")?;
     if rest.first().is_some_and(|arg| arg == "install")
-        && fno::config_cli::plugin_install::is_dev_install(&rest[1..])
+        && fno::config_cli::plugin_install::is_dev_install(rest.get(1..).unwrap_or_default())
     {
         return None;
     }
@@ -1012,7 +1032,7 @@ fn classify_review_level(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target init ...`: the init decision layer. The literal
@@ -1026,7 +1046,7 @@ fn classify_target_init(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target start ...`: the start command's cold-start door. The same
@@ -1039,7 +1059,7 @@ fn classify_target_start(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target blast-check <plan> [--quiet]`: the same literal three-token
@@ -1052,7 +1072,7 @@ fn classify_target_blast_check(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do target <command> ...`: the nine family commands claim lexically
@@ -1123,7 +1143,7 @@ fn classify_state_family(
     let mut tail: Vec<OsString> = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     if root_json {
         tail.insert(0, OsString::from("--json"));
@@ -1147,7 +1167,7 @@ fn classify_plan_family(
     if args.first()?.to_str()? != "do" || args.get(1)?.to_str()? != "plan" {
         return None;
     }
-    let mut tail = args[2..].to_vec();
+    let mut tail = args.get(2..).unwrap_or_default().to_vec();
     if root_json {
         tail.push(OsString::from("--json"));
     }
@@ -1186,7 +1206,7 @@ fn classify_phase_family(
     let tail = if alias {
         args[1..].to_vec()
     } else {
-        args[2..].to_vec()
+        args.get(2..).unwrap_or_default().to_vec()
     };
     let notice = if alias {
         Some("fno phase is now fno do phase")
@@ -1260,7 +1280,7 @@ fn classify_review_post_dispositions(args: &[OsString]) -> Option<Vec<OsString>>
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review classify ...`: the findings-classifier leaf, claimed by
@@ -1275,7 +1295,7 @@ fn classify_review_classify(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review invocations <tail>`: the invocations leaf, claimed by the
@@ -1289,7 +1309,7 @@ fn classify_review_invocations(args: &[OsString]) -> Option<Vec<OsString>> {
     {
         return None;
     }
-    Some(args[3..].to_vec())
+    Some(args.get(3..).unwrap_or_default().to_vec())
 }
 
 /// `fno do review prior-head <tail>`: the prior reviewed head read, claimed
@@ -1486,6 +1506,7 @@ fn tsv_help(args: &[OsString]) -> Option<String> {
         // Claimed rows whose classifier answers `--help` itself, measured
         // per row on the shipped binary; the generic arm must not rob them.
         ["inbox", "decide" | "decisions" | "notify" | "outstanding" | "peers"] => None,
+        ["config", "remote", _] => None,
         // The bare group keeps its full menu (add/get/find/triage); subrows
         // stay on the generic arm, measured by the tsv-rows walk.
         ["backlog"] => None,
@@ -1835,7 +1856,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     if args.first().and_then(|a| a.to_str()) == Some("do")
         && args.get(1).and_then(|a| a.to_str()) == Some("wizard")
     {
-        return Role::Wizard(args[2..].to_vec());
+        return Role::Wizard(args.get(2..).unwrap_or_default().to_vec());
     }
     if fno::setup_autowire::classify(args).is_some() {
         return Role::SetupAutowire;
@@ -1948,6 +1969,15 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) if fno::client::snapshot::wants_snapshot(&t.tail) => {
                 Role::MuxSnapshot(t.tail)
             }
+            cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--gateway") => {
+                match parse_gateway_args(&t.tail) {
+                    Some(g) => Role::MuxGateway(g),
+                    None => Role::MuxUsage(
+                        "fno mux serve --gateway: optional --bind <loopback address>, --port <n>"
+                            .into(),
+                    ),
+                }
+            }
             cli_args::MuxCmd::Serve(t) if t.tail.iter().any(|a| a == "--share") => {
                 match parse_share_args(&t.tail) {
                     Some(s) => Role::MuxShare(s),
@@ -1978,7 +2008,7 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Serve(t) => match parse_web_args(&t.tail) {
                 Some(w) => Role::MuxWeb(w),
                 None => Role::MuxUsage(
-                    "fno mux serve: needs --web, --stop, --status, or --snapshot".into(),
+                    "fno mux serve: needs --web, --gateway, --stop, --status, or --snapshot".into(),
                 ),
             },
             cli_args::MuxCmd::Where(t) => Role::MuxWhere(t.tail),
@@ -2922,6 +2952,7 @@ fn run_mux_server_role(role: Role, env_session: Option<&str>) -> ControlFlow<(),
             }
             exit_mux(fno::web::serve(web_args))
         }
+        Role::MuxGateway(args) => exit_mux(fno::serve::gateway::serve(args)),
         Role::MuxShare(share_args) => exit_mux(fno::share::serve(share_args)),
         Role::MuxObserve(observe_args) => exit_mux(fno::observe::serve(observe_args)),
         Role::MuxLink(link_args) => exit_mux(run_link(link_args)),

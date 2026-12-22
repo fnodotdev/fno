@@ -209,19 +209,19 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "sinks_empty",
-            argv: &["config", "status-sinks"],
+            argv: &["config", "remote", "sinks"],
             env: &[],
             fixture: "empty_project",
         },
         Case {
             name: "sinks_json",
-            argv: &["config", "status-sinks", "--json"],
+            argv: &["config", "remote", "sinks", "--json"],
             env: &[],
             fixture: "work_map",
         },
         Case {
             name: "sinks_help",
-            argv: &["config", "status-sinks", "--help"],
+            argv: &["config", "remote", "sinks", "--help"],
             env: &[],
             fixture: "work_map",
         },

@@ -285,21 +285,12 @@ const CLAIM: &[Node] = &[
 ];
 
 #[rustfmt::skip]
-const REMOTE: &[Node] = &[
-    command("serve", &["remote", "serve"], "Run the tailnet door on loopback, or install its launchd agent."),
-    command("pair", &["remote", "pair"], "Print a one-time pairing offer (URL and QR) for a phone."),
-    command("devices", &["remote", "devices"], "List paired devices."),
-    command("revoke", &["remote", "revoke"], "Revoke a paired device by id."),
-    command("status", &["remote", "status"], "The running door's status: bind, tailnet name, last beat."),
-];
-
-#[rustfmt::skip]
 const WORKSPACE: &[Node] = &[
     command("register-worker", &["workspace", "register-worker"], "Register a worker in the workers registry."),
     command("reap", &["workspace", "reap"], "Age-reap expendable state files."),
     command("worktree", &["workspace", "worktree"], "Worktree lifecycle: ensure, status, cleanup, archive."),
     command("worker", &["worker"], "Delivery worker phases."),
-    group("remote", "The tailnet door a paired phone reads the fleet through.", REMOTE),
+    retired("remote", &["remote"], "Retired: now fno config remote."),
 ];
 
 #[rustfmt::skip]
@@ -541,7 +532,7 @@ const ENTRIES: &[Node] = &[
     group("session", "One agent's session: list, logs, attach, stop, resume.", SESSION),
     group("registry", "Registry rows: register, name, reap, reconcile, report.", REGISTRY),
     kept("claim", &["claim"], "Work-claim coordination primitive.", CLAIM),
-    kept("workspace", &["workspace"], "Worktree lifecycle, worker registration, the phone door.", WORKSPACE),
+    kept("workspace", &["workspace"], "Worktree lifecycle and worker registration.", WORKSPACE),
     group("internal", "Stdin-JSON commands a hook or the daemon calls.", INTERNAL),
 ];
 
@@ -640,7 +631,6 @@ const NOTE_ONLY_HELP: &[&str] = &[
     "workspace register-worker",
     "workspace worktree",
     "workspace worker",
-    "workspace remote",
 ];
 
 /// The usage line for `fno agent <path> --help` on a leaf with no door usage
@@ -852,6 +842,27 @@ fn help(args: &[OsString]) -> Option<Agents> {
     Some(Agents::Help(menu(&words, node)))
 }
 
+/// Remote reach moved to `fno config remote` (D4065). `serve` became
+/// `enable`; the other words kept their names.
+fn retired_remote(words: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = words.iter().map_while(|w| w.to_str()).collect();
+    let rest = match words.as_slice() {
+        ["workspace", "remote", rest @ ..] | ["remote", rest @ ..] => rest,
+        _ => return None,
+    };
+    let command = match rest.first().copied() {
+        Some("serve") => " enable",
+        Some("pair") => " pair",
+        Some("devices") => " devices",
+        Some("revoke") => " revoke",
+        Some("status") => " status",
+        _ => "",
+    };
+    Some(format!(
+        "fno agent workspace remote is now fno config remote{command}"
+    ))
+}
+
 /// The lexical claim on `fno agent ...` and `fno help agents ...`. Some
 /// whenever this module decides the invocation; the notice an old spelling
 /// owes is printed here, on stderr.
@@ -863,6 +874,9 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
         (Some("help"), Some("agents")) => return help(&args[2..]),
         (Some("agents"), _) => {}
         _ => return None,
+    }
+    if let Some(line) = args.get(1..).and_then(retired_remote) {
+        return Some(Agents::Refuse(line));
     }
     if let Some(command) = args.get(1).and_then(|a| a.to_str()) {
         if let Some(instead) = crate::role_migration::retired_verb(command) {
@@ -1106,6 +1120,11 @@ mod tests {
             classify(&osv(&["agents", "promote", "x"])),
             Some(Agents::Refuse(m)) if m.contains("fno agent hq promote")
         ));
+        for (old, new) in [("serve", "enable"), ("pair", "pair")] {
+            let refusal = classify(&osv(&["agents", "workspace", "remote", old]));
+            let line = format!("fno agent workspace remote is now fno config remote {new}");
+            assert_eq!(refusal, Some(Agents::Refuse(line)));
+        }
     }
 
     #[test]

@@ -423,9 +423,9 @@ CASES: list[Case] = [
         fixture="budget",
     ),
     Case("budget_help", ["config", "assert-subagent-budget", "--help"]),
-    Case("sinks_empty", ["config", "status-sinks"]),
-    Case("sinks_json", ["config", "status-sinks", "--json"], fixture="work_map"),
-    Case("sinks_help", ["config", "status-sinks", "--help"]),
+    Case("sinks_empty", ["config", "remote", "sinks"]),
+    Case("sinks_json", ["config", "remote", "sinks", "--json"], fixture="work_map"),
+    Case("sinks_help", ["config", "remote", "sinks", "--help"]),
     Case(
         "backlog_empty_object",
         ["backlog", "active"],

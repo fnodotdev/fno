@@ -3400,13 +3400,13 @@ fn main_repair_hold_probe(cwd: &Path, facts: &PrFacts) -> Option<String> {
              fno backlog update <node> tags+={MAIN_REPAIR_TAG}"
         ));
     };
-    main_repair_hold_from_entries(&entries, facts)
+    main_repair_hold_from_entries(cwd, &entries, facts)
 }
 
 /// The pure half of [`main_repair_hold_probe`], over already-read entries.
 /// The PR's node is found by the same binding keys the node-binding gate
 /// trusts; any one of them carrying the tag exempts the PR.
-fn main_repair_hold_from_entries(entries: &[Value], facts: &PrFacts) -> Option<String> {
+fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts) -> Option<String> {
     let keys = pr_binding_keys(
         facts.number as i64,
         &facts.head_ref,
@@ -3427,20 +3427,29 @@ fn main_repair_hold_from_entries(entries: &[Value], facts: &PrFacts) -> Option<S
     }
     // The lane is named within the PR's own project: another project's
     // main-repair tag declares that project's main, never this one.
-    let project = bound
-        .iter()
-        .find_map(|e| e.get("project").and_then(Value::as_str));
+    let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let entry_refs: Vec<&Value> = entries.iter().collect();
+    let project = detect_project(&entry_refs, &root.to_string_lossy()).or_else(|| {
+        bound
+            .iter()
+            .find_map(|e| e.get("project").and_then(Value::as_str).map(str::to_string))
+    });
     let lanes: Vec<&str> = entries
         .iter()
         .filter(|e| node_carries_tag(e, MAIN_REPAIR_TAG))
-        .filter(|e| match project {
+        .filter(|e| match project.as_deref() {
             Some(p) => e.get("project").and_then(Value::as_str) == Some(p),
-            None => true,
+            None => false,
         })
         // A done node cannot be the repair lane: its repair landed, so a
         // pointer that still names one is stale; the sentence names a live
         // node or none.
-        .filter(|e| e.get("status").and_then(Value::as_str) != Some("done"))
+        .filter(|e| {
+            !matches!(
+                e.get("status").and_then(Value::as_str),
+                Some("done" | "superseded" | "deferred")
+            )
+        })
         .filter_map(|e| RowFacts::id_of(e))
         .collect();
     Some(if lanes.is_empty() {

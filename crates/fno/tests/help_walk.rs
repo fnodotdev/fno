@@ -156,7 +156,12 @@ fn fno_tsv_rows_answer_help() {
         );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains(&format!("fno {}", args[..args.len() - 1].join(" "))),
+            stdout.contains(&format!(
+                "fno {}",
+                args.get(..args.len().saturating_sub(1))
+                    .unwrap_or_default()
+                    .join(" ")
+            )),
             "wrong help for {}: {stdout}",
             args.join(" ")
         );

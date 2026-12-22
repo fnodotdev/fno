@@ -160,13 +160,15 @@ When its subject resolves, an open question closes by itself. These rules run in
 
 - `pr-merged`: a node the question points at reads `merge_status: merged` for PR P. The subject names P: `PR P` or `#P` in the text, head-scoped spellings included. A head-scoped ask about another PR never closes. This rule ignores `why_user`. The reason reads `pr-merged: PR P merged (node N)`.
 - `superseded`: the subject is head-scoped. Another open question on the same node re-asked the family at a different head later. Ties go to the larger id. This rule ignores `why_user`. The reason reads `superseded: <id> re-asks at head <head>`.
-- `node-closed`: a node the question points at reads done or superseded. A user-class ask never closes here: it is the filing node's deliverable, and only the user's answer settles it. Every other question closes `node-closed`. The reason reads `node-closed: N done`.
+- When every node the question names is done or superseded, the sweep applies `node-closed`. The reason includes known merges, as in `node-closed: N done (PR P merged)`. Without a merged PR it reads `node-closed: N done`. Questions that need a user answer stay open.
 
 - `decided`: a live decision names the question by its question id. A newer decision on the same subject also closes it, unless that subject is a node id. The reason reads `decided: <decision id>`, so the closed page links that decision. A user-class ask never closes here either.
 
 A user-class ask whose filing node closed stays open, and the node's lead gets one message asking whether it still stands. `question-nudged.json` under the agents home keeps that message from repeating.
 
-The node-closed rule waits on any PR the question names, in its subject or its text. A node can close under a different feature while its PR stays open, and that PR still needs the answer. The closing doors read each such PR through the asker's cwd. A PR that reads merged or closed lets the rule close. A PR that reads open holds the question. The sweep then moves it to the node's lead once, with a wake and an `open-pr` hop in `via`. A user-only `why_user` keeps it on the user's board instead. A PR the sweep cannot read also holds the question, with no move. The attention read makes no PR reads, so a held row never shows `settled`.
+The sweep recognizes a machine blocker by its `blocker:` subject, `gate-override` class and lack of options. It closes the blocker without checking who asked or nudging the lead. PRs quoted in the blocker do not delay closure. A question that offers options on the user board stays open. Manual `clear --expired` still refuses to withdraw a live asker's question.
+
+For other questions, the node-closed rule waits on any PR the question names, in its subject or its text. A node can close under a different feature while its PR stays open, and that PR still needs the answer. The closing doors read each such PR through the asker's cwd. A PR that reads merged or closed lets the rule close. A PR that reads open holds the question. The sweep then moves it to the node's lead once, with a wake and an `open-pr` hop in `via`. A user-only `why_user` keeps it on the user's board instead. A PR the sweep cannot read also holds the question, with no move. The attention read makes no PR reads, so a held row never shows `settled`.
 
 A head-scoped subject names one commit. Its last token, after the last space or `@`, is 7 to 40 lowercase hex characters with at least one digit. `visual approval PR 7 at 05ea5bcc` and `merge-grant:footnote#3354@d2ad514d` are the two shipped spellings.
 
@@ -202,7 +204,7 @@ A one-shot reader with no tools reads a batch of open questions beside the recor
 - `sent_back`: the question goes back to its filer. A row that is not ready needs no model and names what is missing.
 - `held`: the user answers it. The reason names why: `deny_class:<class>`, `irreversible`, `law_conflict`, `citation_failed`, `unclassified`, `no_answer`, `bad_outcome` or `no_record`.
 
-A deny class never reads `decided`, whatever the reader says. A question with no class goes to the reader, which must name one. Most open questions carry no class, so holding them would leave nothing to measure. A decided verdict on the reader's class counts under `decided_on_read_class`, because that class has no filer behind it.
+A deny class never reads `decided`, whatever the reader says. A question with no class goes to the reader, which must name one. Most open questions carry no class, so holding them leaves nothing to measure. A decided verdict on the reader's class counts under `decided_on_read_class`, because that class has no filer behind it.
 
 Turn it on with `fno config set -g questions.judge.enabled=true`. It is off by default because it spends tokens. It runs each hour. `questions.judge.model` (default `sonnet`) and `questions.judge.batch` (default 10) tune it. `fno inbox outstanding judge --once` runs one batch by hand.
 

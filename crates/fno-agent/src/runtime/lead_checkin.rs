@@ -2856,7 +2856,7 @@ fn render_lines_with(
             lines.push(format!("vs last beat ({ts}): {}", parts.join(", ")));
         }
     }
-    lines.extend(crate::lead_checkin_pick::lines(data));
+    lines.extend(crate::lead_checkin_pick::titled_lines(data, lineup.graph));
     lines.push(format!("change: {change}"));
     // The beat closes on the report rule (verify-footnotes sections 2 and
     // 3), so the lead re-reads it before composing the report from these

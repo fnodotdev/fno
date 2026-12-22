@@ -35,7 +35,9 @@ pub enum Door {
     History(Vec<OsString>),
     BuildDir(Vec<OsString>),
     Budget(Vec<OsString>),
-    StatusSinks(Vec<OsString>),
+    /// The `config remote` group: enable, status, pair, devices, revoke,
+    /// sinks.
+    Remote(Vec<OsString>),
     ActiveBacklog(Vec<OsString>),
     PluginInstall(Vec<OsString>),
     Doctor(Vec<OsString>),
@@ -51,7 +53,7 @@ pub fn run(door: Door) -> i32 {
         Door::History(rest) => history::run(&rest),
         Door::BuildDir(rest) => leaves::run_build_dir(&rest),
         Door::Budget(rest) => leaves::run_budget(&rest),
-        Door::StatusSinks(rest) => leaves::run_status_sinks(&rest),
+        Door::Remote(rest) => crate::remote::run(&rest),
         Door::ActiveBacklog(rest) => leaves::run_active_backlog(&rest),
         Door::PluginInstall(rest) => plugin_install::run(&rest),
         Door::Doctor(rest) => crate::config_doctor::run(&rest),
@@ -74,7 +76,7 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
             // `config_defaults::classify`; reaching here means the argv is
             // the plain read, whatever flags ride along.
             let _ = rest;
-            Some(Door::Get(args[2..].to_vec()))
+            Some(Door::Get(args.get(2..).unwrap_or_default().to_vec()))
         }
         ["config", "history", rest @ ..] => Some(Door::History(
             rest.iter().map(|w| OsString::from(*w)).collect(),
@@ -85,18 +87,25 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
         ["config", "assert-subagent-budget", rest @ ..] => Some(Door::Budget(
             rest.iter().map(|w| OsString::from(*w)).collect(),
         )),
-        ["config", "status-sinks", rest @ ..] => Some(Door::StatusSinks(
+        ["config", "remote", rest @ ..] => Some(Door::Remote(
             rest.iter().map(|w| OsString::from(*w)).collect(),
         )),
         ["backlog", "active", ..] => Some(Door::ActiveBacklog(
             args.get(2..).unwrap_or_default().to_vec(),
         )),
-        ["config", "plugin", "install", ..] if plugin_install::is_dev_install(&args[3..]) => {
-            Some(Door::PluginInstall(args[3..].to_vec()))
+        ["config", "plugin", "install", ..]
+            if plugin_install::is_dev_install(args.get(3..).unwrap_or_default()) =>
+        {
+            Some(Door::PluginInstall(
+                args.get(3..).unwrap_or_default().to_vec(),
+            ))
         }
-        ["config", "doctor", ..] => Some(Door::Doctor(args[2..].to_vec())),
-        ["config", "set", ..] => Some(Door::Set(args[2..].to_vec())),
-        ["config", "unset", ..] => Some(Door::Unset("unset", args[2..].to_vec())),
+        ["config", "doctor", ..] => Some(Door::Doctor(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "set", ..] => Some(Door::Set(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "unset", ..] => Some(Door::Unset(
+            "unset",
+            args.get(2..).unwrap_or_default().to_vec(),
+        )),
         _ => None,
     }
 }
@@ -785,8 +794,8 @@ mod tests {
             Some(Door::BuildDir(_))
         ));
         assert!(matches!(
-            classify(&os(&["config", "status-sinks", "--json"])),
-            Some(Door::StatusSinks(_))
+            classify(&os(&["config", "remote", "sinks", "--json"])),
+            Some(Door::Remote(rest)) if rest == os(&["sinks", "--json"])
         ));
         assert!(matches!(
             classify(&os(&["backlog", "active", "-h"])),

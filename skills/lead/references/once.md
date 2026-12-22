@@ -434,11 +434,9 @@ The whole of org is three-quarters contract, because the hard plumbing already s
 
 ### Spawn each teammate into your mission workspace
 
+Build `$payload` with the [worker brief](org-operations.md#worker-brief) so each teammate gets the user’s exact wording, requested cuts and the minion clause.
+
 ```bash
-read -r -d '' payload <<'CLAUSE' || true   # read -d '' exits 1 at EOF; absorb it so set -e does not abort
-Take node <id> through <phase command: /fno:think, /fno:blueprint, or /fno:target>.
-<minion clause - paste verbatim from references/minion-clause.md>
-CLAUSE
 fno agent spawn --name <node-name> --substrate pane --at current --split <dir> --effort <e> "$payload"
 ```
 

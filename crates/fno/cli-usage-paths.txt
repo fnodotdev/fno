@@ -316,8 +316,14 @@ config plugin
 config project
 config accounts route
 doctor schema
+config remote
+config remote devices
+config remote enable
+config remote pair
+config remote revoke
+config remote sinks
+config remote status
 config set
-config status-sinks
 config unset
 do ci
 do ci status

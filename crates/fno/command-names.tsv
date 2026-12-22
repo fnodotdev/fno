@@ -22,6 +22,7 @@ board-render	retired	backlog publish --local-snapshot	-
 bundle	retired	doctor bundle	-
 carveout	retired	backlog carveout	-
 claim	retired	agent claim	-
+config status-sinks	moved	config remote sinks	-
 codemap	retired	-	codegraph answers code-map questions now
 context	retired	whoami context	-
 cost	retired	whoami cost	-
@@ -69,6 +70,12 @@ think	retired	do think	-
 workspace	retired	agent workspace	-
 worktree	retired	agent workspace worktree	-
 yard	retired	-	the yard is deleted
+config remote devices	live	-	claimed by config_cli::classify
+config remote enable	live	-	claimed by config_cli::classify
+config remote pair	live	-	claimed by config_cli::classify
+config remote revoke	live	-	claimed by config_cli::classify
+config remote sinks	live	-	claimed by config_cli::classify
+config remote status	live	-	claimed by config_cli::classify
 inbox day	live	-	claimed by inbox_user::classify_inbox_day
 inbox decide	live	-	claimed by law_cli::classify_inbox_decide
 inbox decisions	live	-	claimed by law_cli::classify_inbox_decisions
