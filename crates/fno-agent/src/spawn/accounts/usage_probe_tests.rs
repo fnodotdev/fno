@@ -241,9 +241,10 @@ fn keychain_slot_write_passes_the_blob_to_the_password_api() {
     .expect("both Keychain items are written");
     let writes = host.writes.borrow();
     assert_eq!(writes.len(), 2);
-    let account = &writes[0].1;
+    let first = writes.first().expect("the first Keychain item is written");
+    let account = &first.1;
     assert!(!account.is_empty());
     assert!(writes.iter().all(|(_, account, password)| {
-        account == &writes[0].1 && password.as_slice() == b"opaque-secret"
+        account == &first.1 && password.as_slice() == b"opaque-secret"
     }));
 }

@@ -430,6 +430,8 @@ impl ApiKeyStoreError {
 }
 
 fn write_api_key(account_id: &str, env: &str, key: &str) -> Result<String, ApiKeyStoreError> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = key;
     if !cfg!(target_os = "macos") {
         return Err(ApiKeyStoreError::Unavailable);
     }
