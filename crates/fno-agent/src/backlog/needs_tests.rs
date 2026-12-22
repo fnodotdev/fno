@@ -50,9 +50,8 @@ fn ac1_windowed_event_read_matches_full_fold_and_keeps_unparsed_rows() {
         serde_json::json!({"ts":"not-a-timestamp", "type":"loop_check", "source":"test", "data":{"session_id":"unparsed","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
         serde_json::json!({"ts": old, "type":"operator_question", "source":"test", "data":{"question_id":"old-question","question":"still open","ask":"choose","node":"x-old"}}),
     ];
-    for row in rows {
-        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
-    }
+    let legacy_rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(&journal, format!("{legacy_rows}\n")).unwrap();
 
     let full = crate::loopcheck::event_lines(&journal).unwrap().join("\n");
     let windowed = super::needs_event_lines(&journal, since).unwrap();
