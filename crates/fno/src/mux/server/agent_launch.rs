@@ -451,7 +451,7 @@ pub(crate) async fn launch_attempt(mut req: AgentLaunchRequest, session: &str) -
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let fno = super::fno_bin().display().to_string();
-    let argv = launch_spawn_argv(&fno, &req, &session);
+    let argv = launch_spawn_argv(&fno, &req, session);
     let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
     let attempt_started = now_secs();
     let cwd = req.cwd.clone();

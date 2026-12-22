@@ -613,7 +613,8 @@ async fn terminal_allowed() {
     let mut term = FakeClient::attach(&w.scratch.main_sock(), 24, 80, &w.scratch.home_cwd());
     let pane = term.wait_layout(20, "pane", |l| !l.panes.is_empty()).focus;
     term.wait_prompt(pane);
-    let size = (term.frames[&pane].rows, term.frames[&pane].cols);
+    let frame = term.frames.get(&pane).expect("prompt frame exists");
+    let size = (frame.rows, frame.cols);
     let d = w.device(vec![Capability::Observe, Capability::Terminal], "*");
     let mut ch = w.open_target(&d, mux_target()).await;
     ch.send(&pane_link(pane)).await.unwrap();
@@ -623,7 +624,8 @@ async fn terminal_allowed() {
     .await
     .unwrap();
     term.wait_pane_text(20, pane, |text| text.contains("remote-marker"));
-    assert_eq!((term.frames[&pane].rows, term.frames[&pane].cols), size);
+    let frame = term.frames.get(&pane).expect("output frame exists");
+    assert_eq!((frame.rows, frame.cols), size);
     pairing::revoke(
         &w.home,
         &pairing::device_id(&d.key.public),

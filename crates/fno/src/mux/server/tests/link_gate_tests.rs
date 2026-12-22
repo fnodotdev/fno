@@ -57,7 +57,14 @@ fn link_gate_opens_one_pane_for_a_tagged_passive_client() {
     assert!(
         matches!(replies.try_recv().unwrap(), ServerMsg::Notice { text } if text.contains("prompt changed"))
     );
-    let text = frame_text(&core.panes[&pane].vt.frame());
+    let text = frame_text(
+        &core
+            .panes
+            .get(&pane)
+            .expect("linked pane exists")
+            .vt
+            .frame(),
+    );
     let fingerprint = *blake3::hash(bottom_non_empty_lines(&text, 2).as_bytes()).as_bytes();
     core.handle(answer(pane, fingerprint));
     assert!(

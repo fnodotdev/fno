@@ -70,52 +70,9 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
     if !valid_id(&req.id) {
         return refused("invalid request id");
     }
-    let cap = match &req.act {
-        GatewayAct::Launch(req) => {
-            if !valid_id(&req.harness) || req.message.len() > 16000 {
-                return refused("invalid launch harness or message length");
-            }
-            if req.model.as_deref().is_some_and(|pin| !valid_pin(pin))
-                || req.effort.as_deref().is_some_and(|pin| !valid_pin(pin))
-            {
-                return refused("invalid launch model or effort");
-            }
-            Capability::Launch
-        }
-        GatewayAct::Stop { harness, session } => {
-            if !valid_id(harness) || !valid_id(session) {
-                return refused("invalid stop target");
-            }
-            Capability::Launch
-        }
-        GatewayAct::PaneAnswer { session, .. } => {
-            if !valid_id(session) {
-                return refused("invalid mux session");
-            }
-            Capability::Approve
-        }
-        GatewayAct::Approve { item, .. } => {
-            if !valid_id(item) {
-                return refused("invalid question id");
-            }
-            Capability::Approve
-        }
-        GatewayAct::Message {
-            harness,
-            session,
-            text,
-        } => {
-            if !valid_id(harness) || !valid_id(session) || text.chars().count() > 400 {
-                return refused("invalid message target or length");
-            }
-            Capability::Message
-        }
-        GatewayAct::Answer { item, .. } => {
-            if !valid_id(item) {
-                return refused("invalid question id");
-            }
-            Capability::Answer
-        }
+    let cap = match capability_of(&req.act) {
+        Ok(cap) => cap,
+        Err(reason) => return refused(reason),
     };
     if !device.capabilities.contains(&cap) {
         return refused(format!("missing capability {cap}"));
@@ -166,6 +123,56 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
     } else {
         reply
     }
+}
+
+fn capability_of(act: &GatewayAct) -> Result<Capability, &'static str> {
+    Ok(match act {
+        GatewayAct::Launch(req) => {
+            if !valid_id(&req.harness) || req.message.len() > 16000 {
+                return Err("invalid launch harness or message length");
+            }
+            if req.model.as_deref().is_some_and(|pin| !valid_pin(pin))
+                || req.effort.as_deref().is_some_and(|pin| !valid_pin(pin))
+            {
+                return Err("invalid launch model or effort");
+            }
+            Capability::Launch
+        }
+        GatewayAct::Stop { harness, session } => {
+            if !valid_id(harness) || !valid_id(session) {
+                return Err("invalid stop target");
+            }
+            Capability::Launch
+        }
+        GatewayAct::PaneAnswer { session, .. } => {
+            if !valid_id(session) {
+                return Err("invalid mux session");
+            }
+            Capability::Approve
+        }
+        GatewayAct::Approve { item, .. } => {
+            if !valid_id(item) {
+                return Err("invalid question id");
+            }
+            Capability::Approve
+        }
+        GatewayAct::Message {
+            harness,
+            session,
+            text,
+        } => {
+            if !valid_id(harness) || !valid_id(session) || text.chars().count() > 400 {
+                return Err("invalid message target or length");
+            }
+            Capability::Message
+        }
+        GatewayAct::Answer { item, .. } => {
+            if !valid_id(item) {
+                return Err("invalid question id");
+            }
+            Capability::Answer
+        }
+    })
 }
 
 fn valid_id(id: &str) -> bool {
@@ -231,7 +238,7 @@ async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
 }
 
 async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> {
-    let target = match act {
+    Ok(match act {
         GatewayAct::Launch(req) => {
             let folder = std::path::PathBuf::from(&req.folder);
             if !folder.is_dir() {
@@ -264,35 +271,27 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
             if place.is_none() {
                 return Err("stop target unavailable");
             }
-            (
-                Capability::Launch,
-                Target::Chat {
-                    key: format!("{harness}/{session}"),
-                    place,
-                },
-            )
-        }
-        GatewayAct::PaneAnswer { session, .. } => {
-            (Capability::Approve, Target::MuxSession(session.clone()))
-        }
-        GatewayAct::Message {
-            harness, session, ..
-        } => (
-            Capability::Message,
             Target::Chat {
                 key: format!("{harness}/{session}"),
-                place: if all {
-                    None
-                } else {
-                    super::gateway::place_of(SessionKey {
-                        harness: harness.clone(),
-                        session_id: session.clone(),
-                        subagent: None,
-                    })
-                    .await
-                },
+                place,
+            }
+        }
+        GatewayAct::PaneAnswer { session, .. } => Target::MuxSession(session.clone()),
+        GatewayAct::Message {
+            harness, session, ..
+        } => Target::Chat {
+            key: format!("{harness}/{session}"),
+            place: if all {
+                None
+            } else {
+                super::gateway::place_of(SessionKey {
+                    harness: harness.clone(),
+                    session_id: session.clone(),
+                    subagent: None,
+                })
+                .await
             },
-        ),
+        },
         GatewayAct::Answer { item, .. } | GatewayAct::Approve { item, .. } => {
             if all {
                 return Ok(Target::Chat {
@@ -320,16 +319,12 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
             } else {
                 None
             };
-            (
-                Capability::Answer,
-                Target::Chat {
-                    key: item.clone(),
-                    place,
-                },
-            )
+            Target::Chat {
+                key: item.clone(),
+                place,
+            }
         }
-    };
-    Ok(target.1)
+    })
 }
 
 async fn run_door(id: &str, act: &GatewayAct) -> ActReply {

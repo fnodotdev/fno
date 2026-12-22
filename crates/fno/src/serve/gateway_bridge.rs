@@ -202,6 +202,31 @@ struct TerminalAudit<'a> {
     bytes: usize,
     started: bool,
 }
+impl TerminalAudit<'_> {
+    async fn link(
+        &mut self,
+        msg: ClientMsg,
+    ) -> Result<ClientMsg, super::gateway_terminal::LinkError> {
+        let ClientMsg::Link(asked) = msg else {
+            return Ok(msg);
+        };
+        let grant::Target::MuxSession(session) = &self.pass.target else {
+            return Err(super::gateway_terminal::LinkError::Missing);
+        };
+        let hello =
+            super::gateway_terminal::hello(session, asked.pane, &self.pass.device.id).await?;
+        self.started = true;
+        audit::record(
+            self.home,
+            &self
+                .pass
+                .entry("terminal start")
+                .needs(Capability::Terminal),
+        );
+        Ok(ClientMsg::Link(hello))
+    }
+}
+
 impl Drop for TerminalAudit<'_> {
     fn drop(&mut self) {
         if self.started {
@@ -251,54 +276,21 @@ where
                 if let Err(error) = grant::decide(&device, Capability::Terminal, &pass.target) {
                     (entry.needs(Capability::Terminal), error.to_string())
                 } else {
-                    let msg = if let ClientMsg::Link(asked) = msg {
-                        let session = match &pass.target {
-                            grant::Target::MuxSession(s) => s,
-                            _ => return End::DeviceLeft,
-                        };
-                        match super::gateway_terminal::hello(session, asked.pane, &device.id).await
-                        {
-                            Ok(hello) => {
+                    match terminal_audit.link(msg).await {
+                        Err(error) => (entry.needs(Capability::Terminal), error.to_string()),
+                        Ok(msg) => {
+                            if let ClientMsg::Link(hello) = &msg {
                                 linked = Some(hello.pane);
-                                terminal_audit.started = true;
-                                audit::record(
-                                    home,
-                                    &pass.entry("terminal start").needs(Capability::Terminal),
-                                );
-                                ClientMsg::Link(hello)
                             }
-                            Err(error) => {
-                                audit::record(
-                                    home,
-                                    &entry
-                                        .needs(Capability::Terminal)
-                                        .refused(&error.to_string()),
-                                );
-                                if let Err(end) = send(
-                                    to,
-                                    &encode(&ServerMsg::Err {
-                                        code: err_code::BAD_REQUEST,
-                                        msg: error.to_string(),
-                                    }),
-                                )
-                                .await
-                                {
-                                    return end;
-                                }
-                                continue;
+                            if let ClientMsg::Input(data) = &msg {
+                                terminal_audit.bytes += data.len();
                             }
+                            if let Err(error) = proto::write_msg(&mut mux, &msg).await {
+                                return error.into();
+                            }
+                            continue;
                         }
-                    } else {
-                        msg
-                    };
-                    if let ClientMsg::Input(data) = &msg {
-                        terminal_audit.bytes += data.len();
                     }
-                    if let Err(error) = proto::write_msg(&mut mux, &msg).await {
-                        return error.into();
-                    }
-
-                    continue;
                 }
             }
             Ok(msg) => match route(&msg) {

@@ -191,6 +191,7 @@ fn render_agent_command(command: &str, name: &str, r: &AgentCommandResult) -> St
     }
 }
 
+#[cfg(feature = "web")]
 pub(crate) async fn stop_remote(name: &str) -> crate::proto::session_link::ActReply {
     use crate::proto::session_link::{ActReceipt, ActReply};
     let result = run_agent_command("stop", name, Duration::from_secs(20)).await;
