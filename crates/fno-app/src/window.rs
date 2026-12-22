@@ -4555,8 +4555,8 @@ fn mono_view(view: impl IntoElement + Styled) -> gpui::AnyElement {
         .into_any_element()
 }
 
-impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Root {
+    fn prepare_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The panel narrows the grid only where it shares the row with it.
         let right = if right_pane::mounted(self) && self.main == MainView::Terminal {
             px(right_pane::WIDTH)
@@ -4579,6 +4579,12 @@ impl Render for Root {
         self.adv = ui::advance(window, ui::BODY);
         self.apply_font_want(window, cx);
         self.width = window.viewport_size().width;
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_render(window, cx);
 
         let main = match self.main {
             _ if self.offer.is_some() => self.offer_view(cx),
