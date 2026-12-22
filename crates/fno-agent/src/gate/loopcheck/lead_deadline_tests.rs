@@ -1,4 +1,11 @@
 use super::*;
+use crate::bounded_cmd::OutputBounded;
+
+#[derive(serde::Deserialize)]
+struct DeadlineDecision {
+    decision: String,
+    message: String,
+}
 
 #[test]
 fn stuck_read_is_unknown_and_completed_read_cancels_deadline() {
@@ -23,20 +30,17 @@ fn stuck_read_is_unknown_and_completed_read_cancels_deadline() {
                 "--quiet",
             ])
             .env(CHILD, mode)
-            .output()
+            .output_bounded(15)
             .unwrap();
         assert!(output.status.success());
         let text = String::from_utf8_lossy(&output.stdout);
         if mode == "stuck" {
             let row = text
                 .lines()
-                .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find_map(|line| serde_json::from_str::<DeadlineDecision>(line).ok())
                 .unwrap();
-            assert_eq!(row["decision"], "block");
-            assert!(row["message"]
-                .as_str()
-                .unwrap()
-                .contains("unknown: timed out reading history"));
+            assert_eq!(row.decision, "block");
+            assert!(row.message.contains("unknown: timed out reading history"));
         } else {
             assert!(text.contains("completed"));
             assert!(!text.contains("timed out"));
