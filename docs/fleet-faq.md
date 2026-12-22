@@ -473,7 +473,7 @@ The same read reported both branches as 32 commits behind `main`. That is the no
 
 ## A pr-wait watcher can cancel an in-flight failed-job rerun
 
-**Answer.** Rerun failed jobs with no `fno do pr wait` watcher armed. The head can still look red while GitHub is rerunning jobs, so the watcher may classify the stale failed aggregator row as final and cancel the rerun. Rerun the aggregator after the matrix settles. Arm the watcher again only when the aggregator row is live and pending.
+**Answer.** Rerun failed jobs with no `fno do pr wait` watcher armed. While GitHub reruns jobs, the head can still look red. The watcher can treat a stale failed aggregator row as final and cancel that rerun. Rerun the aggregator after the matrix settles. When the aggregator row is live and pending, arm the watcher again.
 
 *Graduates to:* the watcher refusing to cancel a rerun while its aggregator row is stale.
 
