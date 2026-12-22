@@ -104,19 +104,21 @@ async fn stream(
 ) {
     if !access.still_allowed(&caller, &file) {
         // Revocation can land after upgrade and before the first reader poll.
-        let _ = socket
-            .send(Message::Close(Some(CloseFrame {
-                code: close_code::POLICY,
-                reason: "invite or token revoked".into(),
-            })))
-            .await;
+        drop(
+            socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: close_code::POLICY,
+                    reason: "invite or token revoked".into(),
+                })))
+                .await,
+        );
         return;
     }
     tokio::select! {
         _ = stream_data(&mut socket,roots,key,since,tail) => {},
         _ = revoked(&access,&caller,&file) => {
             // A failed close means the peer already left.
-            let _ = socket.send(Message::Close(Some(CloseFrame {code:close_code::POLICY,reason:"invite or token revoked".into()}))).await;
+            drop(socket.send(Message::Close(Some(CloseFrame {code:close_code::POLICY,reason:"invite or token revoked".into()}))).await);
         }
     }
 }

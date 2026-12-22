@@ -363,6 +363,17 @@ fn answer_as(
             "done answers a pin; name an option or write words".into(),
         );
     }
+    record_answer(io, sink, id, identity, &req, &item)
+}
+
+fn record_answer(
+    io: &mut dyn ApiIo,
+    sink: &str,
+    id: &str,
+    identity: Option<&str>,
+    req: &AnswerRequest,
+    item: &Value,
+) -> (u16, Value) {
     let journal = match io.journal_text() {
         Ok(t) => t,
         Err(e) => return problem(503, "journal unreadable", e),
@@ -374,7 +385,7 @@ fn answer_as(
             (200, receipt(&row, &sink_name, superseded))
         }
         Prior::Won => {
-            let row = answer_row(id, sink, &req, identity, true);
+            let row = answer_row(id, sink, req, identity, true);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }
@@ -384,11 +395,11 @@ fn answer_as(
             // The clear shells out with id and the answer text as argv, and
             // both derive from the request, so both pass the argv gate before
             // the row lands (a refused shape never lands a row).
-            let text = answer_text_of(&item, &req);
+            let text = answer_text_of(item, req);
             if let Err(e) = argv_gate(id, &text) {
                 return problem(422, "invalid request", e);
             }
-            let row = answer_row(id, sink, &req, identity, false);
+            let row = answer_row(id, sink, req, identity, false);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }

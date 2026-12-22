@@ -215,8 +215,8 @@ fn phone_fleet_orders_questions_and_keeps_read_failure_and_remote_reason() {
     let fleet = project(model);
     assert_eq!(fleet.age_s, Some(42));
     assert_eq!(fleet.error.unwrap().reason, "offline");
-    assert_eq!(fleet.seats[0].name, "asker");
-    assert_eq!(fleet.seats[1].name, "blocked");
+    assert_eq!(fleet.seats.first().unwrap().name, "asker");
+    assert_eq!(fleet.seats.get(1).unwrap().name, "blocked");
     let remote = fleet.seats.iter().find(|s| s.name == "remote").unwrap();
     assert!(!remote.chat.open);
     assert_eq!(
@@ -334,9 +334,12 @@ async fn phone_answer_records_login_once_and_refuses_permission_without_writing(
         permission = true;
     }
     let rows = rows.lock().unwrap();
-    assert_eq!(rows[0]["data"]["sink"], "phone");
-    assert_eq!(rows[0]["data"]["identity"], "operator@example.test");
-    assert_eq!(rows[0]["data"]["authority"], "sink");
+    assert_eq!(rows.first().unwrap()["data"]["sink"], "phone");
+    assert_eq!(
+        rows.first().unwrap()["data"]["identity"],
+        "operator@example.test"
+    );
+    assert_eq!(rows.first().unwrap()["data"]["authority"], "sink");
 }
 
 #[test]
