@@ -43,10 +43,10 @@ impl World {
         std::fs::write(&script, original.replacen("#!/bin/sh\n", concat!(
             "#!/bin/sh\n",
             "if [ \"$1\" = needs ]; then cat \"$ACT_QUESTIONS\"; exit 0; fi\n",
-            "if [ \"$ACT_TAG\" = act-launch ]; then printf '%s\\n' \"$@\" >> \"$ACT_CALLS\"; cat >/dev/null; echo '{\"name\":\"remote-worker\",\"status\":\"live\"}'; exit 0; fi\n",
+            "if [ \"$ACT_TAG\" = act-launch ]; then printf '%s\\n' \"$@\" >> \"$ACT_CALLS\"; cat >/dev/null; echo '{\"name\":\"remote-worker\",\"short_id\":\"ab12cd34\",\"status\":\"live\"}'; exit 0; fi\n",
             "if [ \"$1\" = stop ] || [ \"$1\" = ask ]; then printf '%s\\n' \"$@\" >> \"$ACT_CALLS\"; echo done; exit 0; fi\n"
         ), 1)).unwrap();
-        std::fs::write(scratch.0.join("items.json"), r#"{"items":[{"id":"q-permission","subject":"worker permission ask request","title":"permission","state":"open","options":[{"n":1,"text":"allow_once"},{"n":2,"text":"allow_always"},{"n":3,"text":"deny"}],"asker":{"harness":"claude","session_id":"s1"}}]}"#).unwrap();
+        std::fs::write(scratch.0.join("items.json"), r#"{"items":[{"id":"q-permission","kind":"question","subject":"worker permission ask request","title":"permission","state":"open","options":[{"n":1,"text":"allow_once"},{"n":2,"text":"allow_always"},{"n":3,"text":"deny"}],"asker":{"handle":"worker","harness":"claude","session_id":"s1"}}]}"#).unwrap();
         let home = AgentsHome::at(scratch.0.join("iso-agents"));
         let log = std::fs::File::create(scratch.0.join("gateway.log")).unwrap();
         let gateway = ServerProc(
