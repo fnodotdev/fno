@@ -885,7 +885,7 @@ const LEDGER_BUDGET_CAP_S: u64 = 240;
 /// does not read. Returns the page path
 /// the child named, so a tick can never call the wrong file rendered.
 fn run_ledger(budget_s: u64) -> Result<String, String> {
-    let root = crate::evals::daemon_repo_root()?;
+    let root = crate::backlog::settings::daemon_project_root();
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
     cmd.args(crate::door_argv::TEAM_LEDGER);
     cmd.current_dir(root);

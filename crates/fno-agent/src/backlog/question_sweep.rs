@@ -48,13 +48,7 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
 
 /// Sweep the question journals against the graph on a fixed cadence.
 pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, now: i64) -> usize {
-    let repo = match crate::evals::daemon_repo_root() {
-        Ok(root) => root,
-        Err(error) => {
-            eprintln!("question sweep: {error}");
-            return 0;
-        }
-    };
+    let repo = crate::backlog::settings::daemon_project_root();
     let stamp = || std::fs::read_to_string(home.root().join("question-sweep.stamp")).ok();
     let before = stamp();
     let closed = question_sweep_in_at(
