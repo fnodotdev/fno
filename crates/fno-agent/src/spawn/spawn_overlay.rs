@@ -95,41 +95,22 @@ const MODEL_WORD_VENDORS: [(&str, &str); 3] = [
     ("haiku", "anthropic"),
 ];
 
+pub const NESTED_OPS: &[(&str, fn(&[String]) -> i32)] = &[
+    ("roles", crate::roles::cli::run),
+    ("observer", crate::observer::run),
+    ("whoami", crate::whoami::run),
+    ("accounts", crate::accounts::run),
+    ("plugins", crate::plugins::cli::run),
+    ("project", crate::project::run),
+    ("autonomy", crate::autonomy_status::run),
+];
+
 pub fn run_spawn_overlay(args: &[String]) -> i32 {
-    // The roles commands nest here as argv ops (crate::roles::cli), so they
-    // add no fno-agent root command.
-    if args.first().map(String::as_str) == Some("roles") {
-        return crate::roles::cli::run(&args[1..]);
-    }
-    // The `fno doctor observer` commands nest here the same way
-    // (crate::observer::run), so they add no fno-agent root action.
-    if args.first().map(String::as_str) == Some("observer") {
-        return crate::observer::run(&args[1..]);
-    }
-    // The whoami family nests the same way (crate::whoami::run).
-    if args.first().map(String::as_str) == Some("whoami") {
-        return crate::whoami::run(&args[1..]);
-    }
-    // The `fno config accounts` commands nest here as argv ops
-    // (crate::accounts::run), so they add no fno-agent root action.
-    if args.first().map(String::as_str) == Some("accounts") {
-        return crate::accounts::run(&args[1..]);
-    }
-    // The `fno config plugins` commands nest here the same way
-    // (crate::plugins::cli::run).
-    if args.first().map(String::as_str) == Some("plugins") {
-        return crate::plugins::cli::run(&args[1..]);
-    }
-    // The `fno config project` commands nest here the same way
-    // (crate::project::run).
-    if args.first().map(String::as_str) == Some("project") {
-        return crate::project::run(&args[1..]);
-    }
-    // The `fno agent admit autonomy` spawner table nests here the same way
-    // (crate::autonomy_status): the spawn seam's introspection, adding no
-    // fno-agent root action (shrink law d-fe66560a).
-    if args.first().map(String::as_str) == Some("autonomy") {
-        return crate::autonomy_status::run(&args[1..]);
+    if let Some((_, run)) = NESTED_OPS
+        .iter()
+        .find(|(op, _)| args.first().is_some_and(|arg| arg == op))
+    {
+        return run(&args[1..]);
     }
     let mut payload = String::new();
     let read = if let Some(path) = args.iter().find_map(|a| a.strip_prefix("--payload-file=")) {

@@ -129,6 +129,32 @@ fn fno_tsv_rows_answer_help() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+    for args in [
+        vec!["config", "accounts", "--help"],
+        vec!["config", "plugins", "--help"],
+        vec!["config", "project", "--help"],
+        vec!["doctor", "observer", "--help"],
+        vec!["agent", "admit", "autonomy", "--help"],
+    ] {
+        let out = run(bin, &args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fno {} must exit 0",
+            args.join(" ")
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!("fno {}", args[..args.len() - 1].join(" "))),
+            "wrong help for {}: {stdout}",
+            args.join(" ")
+        );
+        assert!(
+            !stdout.contains("fno agent overlay"),
+            "overlay help leaked for {}",
+            args.join(" ")
+        );
+    }
 }
 
 /// The transcript door's own command table, walked against the real binary:
