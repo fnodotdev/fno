@@ -225,18 +225,12 @@ async fn answer_refused() {
 async fn answer_allowed() {
     let w = World::new("act-answer");
     let path = w.scratch.0.join("questions.jsonl");
-    let old = std::env::var_os("FNO_BIN");
-    std::env::set_var("FNO_BIN", env!("CARGO_BIN_EXE_fno"));
     let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-act","question":"pick one","ask":"pick one","session_id":"s1","cwd":"/repo/fno","asker":"worker","node":"x-1","options":["a","b"]}});
     let seeded = fno_agent::event_store::append_envelope(&path, &row.to_string(), None);
     let mut permission = row.clone();
     permission["data"]["question_id"] = serde_json::json!("q-permission");
     permission["data"]["subject"] = serde_json::json!("worker permission ask request");
     fno_agent::event_store::append_envelope(&path, &permission.to_string(), None).unwrap();
-    match old {
-        Some(v) => std::env::set_var("FNO_BIN", v),
-        None => std::env::remove_var("FNO_BIN"),
-    };
     seeded.unwrap();
     let d = w.device(vec![Capability::Answer], "*");
     let mut ch = w.open(&d).await;

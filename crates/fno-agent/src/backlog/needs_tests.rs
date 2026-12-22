@@ -513,8 +513,16 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
 fn remote_answer_stamps_the_device_without_minting_law() {
     let (dir, _root, mut args) = door_setup("needs_remote_answer_");
     let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
     let home = crate::paths::AgentsHome::from_env();
     args.sink = Some("remote".into());
+    let question = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-door","question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":"a"},{"n":2,"text":"b"}]}});
+    crate::event_store::append_envelope(
+        &crate::provider_cap::questions_path(&home),
+        &question.to_string(),
+        None,
+    )
+    .unwrap();
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
     args.device = Some("paired-phone".into());
     assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
