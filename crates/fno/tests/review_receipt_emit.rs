@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 const STUB: &str = "#!/bin/sh
 if [ \"$1\" = \"attest\" ]; then
-  printf '%s' '{\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
+  printf '%s' '{\"harness\":\"claude\",\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
   exit 0
 fi
 exit 1
@@ -70,7 +70,7 @@ impl Rig {
 
     fn emit(&self, head: &str, branch: &str) -> Output {
         let data = format!(
-            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"s-test"}}"#
+            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"target-run","harness":"codex"}}"#
         );
         let journal = self.journal.to_string_lossy().to_string();
         self.fno(&[
@@ -156,6 +156,14 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let ok = rig.emit(&first, "feature/x");
     assert!(ok.status.success(), "emit failed: {}", stderr(&ok));
     assert_eq!(rig.rows(), 1);
+    let store = fno::event_store::store_path(&rig.journal);
+    let conn = rusqlite::Connection::open(store).unwrap();
+    let payload: String = conn
+        .query_row("SELECT line FROM events LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload["data"]["harness"], "claude");
+    assert_eq!(payload["data"]["session_id"], "target-run");
 
     let stale = "0".repeat(40);
     refused(&rig.emit(&stale, "feature/x"), "head_sha");
