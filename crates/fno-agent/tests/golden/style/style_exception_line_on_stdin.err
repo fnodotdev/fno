@@ -1,3 +1,4 @@
 style: skipped 1 input(s) by style-exception, so no line in them was read:
   <stdin>
 style: read 0 lines, because every input carried a style-exception, so nothing was checked.
+style: Omit the style-exception marker from the submitted text and retry.

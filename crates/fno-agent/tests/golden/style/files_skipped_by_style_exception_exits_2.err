@@ -1,1 +1,2 @@
 style: read 0 lines, because every input carried a style-exception, so nothing was checked.
+style: To check committed Markdown additions, run fno doctor lint style --surface markdown --diff-base <base>.

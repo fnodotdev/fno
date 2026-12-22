@@ -1636,10 +1636,10 @@ fn style_skip_receipt(names: &[String], err: bool) {
     }
 }
 
-fn style_refuse_zero_read() -> i32 {
+fn style_refuse_zero_read(hint: &str) -> i32 {
     eprintln!(
         "style: read 0 lines, because every input carried a style-exception, \
-so nothing was checked."
+so nothing was checked.\nstyle: {hint}"
     );
     2
 }
@@ -2130,7 +2130,9 @@ gate rather than something to annotate in the file:\n  {}",
             if fix_mode {
                 print!("{text}");
             }
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "Omit the style-exception marker from the submitted text and retry.",
+            );
         }
         eprintln!(
             "style: inspected {} line(s) across 1 input(s).",
@@ -2178,7 +2180,10 @@ gate rather than something to annotate in the file:\n  {}",
             files.len() - skipped.len()
         );
         if !skipped.is_empty() && read_lines == 0 {
-            return style_refuse_zero_read();
+            return style_refuse_zero_read(
+                "To check committed Markdown additions, run fno doctor lint style \
+--surface markdown --diff-base <base>.",
+            );
         }
     } else {
         eprintln!("style: pass --stdin, --files, or --diff-base.");
