@@ -1176,7 +1176,7 @@ fn parse_wave_operation_args(
 /// Transport entrypoint: `fno-agent wave check|fork|join ...`.
 pub fn run(args: &[String]) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
-        eprintln!("usage: fno-agent wave check|fork|join|ready|emit-boundary|product-gate|constraints ...");
+        eprintln!("usage: fno-agent wave check|fork|join|ready|start|emit-boundary|product-gate|constraints ...");
         return 2;
     };
     let rest = &args[1..];
@@ -1253,11 +1253,17 @@ pub(crate) fn stamp_waves_declared(raw: &[serde_json::Value], entries: &mut [ser
         let Some(plan) = plan else {
             if let Some(obj) = entry.as_object_mut() {
                 obj.remove(key::WAVES_DECLARED);
+                obj.remove("current_wave");
             }
             continue;
         };
         let now = (Some(plan), text(&*entry, key::STATUS));
         let id = text(&*entry, key::ID).unwrap_or_default();
+        if before.get(&id).is_some_and(|old| old.0 != now.0) {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("current_wave");
+            }
+        }
         let moved = before.get(&id) != Some(&now);
         let missing = entry.get(key::WAVES_DECLARED).is_none();
         let live = !crate::graph_store::is_terminal_entry(entry);

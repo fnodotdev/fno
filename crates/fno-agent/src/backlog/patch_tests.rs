@@ -335,3 +335,18 @@ fn a_defer_reason_that_says_the_work_is_resolved_is_refused_unless_the_kind_name
     let breaker = "auto-failure: 3 consecutive failed drains (last: duplicate lock, done twice)";
     assert!(resolved_reason_refusal("x-4", breaker, None).is_none());
 }
+
+#[test]
+fn wave_projection_accepts_only_positive_integer_or_clear() {
+    assert_eq!(
+        coerce("node", "current_wave", Kind::PositiveInteger, "2").unwrap(),
+        serde_json::json!(2)
+    );
+    assert_eq!(
+        coerce("node", "current_wave", Kind::PositiveInteger, "null").unwrap(),
+        Value::Null
+    );
+    for invalid in ["0", "-1", "1.5", "unknown"] {
+        assert!(coerce("node", "current_wave", Kind::PositiveInteger, invalid).is_err());
+    }
+}
