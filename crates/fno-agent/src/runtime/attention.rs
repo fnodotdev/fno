@@ -370,6 +370,12 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
 }
 
 impl AttentionItem {
+    pub(crate) fn is_permission_ask(&self) -> bool {
+        self.subject
+            .as_deref()
+            .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK))
+    }
+
     /// `ready` and `missing` derived from [`problems`], so the gate and the
     /// message the asker receives can never disagree.
     pub fn seal_readiness(&mut self) {

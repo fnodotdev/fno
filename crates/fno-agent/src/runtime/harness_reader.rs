@@ -1462,6 +1462,7 @@ fn readiness_marker_from_fixture(harness: &str, fixture: &Path) -> Option<String
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().ok()?;
+    crate::runtime::arm_pass::note_launch();
     use std::io::Write;
     child.stdin.take()?.write_all(screen.as_bytes()).ok()?;
     let out = child.wait_with_output().ok()?;

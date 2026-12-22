@@ -353,6 +353,11 @@ fn an_edit_shows_its_diff_and_a_shell_its_command_line_or_takes_deny_only() {
     let long = "y".repeat(9000);
     for (permission, hidden) in [
         ("edit", json!({})),
+        ("edit", json!({"metadata":{"files":[]}})),
+        (
+            "edit",
+            json!({"metadata":{"files":[{"patch":"+ok"},{"patch":" "}]}}),
+        ),
         ("edit", json!({"metadata": {"diff": long}})),
         ("bash", json!({"metadata": {}})),
         ("shell", json!({"metadata": {"command": " "}})),

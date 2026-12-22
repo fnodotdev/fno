@@ -87,13 +87,15 @@ Do this at most once per run, and only for a track where the ready depth is real
 
 ## The report
 
-Finish by mailing one screen - if it does not fit on a screen, you are reporting too much.
+Keep the report to one screen. Run `fno agent hq --json` and check `roles` for the exact scope `fno`. If the registry is unreadable or the scope has zero or multiple live holders, print the report as your final message and skip mail.
+
+If exactly one holder has `status` set to `live` for that scope, send the report once.
 
 ```bash
-FNO_MAIL_SUBJECT="groom <YYYY-MM-DD>" fno agent mail send --to-lead fno --body-file <report>
+fno agent mail send --to-lead fno --body-file <report> --subject "groom <YYYY-MM-DD>"
 ```
 
-When no lead holds the `fno` scope the send refuses with exit 2. Print the report as your final message then.
+If the lookup or send fails, print the report as your final message and include the error. A lead can step down between the lookup and the send.
 
 The report carries, in this order:
 

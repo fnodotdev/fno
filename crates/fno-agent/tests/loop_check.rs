@@ -237,7 +237,10 @@ exit 1"#,
         let git = make_script(
             dir.path(),
             "git",
-            r#"echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1""#,
+            r#"case "$*" in
+  status*|diff*|ls-files*) exit 0 ;;
+  *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;;
+esac"#,
         );
         MockBins { _dir: dir, gh, git }
     }
@@ -1056,17 +1059,51 @@ fn ac2_hp_fingerprint_backstop_no_progress() {
         events_path.to_str().unwrap(),
     ];
 
-    // Fire 1 and 2: block, no termination
-    let (_, d1) = fire(&args_base);
-    assert_eq!(d1.decision, "block");
-    let (_, d2) = fire(&args_base);
-    assert_eq!(d2.decision, "block");
-
-    // Fire 3: should trip backstop -> NoProgress
-    let (_, d3) = fire(&args_base);
-    assert_eq!(d3.decision, "allow");
-    assert_eq!(d3.termination_reason.as_deref(), Some("NoProgress"));
-    assert_eq!(d3.fires, 3);
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+    };
+    git(&["init", "--quiet"]);
+    fs::write(cwd.join(".gitignore"), "*\n!work.txt\n").unwrap();
+    fs::write(cwd.join("work.txt"), "initial").unwrap();
+    git(&["add", "work.txt"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "initial",
+    ]);
+    let mut args = args_base.to_vec();
+    let git_arg = args
+        .iter()
+        .position(|arg| arg.starts_with("--git-bin="))
+        .unwrap();
+    *args.get_mut(git_arg).unwrap() = "--git-bin=git";
+    let now_arg = args.iter().position(|arg| *arg == "--now").unwrap() + 1;
+    for (time, content) in [
+        ("2026-06-05T00:30:00Z", "first"),
+        ("2026-06-05T00:35:00Z", "second"),
+        ("2026-06-05T00:40:00Z", "third"),
+    ] {
+        fs::write(cwd.join("work.txt"), content).unwrap();
+        *args.get_mut(now_arg).unwrap() = time;
+        let (_, decision) = fire(&args);
+        assert_eq!(decision.decision, "block");
+        assert_ne!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    }
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:45:00Z";
+    assert_eq!(fire(&args).1.decision, "block");
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:50:00Z";
+    let (_, decision) = fire(&args);
+    assert_eq!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    assert_eq!(decision.fires, 5);
 }
 
 #[test]
@@ -1122,7 +1159,7 @@ fn ci_tier_hold_suppresses_no_progress_until_the_keeper_wakes() {
     make_script(
         mock._dir.path(),
         "git",
-        r#"case "$*" in *merge-base*) exit 1 ;; *status*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
+        r#"case "$*" in *merge-base*) exit 1 ;; status*|diff*|ls-files*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
     );
     let now_text = now.to_rfc3339();
     let args = [
@@ -2458,7 +2495,7 @@ exit 1
     let git = make_script(
         dir.path(),
         "git",
-        r#"echo "deadbeefdeadbeefdeadbeefdeadbeef00000012""#,
+        r#"case "$*" in status*|diff*|ls-files*) exit 0 ;; *) echo "deadbeefdeadbeefdeadbeefdeadbeef00000012" ;; esac"#,
     );
 
     let args = [

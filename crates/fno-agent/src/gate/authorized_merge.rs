@@ -2563,9 +2563,9 @@ impl Probes for RealProbes {
                     ProbeOutcome::Clear
                 } else {
                     ProbeOutcome::Refused(format!(
-                        "the attested review round at {} has not landed as a GitHub review on #{}; \
-                         run `fno do pr publish-review --pr-number {}` (finalize/ship already do this \
-                         automatically on every terminal decision, so this normally self-clears)",
+                        "the attested review round at {} has not landed as a GitHub review on #{}. \
+                         If authorized, run `fno do pr publish-review --pr-number {}`. \
+                         Do not retry a denied post.",
                         &reviewed_head[..reviewed_head.len().min(8)],
                         facts.number,
                         facts.number
@@ -3345,6 +3345,7 @@ pub(crate) fn pr_bound_index(
     // refuses the whole bind, it never falls through to the next rank.
     let rank = |primary: bool| -> (Option<usize>, bool) {
         let mut hit: Option<usize> = None;
+        let mut exact: Option<usize> = None;
         let mut bare: Vec<usize> = Vec::new();
         for (i, e) in entries.iter().enumerate() {
             for r in crate::merge_gates::pr_refs_of(e) {
@@ -3354,6 +3355,13 @@ pub(crate) fn pr_bound_index(
                 if located(r.url.as_deref()) {
                     if ours(r.url.as_deref()) {
                         hit.get_or_insert(i);
+                        if crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref())
+                            .as_deref()
+                            .zip(here)
+                            .is_some_and(|(repo, here)| repo.eq_ignore_ascii_case(here))
+                        {
+                            exact.get_or_insert(i);
+                        }
                     }
                 } else {
                     bare.push(i);
@@ -3361,7 +3369,7 @@ pub(crate) fn pr_bound_index(
             }
         }
         if hit.is_some() {
-            return (hit, false);
+            return (exact.or(hit), false);
         }
         match bare.as_slice() {
             [] => (None, false),

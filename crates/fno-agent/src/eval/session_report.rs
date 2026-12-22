@@ -375,7 +375,10 @@ pub(crate) fn handle_session_report(
     // the one case that needs it: an existing claude row.
     let bg_refresh: Option<(String, u32)> =
         if harness.as_harness() == Harness::Claude && pending_mint.is_none() {
-            let short = crate::client_commands::derived_short_id(&session_id);
+            let short = job_short
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::client_commands::derived_short_id(&session_id));
             // The union reader, not the ambient-only one: a row launched under an
             // isolated `--account` never shows up in `~/.claude`'s own roster, so
             // the ambient read alone would leave such a row's stale substrate/pid
@@ -443,6 +446,16 @@ pub(crate) fn handle_session_report(
     // did. A deferred in-place correction stays silent, as in Python.
     let mut applied_transition: Option<(String, String, String, &'static str)> = None;
     if let Err(e) = state::update_registry(&home.registry_json(), |r| {
+        if harness.as_harness() == Harness::Claude && source.as_deref() == Some("resume") {
+            if let Some(job) = job_short.as_deref().filter(|job| !job.is_empty()) {
+                let _ = crate::claude_adopt::follow_job_session(
+                    &mut r.entries,
+                    job,
+                    &session_id,
+                    transcript_path.as_deref(),
+                );
+            }
+        }
         let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
         else {
             if let Some(i) = fork_parent.as_ref().and_then(|(parent, pid)| {
@@ -708,7 +721,10 @@ pub(crate) fn handle_session_report(
         // the worker's first report, hex-guarded, never over a taken address
         // (the same guard the operator register's fresh row applies).
         let short_backfill: Option<String> = {
-            let derived = crate::client_commands::derived_short_id(&session_id);
+            let derived = job_short
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::client_commands::derived_short_id(&session_id));
             let hex_guarded = harness.as_harness() == Harness::Claude
                 && derived.chars().count() == 8
                 && derived

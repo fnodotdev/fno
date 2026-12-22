@@ -1426,7 +1426,12 @@ fn run_reap_open(args: &[String]) -> i32 {
     if resolved.is_none() {
         // The death-cascade form: every node holding an open row settles.
         if !found {
-            eprintln!("session reap-open: no open row carries that identity on any node.");
+            eprintln!(
+                "session reap-open: no open row carries that identity on any node.\n\
+Command: fno backlog session reap-open --phase {phase} --harness {} --session-id {}",
+                harness.trim(),
+                session_id.trim(),
+            );
             return 1;
         }
         if json_out {

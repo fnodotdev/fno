@@ -85,7 +85,6 @@ fn seed(root: &Path, stray: bool) -> PathBuf {
     repo
 }
 
-#[test]
 fn rebind_moves_the_row_and_manifest_and_folds_the_stray() {
     let td = tempfile::tempdir().unwrap();
     let _guard = EnvGuard::new(td.path());
@@ -163,4 +162,37 @@ fn rebind_refuses_before_any_write() {
     )
     .unwrap();
     assert!(after.contains(&format!("harness_session_id: {OLD}")));
+}
+
+#[test]
+fn rebind_keeps_the_listed_job_id() {
+    rebind_moves_the_row_and_manifest_and_folds_the_stray();
+    let td = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::new(td.path());
+    seed(td.path(), true);
+    let home = AgentsHome::at(td.path().join("home"));
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        reg.entries
+            .iter_mut()
+            .find(|e| e.harness_session_id.as_deref() == Some(NEW))
+            .unwrap()
+            .transcript_path = Some(format!("/repo/{NEW}.jsonl"));
+    })
+    .unwrap();
+    move_registry_row(
+        &home,
+        "claude",
+        OLD,
+        NEW,
+        &["bbbbbbbb".into()],
+        Some("436aaa74"),
+    )
+    .unwrap();
+    let reg = crate::state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(reg.entries.len(), 1);
+    assert_eq!(reg.entries.first().unwrap().short_id, "436aaa74");
+    assert_eq!(
+        reg.entries.first().unwrap().transcript_path.as_deref(),
+        Some(format!("/repo/{NEW}.jsonl").as_str())
+    );
 }

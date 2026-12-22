@@ -1675,6 +1675,14 @@ fn an_old_name_url_binds_after_a_repo_transfer_when_the_alias_names_it() {
     ];
     let mut aliases = BTreeMap::new();
     aliases.insert("bllshttng/fno".to_string(), "fnodotdev/fno".to_string());
+    let mut collision = rows.to_vec();
+    collision.push(json!({"id": "x-current", "pr_number": 4327,
+        "pr_url": "https://github.com/fnodotdev/fno/pull/4327", "plan_path": null}));
+    assert_eq!(
+        crate::authorized_merge::pr_bound_index(&collision, 4327, Some("fnodotdev/fno"), &aliases),
+        Some(2),
+        "the current plan-less node outranks an aliased historical plan"
+    );
     assert_eq!(
         crate::authorized_merge::pr_bound_index(&rows, 4327, Some("fnodotdev/fno"), &aliases),
         Some(0)

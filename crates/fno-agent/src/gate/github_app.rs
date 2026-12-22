@@ -1054,6 +1054,7 @@ impl Drop for ResolveBudget {
 /// one duplicate call.
 pub(crate) fn names_missing_visibility(stderr: &str) -> bool {
     stderr.contains("HTTP 404")
+        || stderr.contains("Resource not accessible by integration")
         || stderr.contains("Could not resolve to a Repository")
         || stderr.contains("Could not resolve to a PullRequest")
 }

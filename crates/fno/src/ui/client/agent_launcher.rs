@@ -928,6 +928,7 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
     claude.attach = attach::Forms {
         file: Some("mention".into()),
         image: Some("mention".into()),
+        ..Default::default()
     };
     view.launcher_catalog = Some(CatalogOutcome::Ok(
         vec![claude, {

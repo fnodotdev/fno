@@ -522,7 +522,8 @@ fn directed_lane_reply(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let mut target = str_field("from").unwrap_or_default();
+    let sender = str_field("from").unwrap_or_default();
+    let mut target = crate::system_sender::canonical(&sender).to_owned();
     let mut require_resolution = false;
     // Full sender provenance wins on EVERY lane, not only the
     // session-addressed one: the name lane stamps `from_session` on all three

@@ -613,41 +613,41 @@ fn mail_reply_matches_captured_goldens() {
 
 #[test]
 fn reply_to_a_system_arm_sender_lands_on_the_bus() {
-    let root = temp_root("system-arm");
-    seed_bus(
-        &root,
-        &[bus_row(
-            "msg-caparm",
-            "fno/quiet-recovery",
-            "claude-capture1",
-            "send",
-            Some("name"),
-            None,
-        )],
-    );
-    let leg = run_case(&root, false, false, None, &["--to", "msg-caparm", "ack"]);
-    let output = format!("{}{}", leg.stdout, leg.stderr);
-    assert!(
-        !output.contains("path separators"),
-        "the slash in the arm name must not reach the traversal guard: {output}"
-    );
-    let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
-    let replies: Vec<serde_json::Value> = log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|r| r["id"] != "msg-caparm")
-        .collect();
-    assert_eq!(
-        replies.len(),
-        1,
-        "the reply landed as one bus row: {output}"
-    );
-    let to = replies[0]["to"].as_str().unwrap_or_default();
-    assert!(
-        to.contains("quiet-recovery"),
-        "the reply goes to the arm: {to}"
-    );
-    let _ = std::fs::remove_dir_all(&root);
+    for (sender, lane, expected) in [
+        ("fno/quiet-recovery", "name", "fno/quiet-recovery"),
+        ("burn-watch", "session", "fno/burn-watch"),
+    ] {
+        let root = temp_root("system-arm");
+        seed_bus(
+            &root,
+            &[bus_row(
+                "msg-caparm",
+                sender,
+                "claude-capture1",
+                "send",
+                Some(lane),
+                None,
+            )],
+        );
+        let leg = run_case(&root, false, false, None, &["--to", "msg-caparm", "ack"]);
+        let output = format!("{}{}", leg.stdout, leg.stderr);
+        assert!(
+            !output.contains("path separators"),
+            "the slash in the arm name must not reach the traversal guard: {output}"
+        );
+        let log = std::fs::read_to_string(root.join("bus").join("messages.jsonl")).unwrap();
+        let replies: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["id"] != "msg-caparm")
+            .collect();
+        let [reply] = replies.as_slice() else {
+            panic!("expected one reply, got {replies:?}: {output}");
+        };
+        assert_eq!(reply["to"], expected, "{output}");
+        assert_eq!(reply["in_reply_to"], "msg-caparm");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[test]

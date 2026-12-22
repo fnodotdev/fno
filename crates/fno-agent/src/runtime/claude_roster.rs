@@ -114,6 +114,20 @@ impl ClaudeAgentsSnapshot {
         }
     }
 
+    pub fn job_for_session(&self, session_id: &str) -> Option<&ClaudeAgentRow> {
+        if session_id.is_empty() {
+            return None;
+        }
+        let rows = match self {
+            Self::Known { rows, .. } | Self::Unknown { rows, .. } => rows,
+        };
+        let mut matches = rows
+            .iter()
+            .filter(|row| row.session_id.as_deref() == Some(session_id));
+        let job = matches.next()?;
+        matches.next().is_none().then_some(job)
+    }
+
     pub fn find(&self, short_id: &str) -> Option<&ClaudeAgentRow> {
         match self {
             Self::Known { rows, .. } | Self::Unknown { rows, .. } => {
@@ -606,6 +620,7 @@ fn run_all_agents_command_in(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("claude agents --json --all failed to start: {error}"))?;
+    crate::runtime::arm_pass::note_launch();
     let stdout = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -976,8 +991,9 @@ pub(crate) fn read_control_key_in(daemon_dir: &Path) -> Option<String> {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RosterWorker {
-    /// Full session UUID. The single adopt key; its first 8-hex segment is the
-    /// roster MAP key and our `short_id`.
+    #[serde(skip)]
+    pub job_id: String,
+    /// Full session UUID; a resumed job may keep a different roster map key.
     pub session_id: String,
     /// The externally-owned `claude --bg` worker pid. Used for `pid_start_time`
     /// reuse-detection on the minted registry row -- NOT the pid the `pty:`
@@ -1037,10 +1053,11 @@ where
 }
 
 impl RosterWorker {
-    /// The roster map key == `sessionId.split('-')[0]` (first 8-hex segment). The
-    /// `pty:<short_id>` claim holder and the minted registry `short_id` both key
-    /// on this. [confirmed: 14/14]
+    /// The vendor job key, falling back to the birth session head for standalone workers.
     pub fn short_id(&self) -> &str {
+        if !self.job_id.is_empty() {
+            return &self.job_id;
+        }
         self.session_id
             .split('-')
             .next()
@@ -1083,8 +1100,7 @@ pub struct ClaudeRoster {
     pub supervisor_pid: Option<u32>,
     #[serde(default)]
     pub updated_at: Option<u64>,
-    /// `<short> -> WorkerEntry`. The key is informational (== `sessionId` prefix);
-    /// we dedup on the full `session_id`, never the key.
+    /// Vendor job id to worker; session identity can change under a kept key.
     #[serde(default)]
     pub workers: std::collections::BTreeMap<String, RosterWorker>,
 }
@@ -1094,7 +1110,11 @@ impl ClaudeRoster {
     /// callers degrade (an unreadable roster yields zero adoptable workers, never a
     /// panic) at the call site, not by swallowing the parse.
     pub fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
-        serde_json::from_slice(bytes)
+        let mut roster: Self = serde_json::from_slice(bytes)?;
+        for (job, worker) in &mut roster.workers {
+            worker.job_id = job.clone();
+        }
+        Ok(roster)
     }
 
     /// Read + parse the roster at `path`.
@@ -1341,6 +1361,11 @@ mod tests {
 
     #[test]
     fn roster_parse_rows() {
+        let kept = ClaudeRoster::parse(
+            br#"{"workers":{"436aaa74":{"sessionId":"9dd72851-aab5-4517-9cbc-a1f2e62017f4"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(kept.find("436aaa74").unwrap().short_id(), "436aaa74");
         let r = ClaudeRoster::parse(SAMPLE.as_bytes()).expect("parse");
         assert_eq!(r.proto, 1);
         assert_eq!(r.supervisor_pid, Some(4242));

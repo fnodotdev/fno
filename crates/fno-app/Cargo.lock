@@ -1846,6 +1846,7 @@ dependencies = [
  "regex",
  "rio-vt",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -1885,6 +1886,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "security-framework",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -2909,7 +2911,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]

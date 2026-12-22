@@ -119,7 +119,16 @@ fn anthropic_refuses_a_model_that_is_no_alias_and_no_id() {
     assert!(line.contains("model 'opus-5'"), "{line}");
     assert!(line.contains("--route anthropic,opus;"), "{line}");
     assert!(skipped("gpt-5").contains("--route anthropic,opus;"));
-    for ok in ["opus[1m]", "fable", "claude-sonnet-5-5"] {
+    let contract = crate::harness_capabilities::HarnessContract::packaged().unwrap();
+    let models = contract
+        .harness
+        .get("claude")
+        .and_then(|caps| caps.models.as_ref())
+        .expect("the Claude picker has a packaged model list");
+    for id in ["claude-opus-5-5", "claude-opus-5-6"] {
+        assert!(models.iter().any(|model| model == id), "{id}");
+    }
+    for ok in models.iter().map(String::as_str).chain(["opus[1m]"]) {
         assert!(matches!(
             claude_route_with(
                 Some(&block),
@@ -149,6 +158,32 @@ fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     };
     let window = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
     let pct = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+    let local_block: toml::Table = toml::from_str(
+        r#"
+[extra_env]
+CLAUDE_CODE_AUTO_COMPACT_WINDOW = "210000"
+GLOBAL_ONLY = "kept"
+[providers.local]
+api_key_env = "LOCAL_KEY"
+[providers.local.anthropic]
+base_url = "http://localhost:8000"
+[providers.local.extra_env]
+CLAUDE_CODE_AUTO_COMPACT_WINDOW = "262144"
+CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "85"
+CLAUDE_CODE_MAX_CONTEXT_TOKENS = "262144"
+"#,
+    )
+    .unwrap();
+    let local = env_of(&local_block, "local", "local-model");
+    assert_eq!(local.get(window).map(String::as_str), Some("262144"));
+    assert_eq!(local.get(pct).map(String::as_str), Some("85"));
+    assert_eq!(
+        local
+            .get("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+            .map(String::as_str),
+        Some("262144")
+    );
+    assert_eq!(local.get("GLOBAL_ONLY").map(String::as_str), Some("kept"));
     let none = toml::Table::new();
     let zai = env_of(&none, "zai", "glm-5.3-flash[1m]");
     assert_eq!(zai.get(window).map(String::as_str), Some("200000"));
@@ -273,4 +308,15 @@ fn a_server_declares_the_permission_mode_its_claude_workers_run_in() {
     let mode = |name| record_from_block(&block, name).and_then(|r| claude_permission_mode(&r));
     assert_eq!(mode("studio").as_deref(), Some("dontAsk"));
     assert_eq!(mode("bare"), None);
+}
+
+#[test]
+fn json_routing_block_round_trips() {
+    let value = serde_json::json!({
+        "providers": {"local": {"base_url": "http://localhost:8000", "api_key_env": "LOCAL_KEY"}},
+        "extra_env": {"TIMEOUT": "600"}
+    });
+    let block = block_from_json(&value).expect("JSON object becomes a routing table");
+    assert_eq!(serde_json::to_value(block).unwrap(), value);
+    assert!(block_from_json(&serde_json::Value::Null).is_none());
 }

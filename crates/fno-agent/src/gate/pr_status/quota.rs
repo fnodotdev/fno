@@ -12,9 +12,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(test)]
-use serde_json::Value;
-
 use crate::pr_status::gh_run::{run, RunError, RunResult};
 
 pub(crate) const REFUSED: i32 = 75;

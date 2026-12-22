@@ -1064,7 +1064,7 @@ timeout_secs = 900
 # Maximum diff characters included with the complete changed-file list.
 diff_chars = 80000
 # Named reader routes in preference order. Unsupported safe readers warn.
-routes = ["claude-opus-5-5", "claude-opus", "codex-sol"]
+routes = ["claude-opus-5-5", "claude-opus-5-6", "claude-opus", "codex-sol"]
 # Additional project vision files. Paths may be absolute or relative to the canonical repository.
 vision_paths = []
 
@@ -1129,3 +1129,15 @@ max_minutes = 480
 [reclaim]
 # Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.
 backups_retention_days = 14
+
+[fnod]
+# URL of the fnod service. An empty value disables scoring.
+url = "http://127.0.0.1:8008"
+# Timeout in milliseconds for fnod scoring.
+timeout_ms = 500
+# Question overrides keyed by question id.
+questions = {}
+
+[fnod.judge]
+# Path to the judge decision tags file.
+tags_file = ""

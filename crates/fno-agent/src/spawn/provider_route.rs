@@ -156,6 +156,7 @@ pub struct ProviderRecord {
     pub api_key_env: Option<String>,
     pub api_key_file: Option<String>,
     pub tier_models: BTreeMap<TierAlias, String>,
+    pub extra_env: BTreeMap<String, String>,
     /// The server declaration beyond the endpoints: models, harness
     /// profiles, limits, probe paths, lifecycle hints.
     pub decl: ServerDecl,
@@ -344,6 +345,7 @@ struct RawRecord {
     api_key_file: Option<String>,
     haiku_model: Option<String>,
     tier_models: Option<toml::Table>,
+    extra_env: BTreeMap<String, String>,
     decl: ServerDecl,
 }
 
@@ -373,6 +375,10 @@ impl From<&toml::Table> for RawRecord {
                 .get("tier_models")
                 .and_then(toml::Value::as_table)
                 .cloned(),
+            extra_env: block::<BTreeMap<String, toml::Value>>(table, "extra_env")
+                .into_iter()
+                .filter_map(|(key, value)| scalar_string(&value).map(|value| (key, value)))
+                .collect(),
             decl: ServerDecl::from_table(table),
         }
     }
@@ -392,6 +398,7 @@ impl RawRecord {
             api_key_file: config.api_key_file.or(self.api_key_file),
             haiku_model: config.haiku_model.or(self.haiku_model),
             tier_models: config.tier_models.or(self.tier_models),
+            extra_env: self.extra_env.into_iter().chain(config.extra_env).collect(),
             decl: if config.decl == ServerDecl::default() {
                 self.decl
             } else {
@@ -429,6 +436,7 @@ impl RawRecord {
             api_key_env: self.api_key_env,
             api_key_file: self.api_key_file,
             tier_models: tiers,
+            extra_env: self.extra_env,
             decl: self.decl,
         }
     }
@@ -612,7 +620,7 @@ fn record_for(block: Option<&toml::Table>, cwd: &Path, name: &str) -> Option<Pro
 /// round trip, because the settings dumps these blocks carry hold only the
 /// scalars and tables TOML has; None when the field is absent or unsuitable.
 pub fn block_from_json(value: &serde_json::Value) -> Option<toml::Table> {
-    toml::from_str(&serde_json::to_string(value).ok()?).ok()
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// The record as the `toml::Table` the footnote-harness endpoint readers
@@ -655,6 +663,18 @@ pub fn record_table(cwd: &Path, name: &str) -> Option<toml::Table> {
             );
         }
         table.insert("tier_models".into(), toml::Value::Table(tiers));
+    }
+    if !record.extra_env.is_empty() {
+        table.insert(
+            "extra_env".into(),
+            toml::Value::Table(
+                record
+                    .extra_env
+                    .into_iter()
+                    .map(|(key, value)| (key, toml::Value::String(value)))
+                    .collect(),
+            ),
+        );
     }
     Some(table)
 }
@@ -975,6 +995,7 @@ pub fn claude_route_with(
             }
         }
     }
+    env.extend(record.extra_env);
     // Checked after extra_env so a hand pin that already differentiates the
     // tiers silences it. Four identical /model rows read as "the config did
     // not take"; this names the one lever that fixes it.
