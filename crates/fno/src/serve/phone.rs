@@ -135,7 +135,7 @@ fn browser_guard(h: &axum::http::HeaderMap, post: bool) -> Result<(), (StatusCod
     Ok(())
 }
 fn refusal(req: &Request<Body>, status: u16, detail: &str) -> Response {
-    if req.uri().path() != "/app" {
+    if !matches!(req.uri().path(), "/app" | "/hq") {
         return crate::attention_api::to_response((status, serde_json::json!({"detail":detail})));
     }
     let message = if status == 401 {
@@ -174,7 +174,7 @@ pub(super) async fn gate(
         {
             axum::extract::Query::<crate::attention_api::TapQuery>::try_from_uri(req.uri())
                 .ok()
-                .and_then(|q| q.t)
+                .and_then(|axum::extract::Query(q)| q.t)
         } else {
             None
         }

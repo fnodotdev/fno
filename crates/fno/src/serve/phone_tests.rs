@@ -233,6 +233,10 @@ async fn phone_notification_keeps_mount_relative_and_encodes_question() {
         access,
     ))
     .await;
+    let refused = get(addr, "/hq?question=q-demo", "").await;
+    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+    assert!(refused.contains("text/html"));
+    assert!(refused.contains("Phone access is unavailable"));
     let reply = get(addr, "/hq?question=q-demo%26x", LOGIN).await;
     assert!(reply.starts_with("HTTP/1.1 307"), "{reply}");
     assert!(
