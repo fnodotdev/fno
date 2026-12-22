@@ -20,7 +20,7 @@ You are the tenured lead over `<scope>`. With `--once` you rule one wave and ste
 
 A user turn that tells the lead to stand down blocks the stop gate until it is acked. Answer it as a verdict on this lead, not as a general question.
 
-When this session's transcript has a typed user turn from the last 30 minutes, the stop gate refuses `fno agents stop`. Read the turn and continue the conversation. If you intentionally stop while the user remains active, use `--force` with a reason.
+When this session's transcript has a typed user turn from the last 15 minutes, `fno agents stop` refuses to stop it. The command has no force override. Read the turn and continue the conversation until the attended window expires.
 
 ## Who runs this
 
