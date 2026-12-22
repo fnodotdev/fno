@@ -740,30 +740,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
         super::worktree_space_dir(&settings).to_string_lossy()
     );
 
-    let accessors: [(&str, PathBuf); 7] = [
-        ("state_dir", super::state_dir(&settings)),
-        ("graph_json", super::graph_json(&settings)),
-        (
-            "briefs_dir",
-            super::state_child(&settings, "briefs_dir", "briefs"),
-        ),
-        (
-            "postmortems_dir",
-            super::state_child(&settings, "postmortems_dir", "db/postmortems"),
-        ),
-        (
-            "worktrees_base",
-            super::state_child(&settings, "worktrees_base", "spaces/worktrees"),
-        ),
-        (
-            "memory_dir",
-            super::state_child(&settings, "memory_dir", "memory"),
-        ),
-        (
-            "hook_logs_dir",
-            super::state_child(&settings, "hook_logs_dir", "hook-logs"),
-        ),
-    ];
+    let accessors = resolved_paths(&settings);
     let suspicious: Vec<(&str, &str)> = SUSPICIOUS_PATHS
         .iter()
         .filter(|(pattern, _)| !(test_mode() && TEMP_PATTERNS.contains(pattern)))
@@ -874,4 +851,31 @@ pub fn run_doctor(out: &mut String) -> i32 {
     }
     out.push_str("\n[doctor] OK; no suspicious paths detected.\n");
     0
+}
+
+pub(super) fn resolved_paths(settings: &Settings) -> [(&'static str, PathBuf); 7] {
+    [
+        ("state_dir", super::state_dir(settings)),
+        ("graph_json", super::graph_json(settings)),
+        (
+            "briefs_dir",
+            super::state_child(settings, "briefs_dir", "briefs"),
+        ),
+        (
+            "postmortems_dir",
+            super::state_child(settings, "postmortems_dir", "db/postmortems"),
+        ),
+        (
+            "worktrees_base",
+            super::state_child(settings, "worktrees_base", "spaces/worktrees"),
+        ),
+        (
+            "memory_dir",
+            super::state_child(settings, "memory_dir", "memory"),
+        ),
+        (
+            "hook_logs_dir",
+            super::state_child(settings, "hook_logs_dir", "hook-logs"),
+        ),
+    ]
 }

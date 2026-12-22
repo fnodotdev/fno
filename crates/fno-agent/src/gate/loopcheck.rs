@@ -236,14 +236,15 @@ use watch_lease::{CODEX_UNROUTABLE_REFUSAL, EMIT_FAILED_REFUSAL};
 
 /// The fno binary every loop-check surface shells, resolved through the same
 /// env seam the hint and fidelity probes use (`FNO_LOOPCHECK_FNO_BIN`,
-/// default `fno`). One resolver so a stubbed test and a live gate cannot
+/// default the sibling front door). One resolver so a stubbed test and a live gate cannot
 /// disagree about which binary answered. Under `cfg!(test)` an unset var
 /// answers a path that cannot exec (`scrape::declared_fno`): a lib unit
 /// test gets only the porcelain it declared.
 pub(crate) fn loopcheck_fno_bin() -> String {
-    crate::scrape::declared_fno(
-        std::env::var_os("FNO_LOOPCHECK_FNO_BIN").map(|v| v.to_string_lossy().into_owned()),
-    )
+    std::env::var_os("FNO_LOOPCHECK_FNO_BIN")
+        .unwrap_or_else(crate::scrape::fno_bin)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `$HOME/.fno/events.jsonl`, the global-log fallback every direct-dispatch
@@ -853,8 +854,15 @@ pub(crate) fn decide_with_payload(
     // kind, after the same finding, local-work and probe holds. Batched and
     // plan units keep their own folds. A failed store read or an open node
     // keeps the REST read (fail-open).
+    let mut deferred_local_hold = false;
     if !manifest.batched && !manifest.planned {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
+        if let Some(node_terminal) = node_done_terminal(
+            &cwd,
+            node_id.as_deref(),
+            harness_session.as_deref(),
+            &parsed.gh_bin,
+            &repo_slug,
+        ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -882,9 +890,18 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let unshipped_or_dirty = unshipped_or_dirty(remoteless, &local_output);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let unshipped_or_dirty = if deferred {
+                local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
+                    || (!remoteless
+                        && local_output(&["rev-list", "HEAD", "--not", "--remotes"])
+                            .is_none_or(|s| !s.is_empty()))
+            } else {
+                unshipped_or_dirty(remoteless, &local_output)
+            };
+            deferred_local_hold = deferred && unshipped_or_dirty;
             let mut shortcut_holds = !held_by_findings && !unshipped_or_dirty;
-            if shortcut_holds {
+            if shortcut_holds && !deferred {
                 shortcut_holds = !matches!(
                     evaluate_done_probes(
                         manifest.plan_path.as_deref(),
@@ -932,6 +949,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
+                    DoneNodeTerminal::Deferred => (
+                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                        TerminationReason::DoneAdvisory,
+                        "DoneAdvisory",
+                    ),
                     DoneNodeTerminal::NoPr => (
                         format!(
                             "node {} done with no PR record; closed node accepted as advisory without the REST read",
@@ -992,6 +1014,7 @@ pub(crate) fn decide_with_payload(
     let gh_available = !matches!(gh_probe.as_ref(), Some(GhProbeOutcome::Absent));
 
     if !gh_available
+        && !deferred_local_hold
         && matches!(
             generic,
             crate::delivery_completion::DeliveryCompletion::Inactive
@@ -1096,17 +1119,28 @@ pub(crate) fn decide_with_payload(
     // Fire history is JOURNAL truth: fires, the trailing shared fingerprint,
     // and its pr_state/ci come from one local read; no PR read routes. A
     // generic-delivery fire OBSERVED its world, so its streak counts against
-    // the observed revision; every other fire reads the journal's newest fp.
+    // the observed revision; pre-PR fires also observe local edits.
     let backstop_n: u64 = if manifest.attended { 5 } else { 3 };
     let min_fire_gap = min_fire_gap_secs();
     let generic_observed = generic.is_active();
-    let no_pr_fp =
-        || generic.delivery_fingerprint(make_fingerprint(&head_sha, "none", "none", "none"));
-    let observed_fp = no_pr_fp();
     let fires = read_session_fires(&project_events, &session_id);
+    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let observe_tree = !generic_observed && last_pr_state == "none";
+    let tree = observe_tree
+        .then(|| fire_history::working_tree_digest(git_bin, &cwd))
+        .flatten();
+    let no_pr_fp = || {
+        let mut fp = make_fingerprint(&head_sha, "none", "none", "none");
+        if let Some(tree) = &tree {
+            fp.push('|');
+            fp.push_str(tree);
+        }
+        generic.delivery_fingerprint(fp)
+    };
+    let observed_fp = no_pr_fp();
     let (prior_fires, journal_streak, last_recorded_fp, streak_window) = read_prior_fires(
         fires.as_ref(),
-        if generic_observed {
+        if generic_observed || observe_tree {
             Some(&observed_fp)
         } else {
             None
@@ -1122,15 +1156,15 @@ pub(crate) fn decide_with_payload(
     // observations of idleness. One fire per wake: after this fire lands in
     // the journal the newest wake is older than the newest fire and the
     // grace is spent.
-    let journal_streak = if woke_since_last_fire(&project_events, &session_id) {
-        0
-    } else {
-        journal_streak
-    };
-    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let journal_streak =
+        if (observe_tree && tree.is_none()) || woke_since_last_fire(&project_events, &session_id) {
+            0
+        } else {
+            journal_streak
+        };
     // A fire that does not run done() inherits the last recorded fingerprint,
-    // so its row stays comparable with its neighbors; only done() can move it.
-    let fingerprint = if generic_observed {
+    // so its row stays comparable with its neighbors; pre-PR edits also move it.
+    let fingerprint = if generic_observed || observe_tree {
         observed_fp
     } else {
         last_recorded_fp.clone().unwrap_or_else(no_pr_fp)
@@ -1382,6 +1416,27 @@ pub(crate) fn decide_with_payload(
         }
         emit("loop_check", row);
     };
+
+    if deferred_local_hold {
+        let message = "node deferred; commit and push this work, open no PR";
+        if backstop_tripped {
+            term_row("NoProgress", message);
+            fire_row(
+                "allow",
+                "backstop",
+                false,
+                serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+            );
+            return terminal("allow", Some(TerminationReason::NoProgress), message);
+        }
+        fire_row(
+            "block",
+            "none",
+            false,
+            serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+        );
+        return terminal("block", None, message);
+    }
 
     // Run done() on active generic delivery, intent, backstop, or mute-probe; malformed findings cannot block.
     if generic.is_active()
@@ -1745,12 +1800,16 @@ pub(crate) fn decide_with_payload(
                 // here first, and the journal streak counted against the last
                 // recorded fingerprint needs no recount when the result
                 // matches it.
-                let done_fp = make_fingerprint(
-                    &head_sha,
-                    pr_info.state.as_str(),
-                    &pr_info.ci_conclusion.render(),
-                    &pr_info.latest_review_ts,
-                );
+                let done_fp = if observe_tree && pr_info.state == PrState::None {
+                    no_pr_fp()
+                } else {
+                    make_fingerprint(
+                        &head_sha,
+                        pr_info.state.as_str(),
+                        &pr_info.ci_conclusion.render(),
+                        &pr_info.latest_review_ts,
+                    )
+                };
                 let (fingerprint, consecutive_after, streak_window) = if done_fp != fingerprint {
                     (done_fp, 1, 0)
                 } else {
@@ -2296,6 +2355,38 @@ pub(crate) fn decide_with_payload(
                         .missing_bots
                         .iter()
                         .any(|b| b == SAME_MODEL_PEER_SENTINEL);
+                let push_wait = pr_open
+                    && !head_shipped
+                    && crate::pr_status::cache::git_slug(&cwd).is_some_and(|slug| {
+                        crate::ci_tier::session_push_wait(
+                            &global_events,
+                            &cwd,
+                            &slug,
+                            harness_session.as_deref().unwrap_or(&session_id),
+                            pr_info.number.unsigned_abs(),
+                            &head_sha,
+                            now.timestamp_millis(),
+                        )
+                    });
+                if push_wait
+                    && watch_lease::park_ci_tier(
+                        &manifest_content,
+                        &session_id,
+                        harness_session.as_deref(),
+                        author_harness.as_deref(),
+                        &cwd,
+                        &project_events,
+                        &global_events,
+                        now.timestamp_millis(),
+                    )
+                {
+                    fire_row("allow", "watching", false, serde_json::json!({}));
+                    return terminal(
+                        "allow",
+                        None,
+                        "CI tier is full; the keeper will wake this session when its slot opens.",
+                    );
+                }
 
                 // ── The undispatched-node hold ──────────────────────────────
                 // A run whose every dispatch is refused on a cap (lead share,
@@ -2396,6 +2487,7 @@ pub(crate) fn decide_with_payload(
                     && (!pr_open || !ci_ok || !pr_info.reviewed || probe_block.is_some())
                     && !sole_blocker_is_awaiting
                     && !sole_blocker_is_observed_wait
+                    && !push_wait
                 {
                     // Backstop tripped + done() false -> NoProgress. AC13:
                     // when a nudged bot never answered, the operator's question is

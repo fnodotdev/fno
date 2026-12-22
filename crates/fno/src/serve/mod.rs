@@ -1,4 +1,4 @@
-//! What `fno mux serve` puts on the network: the web bridge, the app API, share and observe.
+//! What `fno mux serve` puts on the network: the web bridge, the remote gateway, the app API, share and observe.
 
 #[cfg(feature = "app")]
 pub mod app_api;
@@ -14,6 +14,16 @@ pub mod chat_ws;
 pub mod frame_ansi;
 #[cfg(feature = "app")]
 pub mod frame_html;
+#[cfg(feature = "web")]
+pub mod gateway;
+#[cfg(feature = "web")]
+mod gateway_acts;
+#[cfg(feature = "web")]
+mod gateway_bridge;
+#[cfg(feature = "app")]
+pub mod gateway_link;
+#[cfg(feature = "web")]
+mod gateway_reads;
 #[cfg(feature = "app")]
 pub mod mail_door;
 #[cfg(feature = "web")]

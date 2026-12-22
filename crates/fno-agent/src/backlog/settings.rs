@@ -361,6 +361,17 @@ pub fn project_roots() -> Vec<PathBuf> {
     out
 }
 
+pub(crate) fn daemon_project_root() -> PathBuf {
+    daemon_project_root_from(project_roots(), crate::paths::dirs_home())
+}
+
+pub(crate) fn daemon_project_root_from(projects: Vec<PathBuf>, home: PathBuf) -> PathBuf {
+    projects
+        .into_iter()
+        .find(|root| root.is_dir())
+        .unwrap_or(home)
+}
+
 /// The configured node-id hex width, or the legacy 8. Fail-open like the
 /// prefix: an absent key resolves to 8.
 pub fn node_id_hex_width() -> usize {

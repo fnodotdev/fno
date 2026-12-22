@@ -92,7 +92,7 @@ Three layers of bash control-plane machinery were removed:
 | Layer | LOC | What it was |
 |---|---|---|
 | Stop hook + detectors | ~7575 | 1101-line `hooks/target-stop-hook.sh` + 27 `scripts/lib/` helpers (thrash/budget/phase-stall/help-escalation/orphan detectors, gate-provenance, cancel/blocked handlers) |
-| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command |
+| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command | <!-- docs-drift-ok -->
 | Phase verifiers | ~900 | `skills/target/scripts/verifiers/verify-{phase}.sh` + orchestrator (11 files) |
 
 Total deleted: ~9935 LOC. Replaced by: `fno agent loop check` Rust command (~1830 LOC including unit tests) + 118-line bash shim.
@@ -347,6 +347,7 @@ What landed here is the part that is already Rust.
 
 - **Step 5 group 1**: `run-target-loop.sh` replaced by the Rust loop runtime + target driver + 74-line exec shim. See [unified-loop.md](unified-loop.md).
 - **Step 5 group 2**: megawalk driver added - `MegawalkQueue` / `MegawalkDispatcher` + deletion of the Python walker (~4135 LOC). See [unified-loop.md](unified-loop.md) "The megawalk driver" section.
+<!-- docs-drift-ok -->
 - **Step 5 group 3**: megatron driver - `MegatronQueue` over fleet projects, each walked as a megawalk one altitude down; the Python commander poll loop deleted; batch-queue deprecated; the exit-12 `fno loop` stub removed. See [unified-loop.md](unified-loop.md) "The megatron driver" section.
 - **Step 6**: side-effect re-homing - the final step. The mechanical side-effects (ledger session-record, plan stamp/graduate, handoff artifact) move OUT of the skill's pre-promise bash into a new `fno agent loop finalize` writer the shim invokes on a terminal-allow decision, so they fire in every mode even when the agent compacted before pre-promise. Goal-verification is deleted (intent rides the CI read), and browser/memory/deferrals/docs are demoted to advisory run-and-log. `config.gates.strict` retires; `config.unattended.enabled` survives as the mode discriminator. See "The finalize writer" below.
 

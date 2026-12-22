@@ -3,7 +3,7 @@ name = "fno-agent"
 # Versions on its own line: bump by hand when this crate changes. A release of
 # crates/fno that leaves this crate alone ships it at the same number.
 # sync-version.sh never stamps it.
-version = "0.0.21"
+version = "0.0.22"
 edition = "2021"
 # MSRV: std's File::lock/lock_shared/try_lock/unlock stabilized in Rust 1.89
 #, which let this crate drop the fs2 dependency for advisory
@@ -50,7 +50,7 @@ fno-mail = { path = "../fno-mail", version = "0.0.2" }
 # digest input and the published pack-UI schema regenerates from them, so
 # both spellings must stay one crate. No features: the schema derivation
 # stays behind the published crate's own `schema` feature.
-fno-proto = { path = "../fno-proto", version = "0.0.8", features = ["vt", "feed"] }
+fno-proto = { path = "../fno-proto", version = "0.0.10", features = ["async", "vt", "feed"] }
 thiserror = "2"
 # Cross-process region-text fingerprint for the answer queue: the
 # daemon extractor hashes the blocked prompt's region text and the mux server
@@ -105,6 +105,7 @@ tokio-tungstenite = "0.29"
 # Drive (Wave 4): split the WS stream into independent read/write halves and
 # drive the Sink/Stream traits.
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+
 # trace command (Python-only port): ISO8601 `--since` parsing with datetime-aware
 # comparison matching Python's `datetime.fromisoformat`. Parsing only -- no
 # system clock needed, so the `clock` default feature is dropped.
@@ -149,6 +150,9 @@ snow = { version = "0.10", default-features = false, features = ["std", "use-cha
 # The pairing offer prints as a terminal QR. Default features off drop the
 # image stack; the unicode renderer needs none of them.
 qrcode = { version = "0.14", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }

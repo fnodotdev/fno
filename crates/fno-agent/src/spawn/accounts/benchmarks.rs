@@ -243,6 +243,14 @@ fn show(cwd: &Path, now: chrono::DateTime<chrono::Utc>) -> i32 {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    if let [action, help] = args {
+        if matches!(action.as_str(), "refresh" | "show" | "tiers")
+            && matches!(help.as_str(), "--help" | "-h")
+        {
+            println!("Usage: fno config accounts benchmarks {action}");
+            return 0;
+        }
+    }
     let cwd = crate::accounts::show::pwd();
     match args.first().map(String::as_str) {
         Some("refresh") => {

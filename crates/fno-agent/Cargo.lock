@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "fno-agent"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -795,6 +795,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "security-framework",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -823,13 +824,14 @@ dependencies = [
 
 [[package]]
 name = "fno-proto"
-version = "0.0.8"
+version = "0.0.10"
 dependencies = [
  "chrono",
  "rio-vt",
  "serde",
  "serde_json",
  "strsim",
+ "tokio",
 ]
 
 [[package]]

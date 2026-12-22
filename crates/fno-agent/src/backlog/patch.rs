@@ -119,6 +119,7 @@ enum Kind {
     NodeType,
     SizeWord,
     Float,
+    PositiveInteger,
     Flag,
     DeferredKind,
     ClearOnly,
@@ -149,6 +150,7 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
     ("type", Policy::Settable(Kind::NodeType)),
     ("size", Policy::Settable(Kind::SizeWord)),
     ("rank", Policy::Settable(Kind::Float)),
+    ("current_wave", Policy::Settable(Kind::PositiveInteger)),
     ("has_brief", Policy::Settable(Kind::Flag)),
     ("project", Policy::Settable(Kind::Text)),
     ("cwd", Policy::Settable(Kind::Text)),
@@ -267,6 +269,10 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
         "deferred_at",
         Policy::Owned("--status deferred, or --leave deferred"),
     ),
+    (
+        "deferred_by",
+        Policy::Owned("--status deferred, or --leave deferred"),
+    ),
     ("plan_path", Policy::Owned("plan_path=<path>")),
     ("pr_number", Policy::Owned("pr_number=<n>")),
     ("pr_url", Policy::Owned("pr_number=<n>")),
@@ -311,6 +317,7 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
 /// itself is runtime code, so the list stays test-only.
 #[cfg(test)]
 const MODEL_EXTRA_KEYS: &[&str] = &[
+    "current_wave",
     "dispatch_command",
     "dispatch_brief",
     "model",
@@ -348,6 +355,12 @@ fn coerce(id: &str, field: &str, kind: Kind, raw: &str) -> Result<Value, PatchRe
         };
     }
     Ok(match kind {
+        Kind::PositiveInteger => Value::from(
+            raw.parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| refused(format!("{field} must be a positive integer")))?,
+        ),
         Kind::Text => Value::String(raw.to_string()),
         Kind::PriorityWord => {
             let word = Priority::parse(raw)
@@ -625,6 +638,7 @@ fn clear_park_facts(rows: &mut [Value], idx: usize, changes: &mut Vec<Change>) {
         .to_string();
     let obj = rows[idx].as_object_mut().unwrap();
     put_key(obj, changes, &id, "deferred_at", Value::Null);
+    put_key(obj, changes, &id, "deferred_by", Value::Null);
     put_key(obj, changes, &id, "deferred_reason", Value::Null);
     put_key(obj, changes, &id, "deferred_kind", Value::Null);
     // The borrow of rows[idx] ends here; the supersession clear re-enters
@@ -647,6 +661,11 @@ fn apply_sets(
         } else {
             field
         };
+        if field == "done_means" {
+            return Err(PatchRefusal::refused(format!(
+                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+            )));
+        }
         let policy = policy_for(field).ok_or_else(|| {
             PatchRefusal::refused(format!(
                 "refused: {id} unknown field '{field}'. Settable fields: {}",
@@ -695,7 +714,7 @@ fn apply_sets(
 /// `deferred_at`, clear the lock and completion facts. The reason must
 /// already be present (via `--set`), and it is checked HERE so every defer
 /// leg refuses a blank reason.
-fn stamp_deferred(
+pub(crate) fn stamp_deferred(
     entry: &mut Value,
     id: &str,
     changes: &mut Vec<Change>,
@@ -705,7 +724,7 @@ fn stamp_deferred(
     // node ownerless; the refusal names the routed step instead. A
     // lead (any other session, or an unattributed ambient) defers as
     // today.
-    let (_, my_session) = crate::claims::resolve_identity();
+    let (my_session, _) = crate::claims::resolve_identity();
     let holder_ids = [
         entry
             .get("locked_by_harness_session")
@@ -740,6 +759,13 @@ fn stamp_deferred(
     // skipped clear makes deferring a done node a silent no-op.
     put_key(obj, changes, id, "completed_at", Value::Null);
     put_key(obj, changes, id, "deferred_at", json!(now_isoformat()));
+    put_key(
+        obj,
+        changes,
+        id,
+        "deferred_by",
+        json!(my_session.filter(|s| !s.trim().is_empty())),
+    );
     Ok(())
 }
 

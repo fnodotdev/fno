@@ -319,6 +319,23 @@ pub(super) async fn spawn_codex_thread_lane(
             }
         }
     }
+    // `--image` rides the seed turn as a `localImage` input item. A relative
+    // path reads against the requested cwd, the one the caller typed it in,
+    // and a missing file refuses before a thread is started for it.
+    let mut images = Vec::with_capacity(carry.images.len());
+    for typed in &carry.images {
+        let path = cwd.join(typed);
+        if !path.is_file() {
+            return thread_spawn_refusal(
+                ctx,
+                req,
+                name,
+                provider,
+                &format!("--image {typed}: no such file"),
+            );
+        }
+        images.push(path.to_string_lossy().into_owned());
+    }
     let cwd = match resolve_target_cwd(cwd, node, &seed).await {
         Ok(cwd) => cwd,
         Err(reason) => return thread_spawn_refusal(ctx, req, name, provider, &reason),
@@ -361,6 +378,7 @@ pub(super) async fn spawn_codex_thread_lane(
             return Response::err(req.id, ErrorCode::SpawnFailed, error.to_string());
         }
     };
+    driver.attach_seed_images(images);
     let launch_ms = duration_ms(launch_started.elapsed());
     let mut entry = build_codex_thread_entry(
         name,

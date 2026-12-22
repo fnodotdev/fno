@@ -138,6 +138,12 @@ pub(crate) fn run_codex_thread_delivery(
         }
         Err(reason) => {
             eprintln!("fno agent resume: not delivered: {reason}");
+            if matches!(
+                reason,
+                crate::codex_inject::ReviewStartError::Reason("permission-denied")
+            ) {
+                eprintln!("Codex daemon socket access denied: run this resume command from a shell permitted to access the Codex app-server control socket");
+            }
             16
         }
     }
@@ -790,7 +796,7 @@ where
         // re-created above (the relaunch's own mechanical proof), and a
         // fresh roster row publishes its pid a beat after its state.
         if plan.mechanism == "bg-resume" {
-            let roster = crate::claude_roster::read_all_agents();
+            let roster = crate::claude_roster::read_all_agents_fresh();
             if let Some(row) = roster.find(&plan.short_id) {
                 if row.has_live_process(roster.carries_pids())
                     || row.state.as_deref() == Some("working")
@@ -1550,9 +1556,20 @@ fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<Strin
 /// The row name a relaunch gives the session. A row that carries a real name
 /// keeps it. An adopted row is named by its short id, which says nothing, so
 /// it takes the name the user gave the conversation in the harness.
-fn relaunch_name(claude_home: &ClaudeHome, row_name: &str, short_id: &str, uuid: &str) -> String {
+fn relaunch_name(
+    home: &AgentsHome,
+    claude_home: &ClaudeHome,
+    row_name: &str,
+    short_id: &str,
+    uuid: &str,
+) -> String {
     if row_name != short_id && row_name != uuid {
         return row_name.to_string();
+    }
+    if let Some(carried) = crate::wake_name::lookup_beside(&home.registry_json(), uuid) {
+        if !crate::wake_name::is_session_id_name(&carried.name, uuid) {
+            return carried.name;
+        }
     }
     transcript_custom_title(claude_home, uuid)
         .filter(|title| crate::wake_name::spawn_safe_name(title))
@@ -1632,7 +1649,7 @@ pub(crate) fn relaunch_exited_claude_with(
         );
         return crate::reentry::REENTRY_REFUSED_EXIT;
     }
-    let spawn_name = relaunch_name(claude_home, row_name, short_id, &uuid);
+    let spawn_name = relaunch_name(home, claude_home, row_name, short_id, &uuid);
     // The same reads the parked route's revive owes (the fleet spawn door and
     // the node's park ruling), before the launch and before any claim lands.
     if let Some(code) = crate::resume_gate::revive_admission_refusal(

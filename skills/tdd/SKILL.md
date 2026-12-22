@@ -7,11 +7,13 @@ allowed-tools: Read
 
 # Test-Driven Development (TDD)
 
-**Core principle:** If you didn't watch the test fail, you don't know if it tests the right thing.
+**Core principle:** Establish that each test detects the missing behavior before relying on it.
 
 ## The Iron Law
 
 NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST.
+
+When repository or fleet policy bans local tests, write the test first and the fix together without running either locally. In the PR body, cite the base-branch file and line that fails each test. CI proves the resulting change green. Apply this exception throughout the cycle, recovery rule, and checklist below.
 
 ## The cycle
 

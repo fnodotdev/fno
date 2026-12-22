@@ -2487,6 +2487,7 @@ pub fn maybe_tick(arm: &Arm) {
     let flag = Arc::clone(&arm.in_flight);
     let hold_until = Arc::clone(&arm.hold_until);
     std::thread::spawn(move || {
+        let _gate = crate::runtime::arm_pass::Gate::new(flag.clone(), "backlog_share", INTERVAL);
         // eprintln! panics when stderr's reader is gone; a panic here must
         // still release the gate and the hold, or the arm wedges shut.
         let beat = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2514,7 +2515,6 @@ pub fn maybe_tick(arm: &Arm) {
             unreachable
         }));
         record_beat(&hold_until, beat.unwrap_or(false));
-        flag.store(false, Ordering::SeqCst);
     });
 }
 

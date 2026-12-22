@@ -228,7 +228,7 @@ fn an_env_prefix_does_not_change_what_the_regen_runs() {
     assert!(regen_needs_build(
         "HELP_ROUTING_BLESS=1 cargo test -p fno-agent help_router"
     ));
-    assert!(regen_needs_build("fno config schema --markdown --write"));
+    assert!(regen_needs_build("fno doctor schema --markdown --write"));
     assert!(regen_needs_build(
         "crates/fno-agent/target/debug/fno-agent harness-matrix --write"
     ));
@@ -256,7 +256,7 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
             _ => panic!("must refuse: {cmd}"),
         }
     }
-    // A worker barred from cargo is told the CI job that writes the page.
+    // A worker barred from cargo is told how to apply the CI patch.
     for (cmd, workflow) in [
         (
             "python3 -c \"open('docs/architecture/help-routing.md','w').write('x')\"",
@@ -285,15 +285,11 @@ fn a_compiled_binary_regen_names_the_build_it_needs() {
                     reason.contains(&format!("the {workflow} workflow")),
                     "{cmd}: {reason}"
                 );
-                if workflow == "wire-regen" {
-                    assert!(
-                        reason.contains("prints a command to apply a patch"),
-                        "{reason}"
-                    );
-                    assert!(reason.contains("commit and push"), "{reason}");
-                } else {
-                    assert!(reason.contains("commits this file"), "{reason}");
-                }
+                assert!(
+                    reason.contains("prints a command to apply a patch"),
+                    "{reason}"
+                );
+                assert!(reason.contains("commit and push"), "{reason}");
             }
             _ => panic!("must refuse: {cmd}"),
         }
@@ -329,7 +325,7 @@ fn script_regen_that_runs_fno_carries_the_build_note() {
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
     std::fs::write(
         dir.join("scripts/uses-fno.sh"),
-        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno config schema\n",
+        "#!/usr/bin/env bash\n# fno is in a comment\ncapture a 0 fno doctor schema\n",
     )
     .unwrap();
     std::fs::write(
@@ -433,7 +429,7 @@ fn interpreter_write_calls_refuse_and_reads_and_regens_pass() {
                         "{cmd}: {reason}"
                     );
                     assert!(
-                        reason.contains("fno config schema --markdown --write"),
+                        reason.contains("fno doctor schema --markdown --write"),
                         "{cmd}: {reason}"
                     );
                 }
@@ -449,7 +445,7 @@ fn interpreter_write_calls_refuse_and_reads_and_regens_pass() {
             "rg generated docs/configuration-guide.md",
             "rg \"open('docs/configuration-guide.md', 'w')\" scripts/x.py",
             "bash -c \"echo open('docs/configuration-guide.md','w')\"",
-            "fno config schema --markdown --write",
+            "fno doctor schema --markdown --write",
             "cargo run --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent -- loops table --markdown > docs/loops.md",
         ] {
             assert!(matches!(judge(cmd), Sec::Allow), "must allow: {cmd}");
@@ -473,6 +469,29 @@ fn invoked_script_contents_join_the_scan_and_chained_regens_refuse() {
         }
         _ => panic!("script contents must refuse"),
     }
+    std::fs::write(tools.join("regen.sh"), "echo x > docs/gen.md\n").unwrap();
+    assert!(matches!(judge("bash tools/regen.sh"), Sec::Block(_)));
+    let patch = |path: &str| {
+        let command = format!(
+            "*** Begin Patch\n*** Update File: {path}\n@@\n+run: bash tools/regen.sh\n*** End Patch"
+        );
+        let p = Payload {
+            raw: String::new(),
+            tool: "apply_patch".into(),
+            file_path: String::new(),
+            command: command.clone(),
+            cwd: repo.to_string_lossy().into_owned(),
+            session_id: String::new(),
+            fp_norm: String::new(),
+            cmd_norm: norm(&command),
+        };
+        generated_section(&p, &repo)
+    };
+    assert!(matches!(
+        patch(".github/workflows/docs-regen.yml"),
+        Sec::Allow
+    ));
+    assert!(matches!(patch("docs/gen.md"), Sec::Block(_)));
     // A read by an inline script and a bare mention stay allowed.
     assert!(matches!(
         judge("python3 -c \"print(open('docs/gen.md').read())\""),

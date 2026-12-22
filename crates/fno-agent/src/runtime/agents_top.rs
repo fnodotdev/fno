@@ -585,10 +585,10 @@ fn attach_receipts(workers: &mut [Value], read: &(dyn Fn(&str, &str) -> Value + 
             .map(|r| {
                 let sid = r["session_id"].as_str().map(str::to_string);
                 let harness = r["harness"].as_str().unwrap_or("").to_string();
-                scope.spawn(move || match sid {
+                scope.spawn(crate::runtime::arm_pass::inherit_work(move || match sid {
                     Some(sid) => read(&harness, &sid),
                     None => json!({"basis": "unmeasured: no session id on the row"}),
-                })
+                }))
             })
             .collect();
         handles
@@ -1338,7 +1338,7 @@ pub fn run(args: &[String]) -> i32 {
             "--pane-stats" => pane_stats = true,
             "-h" | "--help" => {
                 println!(
-                    "fno agent top [--json] [--subagents] [--pane-stats]\n       fno agent top --machines --help  (every machine on the shared primary)\n\n\
+                    "Usage: fno agent top [--json] [--subagents] [--pane-stats]\n       fno agent top --machines --help  (every machine on the shared primary)\n\n\
                      Every live worker process (fno registry and the claude roster) with pid, \
                      tree RSS (MB), served status and node. --subagents adds claude sidechains; \
                      --pane-stats adds per-pane mux counter deltas."

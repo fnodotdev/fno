@@ -317,7 +317,7 @@ pub fn worker_main(args: Vec<String>) {
     // with no lane still refuses on stderr below.
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
         println!(
-            "runtime worker: pass a lane: --keeper (alias --pane), --stream \
+            "Usage: fno agent internal runtime worker <lane> [args]\n\nruntime worker: pass a lane: --keeper (alias --pane), --stream \
              (claude stream-json adoption), --store-keeper (graph store), \
              --store-exec (one store request), --law-exec (one decision request on \
              stdin), or --law-exec-arg <request> (one decision request by argv, \

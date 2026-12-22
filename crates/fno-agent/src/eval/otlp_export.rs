@@ -927,7 +927,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let stage = Arc::clone(&arm.stage);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "otlp_export", interval);
         let started = Instant::now();
         let mark = |name: &'static str| {
             *stage.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, started));

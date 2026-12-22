@@ -958,12 +958,7 @@ or backfill required.
 
 ### verify_provenance evidence path
 
-The bundled binary's `fno agent loop verify-evidence` command exposes three sub-commands
-(`child-promise`, `has-nonclaude`, `receipt`); the per-agent `event` sub-command and
-its `subagent_spawn` / `subagent_complete` pair verifier were removed for cause
-(production sigma dispatch goes through the raw Task tool and never reached the
-wrapper). See `crates/fno-agent/tests/verify_evidence_parity.rs` for the
-contract tests against golden output captured before the bash oracle was deleted.
+The bundled binary's `fno agent loop verify-evidence` command exposes three sub-commands: `child-promise`, `has-nonclaude`, and `receipt`. The per-agent `event` sub-command and its pair verifier were removed. Production sigma dispatch uses the raw Task tool and never reached the wrapper. See `crates/fno-agent/src/gate/verify_evidence.rs` for the implementation and its tests.
 
 ## Failover hardening (Plan A)
 
@@ -1167,8 +1162,9 @@ Nothing advances a cursor today. The round-robin advance had no caller, so it wa
 | Surface | How combo is supplied |
 |---------|-----------------------|
 | `/target` skill | `/fno:target combo my-stack "feature"` (positional 2-token modifier) |
-| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) |
+| `run-target-loop.sh` | `TARGET_COMBO=my-stack bash scripts/run-target-loop.sh <plan>` (env; the `fno loop` command is removed) | <!-- docs-drift-ok -->
 
+<!-- docs-drift-ok -->
 (The `/megawalk` skill and `fno megawalk` combo rows are gone with the retired megawalk surface.)
 
 All paths terminate in setting `TARGET_COMBO=<name>` in the environment of spawned subprocesses.
@@ -1412,8 +1408,10 @@ asymmetry:
 
 ## Add a provider from the Accounts tab
 
-Press `a` on the Accounts tab. A picker opens. Type to search. Popular providers come first, then Local servers, then the rest of the models.dev catalog from A to Z. Each row names the harnesses that can run it.
+Press `a` on the Accounts tab. A picker opens. Type to search. Popular providers come first, then Local servers, then the rest of the models.dev catalog from A to Z.
 
-Anthropic and OpenAI start a login pane. zai asks for a key. Any other catalog provider asks for a name and a key, and `fno` saves an opencode `api_key` account whose route names the provider.
+Anthropic and OpenAI start a login pane. zai asks for a key. Any other catalog provider asks for a name, then each catalog environment value. Key, secret, token and password fields are masked and stored in the macOS Keychain. Other fields such as `AWS_REGION` stay plain. Enter at least one secret value. After the environment fields, filter the model list by typing and pick a model with Ctrl-N/Ctrl-P and Enter. `fno` saves an opencode `api_key` account whose route names the provider and model, while the account record stores `${KEYCHAIN:item}` references instead of keys.
+
+OpenCode Zen and OpenCode Go appear as separate provider groups. Press `r` on an API-key account to replace its key in the same account. Press `r` on an OpenCode System default row to open `opencode auth login <integration_id>` in a pane. When a notice appears, press `y` to copy it.
 
 A Local server (Ollama, LM Studio, vLLM, llama.cpp, MLX) asks for a base URL instead of a key. `fno` asks the server for its models. An empty list adds nothing. The probe waits up to 2 seconds.

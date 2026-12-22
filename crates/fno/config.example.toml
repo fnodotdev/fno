@@ -781,8 +781,8 @@ failure_prone_attempts = 2
 collision_count = 3
 # Breach threshold: project/cwd mismatch count.
 project_cwd_mismatch = 0
-# Breach threshold: fraction of open features with no mission edge (1.0 = off).
-orphan_feature_rate = 1.0
+# Breach threshold: fraction of open features with no mission edge (default 0.30).
+orphan_feature_rate = 0.3
 
 [health_monitor.notifications]
 # Health notification surfaces (terminal/discord/webhook/log_only).
@@ -1064,7 +1064,7 @@ timeout_secs = 900
 # Maximum diff characters included with the complete changed-file list.
 diff_chars = 80000
 # Named reader routes in preference order. Unsupported safe readers warn.
-routes = ["claude-opus-5-5", "claude-opus", "codex-sol"]
+routes = ["claude-opus-5-5", "claude-opus-5-6", "claude-opus", "codex-sol"]
 # Additional project vision files. Paths may be absolute or relative to the canonical repository.
 vision_paths = []
 
@@ -1085,7 +1085,7 @@ fleet_interval_s = 300
 [bounds]
 # Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.
 merge_gh_read_secs = 30
-# Seconds one whole merge flow may spend before its next pre-effect stage boundary trips held, naming the stage. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.
+# Seconds of merge-flow work before its next pre-effect stage boundary trips held, naming the stage. Lock waiting and architect judgment time have separate bounds and do not spend this ceiling. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.
 merge_flow_ceiling_secs = 120
 
 [burn_watch]
@@ -1129,3 +1129,15 @@ max_minutes = 480
 [reclaim]
 # Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.
 backups_retention_days = 14
+
+[fnod]
+# URL of the fnod service. An empty value disables scoring.
+url = "http://127.0.0.1:8008"
+# Timeout in milliseconds for fnod scoring.
+timeout_ms = 500
+# Question overrides keyed by question id.
+questions = {}
+
+[fnod.judge]
+# Path to the judge decision tags file.
+tags_file = ""

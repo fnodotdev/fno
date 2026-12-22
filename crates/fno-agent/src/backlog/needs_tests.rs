@@ -36,6 +36,49 @@ fn loop_check_i(
 const ALL: u64 = 0;
 
 #[test]
+fn ac1_windowed_event_read_matches_full_fold_and_keeps_unparsed_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("repo/events.jsonl");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let since = (now - DEFAULT_WINDOW_SECS as i64) as u64;
+    let recent = crate::spawn::provider_cap::epoch_to_rfc3339(now - 60);
+    let old = crate::spawn::provider_cap::epoch_to_rfc3339(now - (2 * DEFAULT_WINDOW_SECS) as i64);
+    let rows = [
+        serde_json::json!({"ts": recent, "type":"loop_check", "source":"test", "data":{"session_id":"recent","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"loop_check", "source":"test", "data":{"session_id":"old","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts":"not-a-timestamp", "type":"loop_check", "source":"test", "data":{"session_id":"unparsed","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"operator_question", "source":"test", "data":{"question_id":"old-question","question":"still open","ask":"choose","node":"x-old"}}),
+    ];
+    let legacy_rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(&journal, format!("{legacy_rows}\n")).unwrap();
+
+    let full = crate::loopcheck::event_lines(&journal).unwrap().join("\n");
+    let windowed = super::needs_event_lines(&journal, since).unwrap();
+    let expected = super::fold(&full, &[], since, 0);
+    let actual = super::fold(&windowed, &[], since, 0);
+    assert_eq!(actual, expected);
+    assert!(actual.iter().any(|item| item.session_id == "unparsed"));
+    assert!(actual.iter().any(|item| item.session_id == "old-question"));
+    assert!(!actual.iter().any(|item| item.session_id == "old"));
+
+    let home = AgentsHome::at(tmp.path().join("agents"));
+    let collected = super::collect_needs_items(
+        &home,
+        std::slice::from_ref(&journal),
+        &tmp.path().join("runs.jsonl"),
+        since,
+        0,
+        tmp.path(),
+    );
+    assert!(collected.iter().any(|item| item.session_id == "unparsed"));
+    assert!(collected
+        .iter()
+        .any(|item| item.session_id == "old-question"));
+    assert!(!collected.iter().any(|item| item.session_id == "old"));
+}
+
+#[test]
 fn green_open_unreviewed_block_is_review_wedged() {
     let events = loop_check(
         "2026-07-03T02:00:00Z",
@@ -249,6 +292,31 @@ fn a_classed_ask_on_the_user_board_outlives_its_closed_node() {
     let lead = ask(r#","rung":{"level":"lead"}"#);
     assert_eq!(settled_questions(&lead, &facts).len(), 1);
     assert!(stale_user_asks(&lead, &facts).is_empty());
+
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-park","node":"x-park","question":"Waiting on PR 99","subject":"blocker:park-worker","class":"gate-override"}}"#;
+    let done = fold_facts(&[("x-park", "done")], &[("x-park", 1534)]);
+    assert_eq!(
+        settled_questions(raw, &done),
+        vec![(
+            "q-park".into(),
+            "node-closed: x-park done (PR 1534 merged)".into()
+        )]
+    );
+    assert!(stale_user_asks(raw, &done).is_empty());
+    assert!(prs_to_read(raw, &done).is_empty());
+    let replaced = fold_facts(&[("x-park", "superseded")], &[]);
+    assert_eq!(
+        settled_questions(raw, &replaced),
+        vec![("q-park".into(), "node-closed: x-park superseded".into())]
+    );
+    for status in ["in_review", "deferred"] {
+        let active = fold_facts(&[("x-park", status)], &[("x-park", 1534)]);
+        assert!(settled_questions(raw, &active).is_empty());
+    }
+    let choice = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-choice","node":"x-park","question":"Proceed?","subject":"blocker:park-worker","class":"gate-override","options":["yes"]}}"#;
+    let user = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-user","node":"x-park","question":"Proceed?","why_user":"a product or taste call"}}"#;
+    assert!(settled_questions(choice, &done).is_empty());
+    assert!(settled_questions(user, &done).is_empty());
 }
 
 #[test]
@@ -478,9 +546,84 @@ fn door_setup(tag: &str) -> (tempfile::TempDir, crate::paths::DeclaredRoot, Need
         archive: vec![],
         sink: Some("mux".to_string()),
         email: None,
+        device: None,
         events_override: vec![],
     };
     (dir, root, args)
+}
+
+#[test]
+fn remote_answer_stamps_the_device_without_minting_law() {
+    #[derive(serde::Deserialize)]
+    struct Envelope<T> {
+        data: T,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        sink: String,
+        device: String,
+        option: u32,
+        authority: String,
+        superseded: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        question_id: Option<String>,
+    }
+    let (dir, _root, mut args) = door_setup("needs_remote_answer_");
+    let cwd = dir.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    args.sink = Some("remote".into());
+    let question = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-door","question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":"a"},{"n":2,"text":"b"}]}});
+    crate::event_store::append_envelope(
+        &crate::provider_cap::questions_path(&home),
+        &question.to_string(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 2);
+    args.device = Some("paired-phone".into());
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    let raw = crate::event_store::journal_text(
+        &crate::provider_cap::questions_path(&home),
+        &["attention_answer"],
+    );
+    let rows: Vec<Envelope<Answer>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| row.data.item_id == "q-door")
+        .unwrap();
+    assert_eq!(row.data.sink, "remote");
+    assert_eq!(row.data.device, "paired-phone");
+    assert_eq!(row.data.option, 2);
+    assert_eq!(row.data.authority, "sink");
+    let decisions = crate::event_store::journal_text(
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+        &["operator_decision"],
+    );
+    assert!(!decisions
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Envelope<Decision>>(line).ok())
+        .any(|row| row.data.question_id.as_deref() == Some("q-door")));
+    args.option = Some(1);
+    assert_eq!(run_answer(&home, &cwd, &args, "q-door"), 0);
+    let raw = crate::event_store::journal_text(
+        &crate::provider_cap::questions_path(&home),
+        &["attention_answer"],
+    );
+    let rows: Vec<Envelope<Answer>> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.iter().filter(|row| !row.data.superseded).count(), 1);
+    assert!(rows
+        .iter()
+        .any(|row| row.data.superseded && row.data.option == 1));
 }
 
 #[test]

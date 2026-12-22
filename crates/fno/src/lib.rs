@@ -89,6 +89,8 @@ pub mod config;
 pub mod events;
 pub mod install;
 pub mod mux;
+#[cfg(feature = "app")]
+pub mod remote;
 pub mod serve;
 pub mod sessions;
 pub mod setup;

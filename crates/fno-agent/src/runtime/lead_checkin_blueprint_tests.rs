@@ -215,6 +215,50 @@ fn an_l0_beat_seats_a_leadless_epics_children() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn unscoped_node_is_skipped_and_never_offered_for_pick() {
+    let dir = std::env::temp_dir().join(format!("fno-bp-unscoped-{}", std::process::id()));
+    let row = json!({"id":"x-unscoped", "project":"fno", "difficulty":"low"});
+    let reading = blueprint_reading_owned(
+        &dir,
+        "",
+        unplanned_board_tagged(&[row], Some(0)),
+        Some("sess-unscoped"),
+        vec![],
+        0,
+        Ok(4),
+        "high",
+        Ok(HashMap::new()),
+        Ok(0),
+        vec![],
+        &[],
+        &[json!({"id":"x-unscoped"})],
+        "",
+    )
+    .unwrap();
+    assert!(
+        reading
+            .pointer("/target_ready")
+            .and_then(Value::as_array)
+            .unwrap()
+            .is_empty(),
+        "{reading}"
+    );
+    let reason = reading
+        .pointer("/skips/0/reason")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(reason.contains("done_means=<text>"), "{reason}");
+    assert!(reason.contains("audience=internal 'why="), "{reason}");
+    let mut data = serde_json::Map::new();
+    crate::lead_checkin_pick::annotate(&mut data, Some(&reading), None, None, None, &[]);
+    assert!(
+        data.get("pick_offered").is_none_or(Value::is_null),
+        "{data:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A p2 planned node in scope prints its plan-ready line and counts in
 /// `plans ready`, so the beat names work the board's p2 rows used to hide.
 fn a_p2_plan_in_scope_prints_plan_ready() {
@@ -822,7 +866,7 @@ fn an_open_planless_scope_root_routes_like_an_idea_child() {
         assert!(lines.iter().all(|l| !l.contains(parked)), "{lines:?}");
     }
     assert!(lines.iter().all(|l| !l.contains("offer:")), "{lines:?}");
-    let skips: Vec<&String> = lines.iter().filter(|l| l.contains("skip")).collect();
+    let skips: Vec<&String> = lines.iter().filter(|l| l.starts_with("  skip ")).collect();
     assert_eq!(skips.len(), 2, "{lines:?}");
     assert!(
         skips
@@ -866,7 +910,7 @@ fn a_user_only_row_prints_the_same_skip_lines_from_the_queue_and_the_scope_roots
         .unwrap();
         render_lines(&reading)
             .into_iter()
-            .filter(|l| l.contains("skip"))
+            .filter(|l| l.starts_with("  skip "))
             .collect::<Vec<_>>()
     };
     let queued = skip_lines(

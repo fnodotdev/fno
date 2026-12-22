@@ -456,10 +456,17 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
 /// own reopen-history rule.
 pub(super) enum DoneNodeTerminal {
     NoPr,
+    Deferred,
     Merged(i64),
 }
 
-pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<DoneNodeTerminal> {
+pub(super) fn node_done_terminal(
+    cwd: &Path,
+    node_id: Option<&str>,
+    session_id: Option<&str>,
+    gh_bin: &str,
+    repo_slug: &str,
+) -> Option<DoneNodeTerminal> {
     use crate::backlog::model::Status;
     let node_id = node_id?;
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
@@ -467,6 +474,61 @@ pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<Do
         Ok(Some(n)) => n,
         _ => return None,
     };
+    if node.status == Status::Deferred {
+        let session_id = session_id?;
+        #[derive(serde::Deserialize)]
+        struct DeferredAuthor {
+            deferred_by: Option<String>,
+        }
+        let author = serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras))
+            .ok()?
+            .deferred_by?;
+        let author = author.trim();
+        if author.is_empty()
+            || author.eq_ignore_ascii_case("unknown")
+            || author.eq_ignore_ascii_case("null")
+            || session_id.trim().is_empty()
+            || session_id == "unknown"
+            || author == session_id
+        {
+            return None;
+        }
+        // Every record must positively read closed; history and missing numbers
+        // cannot hide an open, merged, or unreadable PR.
+        let all_closed = node
+            .primary_pr
+            .iter()
+            .chain(node.additional_prs.iter().flatten())
+            .all(|pr| {
+                if let Some(status) = pr.merge_status.as_deref() {
+                    return status.eq_ignore_ascii_case("closed");
+                }
+                let Some(number) = pr.number.filter(|n| *n > 0) else {
+                    return false;
+                };
+                let selector = number.to_string();
+                let repo = repo_slug_from_row_url(pr.url.as_deref());
+                let repo = repo.as_deref().unwrap_or(repo_slug);
+                #[derive(serde::Deserialize)]
+                struct State {
+                    state: String,
+                }
+                let state = super::gh_read::read_pr_view_in(
+                    gh_bin,
+                    cwd,
+                    Some(&selector),
+                    Some(repo),
+                    stopgate_pr_meta_timeout(),
+                )
+                .ok()
+                .flatten()
+                .and_then(|v| serde_json::from_value::<State>(v).ok());
+                state.is_some_and(|s| PrState::from_gh_str(&s.state) == PrState::Closed)
+                    && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
+                        .is_some_and(|replacement| replacement.is_none())
+            });
+        return all_closed.then_some(DoneNodeTerminal::Deferred);
+    }
     if !matches!(node.status, Status::Done | Status::Superseded) {
         return None;
     }
@@ -515,6 +577,16 @@ pub(super) fn live_fixes_pr(
     node_id: &str,
     closed: i64,
 ) -> Option<String> {
+    read_live_fixes_pr(gh_bin, cwd, repo_slug, node_id, closed).flatten()
+}
+
+fn read_live_fixes_pr(
+    gh_bin: &str,
+    cwd: &Path,
+    repo_slug: &str,
+    node_id: &str,
+    closed: i64,
+) -> Option<Option<String>> {
     if repo_slug.is_empty() || node_id.is_empty() {
         return None;
     }
@@ -532,7 +604,8 @@ pub(super) fn live_fixes_pr(
         return None;
     }
     let found: Value = serde_json::from_slice(&out.stdout).ok()?;
-    pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string())
+    found.pointer("/items")?.as_array()?;
+    Some(pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string()))
 }
 
 /// The person-gate satisfier over the in-hand coverage verdicts

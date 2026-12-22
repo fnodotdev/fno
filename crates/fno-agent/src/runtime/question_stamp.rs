@@ -249,7 +249,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let last_set = Arc::clone(&arm.last_set);
     let last_journals = Arc::clone(&arm.last_journals);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "question_stamp", interval);
         let fno_dir = home
             .root()
             .parent()

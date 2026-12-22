@@ -1353,8 +1353,12 @@ pub(crate) fn status_payload<P: GhProbe>(
         // lane, coverage, hold and activity reads take the cwd alone, so they
         // run beside it: a cold read is a chain of one-second spawns, and the
         // chain is the cost.
+        let inherited = crate::runtime::arm_pass::Pass::capture();
         let (reviews_input, (coverage, lane, hold_state, activity)) = std::thread::scope(|scope| {
             let local = scope.spawn(|| {
+                let _pass = inherited
+                    .clone()
+                    .map(crate::runtime::arm_pass::Pass::inherit);
                 let lane = reviews::review_lane(cwd, pr, Some(&head_sha));
                 let coverage = reviews::read_review_coverage(cwd, pr, Some(&head_sha), lane, false);
                 // The cache layer passes the probe it already ran for the key
@@ -1384,31 +1388,7 @@ pub(crate) fn status_payload<P: GhProbe>(
 
     // GitHub's mergeStateStatus as named ready blockers; unasked on a
     // terminal PR and null mergeStateStatus.
-    let github_merge: Value = if is_terminal
-        || pj
-            .mergeStateStatus
-            .as_ref()
-            .map(Value::is_null)
-            .unwrap_or(true)
-    {
-        Value::Null
-    } else {
-        let op_payload = json!({
-            "op": "status-merge-blocker",
-            "cwd": cwd.to_string_lossy(),
-            "pr": pr,
-            "ci_verdict": verdict,
-            "mergeStateStatus": pj.mergeStateStatus.clone().unwrap_or(Value::Null),
-            "baseRefName": pj.baseRefName.clone().unwrap_or(Value::Null),
-            "mergeable": pj.mergeable.clone().unwrap_or(Value::Null),
-            "pull_head_stale": pj.pull_head_stale.clone().unwrap_or(Value::Null),
-            "rollup": rollup,
-        });
-        let out = crate::pr_status_facts::run_op("status-merge-blocker", &op_payload);
-        serde_json::from_str(&out).unwrap_or_else(
-            |e| json!({"blockers": ["github_merge_state_unknown"], "source": e.to_string()}),
-        )
-    };
+    let github_merge = github_merge_fact(cwd, pr, &verdict, &rollup, &pj, is_terminal);
 
     // The unmeasured read: a head whose Actions runs listing names
     // no completed run is unmeasured, never green. PR 82 merged ready with
@@ -1836,3 +1816,98 @@ pub(crate) mod wait;
 pub mod adapter;
 pub mod proxy;
 pub mod quota;
+
+fn github_merge_fact(
+    cwd: &Path,
+    pr: u64,
+    verdict: &str,
+    rollup: &[Value],
+    pj: &de::ProjectionTail,
+    is_terminal: bool,
+) -> Value {
+    if is_terminal
+        || pj
+            .mergeStateStatus
+            .as_ref()
+            .map(Value::is_null)
+            .unwrap_or(true)
+    {
+        Value::Null
+    } else {
+        let op_payload = json!({
+            "op": "status-merge-blocker",
+            "cwd": cwd.to_string_lossy(),
+            "pr": pr,
+            "ci_verdict": verdict,
+            "mergeStateStatus": pj.mergeStateStatus.clone().unwrap_or(Value::Null),
+            "baseRefName": pj.baseRefName.clone().unwrap_or(Value::Null),
+            "mergeable": pj.mergeable.clone().unwrap_or(Value::Null),
+            "pull_head_stale": pj.pull_head_stale.clone().unwrap_or(Value::Null),
+            "rollup": rollup,
+        });
+        let out = crate::pr_status_facts::run_op("status-merge-blocker", &op_payload);
+        serde_json::from_str(&out).unwrap_or_else(
+            |e| json!({"blockers": ["github_merge_state_unknown"], "source": e.to_string()}),
+        )
+    }
+}
+
+/// The live CI facts used by the merge door, without a status preview or cache write.
+pub(crate) fn merge_checks_payload<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    slug: &str,
+    pr: u64,
+) -> Result<(String, Value), RestReason> {
+    let projection = read_pr_routes(probe, cwd, slug, pr, None)?;
+    let pj: de::ProjectionTail = parse(&projection);
+    let rollup = pj
+        .statusCheckRollup
+        .as_ref()
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let (verdict, _, counts) = verdict_for(&generic_ci_rollup(&rollup));
+    let head = pj.headRefOid.as_deref().unwrap_or("").to_string();
+    let terminal = matches!(pj.state.as_deref(), Some("MERGED" | "CLOSED"));
+    let github = github_merge_fact(cwd, pr, &verdict, &rollup, &pj, terminal);
+    let blockers = parse::<de::GithubMergeTail>(&github)
+        .blockers
+        .unwrap_or(json!([]));
+    let reviews = if terminal {
+        json!({"optional_reviews_unresolved": 0})
+    } else {
+        reviews::optional_reviews(probe, cwd, pr, slug)
+    };
+    let runs = pj
+        .workflowRuns
+        .as_ref()
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rerun = if verdict == "green" && !terminal {
+        seams::rerun_recovery(probe, cwd, slug, &head, Some(&runs), None)
+    } else {
+        Value::Null
+    };
+    #[derive(serde::Deserialize, Default)]
+    struct Recovery {
+        recovered: Option<bool>,
+        failed: Option<Vec<String>>,
+    }
+    let recovery: Recovery = parse(&rerun);
+    Ok((
+        head.clone(),
+        json!({
+            "verdict": verdict,
+            "checks": counts,
+            "ready_blockers": blockers,
+            "github_merge_state": github,
+            "optional_reviews_unresolved": parse::<de::ReviewsTail>(&reviews).optional_reviews_unresolved.unwrap_or(Value::Null),
+            "rerun_recovered": recovery.recovered,
+            "recovered_failures": recovery.failed,
+            "evals_gate": evals_gate_fact(&rollup),
+            "ci_unmeasured": if terminal { None } else { crate::pr_status_facts::ci_unmeasured_reason(pj.workflowRuns.as_ref().unwrap_or(&Value::Null), &head) },
+        }),
+    ))
+}

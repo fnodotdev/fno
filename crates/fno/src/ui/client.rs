@@ -1094,6 +1094,8 @@ pub(crate) struct View {
     /// A catalog probe is wanted/in flight (the update-probe discipline).
     catalog_want: bool,
     catalog_inflight: bool,
+    /// Where an armed source-picked launch reports its off-loop check.
+    admit_tx: Option<tokio::sync::mpsc::UnboundedSender<agent_launcher::source_picker::AdmitDone>>,
     /// A sweep command is in flight; one at a time, so a second tap queues
     /// nothing and is told so.
     sweep_inflight: bool,
@@ -1621,6 +1623,7 @@ impl View {
             // Prefetch at attach: the whole session serves the first list.
             catalog_want: true,
             catalog_inflight: false,
+            admit_tx: None,
         }
     }
 
@@ -3514,6 +3517,15 @@ async fn attach_and_run(
     let (flags_tx, mut flags_rx) = harness_flags::channel();
     let (catalog_tx, mut catalog_rx) =
         tokio::sync::mpsc::unbounded_channel::<agent_launcher::CatalogOutcome>();
+    let (admit_tx, mut admit_rx) =
+        tokio::sync::mpsc::unbounded_channel::<agent_launcher::source_picker::AdmitDone>();
+    view.admit_tx = Some(admit_tx);
+    // The composer source picker's PR and occupancy lookup, tagged with the
+    // project it read so a landing after a project change is dropped.
+    let (source_tx, mut source_rx) = tokio::sync::mpsc::unbounded_channel::<(
+        String,
+        agent_launcher::source_picker::SourceRead,
+    )>();
 
     // The queued update command (restart or release upgrade) runs off the UI loop
     // and reports its verdict here. The View's inflight flag bounds it to one
@@ -3661,6 +3673,13 @@ async fn attach_and_run(
             tokio::spawn(async move {
                 let outcome = agent_launcher::load_catalog(projects).await;
                 let _ = tx.send(outcome);
+            });
+        }
+        if let Some(cwd) = agent_launcher::source_picker::take_want(&mut view) {
+            let tx = source_tx.clone();
+            tokio::spawn(async move {
+                let read = agent_launcher::source_picker::read(cwd.clone()).await;
+                tx.send((cwd, read)).ok();
             });
         }
         // Kick the harness-flags capture when the rows in hand are stale.
@@ -4308,6 +4327,22 @@ async fn attach_and_run(
                 // The tab bodies derive from the catalog at paint time, so a
                 // read landing mid-session re-renders them with no refresh
                 // step; the redraw above is the whole contract.
+                if let Err(e) = compositor.draw(&view.compose()) {
+                    break Err(format!("draw: {e}"));
+                }
+            }
+            Some(done) = admit_rx.recv() => {
+                if let Err(e) =
+                    agent_launcher::source_picker::finish_admit(&mut view, &mut sock_w, done).await
+                {
+                    view.set_notice(e.to_string());
+                }
+                if let Err(e) = compositor.draw(&view.compose()) {
+                    break Err(format!("draw: {e}"));
+                }
+            }
+            Some((cwd, read)) = source_rx.recv() => {
+                agent_launcher::source_picker::land(&mut view, &cwd, read);
                 if let Err(e) = compositor.draw(&view.compose()) {
                     break Err(format!("draw: {e}"));
                 }

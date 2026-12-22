@@ -307,6 +307,11 @@ pub(crate) fn flake_checks(path: &Path, cwd: &Path) -> HashSet<String> {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|row| row.pointer("/data/repo").and_then(Value::as_str) == Some(repo.as_str()))
+        .filter(|row| {
+            row.pointer("/data/failure_evidence")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
         .filter_map(|row| {
             row.pointer("/data/check")
                 .and_then(Value::as_str)
@@ -544,7 +549,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "ci_cadence", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("ci-cadence: {error}");
         }

@@ -349,7 +349,11 @@ fn clear_saved_job(
     let account = recorded_account(entry);
     let job_root =
         (!account.is_empty() && account != "default").then(|| row_config_dir(entry, cwd));
-    let listing = crate::claude_ask::ClaudeHome::from_env().listed_job(&short, job_root.as_deref());
+    let (short, listing) = crate::claude_ask::ClaudeHome::from_env().resolve_job(
+        session_id,
+        &short,
+        job_root.as_deref(),
+    );
     if listing == JobListing::Unread {
         eprintln!(
             "fno agent resume: warning: `claude agents` could not be read, so job {short} \
@@ -378,7 +382,8 @@ fn clear_saved_job(
         // job also answers from the roster.
         let still_listed_running = remove
             && crate::claude_ask::ClaudeHome::from_env()
-                .listed_job(&short, job_root.as_deref())
+                .resolve_job(session_id, &short, job_root.as_deref())
+                .1
                 .is_running();
         if still_listed_running || crate::census::live_claude_holds_session(session_id) {
             return Err(format!(

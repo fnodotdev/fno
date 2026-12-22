@@ -654,6 +654,14 @@ pub(super) async fn connections_keys(
             ConnIntent::RunEnv { argv, env } => {
                 view.conn_action = Some((argv, env, false));
             }
+            ConnIntent::CopyNotice(text) => {
+                let chars = text.chars().count();
+                let note =
+                    crate::clipboard::deliver(&text, raw_out).notice(&format!("{chars} chars"));
+                if let Some(connections) = view.connections.as_mut() {
+                    connections.notice = Some(note);
+                }
+            }
             ConnIntent::SpawnLogin(argv) => {
                 // Stash for the run loop to spawn on the wire; the landing
                 // focuses the pane.

@@ -210,7 +210,7 @@ fn ci_set() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.trim().is_empty())
 }
 
-fn config_enabled(cwd: &Path) -> bool {
+pub(crate) fn config_enabled(cwd: &Path) -> bool {
     crate::agents_config::config_lookup(cwd, &["telemetry", "usage_report", "enabled"])
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
@@ -541,7 +541,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "usage_report",
+            std::time::Duration::from_secs(INTERVAL_S),
+        );
         match resolve(&cwd, &home) {
             Err(hold) => emit_tick_row(&home, 0, Some("disabled"), &hold.describe()),
             Ok(key) => {

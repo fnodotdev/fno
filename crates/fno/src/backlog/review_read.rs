@@ -125,8 +125,8 @@ fn has_receipt(head: &str) -> bool {
 }
 
 /// The newest attested head that also has a receipt and is an ancestor of
-/// `head`: where a later round's scope starts.
-fn prior_base(branch: &str, head: &str) -> Result<Option<String>, ScopeError> {
+/// `head` and a descendant of the merge base: where a later round starts.
+fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<String>, ScopeError> {
     let mut journals = crate::config_cli::history::event_journals();
     for journal in &journals {
         crate::event_cli::hermetic::check(journal)
@@ -138,7 +138,8 @@ fn prior_base(branch: &str, head: &str) -> Result<Option<String>, ScopeError> {
         .map_err(|lines| ScopeError::Journal(lines.join("; ")))?;
     let Some(prior) = found else { return Ok(None) };
     let carried = has_receipt(&prior.sha)
-        && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some();
+        && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some()
+        && git_bytes(&["merge-base", "--is-ancestor", merge_base, &prior.sha]).is_some();
     Ok(carried.then_some(prior.sha))
 }
 
@@ -151,7 +152,7 @@ pub(crate) fn scope() -> Result<Scope, ScopeError> {
         .unwrap_or_else(|| "origin/main".to_string());
     let merge_base =
         git_text(&["merge-base", &head, &default]).ok_or(ScopeError::Git("the merge base"))?;
-    let base = prior_base(&branch, &head)?.unwrap_or(merge_base);
+    let base = prior_base(&branch, &head, &merge_base)?.unwrap_or(merge_base);
     Ok(Scope { head, branch, base })
 }
 
@@ -239,7 +240,7 @@ const HELP: &str = "Usage: fno do review read
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
   journals: a later round starts at the newest attested head that has a
-  receipt, else at the merge base. The command takes no flags.
+  receipt within the PR range, else at the merge base. The command takes no flags.
 
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.

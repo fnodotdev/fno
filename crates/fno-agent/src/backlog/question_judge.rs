@@ -929,7 +929,11 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let gate = Arc::clone(&arm.in_flight);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _sweep = crate::daemon::SweepGate(gate);
+        let _sweep = crate::runtime::arm_pass::Gate::new(
+            gate,
+            "question_judge",
+            Duration::from_secs(JUDGE_INTERVAL_S),
+        );
         let outcome = run_once(&cwd, &crate::blueprint_judge::default_spawn);
         let (acted, skip, detail) = match outcome {
             Ok(summary) => {

@@ -1296,6 +1296,7 @@ pub(crate) fn curl_raw(config: &str) -> Result<(u16, String), ExternalFailure> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| ExternalFailure::Unavailable)?;
+    crate::runtime::arm_pass::note_launch();
     child
         .stdin
         .take()

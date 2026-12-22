@@ -19,7 +19,7 @@ fno inbox decisions                     # the recent decisions across every subj
 fno backlog decide-reindex                 # backfill records written before the index
 ```
 
-The old `fno decide` spelling remains as a one-release compatibility shim. It prints the new `fno inbox decide` spelling to stderr and is removed next release.
+A compatibility shim directs older callers to `fno inbox decide`.
 
 A question judge verdict is no decision. It carries no authority and no index row. See [the judge](attention-items.md#the-judge).
 
@@ -180,7 +180,7 @@ Both sides expand, not just the query. A subject that names a node answers to ev
 
 A subject that names no node matches itself and nothing more. A decision about `pr-92` never answers a query for `pr-921`.
 
-A decision with no subject at all is reachable only through `fno backlog decisions` with no `--subject`. When the question names no node, that is what `fno outstanding clear --answer` writes.
+A decision with no subject at all is reachable only through `fno backlog decisions` with no `--subject`. When the question names no node, that is what `fno inbox outstanding clear --answer` writes.
 
 ## Supersession
 

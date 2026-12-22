@@ -163,6 +163,39 @@ fn a_review_hold_renders_its_blockers_and_reads_not_actionable() {
     );
 }
 
+#[test]
+fn undriven_pr_excludes_owner_held_pr_but_keeps_unheld_driverless_pr() {
+    let mut inputs = pr_board_inputs(
+        json!([
+            {"number": 1709, "title": "owner held"},
+            {"number": 1710, "title": "another gate blocker"},
+        ]),
+        json!([
+            {"id": "x-in", "pr_number": 1709},
+            {"id": "x-free", "pr_number": 1710},
+        ]),
+    );
+    inputs.scope_ids = Some(HashSet::from(["x-in".to_string(), "x-free".to_string()]));
+    inputs.pr_gates = SourceRead::ok(json!([
+        {"number": 1709, "ready": false, "ready_blockers": ["pr_hold"]},
+        {"number": 1710, "ready": false, "ready_blockers": ["review_in_flight"]},
+    ]));
+
+    let board = build_board(&inputs);
+
+    let mergeable = queue_rows(&board, "mergeable_pr");
+    assert_eq!(mergeable.len(), 2, "held PRs remain visible: {mergeable:?}");
+    let undriven = queue_rows(&board, "undriven_pr");
+    assert!(
+        undriven.iter().all(|row| row["id"] != "x-in"),
+        "owner-held PR was named for dispatch: {undriven:?}"
+    );
+    assert!(
+        undriven.iter().any(|row| row["id"] == "x-free"),
+        "unheld driverless PR disappeared: {undriven:?}"
+    );
+}
+
 fn active_probe(token: &str) -> (String, crate::truth_probe::TruthProbe) {
     (
         token.to_string(),

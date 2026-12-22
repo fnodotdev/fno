@@ -17,6 +17,100 @@ pub struct SpawnResult {
     pub worker_name: String,
     pub timed_out: bool,
     pub lane_note: String,
+    /// Set when the spawn gate refused the seat's provider quota.
+    pub refusal: Option<SeatRefusal>,
+}
+
+/// A spawn-gate refusal that names an exhausted quota window
+/// (`provider_meter_low` or `provider_quota_lock`, exit 78). The gate is
+/// right, so the runner launches nothing more on the seat until `resets_at`.
+#[derive(Debug, PartialEq)]
+pub struct SeatRefusal {
+    pub reason: String,
+    pub resets_at: Option<f64>,
+}
+
+/// How long a refusal that names no reset time holds its seat.
+const UNKNOWN_RESET_HOLD_SECS: f64 = 900.0;
+
+/// The gate's quota refusal from a failed spawn's output, None for any other
+/// failure. The gate prints its verdict line on stderr, so the runner reads
+/// it through the gate's own parser.
+fn seat_refusal(code: i32, stderr: &str, stdout: &str) -> Option<SeatRefusal> {
+    if code != crate::spawn::spawn_gate::EXIT_PROVIDER_CAP {
+        return None;
+    }
+    let verdict = [stderr, stdout]
+        .into_iter()
+        .find_map(crate::spawn::spawn_gate::parse_verdict_line)?;
+    matches!(
+        verdict.reason.as_str(),
+        "provider_meter_low" | "provider_quota_lock"
+    )
+    .then(|| SeatRefusal {
+        resets_at: verdict.figure_f64("resets_at"),
+        reason: verdict.reason,
+    })
+}
+
+/// The seat a refusal holds: harness, route and account, so a refused zai
+/// lane does not stop a claude lane that bills elsewhere.
+fn seat_key(lane: Option<&LaneRow>, harness: Option<&str>) -> String {
+    let h = harness.unwrap_or("default");
+    match lane {
+        Some(l) => format!("{h}/{}/{}", l.route, l.account),
+        None => h.to_string(),
+    }
+}
+
+fn epoch_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+/// Seat holds persist beside the eval history so a following run honours
+/// them. Reads and writes serialise on one lock.
+fn holds_path() -> std::path::PathBuf {
+    super::history_path().with_file_name("evals-seat-holds.json")
+}
+
+static HOLDS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn load_holds(path: &std::path::Path) -> std::collections::BTreeMap<String, f64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// The reset time while the seat is held, else None.
+fn seat_held_until(path: &std::path::Path, seat: &str, now: f64) -> Option<f64> {
+    let _guard = HOLDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_holds(path)
+        .get(seat)
+        .copied()
+        .filter(|until| *until > now)
+}
+
+/// Hold the seat until its reset, dropping expired holds. Best effort: a
+/// failed write still leaves the in-run attempt stopped.
+fn hold_seat(path: &std::path::Path, seat: &str, refusal: &SeatRefusal, now: f64) -> f64 {
+    let until = refusal
+        .resets_at
+        .filter(|t| *t > now)
+        .unwrap_or(now + UNKNOWN_RESET_HOLD_SECS);
+    let _guard = HOLDS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut holds = load_holds(path);
+    holds.retain(|_, t| *t > now);
+    holds.insert(seat.to_string(), until);
+    if let Ok(text) = serde_json::to_string(&holds) {
+        if let Err(e) = std::fs::write(path, text) {
+            eprintln!("evals: seat hold not saved to {}: {e}", path.display());
+        }
+    }
+    until
 }
 
 /// One attempt's outcome and its history-row evidence.
@@ -1029,6 +1123,7 @@ fn default_spawn(
             worker_name: name,
             timed_out: false,
             lane_note: String::new(),
+            refusal: None,
         };
     }
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
@@ -1061,6 +1156,7 @@ fn default_spawn(
                 worker_name: name,
                 timed_out: false,
                 lane_note: String::new(),
+                refusal: None,
             };
         }
         Err(e) => {
@@ -1070,6 +1166,7 @@ fn default_spawn(
                 worker_name: name,
                 timed_out: false,
                 lane_note: String::new(),
+                refusal: None,
             };
         }
         Ok(child) => child,
@@ -1094,6 +1191,7 @@ fn default_spawn(
                     worker_name: name,
                     timed_out: false,
                     lane_note: String::new(),
+                    refusal: None,
                 };
             }
             Ok(Some(status)) => {
@@ -1107,8 +1205,10 @@ fn default_spawn(
                         worker_name: name,
                         timed_out: false,
                         lane_note: String::new(),
+                        refusal: None,
                     };
                 }
+                let refusal = seat_refusal(code, &err_text, &out_text);
                 let tail = if err_text.trim().is_empty() {
                     out_text
                 } else {
@@ -1121,6 +1221,7 @@ fn default_spawn(
                     worker_name: name,
                     timed_out: spawn_exit_timed_out(code, &last),
                     lane_note: String::new(),
+                    refusal,
                 };
             }
             Ok(None) => {
@@ -1133,6 +1234,7 @@ fn default_spawn(
                         worker_name: name,
                         timed_out: true,
                         lane_note: String::new(),
+                        refusal: None,
                     };
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1438,8 +1540,9 @@ fn prune_stale_fixtures(
 /// Every attempt persists with a unique identity and structured
 /// observations; the native verdict labels it graded/infrastructure/
 /// unavailable/ungraded. A repeat whose attempt 0 is not graded gets one
-/// attempt 1; a gate refusal (`gate_blocked`: config off, or the fleet
-/// tests-stop holding a cargo grade) is not retried.
+/// attempt 1; a gate refusal (`gate_blocked`: config off, the fleet
+/// tests-stop holding a cargo grade, or a provider quota refusal that holds
+/// the seat until its reset) is not retried.
 pub fn run_task(
     task: &super::bank::TaskSpec,
     repo_root: &std::path::Path,
@@ -1592,14 +1695,33 @@ pub fn run_task(
                     Vec::new()
                 };
                 worker_sealed = !flags.is_empty();
-                let res = default_spawn(prompt, dir, timeout_s, worker_provider, lane, &flags);
-                if !res.ok {
-                    reason = res.reason.clone();
-                    worker_timed_out = res.timed_out;
-                }
-                if res.ok || res.timed_out {
-                    spawned = true;
-                    worker_name = Some(res.worker_name.clone());
+                let seat = seat_key(lane, spawn_harness);
+                let holds = holds_path();
+                if let Some(until) = seat_held_until(&holds, &seat, epoch_now()) {
+                    // A refusal already stopped this seat: launch nothing and
+                    // report the task as not run.
+                    reason = format!(
+                        "not run: seat {seat} is held by a spawn-gate refusal until epoch {until:.0}"
+                    );
+                    gate_blocked = true;
+                } else {
+                    let res = default_spawn(prompt, dir, timeout_s, worker_provider, lane, &flags);
+                    if !res.ok {
+                        reason = res.reason.clone();
+                        worker_timed_out = res.timed_out;
+                    }
+                    if res.ok || res.timed_out {
+                        spawned = true;
+                        worker_name = Some(res.worker_name.clone());
+                    }
+                    if let Some(refusal) = &res.refusal {
+                        let until = hold_seat(&holds, &seat, refusal, epoch_now());
+                        reason = format!(
+                            "not run: spawn gate refused {} on seat {seat}; held until epoch {until:.0}",
+                            refusal.reason
+                        );
+                        gate_blocked = true;
+                    }
                 }
             }
             if !gate_blocked && (spawned || task.prompt.is_none()) {

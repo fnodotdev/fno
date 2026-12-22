@@ -249,6 +249,15 @@ impl Link {
         ))
     }
 
+    /// A link over a stream the test holds the other end of: no attach
+    /// and no reader thread.
+    #[cfg(test)]
+    pub fn over(stream: UnixStream) -> Link {
+        Link {
+            writer: Arc::new(Mutex::new(stream)),
+        }
+    }
+
     pub fn send(&self, msg: &ClientMsg) -> Result<(), LinkError> {
         let mut w = self.writer.lock().map_err(|_| LinkError::Poisoned)?;
         proto::write_msg_sync(&mut *w, msg).map_err(|source| LinkError::Write {

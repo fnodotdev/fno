@@ -39,6 +39,7 @@ const HELP: &str = concat!(
     "  the rung it asserts).\n",
     "\n",
     "Options:\n",
+    "  --paths       Print resolved paths; actions: emit-shell, shell-stub, verify, handoff.\n",
     "  --post-merge  Report this repo's post-merge config readiness (read-only).\n",
     "  --review      Report whether every config.review.reviewers entry can actually\n",
     "                run in this session (read-only). Diagnostic twin of the refusal\n",
@@ -54,6 +55,12 @@ const HELP: &str = concat!(
 
 /// The door: argv after `config doctor`.
 pub fn run(args: &[OsString]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "--paths") && args.len() == 1 {
+        for (name, path) in checks::resolved_paths(&Settings::load()) {
+            println!("{name}: {}", path.display());
+        }
+        return 0;
+    }
     let mut post_merge = false;
     let mut review = false;
     let mut local = false;

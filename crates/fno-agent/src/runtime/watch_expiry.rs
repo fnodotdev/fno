@@ -45,6 +45,7 @@ const ACTIVITY_AND_TERMINAL: &[&str] = &[
     "agent_stopped",
     "agent_exited",
     "inside_leg_completed",
+    "ci_tier_wake",
 ];
 
 #[derive(Default)]
@@ -162,7 +163,10 @@ pub(crate) enum Due {
 /// The blockers whose wait the session watches itself. The stop gate parks
 /// the others (`build`, `quota`, `gh_read`) with no watcher to lose.
 fn session_watches(watch: &Watch) -> bool {
-    !matches!(watch.blocker.as_str(), "build" | "quota" | "gh_read")
+    !matches!(
+        watch.blocker.as_str(),
+        "build" | "quota" | "gh_read" | "ci_tier"
+    )
 }
 
 /// `host` is `None` for a session that runs no watcher of its own; such a
@@ -316,6 +320,11 @@ pub(crate) fn is_current_watch(watch: &Watch, evidence: &[Evidence]) -> bool {
             | "agent_stopped"
             | "agent_exited"
             | "inside_leg_completed" => is_later,
+            "ci_tier_wake" => {
+                is_later
+                    && watch.blocker == "ci_tier"
+                    && row.data.pointer("/via").and_then(Value::as_str) != Some("durable")
+            }
             _ => false,
         }
     })
@@ -329,8 +338,8 @@ pub(crate) fn millis_now() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-/// The wait blockers whose watch parks a provider seat: the session has
-/// pushed and the remaining blocker is external (CI pending, an outstanding
+/// The wait blockers whose watch parks a provider seat: the remaining
+/// blocker is external (CI pending, an outstanding
 /// review, the merge slot, a recorded merge freeze, an outside hold freed
 /// by an external deploy), so the seat sits idle until the settle arm's or
 /// expiry arm's wake resumes the session.
@@ -350,7 +359,7 @@ pub(crate) fn watch_blockers(
     let worked = |sid: &str, at: i64| hosts.get(sid).is_some_and(|host| host.worked_since(at));
     let mut out = BTreeMap::new();
     for watch in watches(evidence) {
-        if !SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str())
+        if (!SEAT_WAIT_BLOCKERS.contains(&watch.blocker.as_str()) && watch.blocker != "ci_tier")
             || !is_current_watch(&watch, evidence)
             // A delivered wake ends the park even before the session's next
             // loop_check row: the seat is about to work again, and a wake
@@ -760,6 +769,9 @@ pub(crate) fn message(watch: &Watch) -> String {
             watch.node
         );
     }
+    if watch.blocker == "ci_tier" {
+        return format!("Automatic wake from the fno daemon for node {}. The CI tier wait reached its deadline. Retry the push or wait for the keeper.", watch.node);
+    }
     let task = watch.task_id.as_deref().unwrap_or("missing; do not guess");
     let blocker = match watch.reason.as_deref() {
         Some(blocker @ ("ci" | "review" | "merge_slot" | "merge_hold" | "local")) => blocker,
@@ -883,9 +895,15 @@ fn act(
         return Ok((false, "durable"));
     }
     let text = message_for(watch, why);
-    let (delivered, via) =
-        crate::burn_watch::wake_with_text(&watch.session_id, false, &text, "burn-watch", runner);
-    if crate::burn_watch::wake_reached(delivered, via) {
+    let (delivered, via) = crate::burn_watch::wake_with_text(
+        &watch.session_id,
+        false,
+        &text,
+        crate::burn_watch::SENDER,
+        runner,
+    );
+    if crate::burn_watch::wake_reached(delivered, via) && (watch.blocker != "ci_tier" || delivered)
+    {
         Ok((delivered, via))
     } else {
         Err(crate::park_sweep::SweepError::Wake {
@@ -933,7 +951,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "watch_expiry", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("watch-expiry: {error}");
         }

@@ -221,9 +221,9 @@ Replaced by one placeholder token, so they cost one word:
 
 ## The escape
 
-Add a `style-exception:` line with a reason to bypass one body. An empty reason does not count. On a mail body, a PR body, or a `--files` run, the escape scopes to the whole unit, so reaching for it is a decision. The receipt prints the reason, so the bypass is never silent.
+Add a `style-exception:` line with a reason to bypass one body. An empty reason does not count. On a mail body, a PR body, or a `--files` run, the escape scopes to the whole unit, so reaching for it is a decision. The lint receipt names each skipped input. If the skip leaves zero lines to check, lint exits 2. To check a whole body, omit the marker from the submitted copy.
 
-A `--diff-base` run reads every added line, marker or not. A marker at the top of a file cannot scope a line that someone writes later.
+Run `fno doctor lint style --surface markdown --diff-base origin/main` to check committed Markdown additions even in files with a marker. A marker at the top of a file cannot scope a line that someone writes later.
 
 Quoting a word is not a bypass. A banned word inside double quotes or backticks is a mention, not a use. The masking pass turns the quoted span into one placeholder token before any rule runs. So `"should"` names the word without tripping rule 3. Reach for this before the `style-exception` line: it scopes to one word, the exception scopes to a whole body.
 

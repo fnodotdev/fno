@@ -2348,7 +2348,7 @@ fn intake_commit(args: &IntakeArgs, graph: &Path, plan_path: &str, prep: IntakeO
                 return 1;
             }
         };
-        let node = match build_intake_node(spec, &rows) {
+        let mut node = match build_intake_node(spec, &rows) {
             Ok(n) => n,
             Err(e) => {
                 // Build-time refusals (the difficulty gate, an invalid band)
@@ -2357,6 +2357,9 @@ fn intake_commit(args: &IntakeArgs, graph: &Path, plan_path: &str, prep: IntakeO
                 return 1;
             }
         };
+        for line in super::autolink::apply(&mut node, &rows) {
+            eprintln!("{line}");
+        }
         let id = node
             .get("id")
             .and_then(Value::as_str)
@@ -2787,7 +2790,10 @@ fn multi_commit(
                         invalid += 1;
                         eprintln!("  error: skipped {f}: {exc}");
                     }
-                    Ok(node) => {
+                    Ok(mut node) => {
+                        for line in super::autolink::apply(&mut node, &working) {
+                            eprintln!("{line}");
+                        }
                         if let Some(p) = node.get("project").and_then(Value::as_str) {
                             landed_projects.insert(p.to_string());
                         }

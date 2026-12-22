@@ -690,7 +690,16 @@ impl Arm {
         self.last = Instant::now();
         let (flag, label, pass) = (self.in_flight.clone(), self.label, self.pass);
         tokio::task::spawn_blocking(move || {
-            let _gate = crate::daemon::SweepGate(flag);
+            let _gate = crate::runtime::arm_pass::Gate::new(
+                flag,
+                match label {
+                    "spawn-watch" => "spawn_watch",
+                    "prompt-wait" => "prompt_wait",
+                    "headless-exit" => "headless_exit",
+                    _ => "first_check",
+                },
+                std::time::Duration::from_secs(60),
+            );
             if let Err(e) = pass(&home, claims::now_ms(), &mut crate::burn_watch::run_command) {
                 eprintln!("{label}: {e}");
             }

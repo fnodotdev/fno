@@ -80,6 +80,7 @@ pub const CANONICAL_FIELD_ORDER: &[&str] = &[
     "ownership_defect",
     "completed_at",
     "deferred_at",
+    "deferred_by",
     "deferred_reason",
     "deferred_kind",
     "touched_at",

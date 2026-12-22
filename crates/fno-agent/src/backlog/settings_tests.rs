@@ -95,3 +95,15 @@ fn the_walk_takes_the_first_candidate_carrying_the_key() {
         Ok("t")
     );
 }
+
+#[test]
+fn daemon_project_root_accepts_a_project_without_eval_bank_and_falls_back_home() {
+    let project = tempfile::tempdir().unwrap();
+    let home = std::path::PathBuf::from("/home/fallback");
+    assert_eq!(
+        super::daemon_project_root_from(vec![project.path().to_path_buf()], home.clone()),
+        project.path()
+    );
+    assert!(!project.path().join("evals/bank").exists());
+    assert_eq!(super::daemon_project_root_from(vec![], home.clone()), home);
+}

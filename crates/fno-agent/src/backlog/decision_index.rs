@@ -561,10 +561,7 @@ pub fn read_store_live_with(graph: &Path, jsonl: &Path, rows: &[Value]) -> Optio
 /// `read_store_live` over the machine's default paths, resolved the way
 /// every other client-side command resolves them.
 pub fn default_store_live() -> Result<Index, String> {
-    read_store_live(
-        &crate::graph_get::default_graph_path(),
-        &default_state_path("decisions.jsonl"),
-    )
+    super::decisions_cache::live().map_err(|error| error.to_string())
 }
 
 /// `default_store_live` for the rows of one subject. The subject filter runs
@@ -964,7 +961,7 @@ fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
 /// graph keeps every row: the fail-open posture of every reader.
 pub fn drop_expired(index: &mut Index, graph: &Path) {
     drop_expired_via(index, |ids| {
-        if !graph.exists() {
+        if !crate::backlog::database_path(graph).exists() {
             return None;
         }
         let mut closed = std::collections::HashSet::new();
@@ -986,6 +983,78 @@ pub fn drop_expired(index: &mut Index, graph: &Path) {
             let rows = crate::graph_store::read_rows_where(graph, &query).ok()?;
             closed.extend(closed_ids(&rows));
         }
+        Some(closed)
+    });
+}
+
+#[derive(Default)]
+struct ClosureCache {
+    graphs: std::collections::HashMap<
+        std::path::PathBuf,
+        (std::time::Instant, std::collections::HashMap<String, bool>),
+    >,
+}
+
+impl ClosureCache {
+    fn nodes(
+        &mut self,
+        graph: &Path,
+        now: std::time::Instant,
+    ) -> &mut std::collections::HashMap<String, bool> {
+        let (at, nodes) = self
+            .graphs
+            .entry(graph.to_path_buf())
+            .or_insert_with(|| (now, std::collections::HashMap::new()));
+        if now.duration_since(*at) >= std::time::Duration::from_secs(60) {
+            nodes.clear();
+            *at = now;
+        }
+        nodes
+    }
+}
+
+pub(crate) fn drop_expired_cached(index: &mut Index, graph: &Path) {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    static CLOSED: LazyLock<Mutex<ClosureCache>> =
+        LazyLock::new(|| Mutex::new(ClosureCache::default()));
+    drop_expired_via(index, |ids| {
+        let mut cache = CLOSED.lock().unwrap_or_else(|e| e.into_inner());
+        let nodes = cache.nodes(graph, std::time::Instant::now());
+        let missing: Vec<String> = ids
+            .iter()
+            .filter(|id| !nodes.contains_key(*id))
+            .cloned()
+            .collect();
+        for batch in missing.chunks(400) {
+            let rows = crate::graph_store::read_rows_where(
+                graph,
+                &crate::backlog::RowQuery {
+                    filter: crate::backlog::api::NodeFilter {
+                        id_in: Some(batch.to_vec()),
+                        ..Default::default()
+                    },
+                    fields: Some(
+                        ["id", "completed_at", "superseded_by", "supersession"]
+                            .map(str::to_string)
+                            .to_vec(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .ok()?;
+            let closed: HashSet<String> = closed_ids(&rows).collect();
+            for id in batch {
+                nodes.insert(id.clone(), closed.contains(id));
+            }
+        }
+        let closed = ids
+            .iter()
+            .filter(|id| nodes.get(*id) == Some(&true))
+            .cloned()
+            .collect();
+        // A reopened node must never inherit a cached closed verdict.
+        nodes.retain(|_, closed| !*closed);
         Some(closed)
     });
 }
@@ -1429,3 +1498,23 @@ mod scope_tests;
 #[cfg(test)]
 #[path = "proof_tests.rs"]
 mod proof_tests;
+
+#[cfg(test)]
+mod closure_cache_tests {
+    use super::*;
+    #[test]
+    fn closure_cache_expires_at_sixty_seconds_and_isolates_graphs() {
+        let mut cache = ClosureCache::default();
+        let now = std::time::Instant::now();
+        let path = Path::new("first");
+        cache.nodes(path, now).insert("node".into(), false);
+        assert_eq!(
+            cache.nodes(path, now + std::time::Duration::from_secs(59)),
+            &std::collections::HashMap::from([("node".to_string(), false)])
+        );
+        assert!(cache.nodes(Path::new("second"), now).is_empty());
+        assert!(cache
+            .nodes(path, now + std::time::Duration::from_secs(60))
+            .is_empty());
+    }
+}

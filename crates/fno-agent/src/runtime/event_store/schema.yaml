@@ -531,7 +531,7 @@ event_types:
           description: "The target run id of the worktree the attestation was emitted in (fno_id, mirrored). NOT the attesting actor: it is grepped from the worktree manifest, so it equals manifest.session_id for every emitter in that worktree, including a reviewer who is not the author. A join on it returns self by construction; key the authorship join on attester_session_id instead."
         harness:
           type: string
-          description: "The harness of the worktree's target run (claude | codex | gemini | opencode | agy), read from the live manifest beside session_id. It is NOT the attesting actor's harness; attester_session_id names that actor."
+          description: "The emitting session's harness (claude | codex | gemini | opencode | agy), stamped by the event writer from session context. session_id still names the target run. Omitted when the emitting harness is unresolved."
         repo:
           type: string
           description: "Full repository identity `host/owner/repo`, lowercased, from the git remote. Present ONLY on the copy mirrored into the cross-project global log (`fno.events.cli` GLOBAL_MIRROR_TYPES); the project-log copy needs no scoping and omits it. Same producer and same meaning as `review_coverage.repo`: one parser, `fno.paths.repo_identity_from_remote_url`, in parity with `repo_identity_from_remote_url` in crates/fno-agent/src/gate/finalize.rs. It is the FULL identity, never the last path segment, because `org-a/widget` and `org-b/widget` would otherwise share a key. Without it a global-log reader can match only on `head_sha`, and a fork shares those. Omitted (never null) when no remote resolves or it has fewer than two path segments; a reader must then decline to match the row rather than guess."
@@ -5948,7 +5948,7 @@ event_types:
           description: "PR number the tag names, or null when the tag names no positive PR number (a local run carries no pr)."
         blocker:
           type: string
-          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, quota, build, gh_read, unknown]
+          enum: [ci, review, merge_slot, merge_hold, outside_hold, local, quota, build, gh_read, ci_tier, unknown]
           description: "The blocker being waited on, taken from the <watching> tag's reason, or set by the loop-check itself on a parked failed read: 'ci' (checks pending or a cancelled run awaiting its rerun), 'review' (a bot review outstanding), 'merge_slot' (waiting for a merge slot), 'merge_hold' (a recorded merge freeze), 'outside_hold' (an outside hold: an install-channel row freed by an external deploy), 'local' (a run on this machine: a test suite, a build, a review fork), or 'quota' (parked on a rate-limited GitHub read), 'gh_read' (parked on a failed GitHub read), 'build' (a build lease), or 'unknown' (any other reason; the idle verifies nothing)."
         task_id:
           type: [string, "null"]

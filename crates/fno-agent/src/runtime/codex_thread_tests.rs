@@ -348,6 +348,7 @@ fn linked_worktree_grant_uses_the_repository_common_dir() {
         &roots,
         None,
         &CodexPosture::bounded(),
+        &[],
     ))
     .unwrap();
     let wired = value["params"]["sandboxPolicy"]["writableRoots"]

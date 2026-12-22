@@ -7,6 +7,7 @@ fn pr(number: u64, priority: u8) -> Rank {
 fn head(f: &[u64], c: &[u64], failed: bool, passed: usize, total: usize) -> Head {
     let (in_flight, cancelled) = (f.to_vec(), c.to_vec());
     Head {
+        cancellable_in_flight: in_flight.clone(),
         in_flight,
         cancelled,
         failed,
@@ -58,6 +59,112 @@ fn a_head_folds_to_its_latest_run_per_workflow_and_skips_the_queue_gate() {
 }
 
 #[test]
+fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
+    let run = |id: u64, name: &str, status: &str, conclusion: &str| json!({"id": id, "name": name, "status": status, "conclusion": conclusion});
+    let aggregate_only = head_of(
+        &[run(10, "ci-required", "in_progress", "")],
+        "merge-queue-gate.yml",
+    );
+    let code_running = head_of(
+        &[run(20, "rust-ci", "in_progress", "")],
+        "merge-queue-gate.yml",
+    );
+    let tier = plan(
+        &[(pr(1, 0), aggregate_only), (pr(2, 1), code_running)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(tier.active, vec![2]);
+    assert!(tier.rerun.is_empty());
+
+    let aggregate_with_cancelled = head_of(
+        &[
+            run(30, "ci-required", "in_progress", ""),
+            run(31, "rust-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let rerun = plan(
+        &[(pr(3, 0), aggregate_with_cancelled)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(rerun.active, vec![3]);
+    assert_eq!(rerun.rerun, vec![(3, vec![31])]);
+
+    let aggregate_with_failed_and_cancelled = head_of(
+        &[
+            run(50, "ci-required", "in_progress", ""),
+            run(51, "rust-ci", "completed", "failure"),
+            run(52, "cli-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let failed = plan(
+        &[(pr(5, 0), aggregate_with_failed_and_cancelled)],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert!(failed.active.is_empty());
+    assert!(failed.rerun.is_empty());
+
+    let code_with_cancelled = head_of(
+        &[
+            run(40, "ci-required", "in_progress", ""),
+            run(41, "rust-ci", "in_progress", ""),
+            run(42, "cli-ci", "completed", "cancelled"),
+        ],
+        "merge-queue-gate.yml",
+    );
+    let busy = plan(
+        &[(pr(4, 0), code_with_cancelled.clone())],
+        1,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert!(busy.rerun.is_empty());
+    let full = plan(
+        &[(pr(4, 0), code_with_cancelled)],
+        0,
+        &HashSet::new(),
+        &HashSet::new(),
+    );
+    assert_eq!(full.cancel, vec![(4, vec![41])]);
+}
+
+#[test]
+fn wait_cancelled_run_returns_only_after_its_cause_is_clear() {
+    let cause = vec!["check-pr-node-closure".to_string()];
+    assert!(wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pass"})]
+    ));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "fail"})]
+    ));
+    assert!(!wait_cause_is_clear(&cause, &[]));
+    assert!(!wait_cause_is_clear(&[], &[]));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pending"})]
+    ));
+    assert!(wait_cause_is_clear(
+        &[
+            "check-pr-node-closure".into(),
+            crate::pr_status::AGGREGATE_JOB.into()
+        ],
+        &[
+            json!({"name": "check-pr-node-closure", "bucket": "pass"}),
+            json!({"name": crate::pr_status::AGGREGATE_JOB, "bucket": "pending"})
+        ]
+    ));
+}
+
+#[test]
 fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry() {
     let ranked = vec![
         (pr(1, 0), head(&[], &[], false, 4, 4)),
@@ -68,12 +175,20 @@ fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry
         (pr(6, 2), head(&[60], &[], false, 1, 5)),
         (pr(7, 3), head(&[], &[90], false, 0, 1)),
     ];
-    let plan = plan(&ranked, 2, &HashSet::new());
+    let result = plan(&ranked, 2, &HashSet::new(), &HashSet::new());
+    let holders = HashSet::from([6]);
+    let retained = plan(&ranked, 2, &HashSet::new(), &holders);
+    assert_eq!(retained.active, vec![6, 2]);
+    let mut repair = ranked.clone();
+    if let Some((rank, _)) = repair.get_mut(1) {
+        rank.0 = false;
+    }
+    assert_eq!(plan(&repair, 1, &HashSet::new(), &holders).active, vec![2]);
     // Green 1 and idle red 4 hold no slot.
-    assert_eq!(plan.active, vec![2, 3]);
-    assert_eq!(plan.rerun, vec![(3, vec![70])]);
+    assert_eq!(result.active, vec![2, 3]);
+    assert_eq!(result.rerun, vec![(3, vec![70])]);
     // 5 has 80 percent passed; 7 waits with nothing to cancel.
-    assert_eq!(plan.cancel, vec![(6, vec![60])]);
+    assert_eq!(result.cancel, vec![(6, vec![60])]);
     // The rerun ledger: a cancel no hold row names reruns wherever it
     // was made; a hold-named run stays owned by its hold.
     let named: HashSet<u64> = [70u64].into();
@@ -143,6 +258,9 @@ fn a_push_waits_only_below_a_full_fresh_tier() {
     }
     assert_eq!(hold_reason(&row(5, 3, &[1, 3]), "b4", now), None);
     assert_eq!(hold_reason(&row(20, 2, &[1, 3]), "b4", now), None);
+    let held = json!({"ts": "2026-10-27T12:00:00Z", "data": {"branch": "b4", "session_id": "s", "pr": 4, "head": "old"}});
+    assert!(session_waits_for_wake(&[held.clone()], &[], "s", 4, "old"));
+    assert!(!session_waits_for_wake(&[held], &[], "s", 4, "new"));
 }
 
 #[test]

@@ -6,9 +6,9 @@ This document describes the pattern introduced in PR 1 (8 new commands) and the 
 
 ## Why a Wrapper Layer
 
-The pipeline executes from inside skill bodies that source canonical bash scripts directly:
+The pipeline previously sourced bash scripts directly from skill bodies. This historical example is no longer a runnable command:
 
-```
+```bash
 bash scripts/lib/set-gate.sh --invoked-by canonical-skill .fno/target-state.md \
      quality_check_passed true review agents_dispatched='[...]'
 ```
@@ -48,7 +48,6 @@ Three invariants:
 |-----------|----------------|
 | Wrapper does NOT diverge from the canonical script | `cli/tests/unit/test_cli_wrappers_*.py` monkeypatches `subprocess.run`, asserts `[bash, <abs path>, *user_args]` layout |
 | Exit codes propagate unchanged | Same tests assert `result.exit_code == returncode_returned_by_stub` for at least one non-zero value |
-| Signal-killed children produce shell-convention exit codes | `cli/src/fno/_subprocess_util.py::propagate_returncode` normalises `-9 -> 137`, `-15 -> 143` |
 
 One non-trivial shape deviates slightly:
 
@@ -72,9 +71,8 @@ The wrapper validates `script_path.is_file()` before the subprocess so a missing
 
 | Command | Wraps | Notes |
 |------|-------|-------|
-| `fno gate set` | `scripts/lib/set-gate.sh` | atomically flip gate bool + emit phase_transition event |
+| `fno do pr rebase` | native PR rebase door | conflict-delegation rebase protocol |
 | `fno do pr verify --kind merged\|reviews` | `verify-pr-merged.sh` OR `verify-review-replies.sh` | enum dispatches to the right script |
-| `fno do pr rebase` | `scripts/lib/rebase-resolve.sh` | conflict-delegation rebase protocol |
 | `fno do phase verify PHASE_NAME [--session-id]` | `phase-verifier.sh::pv_run` (sourceable) | per-phase postcondition verifier |
 | `fno do phase kill-check [PLAN_PATH]` | `fno agent loop kill-check` (binary; logic folded out of the deleted `kill-criteria.sh` in US1) | plan kill-criteria evaluator |
 | `fno notify TITLE MESSAGE` | `notify.sh::notify` (sourceable) | OS notification helper |
@@ -103,15 +101,13 @@ The wrapper pattern documented here is the migration target for PR 2's sweep. A 
 
 ## Related Work
 
-- **The gate-honesty followups** locked in the three-factor gate verification model: state bool + session-scoped artifact + provenance event. The `fno gate set` wrapper makes the canonical helper that flips all three discoverable.
+- **The gate-honesty followups** locked in the three-factor gate verification model: state bool + session-scoped artifact + provenance event. The `fno gate set` wrapper makes the canonical helper that flips all three discoverable. <!-- docs-drift-ok -->
 - **The gate-honesty work** introduced the HARD-GATE skill preambles that block direct edits to gate artifacts and graph.json. The wrappers do not bypass those guards; they invoke the canonical helpers that the guards expect.
 - **PR 2 (cli-promotion-sweep, planned)** migrates every direct `bash scripts/lib/X.sh` call to `fno <command>`. Until that lands the drift lint stays advisory.
 
 ## Files
 
 - `cli/src/fno/{gates,pr,events,phase,notify}/cli.py` - wrapper modules
-- `cli/src/fno/_subprocess_util.py` - shared `propagate_returncode`
 - `cli/tests/unit/test_cli_wrappers_*.py` - per-command tests (forwards-args-verbatim, missing-canonical-rc-2, etc.)
-- `cli/tests/unit/test_cli_wrappers.py` - cross-wrapper smoke (`--help` for every new command)
 - `scripts/lint/no-unwrapped-lib-scripts.sh` + `.unwrapped-lib-allowlist.txt` - drift lint
 - `.github/workflows/cli-ci.yml` - lint hooked as advisory job

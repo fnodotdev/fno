@@ -837,7 +837,7 @@ fn fleet_read_doors(command: &str, args: &[String]) -> Option<i32> {
     }
 
     // `territory-rows`: the territory fact set's daemon-free reads. Direct
-    // dispatch like graph-get: the Python `fno config active-backlog-*`
+    // dispatch like graph-get: the Python `fno backlog active-*`
     // passthroughs invoke the binary directly.
     if command == "territory-rows" {
         return Some(fno_agent::territory::run_territory_rows(rest));

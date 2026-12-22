@@ -237,6 +237,8 @@ struct Offer {
     near: String,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    premise_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
 }
 
@@ -479,6 +481,10 @@ pub(crate) fn adjacent_offers(
                 command,
                 near,
                 title: s_str(row, "title").unwrap_or("").to_string(),
+                premise_warning: crate::lead_checkin_pick::premise_warning(
+                    row,
+                    chrono::Utc::now().timestamp(),
+                ),
                 cwd: foreign_checkout(row, &homes),
             };
             if view.answered.contains(&offer.start(true)) {
@@ -612,6 +618,15 @@ pub(crate) fn r_blueprint(
         if projectless(row) {
             skips.push(json!({"id": id, "reason": no_project_reason(&id)}));
             continue;
+        }
+        if let Some(full) = entries
+            .iter()
+            .find(|entry| crate::lead_checkin::s_str(entry, "id") == Some(id.as_str()))
+        {
+            if let Some(reason) = crate::backlog::audience::scoping_refusal(full, "target start") {
+                skips.push(json!({"id": id, "reason": reason}));
+                continue;
+            }
         }
         match crate::backlog_ready::effective_command_with_floor(row, floor) {
             Ok((command, _)) if command.as_deref() == Some("/blueprint") => candidates.push(id),
@@ -759,6 +774,15 @@ pub(crate) fn r_blueprint(
         if projectless(row) {
             skips.push(json!({"id": id, "reason": no_project_reason(id)}));
             continue;
+        }
+        if let Some(full) = entries
+            .iter()
+            .find(|entry| crate::lead_checkin::s_str(entry, "id") == Some(id))
+        {
+            if let Some(reason) = crate::backlog::audience::scoping_refusal(full, "target start") {
+                skips.push(json!({"id": id, "reason": reason}));
+                continue;
+            }
         }
         match other_owned.get(id) {
             Some(owner) => {
@@ -927,10 +951,13 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
     for offer in ids("offers") {
         let o = Offer::deserialize(&offer).unwrap_or_default();
         lines.push(format!(
-            "  offer: {} ({}, outside this scope): {}",
+            "  offer: {} ({}, outside this scope): {}{}",
             o.start(false),
             o.near,
             o.title,
+            o.premise_warning
+                .map(|warning| format!(" ({warning})"))
+                .unwrap_or_default(),
         ));
     }
     for id in ids("target_ready") {
@@ -953,7 +980,11 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
         ));
     }
     lines.extend(crate::lead_checkin_batch::render_lines(&ids("batch")));
-    for skip in ids("skips") {
+    let skips = ids("skips");
+    if !skips.is_empty() {
+        lines.push(format!("  {} skips", skips.len()));
+    }
+    for skip in skips {
         lines.push(format!(
             "  skip {} : {}",
             dash(skip.get("id")),

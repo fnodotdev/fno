@@ -127,6 +127,9 @@ pub(crate) fn route_emitted_distress(
     rung: u64,
     turn_key: &str,
 ) {
+    if node_is_deferred(cwd, node) {
+        return;
+    }
     let step = route(class, rung);
     match step {
         Route::InSession(text) => {
@@ -191,6 +194,12 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(run)
+}
+
+pub(crate) fn node_is_deferred(cwd: &Path, node: Option<&str>) -> bool {
+    let Some(id) = node else { return false };
+    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == crate::backlog::model::Status::Deferred)
 }
 
 /// A live decision row names this node: the lead already ruled on the
@@ -308,7 +317,16 @@ fn deliver_off_session(
         let target = resolve_recipient(to, node, from, evidence, ladder_pos, cwd);
         match target {
             Target::Session(sid) => {
-                let body = route_body(run, class, turn_key, text, node, reason, evidence);
+                let body = route_body(
+                    run,
+                    harness_session,
+                    class,
+                    turn_key,
+                    text,
+                    node,
+                    reason,
+                    evidence,
+                );
                 let (delivered, leg) = wake(&sid, &body);
                 // A durable receipt is the bus: queued, not failed. The
                 // DND the recipient armed only delays a bus poll, so the
@@ -398,11 +416,12 @@ fn hold_for_sweep(
 const LADDER_TOP: u64 = 2;
 
 /// The mail body: the route text, the node, and the evidence receipt, so
-/// the recipient can act without opening the row. The last line is the
-/// read proof: it lands in the recipient's transcript with the mail, where
-/// the sweep looks for it.
+/// the recipient can act without opening the row. The read proof lands in
+/// the recipient transcript, and the last line names the asking session.
+#[allow(clippy::too_many_arguments)]
 fn route_body(
     run: &str,
+    harness_session: Option<&str>,
     class: HelpClass,
     turn_key: &str,
     text: &str,
@@ -423,8 +442,11 @@ fn route_body(
     if let Some(ev) = evidence.filter(|e| !e.trim().is_empty()) {
         body.push_str(&format!("\nevidence: {ev}"));
     }
+    let session = harness_session
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("none");
     body.push_str(&format!(
-        "\nread-proof: {}",
+        "\nread-proof: {}\nasker: {session}",
         read_proof(run, class, turn_key)
     ));
     body
@@ -674,6 +696,9 @@ fn parse_ts(raw: &str) -> Option<i64> {
 /// read or ruled are skipped by their route kind; a climbed row with a
 /// delivery sits with its new holder, on a clock of its own.
 fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, now: i64) {
+    if node_is_deferred(config_cwd, route_key(row).node) {
+        return;
+    }
     let kind = row
         .pointer("/data/route")
         .and_then(Value::as_str)
@@ -813,7 +838,17 @@ fn climb(
                 return; // no durable climb row: a double climb beats a silent one
             }
             let text = "a help climbed the ladder. Its last holder never read it by its next beat; a ruling is owed.";
-            let body = route_body(run, key.class, key.turn, text, key.node, "", None);
+            let asker = holder_session(key.node).filter(|id| id != to_sid);
+            let body = route_body(
+                run,
+                asker.as_deref(),
+                key.class,
+                key.turn,
+                text,
+                key.node,
+                "",
+                None,
+            );
             let _ = wake(&sid, &body);
         }
         // The question files first: a row that says it climbed while nothing
@@ -1110,18 +1145,14 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let config_cwd = arm.config_cwd.clone();
     let flag = std::sync::Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "help_router",
+            std::time::Duration::from_secs(SWEEP_INTERVAL_SECS),
+        );
         sweep(&home, &config_cwd);
         crate::question_ladder::climb_unanswered(&home, &config_cwd, now_epoch());
     });
-}
-
-/// Mirrors fleet_arms' SweepGate: releases the in-flight flag on scope exit.
-struct SweepGate(std::sync::Arc<std::sync::atomic::AtomicBool>);
-impl Drop for SweepGate {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// One sweep pass over the global log: timers past due fire their wake;

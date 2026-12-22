@@ -119,6 +119,7 @@ fn install_and_restart(cwd: &Path, before: Option<&str>) -> Result<Installed, In
         .stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(&mut restart, 0);
     restart.spawn().map_err(InstallError::Spawn)?;
+    crate::runtime::arm_pass::note_launch();
     Ok(Installed::Moved { restarted: true })
 }
 
@@ -223,6 +224,10 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let cwd = arm.config_cwd.clone();
     std::thread::spawn(move || {
+        let _pass = crate::runtime::arm_pass::Pass::enter(
+            "merged_not_live",
+            std::time::Duration::from_secs(MERGED_NOT_LIVE_INTERVAL_S),
+        );
         let _gate = InFlight(flag);
         let (acted, skip) = pass(&cwd, signal::now_epoch());
         if let Err(e) = home.ensure_root() {

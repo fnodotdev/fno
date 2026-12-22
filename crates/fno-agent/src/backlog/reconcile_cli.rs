@@ -48,7 +48,7 @@ const USAGE: &str = "usage: fno-agent backlog reconcile [--dry-run|-N] [--node I
 /// surface is deleted with its command. The epilog's reopen pointer survives
 /// verbatim.
 const HELP: &str = "\
-fno-agent backlog reconcile
+Usage: fno backlog reconcile [--dry-run|-N] [--node ID] [--repair-docs-twin] [--json|-J] [--trace-phases] [--pr-number N] [--repo owner/repo] [--audit-contained [--apply]]\n\nfno-agent backlog reconcile
 Close open backlog nodes whose PR has merged outside the ship gate.
 
 The completion ritual (stamp plan -> mark node done -> capture follow-ups)

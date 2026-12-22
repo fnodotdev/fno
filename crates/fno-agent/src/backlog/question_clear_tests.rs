@@ -1346,3 +1346,60 @@ fn clear_answer_line_pins_question_authority_and_quote() {
         "{line}"
     );
 }
+
+#[test]
+fn remote_answer_clear_delivers_without_a_decision_and_rejects_other_text() {
+    for (options, option, words, expected) in [
+        (json!([]), None, "chosen", "chosen"),
+        (
+            json!([{"n":1,"text":"chosen"}]),
+            Some(1),
+            "because",
+            "chosen - notes: because",
+        ),
+        (json!(["chosen"]), Some(1), "", "chosen"),
+    ] {
+        for authority in ["agent", "operator", "chat_attested", "role"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut req = request(&tmp, "q-remote", Some("chosen"));
+            req.provenance = json!({"decided_by":"daemon","authority_source":authority});
+            req.closed_by = None;
+            let question = json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-remote","question":"which lane?","asker":"asking-worker","options":options}});
+            let file_answer = match option {
+                Some(n) => crate::attention_file::FileAnswer::Option(n),
+                None => crate::attention_file::FileAnswer::Words(words.to_string()),
+            };
+            let home = req.home.as_ref().unwrap();
+            req.index_path = crate::provider_cap::questions_path(home);
+            seed_question(&req, &question);
+            crate::attention_arm::append_answer_row_stamped(
+                home,
+                "q-remote",
+                "remote",
+                &file_answer,
+                Some(words),
+                "sink",
+                "needs_door",
+                "phone",
+                None,
+                false,
+            )
+            .unwrap();
+            req.answer = Some("different".into());
+            assert_eq!(run_clear(&req).exit_code, 3);
+            req.answer = Some(expected.into());
+            let result = run_clear(&req);
+            assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+            assert_eq!(result.closed.len(), 1);
+            let delivery = result.deliveries.first().expect("answer reaches asker");
+            assert_eq!(delivery.asker, "asking-worker");
+            assert!(delivery.body.as_deref().unwrap().contains("chosen"));
+            assert_eq!(
+                rows(&req.index_path, &["operator_question_closed"]).len(),
+                1
+            );
+            assert!(rows(&req.decisions_path, &["operator_decision"]).is_empty());
+            assert!(graph_decisions(&req).is_empty());
+        }
+    }
+}
