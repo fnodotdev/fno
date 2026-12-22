@@ -768,7 +768,7 @@ pub enum PaneOp {
     /// Break a pane out into its own named tab
     #[command(disable_help_flag = true)]
     Break(MuxTail),
-    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf for the picker
+    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf [<node-token>] for the picker
     #[command(disable_help_flag = true)]
     Focus(MuxTail),
     /// Keeper-survival reads (direct socket scan, no server)
