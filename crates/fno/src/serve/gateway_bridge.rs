@@ -13,7 +13,8 @@ use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::MAX_FRAME_BYTES;
 use fno_agent::remote::audit;
 use fno_agent::remote::channel::{Channel, ChannelError, Receiver, Sender};
-use fno_agent::remote::grant::{Capability, Scope};
+use fno_agent::remote::grant::{self, Capability, Scope};
+use fno_agent::remote::pairing;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
@@ -116,6 +117,17 @@ fn route(msg: &ClientMsg) -> Route {
     }
 }
 
+fn terminal_message(msg: &ClientMsg, linked: Option<u64>) -> bool {
+    match msg {
+        ClientMsg::Link(_) => linked.is_none(),
+        ClientMsg::Input(_) => linked.is_some(),
+        ClientMsg::Mouse { pane, .. }
+        | ClientMsg::PaneScroll { pane, .. }
+        | ClientMsg::PaneScrollEdge { pane, .. } => Some(*pane) == linked,
+        _ => false,
+    }
+}
+
 /// The attach a device opens with, made an observer's.
 fn observer(first: ClientMsg) -> ClientMsg {
     match first {
@@ -154,7 +166,7 @@ where
     // message only when the session is over.
     let end = tokio::select! {
         end = device_to_mux(from_device, to_mux, &to_device, home, pass) => end,
-        end = mux_to_device(from_mux, &to_device, pass) => end,
+        end = mux_to_device(from_mux, &to_device, home, pass) => end,
         end = watch(home, pass) => end,
     };
     if let End::Lost(lost) = &end {
@@ -185,6 +197,26 @@ async fn send<S: AsyncWrite>(to: &Mutex<Sender<S>>, body: &[u8]) -> Result<(), E
     }
 }
 
+struct TerminalAudit<'a> {
+    home: &'a AgentsHome,
+    pass: &'a Pass,
+    bytes: usize,
+    started: bool,
+}
+impl Drop for TerminalAudit<'_> {
+    fn drop(&mut self) {
+        if self.started {
+            audit::record(
+                self.home,
+                &self
+                    .pass
+                    .entry(&format!("terminal end bytes {}", self.bytes))
+                    .needs(Capability::Terminal),
+            );
+        }
+    }
+}
+
 async fn device_to_mux<S>(
     mut from: Receiver<S>,
     mut mux: OwnedWriteHalf,
@@ -195,6 +227,13 @@ async fn device_to_mux<S>(
 where
     S: AsyncRead + AsyncWrite,
 {
+    let mut linked = None;
+    let mut terminal_audit = TerminalAudit {
+        home,
+        pass,
+        bytes: 0,
+        started: false,
+    };
     loop {
         let body = match from.recv().await {
             Ok(body) => body,
@@ -203,9 +242,66 @@ where
         if let Err(lost) = pass.check(home) {
             return End::Lost(lost);
         }
+        let Some(device) = pairing::live_device(home, &pass.device.id, pairing::now_unix()) else {
+            return End::DeviceLeft;
+        };
         let entry = pass.entry("send");
         let (entry, reason) = match serde_json::from_slice::<ClientMsg>(&body) {
             Err(e) => (entry, unreadable("message", &e)),
+            Ok(msg) if terminal_message(&msg, linked) => {
+                if let Err(error) = grant::decide(&device, Capability::Terminal, &pass.target) {
+                    (entry.needs(Capability::Terminal), error.to_string())
+                } else {
+                    let msg = if let ClientMsg::Link(asked) = msg {
+                        let session = match &pass.target {
+                            grant::Target::MuxSession(s) => s,
+                            _ => return End::DeviceLeft,
+                        };
+                        match super::gateway_terminal::hello(session, asked.pane, &device.id).await
+                        {
+                            Ok(hello) => {
+                                linked = Some(hello.pane);
+                                terminal_audit.started = true;
+                                audit::record(
+                                    home,
+                                    &pass.entry("terminal start").needs(Capability::Terminal),
+                                );
+                                ClientMsg::Link(hello)
+                            }
+                            Err(error) => {
+                                audit::record(
+                                    home,
+                                    &entry
+                                        .needs(Capability::Terminal)
+                                        .refused(&error.to_string()),
+                                );
+                                if let Err(end) = send(
+                                    to,
+                                    &encode(&ServerMsg::Err {
+                                        code: err_code::BAD_REQUEST,
+                                        msg: error.to_string(),
+                                    }),
+                                )
+                                .await
+                                {
+                                    return end;
+                                }
+                                continue;
+                            }
+                        }
+                    } else {
+                        msg
+                    };
+                    if let ClientMsg::Input(data) = &msg {
+                        terminal_audit.bytes += data.len();
+                    }
+                    if let Err(error) = proto::write_msg(&mut mux, &msg).await {
+                        return error.into();
+                    }
+
+                    continue;
+                }
+            }
             Ok(msg) => match route(&msg) {
                 Route::Forward => {
                     if let Err(e) = proto::write_msg(&mut mux, &msg).await {
@@ -214,7 +310,7 @@ where
                     continue;
                 }
                 Route::Reopen => (entry, "this session is already open".to_string()),
-                Route::Write(need) if pass.device.capabilities.contains(&need) => (
+                Route::Write(need) if device.capabilities.contains(&need) => (
                     entry.needs(need),
                     format!("the gateway carries no {need} messages yet"),
                 ),
@@ -238,15 +334,21 @@ where
 async fn mux_to_device<S: AsyncWrite>(
     mut from: OwnedReadHalf,
     to: &Mutex<Sender<S>>,
+    home: &AgentsHome,
     pass: &Pass,
 ) -> End {
-    let whole = pass.device.scopes.contains(&Scope::All);
     loop {
         let body = match proto::read_frame(&mut from).await {
             Ok(body) => body,
             Err(e) => return e.into(),
         };
-        let body = if whole {
+        if let Err(lost) = pass.check(home) {
+            return End::Lost(lost);
+        }
+        let Some(device) = pairing::live_device(home, &pass.device.id, pairing::now_unix()) else {
+            return End::DeviceLeft;
+        };
+        let body = if device.scopes.contains(&Scope::All) {
             body
         } else {
             match serde_json::from_slice::<ServerMsg>(&body) {

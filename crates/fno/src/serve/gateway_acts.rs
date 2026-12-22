@@ -71,6 +71,30 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
         return refused("invalid request id");
     }
     let cap = match &req.act {
+        GatewayAct::Launch(req) => {
+            if !valid_id(&req.harness) || req.message.len() > 16000 {
+                return refused("invalid launch harness or message length");
+            }
+            Capability::Launch
+        }
+        GatewayAct::Stop { harness, session } => {
+            if !valid_id(harness) || !valid_id(session) {
+                return refused("invalid stop target");
+            }
+            Capability::Launch
+        }
+        GatewayAct::PaneAnswer { session, .. } => {
+            if !valid_id(session) {
+                return refused("invalid mux session");
+            }
+            Capability::Approve
+        }
+        GatewayAct::Approve { item, .. } => {
+            if !valid_id(item) {
+                return refused("invalid question id");
+            }
+            Capability::Approve
+        }
         GatewayAct::Message {
             harness,
             session,
@@ -96,7 +120,14 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
         Ok(None) => (),
         Err(e) => return refused(e),
     }
-    let target = match target_of(&req.act, device.scopes.contains(&Scope::All)).await {
+    let mut prepared = req.act.clone();
+    if let GatewayAct::Launch(launch) = &mut prepared {
+        launch.folder = match std::fs::canonicalize(&launch.folder) {
+            Ok(path) if path.is_dir() => path.to_string_lossy().into_owned(),
+            _ => return refused("launch folder unavailable"),
+        };
+    }
+    let target = match target_of(&prepared, device.scopes.contains(&Scope::All)).await {
         Ok(target) => target,
         Err(reason) => return refused(reason),
     };
@@ -111,7 +142,7 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
         Ok(Begin::Run) => (),
         Err(e) => return refused(e),
     }
-    let reply = run_door(id, &req.act).await;
+    let reply = run_door(id, &prepared).await;
     let saved = ledger::finish(home, id, &req.id, &req.act, &reply, pairing::now_unix());
     if let Err(e) = saved {
         eprintln!("fno gateway: act receipt persistence: {e}");
@@ -129,6 +160,11 @@ fn valid_id(id: &str) -> bool {
 }
 async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
     let (cap, target) = match &req.act {
+        GatewayAct::Launch(_) => (Capability::Launch, "launch".into()),
+        GatewayAct::Stop { .. } => (Capability::Launch, "stop".into()),
+        GatewayAct::PaneAnswer { .. } | GatewayAct::Approve { .. } => {
+            (Capability::Approve, "approval".into())
+        }
         GatewayAct::Message {
             harness, session, ..
         } => (
@@ -166,6 +202,44 @@ async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
 
 async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> {
     let target = match act {
+        GatewayAct::Launch(req) => {
+            let folder = std::path::PathBuf::from(&req.folder);
+            if !folder.is_dir() {
+                return Err("launch folder is not a directory");
+            }
+            let folder = folder.to_string_lossy().into_owned();
+            let project = crate::server::agent_rows_apply::resolve_project(&folder);
+            return Ok(Target::Chat {
+                key: "launch".into(),
+                place: Some(fno_agent::remote::grant::Place {
+                    project_root: project.root,
+                    project_id: project.id,
+                    folder,
+                    session: None,
+                }),
+            });
+        }
+        GatewayAct::Stop { harness, session } => {
+            let place = super::gateway::place_of(SessionKey {
+                harness: harness.clone(),
+                session_id: session.clone(),
+                subagent: None,
+            })
+            .await;
+            if place.is_none() {
+                return Err("stop target unavailable");
+            }
+            (
+                Capability::Launch,
+                Target::Chat {
+                    key: format!("{harness}/{session}"),
+                    place,
+                },
+            )
+        }
+        GatewayAct::PaneAnswer { session, .. } => {
+            (Capability::Approve, Target::MuxSession(session.clone()))
+        }
         GatewayAct::Message {
             harness, session, ..
         } => (
@@ -184,7 +258,7 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
                 },
             },
         ),
-        GatewayAct::Answer { item, .. } => {
+        GatewayAct::Answer { item, .. } | GatewayAct::Approve { item, .. } => {
             if all {
                 return Ok(Target::Chat {
                     key: item.clone(),
@@ -225,6 +299,49 @@ async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> 
 
 async fn run_door(id: &str, act: &GatewayAct) -> ActReply {
     match act {
+        GatewayAct::Launch(remote) => {
+            let req = crate::proto::agent_launch::AgentLaunchRequest {
+                request_id: 0,
+                revision: 0,
+                cwd: remote.folder.clone(),
+                harness: remote.harness.clone(),
+                host: None,
+                substrate: "thread".into(),
+                model: remote.model.clone(),
+                provider: None,
+                route: None,
+                model_names_harness: false,
+                effort: remote.effort.clone(),
+                permission_mode: None,
+                placement: None,
+                portal: None,
+                split: None,
+                open_as: None,
+                node: None,
+                message: remote.message.clone(),
+                extra_flags: Vec::new(),
+                worktree: remote.worktree,
+                branch: None,
+                force: false,
+            };
+            match crate::server::agent_launch::launch_attempt(req, "").await {
+                crate::proto::agent_launch::LaunchState::Launched { name, .. } => ActReply::Done {
+                    receipt: ActReceipt::Launched(name),
+                },
+                crate::proto::agent_launch::LaunchState::Refused { reason } => refused(reason),
+                _ => ActReply::Unknown,
+            }
+        }
+        GatewayAct::Stop { session, .. } => {
+            crate::server::agent_actions::stop_remote(session).await
+        }
+        GatewayAct::PaneAnswer {
+            session,
+            pane,
+            fingerprint,
+            option,
+        } => super::gateway_terminal::answer(session, *pane, *fingerprint, *option, id).await,
+        GatewayAct::Approve { item, option } => deny_thread(item, *option).await,
         GatewayAct::Message { session, text, .. } => {
             match mail_door::send(session, &format!("device-{id}"), text).await {
                 MailVerdict::Sent(r) => ActReply::Done {
@@ -241,4 +358,37 @@ async fn run_door(id: &str, act: &GatewayAct) -> ActReply {
             crate::needs_overlay::answer_remote(item, *option, id).await
         }
     }
+}
+
+async fn deny_thread(item: &str, option: u32) -> ActReply {
+    let fold = match crate::needs_overlay::questions_now().await {
+        Ok(fold) => fold,
+        Err(_) => return refused("question store unavailable"),
+    };
+    let Some(question) = fold
+        .items
+        .iter()
+        .find(|q| q.id == item && q.state == "open")
+    else {
+        return refused("permission ask unavailable");
+    };
+    if !question
+        .subject
+        .as_deref()
+        .is_some_and(|subject| subject.contains(" permission ask "))
+        || !question
+            .options
+            .iter()
+            .any(|o| o.n == option && o.text == "deny")
+    {
+        return refused("remote thread approval only permits deny");
+    }
+    let Some(row) = question
+        .asker
+        .as_ref()
+        .and_then(|a| a.session_id.as_deref())
+    else {
+        return refused("permission ask has no worker");
+    };
+    crate::needs_overlay::deny_remote(row).await
 }

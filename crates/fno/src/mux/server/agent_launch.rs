@@ -432,6 +432,86 @@ async fn resolve_launch_workdir(req: &mut AgentLaunchRequest) -> Result<(), Stri
     }
 }
 
+pub(crate) async fn launch_attempt(mut req: AgentLaunchRequest, session: &str) -> LaunchState {
+    if let Err(reason) = validate_launch_request(&req) {
+        return LaunchState::Refused { reason };
+    }
+    let timeout = launch_timeout();
+    // A worktree launch resolves its directory FIRST: a `workdir`
+    // answer replaces req.cwd before the argv is built, a `hold` is
+    // a definitive no-birth refusal, and a transport failure refuses
+    // the same way - never a silent fall-back to the project cwd the
+    // launch promised to leave.
+    if req.worktree {
+        if let Err(reason) = resolve_launch_workdir(&mut req).await {
+            return LaunchState::Refused {
+                reason: format!("worktree: {reason}"),
+            };
+        }
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    let fno = super::fno_bin().display().to_string();
+    let argv = launch_spawn_argv(&fno, &req, &session);
+    let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let attempt_started = now_secs();
+    let cwd = req.cwd.clone();
+    match run_fno_captured_with_stdin_full(
+                &borrowed,
+                req.message.as_bytes(),
+                timeout,
+                deadline,
+            )
+            .await
+            {
+                // A timed-out door is the ambiguous case: the child was
+                // running, so a follow-up registry read settles whether a
+                // worker was born during the window. A clean read with no
+                // birth says so; an unreadable registry stays unresolved.
+                Err(CaptureFailure::Spawn(why)) => LaunchState::Unknown { reason: why },
+                Err(CaptureFailure::TimedOut) if req.host.is_some() => LaunchState::Unknown {
+                    reason: "remote launch timed out; check the target machine before retrying".into(),
+                },
+                Err(CaptureFailure::TimedOut) => match registry_birth_since(&cwd, attempt_started).await {
+                    BirthCheck::Yes(name) => LaunchState::Launched {
+                        name,
+                        pane: None,
+                        seed_delivered: None,
+                    },
+                    BirthCheck::No => LaunchState::Unknown {
+                        reason: "launch timed out; a follow-up read found no worker born"
+                            .to_string(),
+                    },
+                    BirthCheck::Unreadable => LaunchState::Unknown {
+                        reason: "launch timed out; the follow-up registry read failed, a worker may have been born"
+                            .to_string(),
+                    },
+                },
+                Ok((_, _, err, 255)) if req.host.is_some() => LaunchState::Unknown {
+                    reason: format!("remote connection failed; check the target machine before retrying: {}", err.trim()),
+                },
+                Ok((ok, out, err, code)) => {
+                    crate::dispatch_launch::note_spawn_refused(&borrowed, code, &out, &err);
+                    match decode_launch_outcome(ok, &out, &err) {
+                        LaunchOutcome::Launched {
+                            name,
+                            pane,
+                            seed_delivered,
+                        } => LaunchState::Launched {
+                            name: req.host.as_ref().map_or_else(|| name.clone(), |host| format!("{name}@{host}")),
+                            pane: if req.host.is_some() { None } else { pane },
+                            seed_delivered,
+                        },
+                        // The decoder keeps one line for notices. The card
+                        // gets the code and every captured line.
+                        LaunchOutcome::Refused(_) => LaunchState::Refused {
+                            reason: refusal_report(code, &out, &err),
+                        },
+                        LaunchOutcome::Unknown(reason) => LaunchState::Unknown { reason },
+                    }
+                }
+            }
+}
+
 impl super::Core {
     /// One targeted card launch - dispatch or plan - the shared gate both
     /// wire commands run. Readiness re-checks against the server's OWN
@@ -526,7 +606,7 @@ impl super::Core {
     /// client never cancels a running attempt - the desk owns the truth, so
     /// a lost reply reads `Unknown` client-side instead of becoming a
     /// second process.
-    pub(super) fn agent_launch(&mut self, id: u64, mut req: AgentLaunchRequest) {
+    pub(super) fn agent_launch(&mut self, id: u64, req: AgentLaunchRequest) {
         if let Some(update) = self.launch_desk.in_flight_or_done(id, req.request_id) {
             self.send_launch_update(id, update);
             return;
@@ -579,91 +659,7 @@ impl super::Core {
         let core_tx = self.self_tx.clone();
         let request_id = req.request_id;
         tokio::spawn(async move {
-            let timeout = launch_timeout();
-            // A worktree launch resolves its directory FIRST: a `workdir`
-            // answer replaces req.cwd before the argv is built, a `hold` is
-            // a definitive no-birth refusal, and a transport failure refuses
-            // the same way - never a silent fall-back to the project cwd the
-            // launch promised to leave.
-            if req.worktree {
-                if let Err(reason) = resolve_launch_workdir(&mut req).await {
-                    let _ = core_tx
-                        .send(super::CoreMsg::AgentLaunchUpdate {
-                            id,
-                            update: AgentLaunchUpdate {
-                                request_id,
-                                state: LaunchState::Refused {
-                                    reason: format!("worktree: {reason}"),
-                                },
-                            },
-                            retry: 0,
-                            agents: None,
-                        })
-                        .await;
-                    return;
-                }
-            }
-            let deadline = tokio::time::Instant::now() + timeout;
-            let fno = super::fno_bin().display().to_string();
-            let argv = launch_spawn_argv(&fno, &req, &session);
-            let borrowed: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let attempt_started = now_secs();
-            let cwd = req.cwd.clone();
-            let state = match run_fno_captured_with_stdin_full(
-                &borrowed,
-                req.message.as_bytes(),
-                timeout,
-                deadline,
-            )
-            .await
-            {
-                // A timed-out door is the ambiguous case: the child was
-                // running, so a follow-up registry read settles whether a
-                // worker was born during the window. A clean read with no
-                // birth says so; an unreadable registry stays unresolved.
-                Err(CaptureFailure::Spawn(why)) => LaunchState::Unknown { reason: why },
-                Err(CaptureFailure::TimedOut) if req.host.is_some() => LaunchState::Unknown {
-                    reason: "remote launch timed out; check the target machine before retrying".into(),
-                },
-                Err(CaptureFailure::TimedOut) => match registry_birth_since(&cwd, attempt_started).await {
-                    BirthCheck::Yes(name) => LaunchState::Launched {
-                        name,
-                        pane: None,
-                        seed_delivered: None,
-                    },
-                    BirthCheck::No => LaunchState::Unknown {
-                        reason: "launch timed out; a follow-up read found no worker born"
-                            .to_string(),
-                    },
-                    BirthCheck::Unreadable => LaunchState::Unknown {
-                        reason: "launch timed out; the follow-up registry read failed, a worker may have been born"
-                            .to_string(),
-                    },
-                },
-                Ok((_, _, err, 255)) if req.host.is_some() => LaunchState::Unknown {
-                    reason: format!("remote connection failed; check the target machine before retrying: {}", err.trim()),
-                },
-                Ok((ok, out, err, code)) => {
-                    crate::dispatch_launch::note_spawn_refused(&borrowed, code, &out, &err);
-                    match decode_launch_outcome(ok, &out, &err) {
-                        LaunchOutcome::Launched {
-                            name,
-                            pane,
-                            seed_delivered,
-                        } => LaunchState::Launched {
-                            name: req.host.as_ref().map_or_else(|| name.clone(), |host| format!("{name}@{host}")),
-                            pane: if req.host.is_some() { None } else { pane },
-                            seed_delivered,
-                        },
-                        // The decoder keeps one line for notices. The card
-                        // gets the code and every captured line.
-                        LaunchOutcome::Refused(_) => LaunchState::Refused {
-                            reason: refusal_report(code, &out, &err),
-                        },
-                        LaunchOutcome::Unknown(reason) => LaunchState::Unknown { reason },
-                    }
-                }
-            };
+            let state = launch_attempt(req, &session).await;
             // The reach needs the newborn's row, and the reader's next tick
             // can be behind the receipt.
             let agents = match &state {

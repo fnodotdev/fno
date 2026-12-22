@@ -191,6 +191,22 @@ fn render_agent_command(command: &str, name: &str, r: &AgentCommandResult) -> St
     }
 }
 
+pub(crate) async fn stop_remote(name: &str) -> crate::proto::session_link::ActReply {
+    use crate::proto::session_link::{ActReceipt, ActReply};
+    let result = run_agent_command("stop", name, Duration::from_secs(20)).await;
+    if result.ok {
+        ActReply::Done {
+            receipt: ActReceipt::Stopped(name.to_owned()),
+        }
+    } else if result.timed_out || result.unavailable {
+        ActReply::Unknown
+    } else {
+        ActReply::Refused {
+            reason: render_agent_command("stop", name, &result),
+        }
+    }
+}
+
 pub(super) async fn run_agent_action(command: &str, name: &str) -> String {
     render_agent_command(
         command,
