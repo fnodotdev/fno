@@ -291,14 +291,9 @@ fn button(
 }
 pub(super) fn sections(root: &Root, cx: &mut Context<Root>) -> Div {
     let mut out = div().flex().flex_row().gap_2().p_3();
-    for (i, label) in [
-        "Mods",
-        "Claude plugins",
-        "Connectors",
-        "Skills",
-    ]
-    .iter()
-    .enumerate()
+    for (i, label) in ["Mods", "Claude plugins", "Connectors", "Skills"]
+        .iter()
+        .enumerate()
     {
         out = out.child(button(
             root,
