@@ -63,17 +63,7 @@ config.active_backlog (master switch) + epics with mission_active=true
 
 - **Configuration.** `config.active_backlog.enabled` enables the daemon drain. The daemon reads it through `active_backlog_enabled` in `crates/fno-agent/src/spawn/agents_config.rs`. Configuration validation and defaults for `interval`, `failure_limit`, and `max_concurrent` live in `crates/fno/src/config/config_cli/model/validators_blocks.rs`. The `mission` key is ignored: mission state belongs to the epic. When the key is set, `fno config doctor` warns.
 
-- **Target resolver** (native: `crates/fno-agent/src/runtime/status_sinks.rs`, surfaced as
-  `fno backlog active --json`). The daemon is a per-user global process
-  with no inherent project, so it shells this on entering Serving to learn its
-  drain targets. It returns **one target per active mission** (an epic with
-  `mission_active=true`, read from the graph), each carrying the epic id on
-  `mission` plus the epic project's cwd + interval + failure_limit. Keeping the
-  config logic in Python (the single source of truth) matches the daemon's other
-  config-ish reads. `config.active_backlog` is the master switch (`any_enabled()`
-  + a valid interval); each mission is additionally gated on
-  `is_enabled_for(epic project)`, so an explicitly-disabled project's mission
-  does not drain.
+- **Target resolver** (native: `crates/fno-agent/src/runtime/status_sinks.rs`, surfaced as `fno backlog active --json`). The daemon is a per-user global process with no inherent project, so it shells this on entering Serving to learn its drain targets. It returns **one target per active mission** (an epic with `mission_active=true`, read from the graph), each carrying the epic id on `mission` plus the epic project's cwd + interval + failure_limit. Keeping the config logic in Python (the single source of truth) matches the daemon's other config-ish reads. `config.active_backlog` is the master switch (`any_enabled()` + a valid interval); each mission is additionally gated on `is_enabled_for(epic project)`, so an explicitly-disabled project's mission does not drain.
 
 - **Mission drain tick** (`crates/fno-agent/src/backlog/active_backlog.rs`, `mission_drain_tick` / `dispatch_mission`). Reconciles prior fire-and-forget dispatches from events (feeding the breaker) and then dispatches by shelling `fno backlog advance --epic <id> --continuation --json`. The converge core owns all dispatch policy, so this tick never forks it. Policy covers cross-project fan-out, per-root `walker:` respect, spawn-gate headroom width, and claim dedup. The walker probe runs per child, against that child's own root. One live walker in the epic repo refuses only its own repo's children. The rest of the pass still dispatches. `--continuation` means the daemon never reactivates a mission and retires an already-inactive one. An operator `--stop` between ticks sticks. A `deactivated`/`all_done` receipt retires the loop (`active_backlog_mission_retired`).
 
