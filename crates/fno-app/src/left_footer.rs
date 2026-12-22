@@ -119,7 +119,7 @@ pub fn chip_name(read: Option<&str>) -> &str {
 
 /// The footer row: a round initial and the name, then the host and
 /// gear buttons.
-pub(super) fn render(p: &Palette) -> Div {
+pub(super) fn render(p: &Palette, host: Option<&str>) -> Div {
     let name = chip_name(NAME.get().and_then(|n| n.as_deref())).to_string();
     let initial = name
         .chars()
@@ -161,7 +161,8 @@ pub(super) fn render(p: &Palette) -> Div {
                 p,
             )
             .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowHosts), cx))
-            .child(host_mark(p)),
+            .child(host_mark(p))
+            .children(host.map(|name| ui::text(format!("Watching {name}"), Role::Hint, p))),
         )
         .child(
             ui::clickable(

@@ -1023,6 +1023,13 @@ fn send_button(root: &Root, p: Palette, cx: &mut Context<Root>) -> Stateful<Div>
 
 fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div> {
     let p = root.palette;
+    if let Some(host) = root.watching_host() {
+        return Some(
+            ui::role(div(), Role::Hint, &p)
+                .py_3()
+                .child(format!("Watching {host}")),
+        );
+    }
     root.chat.key.as_ref()?;
     if root.chat.closed.is_some() {
         return closed_bar(root, p, cx);
@@ -1117,7 +1124,7 @@ fn composer(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<Div>
 pub(crate) fn render(root: &Root, window: &Window, cx: &mut Context<Root>) -> Div {
     // The start view: an empty pane holds the launch composer, the recent
     // workspaces and the hint row, not a bare "no session" line.
-    if crate::start::visible(root) {
+    if crate::start::visible(root) && root.watching_host().is_none() {
         let mut out = crate::start::render(root, window, cx);
         if let Some(s) = sheet(root, cx) {
             out = out.child(s);

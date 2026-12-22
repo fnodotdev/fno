@@ -14,6 +14,9 @@ use super::window::{Root, ShowHosts};
 /// The step's state while it shows: the line under the join command.
 pub(super) struct HostsState {
     pub note: Option<String>,
+    pub field: ui::LineField,
+    pub generation: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub pairing: bool,
 }
 
 /// The join line a new machine runs: point its store at the fleet's
@@ -93,6 +96,68 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
             )
             .child(ui::kbd("esc", &p)),
     );
+    panel = panel.child(
+        ui::clickable(
+            div()
+                .id("this-mac")
+                .py_2()
+                .child(ui::text("This Mac", Role::Name, &p)),
+            &p,
+        )
+        .on_click(cx.listener(|root, _, _, cx| {
+            root.close_hosts(cx);
+            root.switch_target(
+                crate::link::Target::Local {
+                    session: "default".into(),
+                },
+                cx,
+            );
+        })),
+    );
+    match host_store().load() {
+        Ok(hosts) => {
+            for host in hosts {
+                let picked = host.clone();
+                panel = panel.child(
+                    ui::clickable(
+                        div()
+                            .id(SharedString::from(format!("paired-{}", host.name)))
+                            .py_2()
+                            .child(ui::text(format!("{} · paired", host.name), Role::Name, &p)),
+                        &p,
+                    )
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        root.close_hosts(cx);
+                        root.switch_target(
+                            crate::link::Target::Remote {
+                                session: picked.session.clone(),
+                                host: picked.clone(),
+                            },
+                            cx,
+                        );
+                    })),
+                );
+            }
+        }
+        Err(e) => panel = panel.child(ui::text(e.to_string(), Role::Hint, &p)),
+    }
+    panel =
+        panel
+            .child(ui::text(
+                "Run fno config remote pair on the other Mac, then paste its link and press Enter.",
+                Role::Hint,
+                &p,
+            ))
+            .child(ui::role(div(), Role::Body, &p).py_2().child(
+                if state.field.text().is_empty() {
+                    "Paste pairing link ▏"
+                } else {
+                    "Pairing link entered ▏"
+                },
+            ));
+    if let Some(note) = &state.note {
+        panel = panel.child(ui::text(note.clone(), Role::Hint, &p));
+    }
     panel = panel.child(ui::role(div(), Role::Label, &p).pt(px(8.0)).child("Fleet"));
     let machines = root
         .board
@@ -211,8 +276,8 @@ impl Root {
         _: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        if self.hosts.take().is_some() {
-            cx.notify();
+        if self.hosts.is_some() {
+            self.close_hosts(cx);
             return;
         }
         self.open_hosts(cx);
@@ -225,22 +290,51 @@ impl Root {
         self.sheet = false;
         self.goto = None;
         self.settings = None;
-        self.hosts = Some(HostsState { note: None });
+        self.close_hosts(cx);
+        self.hosts = Some(HostsState {
+            note: None,
+            field: ui::LineField::new(4096),
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pairing: false,
+        });
         cx.notify();
     }
 
     pub(super) fn close_hosts(&mut self, cx: &mut Context<Self>) {
-        self.hosts = None;
+        if let Some(state) = self.hosts.take() {
+            state
+                .generation
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         cx.notify();
     }
 
     /// The connect-a-host step's keys: esc closes it; anything else falls
     /// through to the shortcuts. True consumes the key.
     pub(super) fn hosts_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
-        if self.hosts.is_none() || key.key != "escape" {
+        if self.hosts.is_none() {
             return false;
         }
-        self.hosts = None;
+        if key.key == "escape" {
+            self.close_hosts(cx);
+        } else if key.cmd && key.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                self.hosts
+                    .as_mut()
+                    .unwrap()
+                    .field
+                    .edit("", Some(text.trim()));
+            }
+        } else if key.key == "enter" {
+            let text = self.hosts.as_ref().unwrap().field.text().to_string();
+            self.pair_host(text, cx);
+        } else if !self.hosts.as_ref().unwrap().pairing {
+            self.hosts
+                .as_mut()
+                .unwrap()
+                .field
+                .edit(key.key, key.key_char);
+        }
         cx.stop_propagation();
         cx.notify();
         true
@@ -281,5 +375,90 @@ mod tests {
         let bare = serde_json::json!({"store": {}});
         assert_eq!(join_line(Some(&bare)), None);
         assert_eq!(join_line(None), None);
+    }
+}
+
+pub(crate) fn host_store() -> fno::app_api::gateway_dial::HostStore {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    fno::app_api::gateway_dial::HostStore::new(
+        home.join("Library/Application Support/fno-app/remote-hosts.json"),
+    )
+}
+
+impl Root {
+    fn pair_host(&mut self, text: String, cx: &mut Context<Self>) {
+        use fno::app_api::gateway_dial as gateway;
+        let Some(state) = self.hosts.as_mut() else {
+            return;
+        };
+        if state.pairing {
+            return;
+        }
+        let offer = match gateway::parse_offer(&text) {
+            Ok(offer) if !offer.path.is_empty() && offer.expires_at > gateway::now_unix() => offer,
+            _ => {
+                state.note = Some(
+                    "The pairing link is invalid, expired, or does not name a gateway.".into(),
+                );
+                return;
+            }
+        };
+        state.pairing = true;
+        state.field.clear();
+        state.note = Some("Connecting…".into());
+        let cancel = state.generation.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let cancelled = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(code) = rx.recv().await {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) { break; }
+                this.update(cx, |root, cx| {
+                    if let Some(state) = root.hosts.as_mut().filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancelled)) {
+                        state.note = Some(format!("{code} · Check that the other Mac shows this code, then answer y there"));
+                        cx.notify();
+                    }
+                }).ok();
+            }
+        }).detach();
+        cx.spawn(async move |this, cx| {
+            let worker_cancel = cancel.clone();
+            let result = cx.background_executor().spawn(async move {
+                let pair = || -> Result<gateway::PairedHost, String> {
+                    let key = gateway::generate_keypair().map_err(|e| e.to_string())?;
+                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+                    let claim = offer.claim("fno-app");
+                    rt.block_on(async {
+                        let dial = gateway::dial_with_code(gateway::Endpoint { host: &offer.host, port: offer.port, path: &offer.path, session: "default" }, &key, &offer.daemon_public, &claim, &fno::proto::ClientMsg::Detach, |code| { let _ = tx.send(code.into()); });
+                        tokio::pin!(dial);
+                        loop {
+                            tokio::select! {
+                                result = &mut dial => { result.map_err(|e| e.to_string())?; break; }
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                                    if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
+                                }
+                            }
+                        }
+                        Ok::<(), String>(())
+                    })?;
+                    let host = gateway::PairedHost { name: offer.host.clone(), host: offer.host, port: offer.port, path: offer.path, gateway_public: offer.daemon_public, device_private: key.private, session: "default".into(), paired_at: gateway::now_unix() };
+                    if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
+                    host_store().upsert(host.clone()).map_err(|e| e.to_string())?;
+                    Ok(host)
+                };
+                pair()
+            }).await;
+            this.update(cx, |root, cx| {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) { return; }
+                let Some(state) = root.hosts.as_mut().filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancel)) else { return; };
+                state.pairing = false;
+                match result {
+                    Ok(host) => { root.close_hosts(cx); root.switch_target(crate::link::Target::Remote { session: host.session.clone(), host }, cx); }
+                    Err(reason) => state.note = Some(reason),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 }
