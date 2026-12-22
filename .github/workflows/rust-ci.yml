@@ -382,6 +382,16 @@ jobs:
           for view in composer-empty composer-complete composer-source-branch bell-wide feed-detail question-detail review-diff review-panel decisions bell-audit bell-decisions bell-audit-tab needs-input needs-input-pulse-on needs-input-pulse-off keys keys-tags; do
             bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-light.png" --format png --view "$view" --theme light --size 200x56 --fit
           done
+          # One live-to-exited pair chat from each side: fmail-demo-15 opens on
+          # migrator (exited), fmail-demo-16 on wren (live). Both sides list it
+          # on the same tab.
+          for theme in dark light; do
+            for m in 15 16; do
+              for view in messages-chats messages-archive; do
+                bash scripts/ops/mux-demo-snapshot.sh --out "shots/${view}-pair-m${m}-${theme}.png" --format png --view "$view" --message "fmail-demo-${m}" --theme "$theme" --size 200x56 --fit
+              done
+            done
+          done
           # The review's gutter narrows below 80 columns: shoot it at the edge.
           bash scripts/ops/mux-demo-snapshot.sh --out shots/review-diff-80x24.png --format png --view review-diff --size 80x24 --fit
           # The whole mux with no view open: the card sideline at two widths.
