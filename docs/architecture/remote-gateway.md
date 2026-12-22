@@ -7,10 +7,10 @@ Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow
 ## Set it up
 
 1. Run `fno config remote enable`. It checks Tailscale, installs the gateway as a launchd agent, routes `/gateway` to it and dials it once. A second run changes nothing on a healthy machine and repairs a broken one.
-2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes, so the command refuses to print it to a pipe. `--grant` and `--scope` narrow what the device gets.
-3. Read `fno config remote status` when a device cannot connect. It names the broken step and the command that fixes it.
+2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes. The command refuses to print it to a pipe. `--grant` and `--scope` narrow what the device gets.
+3. When a device cannot connect, read `fno config remote status`. It names the broken step and the command that fixes it.
 
-`fno config remote devices` lists each device with its grant, its scope and when it was last seen. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
+`fno config remote devices` lists each device with its grant, its scope and its last contact. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
 
 On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init system, then run `enable` for the route.
 
@@ -77,7 +77,7 @@ A phone the old door paired holds no capability. It keeps the door's four reads,
 | `degraded` | The gateway runs and a device cannot reach it: no route, no HTTPS certificate or no tailnet name |
 | `failed` | The gateway is not running, or Tailscale does not answer |
 
-`status` reads all of this live and stores none of it. When `enable` finds an ntfy sink whose `view_base_url` still names this machine's old tailnet name, it rewrites the host to the live one. It refuses to write a loopback name, which would send a phone to itself.
+`status` reads all of this live and stores none of it. When `enable` finds an ntfy sink whose `view_base_url` still names this machine's old tailnet name, it rewrites the host to the live one. It refuses to write a loopback name, because that sends a phone to itself.
 
 ## Files
 
