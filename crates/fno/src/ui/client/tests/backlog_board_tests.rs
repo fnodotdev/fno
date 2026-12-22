@@ -984,7 +984,22 @@ fn facet_rows() {
         "{lines:?}"
     );
 
-    let b = board_with(board_inputs());
+    assert!(lines.iter().any(|l| l.text.contains("Project: any")));
+
+    let mut inputs = board_inputs();
+    inputs.scope = crate::backlog_view::parse_board_scope("fno");
+    let mut scoped = board_with(inputs);
+    let bar = |b: &BoardView| filter_bar_lines(b, b.body.as_ref().unwrap(), 120);
+    let lines = bar(&scoped);
+    assert!(lines.iter().any(|l| l.text.contains("Scope: fno + unscoped")));
+    assert!(!lines.iter().any(|l| l.text.contains("Project: any")));
+
+    scoped.query.sets.insert("project", vec!["other".into()]);
+    rederive(&mut scoped);
+    let lines = bar(&scoped);
+    assert!(lines.iter().any(|l| l.text.contains("Project: other")));
+    assert!(!lines.iter().any(|l| l.text.contains("Scope:")));
+
     let names: Vec<&str> = visible_facets(b.body.as_ref().unwrap())
         .into_iter()
         .map(|(_, name)| name)
