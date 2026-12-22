@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
+    let _root = crate::paths::DeclaredRoot::declare("unbound-worker");
     let dir = tempfile::tempdir().unwrap();
     let registry = dir.path().join("registry.json");
     let graph = dir.path().join("graph.json");
@@ -32,8 +33,8 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         .contains("fno do target start node-1234"));
     assert!(reason("stranger", dir.path()).is_none());
     assert!(reason("worker", &dir.path().join("elsewhere")).is_none());
-    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
-    let manifest = dir.path().join(".fno/target-state.md");
+    let manifest = crate::state_path::resolve("target-state", dir.path()).unwrap();
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
     std::fs::write(&manifest, "harness_session_id: replacement\n").unwrap();
     assert!(reason("worker", dir.path()).is_none());
     std::fs::remove_file(manifest).unwrap();
