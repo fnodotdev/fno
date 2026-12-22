@@ -142,7 +142,8 @@ struct HandlerJson {
     proxy: String,
 }
 
-fn parse_status(json: &[u8]) -> Result<TailnetStatus, TailnetError> {
+/// Read one `tailscale status --json` answer.
+pub(crate) fn parse_status(json: &[u8]) -> Result<TailnetStatus, TailnetError> {
     let parsed: StatusJson = serde_json::from_slice(json)?;
     let users = parsed.users.unwrap_or_default();
     let login = parsed

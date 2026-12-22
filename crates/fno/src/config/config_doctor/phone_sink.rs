@@ -6,7 +6,6 @@
 
 use crate::remote::tailnet::Tailnet;
 use crate::trusted_config::{Rows, TrustedFile, TrustedKey};
-use serde_json::Value;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -127,17 +126,6 @@ fn host_of(url: &str) -> Option<&str> {
     Some(after.split('/').next().unwrap_or(""))
 }
 
-/// The DNS name a `tailscale status --json` payload carries: `Self.DNSName`
-/// with the trailing dot stripped. None when absent. Shared with the UI's
-/// add-host example, which shows this machine's real tailnet name.
-pub(crate) fn tailscale_dns_name_of(status_json: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(status_json).ok()?;
-    v.get("Self")?
-        .get("DNSName")?
-        .as_str()
-        .map(|s| s.trim_end_matches('.').to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,18 +156,5 @@ mod tests {
             Some("demo-box.ts.net:8443")
         );
         assert_eq!(host_of("no-scheme"), None);
-    }
-
-    // The DNS-name read: Self.DNSName with the trailing dot stripped, and
-    // None when the payload holds no name.
-    #[test]
-    fn tailscale_dns_name_strips_the_dot() {
-        let payload = r#"{"Self":{"DNSName":"demo-box.example.ts.net.","Online":true}}"#;
-        assert_eq!(
-            tailscale_dns_name_of(payload),
-            Some("demo-box.example.ts.net".to_string())
-        );
-        assert_eq!(tailscale_dns_name_of(r#"{"Self":{}}"#), None);
-        assert_eq!(tailscale_dns_name_of("not json"), None);
     }
 }
