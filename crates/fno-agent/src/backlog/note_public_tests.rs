@@ -57,3 +57,37 @@ fn the_role_walk_stops_at_the_first_scope_with_a_live_role() {
     let names: Vec<&str> = found.recipients.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["epic-lead"]);
 }
+
+#[test]
+fn archived_id_and_slug_append_without_restoring_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    graph_store::seed_rows(
+        &graph,
+        &[json!({
+            "id": "t-archived", "slug": "archived-node", "title": "Archived node",
+            "type": "feature", "status": "done", "priority": "p2",
+            "archived_at": "2026-10-10T09:01:00Z"
+        })],
+    )
+    .unwrap();
+    for token in ["t-archived", "archived-node"] {
+        let entry = live_entry(&graph, token)
+            .unwrap()
+            .expect("archived node resolves");
+        assert_eq!(
+            super::super::note_cli::write_public(
+                &graph,
+                &entry,
+                format!("note via {token}"),
+                None,
+                None,
+                true,
+            ),
+            0
+        );
+    }
+    let rows = graph_store::read_rows(&graph).unwrap();
+    assert_eq!(rows[0]["progress_notes"].as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["archived_at"], "2026-10-10T09:01:00Z");
+}
