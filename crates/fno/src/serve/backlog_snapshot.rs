@@ -290,7 +290,7 @@ fn render_request_within_locks(
             .scope
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "all");
-        match render_one_indexed(
+        match render_one(
             &inputs,
             &node_index,
             scope,
@@ -349,27 +349,7 @@ fn cap_sessions(view: &mut Value) {
 /// Render one target's page from the gathered inputs. A failed source read
 /// refuses the target (the caller leaves the last good page byte-unchanged,
 /// the Python renderer's rule).
-#[cfg(test)]
 fn render_one(
-    inputs: &backlog_model::Inputs,
-    scope: Option<&str>,
-    vault: Option<&str>,
-    leads_at: Option<u64>,
-    public: bool,
-    requests: Option<&PublicRequests>,
-) -> Result<(String, usize), String> {
-    render_one_indexed(
-        inputs,
-        &backlog_model::NodeIndex::new(inputs),
-        scope,
-        vault,
-        leads_at,
-        public,
-        requests,
-    )
-}
-
-fn render_one_indexed(
     inputs: &backlog_model::Inputs,
     node_index: &backlog_model::NodeIndex<'_>,
     scope: Option<&str>,
@@ -983,7 +963,16 @@ mod tests {
             read_at: 1790856000,
             ..Default::default()
         };
-        let (page, count) = render_one(&inputs, None, None, None, false, None).unwrap();
+        let (page, count) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(count, 2);
         let marker = "id=\"fno-snapshot\">";
         let start = page.find(marker).unwrap() + marker.len();
@@ -1098,12 +1087,30 @@ mod tests {
         assert_eq!(ids, vec!["x-1", "x-ext-pub"]);
 
         let inputs = inputs_from_rows(selected);
-        let (private, _) = render_one(&inputs, None, None, None, false, None).unwrap();
+        let (private, _) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(
             private.contains("fno agent registry adopt 9b1c2d3e-0000-4000-8000-00000000leak"),
             "the private page carries the recovery command"
         );
-        let (page, count) = render_one(&inputs, None, None, None, true, None).unwrap();
+        let (page, count) = render_one(
+            &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
+            None,
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
         assert_eq!(count, 2, "the published external row renders beside x-1");
         assert!(page.contains("Public thing"), "{page}");
         for secret in [
@@ -1163,6 +1170,7 @@ mod tests {
         );
         let (page_with_requests, _) = render_one(
             &inputs,
+            &backlog_model::NodeIndex::new(&inputs),
             None,
             None,
             None,
