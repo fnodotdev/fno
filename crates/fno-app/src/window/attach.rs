@@ -11,6 +11,10 @@ impl Root {
         prewarmed: Option<crate::link::WarmedLink>,
         cx: &mut Context<Self>,
     ) {
+        if root.watching_host().is_some() {
+            root.dial_target(cx);
+            return;
+        }
         match prewarmed {
             Some(warm) => {
                 root.link = Some(warm.link);
@@ -179,6 +183,15 @@ pub(super) fn remote_action_allowed(action: &Action) -> bool {
 }
 
 impl Root {
+    pub(super) fn refuse_remote_action(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.watching_host().is_some() {
+            self.say("This app only watches the remote host.".into(), cx);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn watching_host(&self) -> Option<&str> {
         self.target.remote_name()
     }
