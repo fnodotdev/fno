@@ -623,8 +623,8 @@ pub struct Arm {
 }
 
 /// The wait before a failed daily pass retries: five minutes, doubling per
-/// consecutive failure to a six-hour cap. A pass that cannot succeed (no repo
-/// from the daemon's cwd, a missing file) re-read every transcript every five
+/// consecutive failure to a six-hour cap. A pass that cannot succeed (no
+/// configured repo root, a missing file) re-reads every transcript every five
 /// minutes, all day.
 fn retry_delay(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((300u64 << failures.min(7)).min(6 * 3600))

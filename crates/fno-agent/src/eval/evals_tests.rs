@@ -59,6 +59,8 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
     assert!(!outside.path().join(".git").exists());
     let pinned = PathBuf::from("/pinned");
     let workspace = outside.path().to_path_buf();
+    let configured = tempfile::tempdir().unwrap();
+    assert_ne!(outside.path(), configured.path());
     assert_eq!(
         super::daemon_repo_root_from(Some(pinned.clone()), Some(workspace.clone())),
         Ok(pinned)
@@ -78,7 +80,7 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
     ])
     .current_dir(outside.path())
     .env(CHILD, "1")
-    .env("FNO_REPO_ROOT", &workspace);
+    .env("FNO_REPO_ROOT", configured.path());
     let output = crate::bounded_cmd::output_with_timeout_result(cmd, 60).unwrap();
     assert!(
         output.status.success(),
