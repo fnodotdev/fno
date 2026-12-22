@@ -72,6 +72,7 @@ pub struct Account {
     /// route or a base URL). None reads as the harness default.
     #[serde(default)]
     pub provider: Option<String>,
+    #[serde(default)]
     pub model: String,
     /// The email the saved login proved at sign-in. The row masks it.
     #[serde(default)]
@@ -240,6 +241,8 @@ pub struct Wizard {
     pub pick: usize,
     /// A catalog provider picked for a key (`AddKind::Provider`).
     pub provider: Option<String>,
+    /// The catalog model selected for that provider.
+    pub model: String,
     /// A local server picked for a base URL (`AddKind::Provider`).
     pub local: Option<crate::provider_picker::LocalServer>,
     pub base_url: String,
@@ -357,28 +360,34 @@ impl ConnectionsView {
     /// the catalog's first key env, and a route that names the provider so
     /// the card groups the row. The route model is the catalog's first id.
     fn catalog_key_argv(&self, w: &Wizard, provider: &str) -> Result<Vec<String>, String> {
-        let cp = self.catalog.as_ref().and_then(|c| c.get(provider));
-        let env = cp
-            .and_then(|cp| cp.env.first().cloned())
+        let env = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.get(provider))
+            .and_then(|catalog_provider| catalog_provider.env.first().cloned())
             .unwrap_or_default();
-        let model = w.model.clone();
         let item = write_api_key(&w.id, &env, &w.api_key)?;
-        Ok(vec![
-            "config".into(),
-            "accounts".into(),
-            "add".into(),
-            w.id.clone(),
-            "--harness".into(),
-            "opencode".into(),
-            "--auth".into(),
-            "api_key".into(),
-            "--force".into(),
-            "--route".into(),
-            format!("{provider}/{model}"),
-            "--env".into(),
-            format!("{env}=${{KEYCHAIN:{item}}}"),
-        ])
+        Ok(catalog_key_argv(w, provider, &env, &item))
     }
+}
+
+fn catalog_key_argv(w: &Wizard, provider: &str, env: &str, item: &str) -> Vec<String> {
+    let model = &w.model;
+    vec![
+        "config".into(),
+        "accounts".into(),
+        "add".into(),
+        w.id.clone(),
+        "--harness".into(),
+        "opencode".into(),
+        "--auth".into(),
+        "api_key".into(),
+        "--force".into(),
+        "--route".into(),
+        format!("{provider}/{model}"),
+        "--env".into(),
+        format!("{env}=${{KEYCHAIN:{item}}}"),
+    ]
 }
 
 /// The model ids a local server reports, read with a short-bound curl. An
@@ -1228,12 +1237,7 @@ impl ConnectionsView {
         };
         if acct.auth == "api_key" {
             let id = acct.id.clone();
-            let provider = acct
-                .route
-                .as_deref()
-                .and_then(|route| route.split_once('/'))
-                .map(|(provider, _)| provider.to_string())
-                .filter(|provider| provider != "zai");
+            let provider = acct.provider.clone().filter(|provider| provider != "zai");
             self.wizard = Some(Wizard {
                 step: WizardStep::ApiKey,
                 id,
@@ -1856,12 +1860,10 @@ impl ConnectionsView {
                     );
                 self.push_spans(out, line);
             }
-            if let Some((integration, label)) =
-                self.opencode_logins.iter().find(|(integration, _)| {
-                    (integration == "opencode-go" && key == "opencode-go")
-                        || (integration == "opencode" && key == "opencode")
-                })
-            {
+            if let Some((_, label)) = self.opencode_logins.iter().find(|(integration, _)| {
+                (integration == "opencode-go" && key == "opencode-go")
+                    || (integration == "opencode" && key == "opencode")
+            }) {
                 if self.nav_sel == Some(nav_index) {
                     self.cursor_row.set(Some(out.len()));
                 }
@@ -2968,6 +2970,10 @@ mod tests {
     #[test]
     fn opencode_system_default_row_opens_its_integration_login() {
         let mut view = ConnectionsView::new();
+        view.apply_read(ReadOutcome::Ok {
+            accounts: Vec::new(),
+            combos: Vec::new(),
+        });
         view.apply_read(ReadOutcome::UsageLogins(
             Vec::new(),
             vec![("opencode-go".into(), "OpenCode Go".into())],
@@ -3389,9 +3395,14 @@ mod tests {
     fn nav_rows() {
         let mut v = ready_view();
         assert_eq!(v.on_key(b'j'), ConnIntent::Redraw);
-        assert_eq!(v.acct_sel, 1);
+        assert_eq!(v.selected_provider().as_deref(), Some("anthropic"));
+        assert_eq!(v.on_key(b'j'), ConnIntent::Redraw);
+        assert_eq!(
+            v.selected_account().map(|account| account.id.as_str()),
+            Some("ccm")
+        );
         assert_eq!(v.on_key(b'k'), ConnIntent::Redraw);
-        assert_eq!(v.acct_sel, 0);
+        assert_eq!(v.selected_provider().as_deref(), Some("anthropic"));
         // at the top edge, k is a bell (no wrap)
         assert_eq!(v.on_key(b'k'), ConnIntent::Bell);
         assert_eq!(v.on_key(b'\t'), ConnIntent::Redraw);
@@ -3465,11 +3476,11 @@ mod tests {
         );
         assert_eq!(
             action_result(&argv, true, b"").msg,
-            "config accounts use ok"
+            "account action completed"
         );
         assert_eq!(
             action_result(&argv, true, b"a note\n").msg,
-            "config accounts use ok"
+            "account action completed"
         );
     }
 
@@ -3631,28 +3642,33 @@ mod tests {
         type_str(&mut v, "xai");
         v.on_key(b'\r'); // provider -> name (prefilled with the provider id)
         assert_eq!(v.wizard.as_ref().unwrap().id, "xai");
-        v.on_key(b'\r'); // name -> key, the kind step is skipped
+        v.on_key(b'\r'); // name -> model
+        assert_eq!(v.wizard.as_ref().unwrap().step, WizardStep::Model);
+        v.on_key(b'\r'); // select the catalog model
         assert_eq!(v.wizard.as_ref().unwrap().step, WizardStep::ApiKey);
-        type_str(&mut v, "k1");
-        match v.on_key(b'\r') {
-            ConnIntent::Run(argv) => {
-                assert_eq!(
-                    argv[3..],
-                    [
-                        "xai",
-                        "--harness",
-                        "opencode",
-                        "--auth",
-                        "api_key",
-                        "--route",
-                        "xai/grok-4",
-                        "--env",
-                        "XAI_API_KEY=k1"
-                    ]
-                );
-            }
-            _ => panic!("expected a Run intent"),
-        }
+        v.wizard.as_mut().unwrap().api_key = "k1".into();
+        let argv = catalog_key_argv(
+            v.wizard.as_ref().unwrap(),
+            "xai",
+            "XAI_API_KEY",
+            "test-item",
+        );
+        assert_eq!(
+            argv[3..],
+            [
+                "xai",
+                "--harness",
+                "opencode",
+                "--auth",
+                "api_key",
+                "--force",
+                "--route",
+                "xai/grok-4",
+                "--env",
+                "XAI_API_KEY=${KEYCHAIN:test-item}"
+            ]
+        );
+        assert!(!argv.iter().any(|arg| arg == "k1"));
 
         let mut v = ready_view();
         v.on_key(b'a');
