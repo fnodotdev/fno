@@ -1159,7 +1159,7 @@ fn ci_tier_hold_suppresses_no_progress_until_the_keeper_wakes() {
     make_script(
         mock._dir.path(),
         "git",
-        r#"case "$*" in *merge-base*) exit 1 ;; *status*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
+        r#"case "$*" in *merge-base*) exit 1 ;; status*|diff*|ls-files*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
     );
     let now_text = now.to_rfc3339();
     let args = [
@@ -2495,7 +2495,7 @@ exit 1
     let git = make_script(
         dir.path(),
         "git",
-        r#"echo "deadbeefdeadbeefdeadbeefdeadbeef00000012""#,
+        r#"case "$*" in status*|diff*|ls-files*) exit 0 ;; *) echo "deadbeefdeadbeefdeadbeefdeadbeef00000012" ;; esac"#,
     );
 
     let args = [
