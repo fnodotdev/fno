@@ -313,6 +313,7 @@ const FIELD_POLICY: &[(&str, Policy)] = &[
 /// itself is runtime code, so the list stays test-only.
 #[cfg(test)]
 const MODEL_EXTRA_KEYS: &[&str] = &[
+    "current_wave",
     "dispatch_command",
     "dispatch_brief",
     "model",
