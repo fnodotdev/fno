@@ -7,12 +7,17 @@ Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow
 ## Set it up
 
 1. Run `fno config remote enable`. It checks Tailscale, installs the gateway as a launchd agent, routes `/gateway` to it and dials it once. A second run changes nothing on a healthy machine and repairs a broken one.
-2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes. The command refuses to print it to a pipe. `--grant` and `--scope` narrow what the device gets.
-3. When a device cannot connect, read `fno config remote status`. It names the broken step and the command that fixes it.
+2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes. The command needs a terminal on stdin and stdout and refuses an agent harness. `--grant` and `--scope` narrow what the device gets.
+3. Keep `pair` open. Compare the six-digit code on the device with the code in the terminal. Read the capabilities and scopes. The device name is unverified. Answer `y` only for the device you intend to pair. Enter or `n` refuses the request. The command discards input typed before the prompt and prints the result after confirmation. No device or new grant is stored before confirmation.
+4. When a device cannot connect, read `fno config remote status`. It names the broken step and the command that fixes it.
 
-`fno config remote devices` lists each device with its grant, its scope and its last contact. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
+`fno config remote devices` lists each device with its live grant, its scope and its last contact. It marks unconfirmed records. Stored capabilities beyond the live grant do not appear as available. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
 
 On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init system, then run `enable` for the route.
+
+A refused, cancelled or expired request grants nothing. A second device cannot take over a pending offer. The third reconnect from the first device closes the offer. Start `fno config remote pair` again to make a new offer.
+
+The `terminal` capability permits arbitrary typing, including answers to prompts. The confirmation prompt names this risk. This release still routes no writes.
 
 ## How it is built
 
@@ -26,7 +31,9 @@ The code sits in `crates/fno/src/serve/gateway.rs` (the listener and the checks)
 
 The device opens a WebSocket. Each binary message holds one Noise message with a 4-byte little-endian length in front. The handshake and the framing inside it are the door's, described in [the remote door](remote-door.md#the-wire).
 
-After the handshake the device sends one hello:
+A gateway pairing handshake remains pending until the owner confirms. Both ends display a six-digit code derived from the completed Noise handshake. The gateway sends WebSocket pings during this wait and ends it by the offer expiry. Pending requests stay in the offer row, outside the paired-device list.
+
+After confirmation, the device sends one hello:
 
 ```json
 {"proto": 1, "build": "0.0.23", "target": {"Mux": {"session": "main", "first": {"Attach": {"proto": 139, "build": "0.0.23", "rows": 0, "cols": 0, "cwd": ""}}}}}
@@ -59,7 +66,13 @@ A mux session can hold panes of many projects, so a project or folder scope does
 
 The gateway reads the store again on each message a device sends, and every 5 seconds while it only streams. A revoke or a narrower grant therefore reaches an open session.
 
+A gateway record from before owner confirmation has no confirmation mark. If that record includes `observe`, its live grant keeps only `observe`. Otherwise, its live grant has no capabilities. Other stored capabilities do not become active. Pair the device again and confirm it to replace its grant. Until confirmation, an existing device keeps its current live grant.
+
 A phone the old door paired holds no capability. It keeps the door's four reads, and the gateway refuses it. Pair it again to give it a grant. The door in turn refuses a gateway device whose scope is not `*`, because both listeners share one store.
+
+The old door refuses any offer that carries a gateway grant. It leaves that offer available to the gateway. Door offers without a gateway grant keep their existing read-only pairing flow.
+
+These checks do not protect against a process running as the same operating-system user. That process can edit the store or use local sockets.
 
 ## The audit trail
 

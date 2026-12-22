@@ -121,9 +121,17 @@ impl World {
         };
         let ticket = pairing::new_offer(&self.home, at, 600, pairing::now_unix()).unwrap();
         let offer = pairing::parse_offer(&ticket.url).unwrap();
+        let key = channel::generate_keypair().unwrap();
+        let id = pairing::device_id(&key.public);
+        assert!(matches!(
+            pairing::prepare(&self.home, &key.public, &offer.claim("test")).unwrap(),
+            pairing::Admission::Pending { .. }
+        ));
+        assert!(pairing::record_code(&self.home, &ticket.offer, &id, 0, "123456").unwrap());
+        assert!(pairing::confirm(&self.home, &ticket.offer, &id, "123456").unwrap());
         Device {
             port: self.port,
-            key: channel::generate_keypair().unwrap(),
+            key,
             gateway: offer.daemon_public,
             claim: offer.claim("test"),
         }
@@ -428,6 +436,7 @@ async fn the_gateway_refuses_strangers_and_narrow_scopes() {
     let watch = attach(PROTO_VERSION, 0, 0, w.scratch.home_cwd());
 
     let mut stranger = w.device("*");
+    stranger.key = channel::generate_keypair().unwrap();
     stranger.claim.clear();
     match stranger.open(mux(&watch)).await {
         Err(LinkError::Channel(ChannelError::Refused(reason))) => {

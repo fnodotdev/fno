@@ -188,9 +188,21 @@ impl Noise {
 pub struct Channel<S> {
     stream: S,
     noise: Noise,
+    code: String,
+    pending: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
+    pub fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub fn pairing_code(&self) -> &str {
+        &self.code
+    }
+    pub fn stream_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
     /// Seal one frame body and send it.
     pub async fn send(&mut self, body: &[u8]) -> Result<(), ChannelError> {
         self.noise.seal(&mut self.stream, body).await
@@ -252,16 +264,27 @@ impl<S: AsyncWrite> Sender<S> {
 struct Verdict {
     ok: bool,
     #[serde(default)]
+    pending: bool,
+    #[serde(default)]
     reason: Option<String>,
 }
 
 /// The door's msg2 payload: accept, or a refusal reason the device shows.
-fn verdict_payload(refusal: Option<&Rejection>) -> Vec<u8> {
+fn verdict_payload(refusal: Option<&Rejection>, pending: bool) -> Vec<u8> {
     let v = match refusal {
-        None => json!({"ok": true}),
+        None => json!({"ok": true, "pending": pending}),
         Some(r) => json!({"ok": false, "reason": r.0}),
     };
     v.to_string().into_bytes()
+}
+
+fn pairing_code(hash: &[u8]) -> String {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"fno-remote-pairing-code/1");
+    digest.update(hash);
+    let bytes = digest.finalize();
+    let n = u32::from_be_bytes(bytes.as_bytes()[..4].try_into().expect("four bytes"));
+    format!("{:06}", n % 1_000_000)
 }
 
 /// Device side: open a session to the door at the other end of `stream`.
@@ -292,6 +315,8 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
     }
     Ok(Channel {
         stream,
+        pending: verdict.pending,
+        code: pairing_code(hs.get_handshake_hash()),
         noise: Noise::new(hs.into_transport_mode()?),
     })
 }
@@ -301,13 +326,28 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
 /// msg2 (sealed to that device alone) so the device can show the reason,
 /// then the session ends.
 pub async fn respond<S, T, F>(
-    mut stream: S,
+    stream: S,
     daemon: &Keypair,
     authorize: F,
 ) -> Result<(Channel<S>, T), ChannelError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     F: FnOnce(&[u8; KEY_LEN], &[u8]) -> Result<T, Rejection>,
+{
+    respond_pending(stream, daemon, |key, claim| {
+        authorize(key, claim).map(|t| (t, false))
+    })
+    .await
+}
+
+pub async fn respond_pending<S, T, F>(
+    mut stream: S,
+    daemon: &Keypair,
+    authorize: F,
+) -> Result<(Channel<S>, T), ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(&[u8; KEY_LEN], &[u8]) -> Result<(T, bool), Rejection>,
 {
     let mut hs = Builder::new(params())
         .local_private_key(&daemon.private)?
@@ -322,12 +362,15 @@ where
         .ok_or(ChannelError::NoStaticKey)?;
     let outcome = authorize(&remote, upto(&claim, n)?);
     let mut out = vec![0u8; NOISE_MAX];
-    let m = hs.write_message(&verdict_payload(outcome.as_ref().err()), &mut out)?;
+    let pending = outcome.as_ref().is_ok_and(|(_, pending)| *pending);
+    let m = hs.write_message(&verdict_payload(outcome.as_ref().err(), pending), &mut out)?;
     write_msg(&mut stream, upto(&out, m)?).await?;
     match outcome {
-        Ok(t) => Ok((
+        Ok((t, _)) => Ok((
             Channel {
                 stream,
+                pending,
+                code: pairing_code(hs.get_handshake_hash()),
                 noise: Noise::new(hs.into_transport_mode()?),
             },
             t,

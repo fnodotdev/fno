@@ -190,6 +190,8 @@ pub struct Device {
     pub scopes: Vec<Scope>,
     #[serde(default)]
     pub transport: Transport,
+    #[serde(default)]
+    pub confirmed: bool,
     pub paired_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_at: Option<u64>,
@@ -198,6 +200,14 @@ pub struct Device {
 }
 
 impl Device {
+    /// Filter stored grants for display or admission without changing contact timestamps.
+    pub fn live(mut self) -> Self {
+        if !self.confirmed {
+            self.capabilities.retain(|cap| *cap == Capability::Observe);
+        }
+        self
+    }
+
     /// Take the grant of the offer this device just redeemed. A door offer
     /// carries none and leaves the device as it was.
     fn take_grant(&mut self, grant: Option<Grant>) {
@@ -209,10 +219,21 @@ impl Device {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    pub device: Device,
+    pub code: Option<String>,
+    pub attempts: u8,
+}
+
 /// One pairing offer. Only the secret's hash is stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offer {
     pub secret_sha256: String,
+    #[serde(default)]
+    pub pending: Option<Pending>,
+    #[serde(default)]
+    pub approved: Option<(String, u8)>,
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_at: Option<u64>,
@@ -248,6 +269,7 @@ pub enum Refusal {
     Revoked { device: String },
     UnknownDevice { device: String },
     OfferUnknown { device: String },
+    WrongListener { device: String },
     OfferUsed { device: String },
     OfferExpired { device: String },
 }
@@ -261,6 +283,9 @@ impl std::fmt::Display for Refusal {
                     f,
                     "device {device}: not paired and no pairing secret offered"
                 )
+            }
+            Refusal::WrongListener { device } => {
+                write!(f, "device {device}: gateway offers require the gateway")
             }
             Refusal::OfferUnknown { device } => {
                 write!(f, "device {device}: pairing secret matches no offer")
@@ -330,7 +355,7 @@ fn claimed_name(claim: &[u8]) -> Option<String> {
 /// with a live offer's secret. Either way this call consumes the offer. A
 /// revoked key never passes, even with a fresh offer: that device must make
 /// a new key.
-pub fn authorize(
+fn authorize(
     store: &mut DeviceStore,
     key: &[u8; KEY_LEN],
     claim: &[u8],
@@ -358,6 +383,7 @@ pub fn authorize(
         capabilities: Vec::new(),
         scopes: whole_machine(),
         transport: Transport::Door,
+        confirmed: false,
         paired_at: now,
         last_seen_at: None,
         revoked_at: None,
@@ -365,6 +391,193 @@ pub fn authorize(
     device.take_grant(grant);
     store.devices.push(device.clone());
     Ok(device)
+}
+
+/// A gateway handshake may remain unprivileged until the owner decides.
+#[derive(Debug, Clone)]
+pub enum Admission {
+    Paired(Device),
+    Pending {
+        offer: String,
+        device: String,
+        attempt: u8,
+        expires_at: u64,
+    },
+}
+
+pub fn prepare(
+    home: &AgentsHome,
+    key: &[u8; KEY_LEN],
+    claim: &[u8],
+) -> Result<Admission, Rejection> {
+    let now = now_unix();
+    let id = device_id(key);
+    let result = with_store(home, |store| {
+        if store
+            .devices
+            .iter()
+            .any(|d| d.id == id && d.revoked_at.is_some())
+        {
+            return Err("device revoked".to_string());
+        }
+        let parsed = serde_json::from_slice::<PairClaim>(claim).ok();
+        let hash = parsed
+            .and_then(|c| URL_SAFE_NO_PAD.decode(c.pair).ok())
+            .map(|secret| secret_hash(&secret));
+        if let Some(offer) = store
+            .offers
+            .iter_mut()
+            .find(|o| Some(&o.secret_sha256) == hash.as_ref() && o.grant.is_some())
+        {
+            if offer.used_at.is_some() || offer.expires_at <= now {
+                if let Some(device) = store.devices.iter().find(|d| d.id == id) {
+                    return Ok(Admission::Paired(device.clone().live()));
+                }
+                return Err("pairing offer used or expired".to_string());
+            }
+            let attempts = match &offer.pending {
+                Some(p) if p.device.id != id => {
+                    return Err("pairing offer held by another device".to_string())
+                }
+                Some(p) => p.attempts + 1,
+                None => 0,
+            };
+            if attempts >= 3 {
+                offer.used_at = Some(now);
+                offer.pending = None;
+                return Err("pairing reconnect limit reached".to_string());
+            }
+            let grant = offer.grant.as_ref().expect("gateway offer");
+            let device = Device {
+                id: id.clone(),
+                name: claimed_name(claim).unwrap_or_else(|| format!("device-{id}")),
+                public_key: STANDARD.encode(key),
+                capabilities: grant.capabilities.clone(),
+                scopes: grant.scopes.clone(),
+                transport: Transport::Gateway,
+                confirmed: true,
+                paired_at: now,
+                last_seen_at: None,
+                revoked_at: None,
+            };
+            offer.pending = Some(Pending {
+                device,
+                code: None,
+                attempts,
+            });
+            return Ok(Admission::Pending {
+                offer: offer.secret_sha256.clone(),
+                device: id.clone(),
+                attempt: attempts,
+                expires_at: offer.expires_at,
+            });
+        }
+        authorize(store, key, claim, now)
+            .map(|d| Admission::Paired(d.live()))
+            .map_err(|r| r.to_string())
+    })
+    .map_err(|_| Rejection("device store unavailable".into()))?;
+    if let Err(reason) = &result {
+        audit::record(
+            home,
+            &Entry::new(Transport::Gateway, "handshake")
+                .device(&id)
+                .refused(reason),
+        );
+    }
+    result.map_err(Rejection)
+}
+
+pub fn record_code(
+    home: &AgentsHome,
+    hash: &str,
+    id: &str,
+    attempt: u8,
+    code: &str,
+) -> Result<bool, PairError> {
+    with_store(home, |store| {
+        let Some(offer) = store
+            .offers
+            .iter_mut()
+            .find(|o| o.secret_sha256 == hash && o.used_at.is_none() && o.expires_at > now_unix())
+        else {
+            return false;
+        };
+        let Some(pending) = offer
+            .pending
+            .as_mut()
+            .filter(|p| p.device.id == id && p.attempts == attempt && p.code.is_none())
+        else {
+            return false;
+        };
+        pending.code = Some(code.to_string());
+        true
+    })
+}
+
+pub fn confirm(home: &AgentsHome, hash: &str, id: &str, code: &str) -> Result<bool, PairError> {
+    let confirmed =
+        with_store(home, |store| {
+            let Some(offer) = store.offers.iter_mut().find(|o| {
+                o.secret_sha256 == hash && o.used_at.is_none() && o.expires_at > now_unix()
+            }) else {
+                return false;
+            };
+            let Some(pending) = offer
+                .pending
+                .as_ref()
+                .filter(|p| p.device.id == id && p.code.as_deref() == Some(code))
+            else {
+                return false;
+            };
+            if store
+                .devices
+                .iter()
+                .any(|d| d.id == id && d.revoked_at.is_some())
+            {
+                return false;
+            }
+            let mut device = pending.device.clone();
+            if let Some(old) = store.devices.iter().find(|d| d.id == id) {
+                device.name = old.name.clone();
+                device.paired_at = old.paired_at;
+                device.last_seen_at = old.last_seen_at;
+            }
+            offer.approved = Some((id.to_string(), pending.attempts));
+            offer.pending = None;
+            offer.used_at = Some(now_unix());
+            if let Some(old) = store.devices.iter_mut().find(|d| d.id == id) {
+                *old = device;
+            } else {
+                store.devices.push(device);
+            }
+            true
+        })?;
+    if confirmed {
+        audit::record(home, &Entry::new(Transport::Gateway, "pair").device(id));
+    }
+    Ok(confirmed)
+}
+
+pub fn refuse(home: &AgentsHome, hash: &str) -> Result<bool, PairError> {
+    let refused = with_store(home, |store| {
+        let offer = store
+            .offers
+            .iter_mut()
+            .find(|o| o.secret_sha256 == hash && o.used_at.is_none())?;
+        offer.used_at = Some(now_unix());
+        let id = offer.pending.take().map(|p| p.device.id);
+        Some(id)
+    })?;
+    if let Some(id) = &refused {
+        let mut entry =
+            Entry::new(Transport::Gateway, "pair").refused("owner declined or pairing expired");
+        if let Some(id) = id {
+            entry = entry.device(id);
+        }
+        audit::record(home, &entry);
+    }
+    Ok(refused.is_some())
 }
 
 /// [`authorize`] for a listener: one handshake against the store on disk,
@@ -376,8 +589,31 @@ pub fn admit(
     key: &[u8; KEY_LEN],
     claim: &[u8],
 ) -> Result<Device, Rejection> {
+    if via == Transport::Gateway {
+        return match prepare(home, key, claim)? {
+            Admission::Paired(device) => Ok(device),
+            Admission::Pending { .. } => Err(Rejection(
+                "owner confirmation required through the gateway".into(),
+            )),
+        };
+    }
     let now = now_unix();
     let verdict = with_store(home, |s| {
+        if via == Transport::Door {
+            if let Ok(claim) = serde_json::from_slice::<PairClaim>(claim) {
+                if let Ok(secret) = URL_SAFE_NO_PAD.decode(claim.pair.as_bytes()) {
+                    let hash = secret_hash(&secret);
+                    if s.offers
+                        .iter()
+                        .any(|offer| offer.secret_sha256 == hash && offer.grant.is_some())
+                    {
+                        return Err(Refusal::WrongListener {
+                            device: device_id(key),
+                        });
+                    }
+                }
+            }
+        }
         let before = s.devices.clone();
         authorize(s, key, claim, now).map(|dev| (!before.contains(&dev), dev))
     });
@@ -388,7 +624,7 @@ pub fn admit(
             if paired {
                 audit::record(home, &Entry::new(via, "pair").device(&id));
             }
-            Ok(dev)
+            Ok(dev.live())
         }
         Ok(Err(refusal)) => {
             audit::record(home, &entry.refused(&refusal.to_string()));
@@ -417,7 +653,7 @@ pub fn live_device(home: &AgentsHome, id: &str, now: u64) -> Option<Device> {
         {
             dev.last_seen_at = Some(now);
         }
-        Some(dev.clone())
+        Some(dev.clone().live())
     });
     match read {
         Ok(dev) => dev,
@@ -455,6 +691,7 @@ pub fn with_store<R>(
 /// A fresh offer: its URL and expiry. The secret leaves this process only
 /// inside the URL.
 pub struct Ticket {
+    pub offer: String,
     pub url: String,
     pub expires_at: u64,
 }
@@ -493,6 +730,8 @@ pub fn new_offer(
         });
         store.offers.push(Offer {
             secret_sha256: secret_hash(&secret),
+            pending: None,
+            approved: None,
             expires_at,
             used_at: None,
             grant,
@@ -509,6 +748,7 @@ pub fn new_offer(
     blob.extend_from_slice(&secret);
     blob.extend_from_slice(&expires_at.to_be_bytes());
     Ok(Ticket {
+        offer: secret_hash(&secret),
         url: format!(
             "{OFFER_SCHEME}{host}:{port}{path}#{}",
             URL_SAFE_NO_PAD.encode(blob)

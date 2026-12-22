@@ -94,3 +94,32 @@ async fn flipped_byte_and_unknown_key_are_refused() {
     assert!(matches!(dev, Err(ChannelError::Refused(r)) if r == "unknown device"));
     assert!(matches!(door.await.unwrap(), Err(ChannelError::Refused(_))));
 }
+
+#[tokio::test]
+async fn pairing_both_ends_show_the_same_six_digits() {
+    let daemon = generate_keypair().unwrap();
+    let device = generate_keypair().unwrap();
+    let (client, server) = pair_up(&daemon, &device).await;
+    assert_eq!(client.pairing_code(), server.pairing_code());
+    assert_eq!(client.pairing_code().len(), 6);
+    assert!(client.pairing_code().bytes().all(|b| b.is_ascii_digit()));
+}
+
+#[tokio::test]
+async fn pending_verdict_is_visible_on_both_channel_ends() {
+    for pending in [false, true] {
+        let daemon = generate_keypair().unwrap();
+        let device = generate_keypair().unwrap();
+        let (a, b) = duplex(1 << 20);
+        let public = daemon.public;
+        let server = tokio::spawn(async move {
+            respond_pending(b, &daemon, |_, _| Ok(((), pending)))
+                .await
+                .unwrap()
+                .0
+        });
+        let client = initiate(a, &device, &public, b"").await.unwrap();
+        assert_eq!(client.pending(), pending);
+        assert_eq!(server.await.unwrap().pending(), pending);
+    }
+}

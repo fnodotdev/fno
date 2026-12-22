@@ -130,6 +130,9 @@ fn a_door_paired_device_gains_the_gateway_only_by_pairing_again() {
     let offer = parse_offer(&ticket.url).unwrap();
     assert_eq!((offer.port, offer.path.as_str()), (443, "/gateway"));
     let claim = offer.claim("ignored");
+    prepare(&home, &phone.public, &claim).unwrap();
+    assert!(record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(confirm(&home, &ticket.offer, &id, "123456").unwrap());
     let paired = admit(&home, Transport::Gateway, &phone.public, &claim).unwrap();
     assert_eq!(paired.capabilities, [Capability::Observe]);
     assert_eq!(paired.scopes, [Scope::Project("fno".into())]);
@@ -198,6 +201,7 @@ fn a_scope_covers_only_what_it_names() {
             capabilities: vec![Capability::Observe],
             scopes: vec![scope.parse().unwrap()],
             transport: Transport::Gateway,
+            confirmed: false,
             paired_at: 0,
             last_seen_at: None,
             revoked_at: None,
@@ -209,4 +213,166 @@ fn a_scope_covers_only_what_it_names() {
     for bad in ["", "fno", "project:", "folder:rel/path", "host:x"] {
         assert!(bad.parse::<Scope>().is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn pairing_door_refuses_gateway_offer_without_consuming_it() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let now = now_unix();
+    let ticket = new_offer(&home, gateway(&[Capability::Observe], &["*"]), 600, now).unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    assert!(admit(&home, Transport::Door, &key.public, &offer.claim("phone")).is_err());
+    with_store(&home, |store| {
+        assert!(store.devices.is_empty());
+        assert!(store.offers.first().unwrap().used_at.is_none());
+    })
+    .unwrap();
+    assert!(rows(&home)
+        .iter()
+        .any(|row| row.result == audit::Outcome::Refused));
+}
+
+#[test]
+fn pairing_legacy_grant_is_limited_to_observe() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let now = now_unix();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe, Capability::Terminal], &["*"]),
+        600,
+        now,
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    with_store(&home, |store| {
+        authorize(store, &key.public, &offer.claim("phone"), now)
+    })
+    .unwrap()
+    .unwrap();
+    let admitted = admit(&home, Transport::Gateway, &key.public, b"").unwrap();
+    assert_eq!(admitted.capabilities, vec![Capability::Observe]);
+    assert_eq!(
+        live_device(&home, &admitted.id, now).unwrap().capabilities,
+        vec![Capability::Observe]
+    );
+}
+
+#[test]
+fn pairing_pending_requires_matching_owner_confirmation() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe, Capability::Terminal], &["*"]),
+        600,
+        now_unix(),
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    let id = device_id(&key.public);
+    assert!(matches!(
+        prepare(&home, &key.public, &offer.claim("phone")).unwrap(),
+        Admission::Pending { attempt: 0, .. }
+    ));
+    assert!(live_device(&home, &id, now_unix()).is_none());
+    assert!(record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(!confirm(&home, &ticket.offer, &id, "000000").unwrap());
+    assert!(confirm(&home, &ticket.offer, &id, "123456").unwrap());
+    let dev = live_device(&home, &id, now_unix()).unwrap();
+    assert_eq!(
+        dev.capabilities,
+        vec![Capability::Observe, Capability::Terminal]
+    );
+}
+
+#[test]
+fn pairing_owner_refusal_leaves_no_device() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe], &["*"]),
+        600,
+        now_unix(),
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    prepare(&home, &key.public, &offer.claim("phone")).unwrap();
+    assert!(refuse(&home, &ticket.offer).unwrap());
+    assert!(!refuse(&home, &ticket.offer).unwrap());
+    assert!(live_device(&home, &device_id(&key.public), now_unix()).is_none());
+}
+
+#[test]
+fn pairing_first_key_holds_offer_and_third_reconnect_closes_it() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let other = super::super::channel::generate_keypair().unwrap();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe], &["*"]),
+        600,
+        now_unix(),
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    let claim = offer.claim("phone");
+    prepare(&home, &key.public, &claim).unwrap();
+    assert!(prepare(&home, &other.public, &claim).is_err());
+    for attempt in 1..3 {
+        assert!(
+            matches!(prepare(&home, &key.public, &claim).unwrap(), Admission::Pending { attempt: actual, .. } if actual == attempt)
+        );
+    }
+    assert!(prepare(&home, &key.public, &claim).is_err());
+    assert!(!record_code(&home, &ticket.offer, &device_id(&key.public), 2, "123456").unwrap());
+}
+
+#[test]
+fn pairing_wider_grant_waits_for_owner() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let id = device_id(&key.public);
+    for capabilities in [
+        vec![Capability::Observe],
+        vec![Capability::Observe, Capability::Terminal],
+    ] {
+        let ticket = new_offer(&home, gateway(&capabilities, &["*"]), 600, now_unix()).unwrap();
+        let offer = parse_offer(&ticket.url).unwrap();
+        prepare(&home, &key.public, &offer.claim("phone")).unwrap();
+        if capabilities.len() > 1 {
+            assert_eq!(
+                live_device(&home, &id, now_unix()).unwrap().capabilities,
+                vec![Capability::Observe]
+            );
+        }
+        assert!(record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+        assert!(confirm(&home, &ticket.offer, &id, "123456").unwrap());
+        assert_eq!(
+            live_device(&home, &id, now_unix()).unwrap().capabilities,
+            capabilities
+        );
+    }
+}
+
+#[test]
+fn pairing_expiry_cannot_confirm_or_write_device() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe], &["*"]),
+        600,
+        now_unix(),
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    let id = device_id(&key.public);
+    prepare(&home, &key.public, &offer.claim("phone")).unwrap();
+    record_code(&home, &ticket.offer, &id, 0, "123456").unwrap();
+    with_store(&home, |s| s.offers.first_mut().unwrap().expires_at = 0).unwrap();
+    assert!(!confirm(&home, &ticket.offer, &id, "123456").unwrap());
+    assert!(live_device(&home, &id, now_unix()).is_none());
 }
