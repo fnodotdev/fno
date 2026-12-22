@@ -21,7 +21,7 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
     };
     assert!(refusal.contains("running 46 + 46 over cap 60"), "{refusal}");
     assert!(
-        refusal.contains("14 words left including control:"),
+        refusal.contains("14 words left including the control: prefix"),
         "{refusal}"
     );
     assert!(!refusal.contains("drop the control: prefix"));

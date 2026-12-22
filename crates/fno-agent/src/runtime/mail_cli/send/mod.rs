@@ -1066,7 +1066,7 @@ pub(crate) fn reserve_send_budget(
             Err((
                 format!(
                     "refused: control word budget for {pair}: running {running} + {current} \
-over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including control:. {hint}"
+over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including the control: prefix. {hint}"
                 ),
                 1,
             ))
