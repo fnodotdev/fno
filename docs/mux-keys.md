@@ -51,6 +51,10 @@ See the [configuration reference](configuration-guide.md) for the mux settings. 
 
 The panel opens from the bell at the far right of the sideline's top row or with `prefix+q`. While open, bare `j`/`k` move, `Enter` opens a question or clears settled questions, `c` clears settled questions, and `q`/`Esc` closes it. Drag the panel's left border to resize it. The dragged width persists across restarts. `w` toggles the wide panel, about three fifths of the terminal, and back. `F` toggles the full-screen panel and back. On the Questions tab, `space` marks the selected question and moves the cursor down. `c` archives the marked questions. With none marked, `c` clears settled questions.
 
+## Sideline state glyphs
+
+The sideline's lattice uses one glyph per worker state: `●` working, `○` idle, `▲` blocked, `✓` done but unseen, `✗` exited, `?` unmeasured, and `∅` empty (a live pane with no command started or completed). Color and emphasis reinforce the glyph; the glyph alone identifies the state. The mapping lives in `lattice_style` in `crates/fno/src/ui/lattice.rs`.
+
 ## Resizing splits
 
 Every split has a drag edge and a key. Press the edge and drag. The size holds for the session, and a bare `Esc` mid-drag puts the edge back. The key is the resize chord: the prefix, then `Ctrl+arrow` (or `Ctrl+Opt+arrow`). When a surface below is on screen, the chord moves that surface's edge. Otherwise it resizes the tiled panes.
