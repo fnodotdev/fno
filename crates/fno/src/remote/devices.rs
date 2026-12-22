@@ -51,7 +51,8 @@ impl PairSignals {
         let mut guard = Self(Vec::new());
         for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
             // SAFETY: this handler only stores to an atomic.
-            let old = unsafe { libc::signal(signal, interrupt_pair as libc::sighandler_t) };
+            let old =
+                unsafe { libc::signal(signal, interrupt_pair as *const () as libc::sighandler_t) };
             if old == libc::SIG_ERR {
                 return Err(std::io::Error::last_os_error());
             }
