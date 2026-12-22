@@ -98,13 +98,20 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                     if let Err(e) = std::thread::Builder::new()
                         .name("fno-app-claude-read".into())
                         .spawn(move || {
-                            let _ = sender.send(Reply::Claude(claude::read(project)));
+                            if sender.send(Reply::Claude(claude::read(project))).is_err() {
+                                return;
+                            }
                         })
                     {
-                        let _ = out.send(Reply::Claude(claude::read_failed(
-                            failed_project,
-                            e.to_string(),
-                        )));
+                        if out
+                            .send(Reply::Claude(claude::read_failed(
+                                failed_project,
+                                e.to_string(),
+                            )))
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
                     continue;
                 }

@@ -348,151 +348,181 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
     if let Some(e) = error {
         out = out.child(ui::text(e.0.clone(), Role::Body, &p).text_color(rgb(p.warn)));
     }
-    match page.section {
-        1 => {
-            if let Some(id) = &page.confirm {
-                let source = page
-                    .plugins
-                    .iter()
-                    .find(|p| &p.id == id)
-                    .map(|p| p.scope.as_str())
-                    .unwrap_or("unknown");
-                out = out.child(
-                    div()
-                        .p_3()
-                        .border_1()
-                        .border_color(rgb(p.warn))
-                        .child(ui::text(
-                            format!("Turn on {id}? This plugin runs code. Source: {source}."),
-                            Role::Body,
-                            &p,
-                        ))
-                        .child(button(
-                            root,
-                            cx,
-                            "claude-confirm".into(),
-                            "Turn on and let it run",
-                            Click::Confirm,
-                        ))
-                        .child(button(
-                            root,
-                            cx,
-                            "claude-cancel".into(),
-                            "Cancel",
-                            Click::Cancel,
-                        )),
-                );
-            }
-            out = out
-                .child(div().p_2().bg(rgb(p.raised)).child(ui::text(
+    out = match page.section {
+        1 => render_plugins(root, cx, out),
+        2 => render_connectors(root, cx, out),
+        3 => render_skills(root, cx, out),
+        _ => out,
+    };
+    div().flex().flex_col().flex_1().min_h_0().child(out)
+}
+
+fn render_plugins(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
+    let page = &root.ext.claude;
+    let p = root.palette;
+
+    out = render_confirm(root, cx, out);
+    out = out
+        .child(div().p_2().bg(rgb(p.raised)).child(ui::text(
+            format!(
+                "{}▏",
+                if page.install.text().is_empty() {
+                    "plugin@marketplace"
+                } else {
+                    page.install.text()
+                }
+            ),
+            Role::Body,
+            &p,
+        )))
+        .child(button(
+            root,
+            cx,
+            "claude-install-submit".into(),
+            "Install",
+            Click::Install,
+        ));
+    for (i, plugin) in page.plugins.iter().enumerate() {
+        out = out.child(
+            ui::row(named("claude-plugin", i), false, &p)
+                .child(ui::text(
                     format!(
-                        "{}▏",
-                        if page.install.text().is_empty() {
-                            "plugin@marketplace"
-                        } else {
-                            page.install.text()
-                        }
+                        "{} · {} · {} · {} · {} skills",
+                        plugin.id,
+                        plugin.version,
+                        plugin.scope,
+                        if plugin.enabled { "On" } else { "Off" },
+                        page.counts.get(&plugin.id).copied().unwrap_or(0)
                     ),
                     Role::Body,
                     &p,
-                )))
+                ))
                 .child(button(
                     root,
                     cx,
-                    "claude-install-submit".into(),
-                    "Install",
-                    Click::Install,
-                ));
-            for (i, plugin) in page.plugins.iter().enumerate() {
-                out = out.child(
-                    ui::row(named("claude-plugin", i), false, &p)
-                        .child(ui::text(
-                            format!(
-                                "{} · {} · {} · {} · {} skills",
-                                plugin.id,
-                                plugin.version,
-                                plugin.scope,
-                                if plugin.enabled { "On" } else { "Off" },
-                                page.counts.get(&plugin.id).copied().unwrap_or(0)
-                            ),
-                            Role::Body,
-                            &p,
-                        ))
-                        .child(button(
-                            root,
-                            cx,
-                            format!("claude-switch-{i}"),
-                            if page.pending.contains(&plugin.id) {
-                                "Waiting…"
-                            } else if plugin.enabled {
-                                "Turn off"
-                            } else {
-                                "Turn on"
-                            },
-                            Click::Switch(plugin.id.clone(), !plugin.enabled),
-                        )),
-                );
-            }
-        }
-        2 => {
-            for (i, connector) in page.connectors.iter().enumerate() {
-                out = out.child(
-                    ui::row(named("claude-connector", i), false, &p)
-                        .child(ui::text(
-                            format!(
-                                "{} · {} · {}",
-                                connector.name,
-                                connector.source,
-                                page.checks
-                                    .get(&connector.key())
-                                    .map(String::as_str)
-                                    .unwrap_or("Not checked")
-                            ),
-                            Role::Body,
-                            &p,
-                        ))
-                        .child(button(
-                            root,
-                            cx,
-                            format!("claude-check-{i}"),
-                            if page.checking.contains(&connector.key()) {
-                                "Checking…"
-                            } else {
-                                "Check"
-                            },
-                            Click::Check(connector.clone()),
-                        ))
-                        .child(button(
-                            root,
-                            cx,
-                            format!("claude-login-{i}"),
-                            "Sign in",
-                            Click::Login(connector.clone()),
-                        )),
-                );
-            }
-        }
-        3 => {
-            for skill in page
-                .skills
-                .iter()
-                .filter(|s| s.source != crate::skills::Source::Plugin)
-            {
-                out = out.child(ui::text(
+                    format!("claude-switch-{i}"),
+                    if page.pending.contains(&plugin.id) {
+                        "Waiting…"
+                    } else if plugin.enabled {
+                        "Turn off"
+                    } else {
+                        "Turn on"
+                    },
+                    Click::Switch(plugin.id.clone(), !plugin.enabled),
+                )),
+        );
+    }
+
+    out
+}
+
+fn render_connectors(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
+    let page = &root.ext.claude;
+    let p = root.palette;
+
+    for (i, connector) in page.connectors.iter().enumerate() {
+        out = out.child(
+            ui::row(named("claude-connector", i), false, &p)
+                .child(ui::text(
                     format!(
-                        "{} · On · {} · {}",
-                        skill.name,
-                        skill.source.label(),
-                        skill.description
+                        "{} · {} · {}",
+                        connector.name,
+                        connector.source,
+                        page.checks
+                            .get(&connector.key())
+                            .map(String::as_str)
+                            .unwrap_or("Not checked")
                     ),
                     Role::Body,
                     &p,
-                ));
-            }
-        }
-        _ => {}
+                ))
+                .child(button(
+                    root,
+                    cx,
+                    format!("claude-check-{i}"),
+                    if page.checking.contains(&connector.key()) {
+                        "Checking…"
+                    } else {
+                        "Check"
+                    },
+                    Click::Check(connector.clone()),
+                ))
+                .child(button(
+                    root,
+                    cx,
+                    format!("claude-login-{i}"),
+                    "Sign in",
+                    Click::Login(connector.clone()),
+                )),
+        );
     }
-    div().flex().flex_col().flex_1().min_h_0().child(out)
+
+    out
+}
+
+fn render_skills(root: &Root, _cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
+    let page = &root.ext.claude;
+    let p = root.palette;
+
+    for skill in page
+        .skills
+        .iter()
+        .filter(|s| s.source != crate::skills::Source::Plugin)
+    {
+        out = out.child(ui::text(
+            format!(
+                "{} · On · {} · {}",
+                skill.name,
+                skill.source.label(),
+                skill.description
+            ),
+            Role::Body,
+            &p,
+        ));
+    }
+
+    out
+}
+
+fn render_confirm(root: &Root, cx: &mut Context<Root>, mut out: Stateful<Div>) -> Stateful<Div> {
+    let page = &root.ext.claude;
+    let p = root.palette;
+
+    if let Some(id) = &page.confirm {
+        let source = page
+            .plugins
+            .iter()
+            .find(|p| &p.id == id)
+            .map(|p| p.scope.as_str())
+            .unwrap_or("unknown");
+        out = out.child(
+            div()
+                .p_3()
+                .border_1()
+                .border_color(rgb(p.warn))
+                .child(ui::text(
+                    format!("Turn on {id}? This plugin runs code. Source: {source}."),
+                    Role::Body,
+                    &p,
+                ))
+                .child(button(
+                    root,
+                    cx,
+                    "claude-confirm".into(),
+                    "Turn on and let it run",
+                    Click::Confirm,
+                ))
+                .child(button(
+                    root,
+                    cx,
+                    "claude-cancel".into(),
+                    "Cancel",
+                    Click::Cancel,
+                )),
+        );
+    }
+
+    out
 }
 
 pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
