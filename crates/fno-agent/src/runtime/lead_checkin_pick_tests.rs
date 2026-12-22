@@ -223,9 +223,9 @@ fn old_unlinked_nodes_warn_before_spawn() {
             expected.map(|days| format!("filed {days}d ago; verify the premise before spawn"))
         );
     }
+    premise_warning_reaches_pick_and_offer_lines();
 }
 
-#[test]
 fn premise_warning_reaches_pick_and_offer_lines() {
     let row = json!({"id": "old", "title": "old bug", "created_at": "2020-01-01T00:00:00Z"});
     let data = serde_json::from_value(json!({"pick_node": "old", "pick_line": "pick: start old"}))
