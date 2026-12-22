@@ -16,6 +16,7 @@ pub mod channel;
 pub mod door;
 pub mod grant;
 pub mod keeper;
+pub mod ledger;
 pub mod pairing;
 
 use std::net::SocketAddr;

@@ -80,7 +80,7 @@ fn ensure_dir(home: &AgentsHome) -> Result<(), PairError> {
 }
 
 /// Read a 0600 file; `None` when it does not exist.
-fn read_private(path: &Path) -> Result<Option<Vec<u8>>, PairError> {
+pub(super) fn read_private(path: &Path) -> Result<Option<Vec<u8>>, PairError> {
     let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -101,7 +101,7 @@ fn read_private(path: &Path) -> Result<Option<Vec<u8>>, PairError> {
 }
 
 /// Write a file at 0600 through a temp file and rename.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PairError> {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PairError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io_err(dir))?;
     paths::set_file_mode_0600(tmp.path()).map_err(io_err(path))?;

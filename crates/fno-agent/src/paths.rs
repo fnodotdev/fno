@@ -481,6 +481,10 @@ impl AgentsHome {
         self.remote_dir().join("audit.jsonl")
     }
 
+    pub fn remote_ledger_json(&self) -> PathBuf {
+        self.remote_dir().join("acts.json")
+    }
+
     /// Paired devices and open pairing offers (0600).
     pub fn remote_devices_json(&self) -> PathBuf {
         self.remote_dir().join("devices.json")
