@@ -529,7 +529,11 @@ fn push_titles_lead_with_the_qid_and_carry_no_hex() {
         phone.full_body = full;
         let push: Value = serde_json::from_str(&ntfy_body(&item, &phone, &did)).unwrap();
         for field in ["title", "message"] {
-            assert!(push[field].as_str().unwrap().contains(&item.title));
+            assert!(push
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap()
+                .contains(&item.title));
         }
         phone.answer_base_url = None;
     }
