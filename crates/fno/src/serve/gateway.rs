@@ -157,6 +157,8 @@ enum BadHello {
     Version(#[from] GatewayRefused),
     #[error("a mux session opens with Attach or ChatTail")]
     NotAnOpen,
+    #[error("act writes are not available yet")]
+    ActUnavailable,
 }
 
 /// One device's checked right to one target, re-read while the session
@@ -323,6 +325,7 @@ where
                 Err(e) => End::from(e),
             }
         }
+        GatewayTarget::Act => unreachable!("Act is refused by target_of"),
         GatewayTarget::Daemon => match accept(&mut ch, home, &entry).await {
             Ok(()) => gateway_reads::daemon(&mut ch, home, &pass).await,
             Err(e) => End::from(e),
@@ -365,6 +368,7 @@ async fn target_of(device: &Device, open: &GatewayTarget) -> Result<Target, BadH
             },
             _ => return Err(BadHello::NotAnOpen),
         },
+        GatewayTarget::Act => return Err(BadHello::ActUnavailable),
         GatewayTarget::Daemon => door::FLEET,
         GatewayTarget::Hq => Target::Machine("HQ"),
     })
