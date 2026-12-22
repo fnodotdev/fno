@@ -71,16 +71,15 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
         super::daemon_repo_root_from(None, None),
         Err("no registered workspace contains evals/bank")
     );
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "eval::evals::tests::daemon_repo_root_ignores_a_cwd_outside_every_repo",
-        ])
-        .current_dir(outside.path())
-        .env(CHILD, "1")
-        .env("FNO_REPO_ROOT", &workspace)
-        .output()
-        .unwrap();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "eval::evals::tests::daemon_repo_root_ignores_a_cwd_outside_every_repo",
+    ])
+    .current_dir(outside.path())
+    .env(CHILD, "1")
+    .env("FNO_REPO_ROOT", &workspace);
+    let output = crate::bounded_cmd::output_with_timeout_result(cmd, 60).unwrap();
     assert!(
         output.status.success(),
         "outside-repo child failed: {}",
