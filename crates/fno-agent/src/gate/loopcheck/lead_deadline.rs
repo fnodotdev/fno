@@ -75,7 +75,7 @@ impl LeadDeadline {
 impl Drop for LeadDeadline {
     fn drop(&mut self) {
         if let Some(cancel) = &self.cancel {
-            drop(cancel.send(()));
+            cancel.send(()).unwrap_or_default();
             ACTIVE.with(|cell| *cell.borrow_mut() = std::sync::Weak::new());
         }
     }
