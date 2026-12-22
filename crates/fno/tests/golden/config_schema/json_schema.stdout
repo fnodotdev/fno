@@ -1339,6 +1339,47 @@
       "title": "FleetBlock",
       "type": "object"
     },
+    "FnodBlock": {
+      "properties": {
+        "judge": {
+          "$ref": "#/$defs/FnodJudgeBlock"
+        },
+        "questions": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Question overrides keyed by question id.",
+          "title": "Questions",
+          "type": "object"
+        },
+        "timeout_ms": {
+          "default": 500,
+          "description": "Timeout in milliseconds for fnod scoring.",
+          "minimum": 0,
+          "title": "Timeout Ms",
+          "type": "integer"
+        },
+        "url": {
+          "default": "http://127.0.0.1:8008",
+          "description": "URL of the fnod service. An empty value disables scoring.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "FnodBlock",
+      "type": "object"
+    },
+    "FnodJudgeBlock": {
+      "properties": {
+        "tags_file": {
+          "default": "",
+          "description": "Path to the judge decision tags file.",
+          "title": "Tags File",
+          "type": "string"
+        }
+      },
+      "title": "FnodJudgeBlock",
+      "type": "object"
+    },
     "FrictionBlock": {
       "description": "Friction folding (nested under 'config.friction').",
       "properties": {
@@ -5001,6 +5042,9 @@
     },
     "fleet": {
       "$ref": "#/$defs/FleetBlock"
+    },
+    "fnod": {
+      "$ref": "#/$defs/FnodBlock"
     },
     "friction": {
       "$ref": "#/$defs/FrictionBlock"
