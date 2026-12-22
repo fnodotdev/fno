@@ -48,13 +48,14 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
             root: Some(claims.clone()),
             events_dir: Some(dir.path().to_path_buf()),
             pid_unavailable: true,
+            ttl_ms: Some(900_000),
             ..Default::default()
         },
     );
-    assert!(matches!(
-        outcome,
-        crate::claims::AcquireOutcome::Acquired(_)
-    ));
+    assert!(
+        matches!(outcome, crate::claims::AcquireOutcome::Acquired(_)),
+        "{outcome:?}"
+    );
     assert!(reason("worker", dir.path()).is_none());
     crate::claims::release(
         "node:node-1234",
