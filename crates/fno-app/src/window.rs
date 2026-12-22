@@ -1852,6 +1852,9 @@ impl Root {
     }
 
     fn on_hq(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            return;
+        }
         match reply {
             Reply::Board(board) => {
                 // Arrival: an id the seen set has not met. The first read
@@ -3970,7 +3973,24 @@ impl Root {
                 .absolute()
                 .size_full(),
             );
-        let rects = self.layout.panes.clone();
+        let rects = if self.watching_host().is_some() {
+            self.frames
+                .get(&self.layout.focus)
+                .map(|frame| {
+                    vec![(
+                        self.layout.focus,
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            cols: frame.cols,
+                            rows: frame.rows,
+                        },
+                    )]
+                })
+                .unwrap_or_default()
+        } else {
+            self.layout.panes.clone()
+        };
         let rects_len = rects.len();
         for (id, rect) in rects {
             let view = self.pane_view(id, cx);
