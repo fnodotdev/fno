@@ -226,6 +226,11 @@ pub async fn connect_with_tls(
     Ok((app, task))
 }
 
+pub struct PairOutcome {
+    pub host: PairedHost,
+    pub refusal: Option<String>,
+}
+
 /// Pair a fresh app key and persist it only after owner acceptance.
 pub async fn pair_with_tls(
     offer: ParsedOffer,
@@ -233,7 +238,7 @@ pub async fn pair_with_tls(
     cancelled: &std::sync::atomic::AtomicBool,
     on_code: impl FnOnce(&str),
     config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
-) -> Result<PairedHost, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<PairOutcome, Box<dyn std::error::Error + Send + Sync>> {
     use std::sync::atomic::Ordering;
     if offer.path.is_empty() || offer.expires_at <= now_unix() {
         return Err("The pairing link is expired or does not name a gateway".into());
@@ -261,12 +266,18 @@ pub async fn pair_with_tls(
         config,
     );
     tokio::pin!(connection);
-    loop {
+    let refusal = loop {
         tokio::select! {
-            result = &mut connection => { let (stream, relay) = result?; drop(stream); relay.abort(); break; }
+            result = &mut connection => {
+                match result {
+                    Ok((stream, relay)) => { drop(stream); relay.abort(); break None; }
+                    Err(DialError::Gateway(super::gateway_link::LinkError::Refused(reason))) => break Some(reason),
+                    Err(error) => return Err(error.into()),
+                }
+            }
             _ = tokio::time::sleep(Duration::from_millis(100)) => if cancelled.load(Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
         }
-    }
+    };
     let host = PairedHost {
         name: offer.host.clone(),
         host: offer.host.clone(),
@@ -281,7 +292,7 @@ pub async fn pair_with_tls(
         return Err("Pairing cancelled".into());
     }
     store.upsert(host.clone())?;
-    Ok(host)
+    Ok(PairOutcome { host, refusal })
 }
 
 pub fn pair(
@@ -289,7 +300,7 @@ pub fn pair(
     store: &HostStore,
     cancelled: &std::sync::atomic::AtomicBool,
     on_code: impl FnOnce(&str),
-) -> Result<PairedHost, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<PairOutcome, Box<dyn std::error::Error + Send + Sync>> {
     let config = fno_agent::backlog::store_remote::system_tls().map_err(std::io::Error::other)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

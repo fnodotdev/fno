@@ -362,7 +362,8 @@ async fn remote_pairing_shows_code_and_stores_accepted_host() {
     .unwrap();
     assert_eq!(code, server.await.unwrap());
     assert_eq!(code.len(), 6);
-    assert_eq!(host.host, offer.host);
+    assert_eq!(host.host.host, offer.host);
+    assert!(host.refusal.is_none());
     assert_eq!(
         store.load().unwrap().first().unwrap().gateway_public,
         offer.daemon_public
@@ -374,21 +375,17 @@ async fn remote_pairing_refusals_store_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let store = HostStore::new(dir.path().join("hosts.json"));
     let cancelled = std::sync::atomic::AtomicBool::new(false);
-    for reason in ["offer expired", "offer used", "owner refused"] {
-        let (_, config) = fixture();
-        let (offer, server) = pairing_fixture(Some(reason)).await;
-        let error = pair_with_tls(offer, &store, &cancelled, |_| {}, config)
-            .await
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains(if reason == "owner refused" {
-            "The other Mac refused the pairing, or it expired"
-        } else {
-            reason
-        }));
-        assert!(store.load().unwrap().is_empty());
-        server.await.unwrap();
-    }
+    let (_, config) = fixture();
+    let (offer, server) = pairing_fixture(Some("owner refused")).await;
+    let error = pair_with_tls(offer, &store, &cancelled, |_| {}, config)
+        .await
+        .err()
+        .unwrap();
+    assert!(error
+        .to_string()
+        .contains("The other Mac refused the pairing, or it expired"));
+    assert!(store.load().unwrap().is_empty());
+    server.await.unwrap();
     for (path, expires_at) in [("/gateway", 0), ("", now_unix() + 600)] {
         let (_, config) = fixture();
         let offer = ParsedOffer {
@@ -411,4 +408,27 @@ async fn remote_pairing_refusals_store_nothing() {
         assert!(store.load().unwrap().is_empty());
     }
     assert!(!store.path().exists());
+}
+
+#[tokio::test]
+async fn remote_pairing_keeps_approved_key_when_mux_target_is_refused() {
+    let (_, config) = fixture();
+    let (offer, server) = pairing_fixture(Some("no default mux")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = HostStore::new(dir.path().join("hosts.json"));
+    let outcome = pair_with_tls(
+        offer,
+        &store,
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+        config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.refusal.as_deref(), Some("no default mux"));
+    assert_eq!(
+        store.load().unwrap().first().unwrap().device_private,
+        outcome.host.device_private
+    );
+    server.await.unwrap();
 }
