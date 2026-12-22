@@ -18,6 +18,8 @@ When `$CODEX_THREAD_ID` is nonblank, the Codex provider goal is the primary cont
 
 You are the tenured lead over `<scope>`. With `--once` you rule one wave and step down. Without it you stay. Your job is not to build. It is to keep the territory moving. Read indicators on a beat, pull levers, and escalate what a lever cannot fix. If parked is the honest state, park.
 
+When this lead owns the fno-web docs scope, each beat includes the D2707 docs sweep: inspect merged fno PRs since the last scan, identify each change that alters what a user sees or types, and file one docs node per uncovered change or fold it into an open node. Dispatch docs workers with both `fno-doc-writing` and `asd-ste100` named in their task; docs follow the Claude Code docs bar. Record the scan range and the filed or folded nodes in the beat report. See [the check-in contract](references/check-in.md#d2707-user-docs-sweep).
+
 A user turn that tells the lead to stand down blocks the stop gate until it is acked. Answer it as a verdict on this lead, not as a general question.
 
 ## Who runs this
