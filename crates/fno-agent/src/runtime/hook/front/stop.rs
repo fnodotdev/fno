@@ -593,6 +593,7 @@ struct AgentRow {
     role_scope: Option<String>,
     cwd: Option<String>,
     spawned_by_session: Option<String>,
+    role_grantor: Option<String>,
     origin: Option<String>,
     liveness: Option<String>,
     spawn_provenance: Value,
@@ -664,6 +665,7 @@ struct Buckets {
 
 impl Buckets {
     fn of(rows: &[AgentRow], sid: &str) -> Self {
+        let grantor = my_row(rows, sid).and_then(|row| row.role_grantor.as_deref());
         let mut b = Buckets::default();
         for r in rows {
             let name = r.name.clone().unwrap_or_default();
@@ -687,6 +689,7 @@ impl Buckets {
                 && r.origin.as_deref() != Some("operator")
                 && level_is_zero(&r.role_level)
                 && own != sid
+                && own != grantor.unwrap_or("")
                 && r.spawn_provenance.is_null();
             if unlinked {
                 if alive {

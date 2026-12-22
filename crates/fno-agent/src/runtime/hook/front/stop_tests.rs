@@ -14,7 +14,7 @@ fn row(v: Value) -> AgentRow {
 fn orphan_buckets_partition_by_served_liveness_and_link() {
     let rows = vec![
         row(
-            json!({"name": "lead", "harness_session_id": "me", "role_level": 1, "role_scope": "x-epic"}),
+            json!({"name": "lead", "harness_session_id": "me", "role_level": 1, "role_scope": "x-epic", "role_grantor": "grantor-sid"}),
         ),
         row(json!({"name": "a", "spawned_by_session": "me", "liveness": "alive"})),
         row(json!({"name": "d", "spawned_by_session": "me", "liveness": "dead"})),
@@ -25,6 +25,7 @@ fn orphan_buckets_partition_by_served_liveness_and_link() {
         row(json!({"name": "op", "origin": "operator", "liveness": "alive"})),
         row(json!({"name": "owned", "liveness": "alive", "spawn_provenance": {"kind": "team"}})),
         row(json!({"name": "peer", "role_level": 1, "role_scope": "other", "liveness": "alive"})),
+        row(json!({"name": "grantor", "session_id": "grantor-sid", "role_level": 0, "liveness": "alive"})),
     ];
     let b = Buckets::of(&rows, "me");
     assert_eq!(b.linked.names(), "a");
