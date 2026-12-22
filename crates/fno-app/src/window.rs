@@ -4235,6 +4235,9 @@ impl EntityInputHandler for Root {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.watching_host().is_some() {
+            return;
+        }
         // The palette's query owns the keyboard while it shows.
         if self.goto.is_some() {
             return;
