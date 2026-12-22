@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn rest_merge_reads_fail_closed_and_preserve_projections() {
     for body in [
         "not json",
