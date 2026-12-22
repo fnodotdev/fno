@@ -1160,13 +1160,13 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     });
 }
 
-/// One sweep pass over the global log: timers past due fire their wake;
-/// off-session deliveries past the holder's beat without a read proof climb.
 fn read_deferred_nodes(cwd: &Path) -> std::collections::HashSet<String> {
     crate::graph_store::read_deferred_node_ids(&crate::graph_get::graph_path_for(cwd))
         .unwrap_or_default()
 }
 
+/// One sweep pass over the global log: timers past due fire their wake;
+/// off-session deliveries past the holder's beat without a read proof climb.
 fn sweep(home: &crate::paths::AgentsHome, config_cwd: &Path) {
     sweep_with_deferred_read(home, config_cwd, || read_deferred_nodes(config_cwd));
 }
