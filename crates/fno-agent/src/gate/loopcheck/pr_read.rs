@@ -465,6 +465,7 @@ pub(super) fn node_done_terminal(
     node_id: Option<&str>,
     session_id: Option<&str>,
     gh_bin: &str,
+    repo_slug: &str,
 ) -> Option<DoneNodeTerminal> {
     use crate::backlog::model::Status;
     let node_id = node_id?;
@@ -507,6 +508,7 @@ pub(super) fn node_done_terminal(
                 };
                 let selector = number.to_string();
                 let repo = repo_slug_from_row_url(pr.url.as_deref());
+                let repo = repo.as_deref().unwrap_or(repo_slug);
                 #[derive(serde::Deserialize)]
                 struct State {
                     state: String,
@@ -515,15 +517,15 @@ pub(super) fn node_done_terminal(
                     gh_bin,
                     cwd,
                     Some(&selector),
-                    repo.as_deref(),
+                    Some(repo),
                     stopgate_pr_meta_timeout(),
                 )
                 .ok()
                 .flatten()
                 .and_then(|v| serde_json::from_value::<State>(v).ok());
                 state.is_some_and(|s| PrState::from_gh_str(&s.state) == PrState::Closed)
-                    && live_fixes_pr(gh_bin, cwd, repo.as_deref().unwrap_or(""), node_id, number)
-                        .is_none()
+                    && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
+                        .is_some_and(|replacement| replacement.is_none())
             });
         return all_closed.then_some(DoneNodeTerminal::Deferred);
     }
@@ -575,6 +577,16 @@ pub(super) fn live_fixes_pr(
     node_id: &str,
     closed: i64,
 ) -> Option<String> {
+    read_live_fixes_pr(gh_bin, cwd, repo_slug, node_id, closed).flatten()
+}
+
+fn read_live_fixes_pr(
+    gh_bin: &str,
+    cwd: &Path,
+    repo_slug: &str,
+    node_id: &str,
+    closed: i64,
+) -> Option<Option<String>> {
     if repo_slug.is_empty() || node_id.is_empty() {
         return None;
     }
@@ -592,7 +604,7 @@ pub(super) fn live_fixes_pr(
         return None;
     }
     let found: Value = serde_json::from_slice(&out.stdout).ok()?;
-    pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string())
+    Some(pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string()))
 }
 
 /// The person-gate satisfier over the in-hand coverage verdicts

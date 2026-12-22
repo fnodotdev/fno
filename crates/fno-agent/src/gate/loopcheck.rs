@@ -860,6 +860,7 @@ pub(crate) fn decide_with_payload(
             node_id.as_deref(),
             harness_session.as_deref(),
             &parsed.gh_bin,
+            &repo_slug,
         ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
