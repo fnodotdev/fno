@@ -63,7 +63,9 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
     )
     .unwrap();
     assert!(reason("worker", dir.path()).is_some());
-    data.entries[0].node_basis = Some("parent".into());
+    if let Some(row) = data.entries.first_mut() {
+        row.node_basis = Some("parent".into());
+    }
     std::fs::write(&registry, serde_json::to_vec(&data).unwrap()).unwrap();
     assert!(reason("worker", dir.path()).is_none());
     std::fs::write(&registry, "broken").unwrap();
