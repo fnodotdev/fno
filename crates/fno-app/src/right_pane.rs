@@ -511,6 +511,9 @@ fn tidy_path(p: &str) -> String {
 pub fn start(cx: &mut Context<Root>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         let want = this.update(cx, |root, _| {
+            if root.watching_host().is_some() {
+                return None;
+            }
             let views: Vec<String> = root
                 .right
                 .saved

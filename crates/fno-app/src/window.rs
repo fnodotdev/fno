@@ -52,6 +52,7 @@ use fno::tree::Rect;
 mod key_tests;
 
 mod attach;
+mod chat_attach;
 
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
@@ -419,6 +420,10 @@ pub struct Root {
     pub(super) font_want: (String, f32),
     /// The mux session this window attached to; panes open on it.
     pub(super) session: String,
+    pub(super) target: crate::link::Target,
+    target_generation: u64,
+    retry_attempt: usize,
+    _retry: Option<Task<()>>,
     pub(super) ext: mods::Page,
     /// One SF Mono advance at the body size, measured each frame.
     pub(super) adv: Pixels,
@@ -643,6 +648,10 @@ impl Root {
             hosts: None,
             light: prelude.light,
             theme_cwd: prelude.theme_cwd,
+            target: crate::link::Target::local(&session),
+            target_generation: 0,
+            retry_attempt: 0,
+            _retry: None,
             session,
             ext: mods::Page::default(),
             adv: px(ui::BODY * 0.6),
@@ -723,8 +732,10 @@ impl Root {
         wire_window(root, window, cx);
         Self::attach_link(root, session, sent_size, prewarmed, cx);
         root.wire_alerts(cx);
-        root.start_board_poll(cx);
-        root.start_plugins(cx);
+        if root.watching_host().is_none() {
+            root.start_board_poll(cx);
+            root.start_plugins(cx);
+        }
         root._right = Some(right_pane::start(cx));
         super::left_footer::prime();
         // The control channel: the drain loop applies rows through the
@@ -1180,6 +1191,22 @@ impl Root {
     // Dispatch over every pane action; each arm is three lines of glue.
     #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            if let Action::Send(Command::FocusPane(id)) = &action {
+                self.layout.focus = *id;
+                self.sync_chat(cx);
+                cx.notify();
+                return;
+            }
+            if !attach::remote_action_allowed(&action) {
+                self.say(
+                    "This window only watches the remote host. HQ, Inbox and Mods are unavailable."
+                        .into(),
+                    cx,
+                );
+                return;
+            }
+        }
         fno::ui_usage::click("app", click_id(&action));
         // Any other click ends an in-tab rename without sending it.
         if self.rename.as_ref().is_some_and(|r| r.inline) {
@@ -1559,6 +1586,18 @@ impl Root {
     }
 
     pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
+        if self.watching_host().is_some()
+            && matches!(
+                view,
+                MainView::Orchestration | MainView::Inbox | MainView::Mods | MainView::Diff
+            )
+        {
+            self.say(
+                "HQ, Inbox and Mods are unavailable while watching a remote host.".into(),
+                cx,
+            );
+            return;
+        }
         self.main = view;
         if view == MainView::Mods {
             self.ext.read();
@@ -1599,6 +1638,9 @@ impl Root {
         }
         let project = self.chat_project(key.as_ref());
         self.chat.switch(key, &project);
+        if self.watching_host().is_some() {
+            self.chat.skills.clear();
+        }
         self.open_chat(cx);
         // The shown conversation changed: chat find re-scans the new rows.
         self.find_rescan(cx);
@@ -1607,35 +1649,7 @@ impl Root {
 
     /// (Re)open the shown session's stream from the next unread event.
     fn open_chat(&mut self, cx: &mut Context<Self>) {
-        self._chat = None;
-        self.chat.stream = None;
-        self.chat.closed = None;
-        self.chat.opened_at = std::time::Instant::now();
-        let Some(key) = self.chat.key.clone() else {
-            return;
-        };
-        match chat::open(&self.session, key, self.chat.conv.events) {
-            Ok((stream, mut rx)) => {
-                self.chat.stream = Some(stream);
-                self._chat = Some(cx.spawn(async move |this, cx| {
-                    while let Some(first) = rx.recv().await {
-                        let mut batch = vec![first];
-                        while let Ok(more) = rx.try_recv() {
-                            batch.push(more);
-                        }
-                        if this.update(cx, |root, cx| root.on_chat(batch, cx)).is_err() {
-                            break;
-                        }
-                    }
-                }));
-                // An empty session sends nothing; repaint once its wait is up.
-                self._chat_wait = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(chat::EMPTY_AFTER).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                }));
-            }
-            Err(e) => self.chat.closed = Some(chat::Closed::Failed(e.to_string())),
-        }
+        self.open_chat_async(cx);
     }
 
     fn on_chat(&mut self, batch: Vec<chat::Msg>, cx: &mut Context<Self>) {
@@ -2022,7 +2036,10 @@ impl Root {
                     self.on_layout_alerts(cx);
                     // A Finder launch has cwd `/`: the project's `mux.theme`
                     // pin is read from the active session's own directory.
-                    if let Some(dir) = super::palette::project_dir(&self.layout) {
+                    if let Some(dir) = (self.watching_host().is_none())
+                        .then(|| super::palette::project_dir(&self.layout))
+                        .flatten()
+                    {
                         if dir != self.theme_cwd {
                             self.theme_cwd = dir;
                             self.restyle(cx);
@@ -2075,6 +2092,9 @@ impl Root {
                 Event::Closed(reason) => {
                     self.closed = Some(reason);
                     self.link = None;
+                    if self.watching_host().is_some() {
+                        self.retry_target(cx);
+                    }
                     self.find = None;
                     if let Some(b) = self.alerts.closed() {
                         alerts::set_badge(b);
@@ -2097,7 +2117,9 @@ impl Root {
         if relayout {
             let live: Vec<u64> = self.layout.panes.iter().map(|(id, _)| *id).collect();
             self.panes.retain(|id, _| live.contains(id));
-            self.frames.retain(|id, _| live.contains(id));
+            if self.watching_host().is_none() {
+                self.frames.retain(|id, _| live.contains(id));
+            }
             self.ext.layout(&live);
             self.sync_panes(cx);
             self.sync_chat(cx);
@@ -4160,6 +4182,10 @@ impl EntityInputHandler for Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.watching_host().is_some() && self.hosts.is_none() {
+            self.say("This app only watches the remote host.".into(), cx);
+            return;
+        }
         // The palette's query owns the keyboard while it shows.
         if self.goto.is_some() {
             return;
@@ -4594,13 +4620,14 @@ fn install_menus(cx: &mut App) {
 }
 
 pub fn run(
-    session: String,
+    target: crate::link::Target,
     main: MainView,
     pinned: Option<SessionKey>,
     family: String,
     font_size: f32,
     restored: Option<super::app_state::AppState>,
 ) {
+    let session = target.session().to_owned();
     gpui_platform::application().run(move |cx: &mut App| {
         install_menus(cx);
         let window_bounds = initial_window_bounds(restored.as_ref(), cx);
@@ -4654,7 +4681,7 @@ pub fn run(
                     cell: size(snap(width), snap(font_size * 1.25)),
                 };
                 cx.new(|cx| {
-                    let mut root = Root::new(
+                    let mut root = Root::unstarted(
                         session,
                         main,
                         pinned.clone(),
@@ -4667,10 +4694,14 @@ pub fn run(
                         window,
                         cx,
                     );
+                    wire_window(&mut root, window, cx);
+                    root._right = Some(right_pane::start(cx));
                     root.right.saved = right.clone();
                     // The exit paths read this snapshot; the mutation sites
                     // keep it current while the window lives.
+                    root.switch_target(target.clone(), cx);
                     cx.set_global(UiState {
+                        remote_host: root.watching_host().map(str::to_owned),
                         view: main,
                         folds,
                         group_by,

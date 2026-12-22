@@ -114,11 +114,148 @@ impl Root {
     }
 
     pub(super) fn send(&mut self, msg: ClientMsg) {
+        if self.watching_host().is_some()
+            && !matches!(msg, ClientMsg::Observe(_) | ClientMsg::Detach)
+        {
+            if !matches!(msg, ClientMsg::Resize { .. } | ClientMsg::PaneInset { .. }) {
+                self.notice = Some("This app only watches the remote host.".into());
+            }
+            return;
+        }
         if let Some(link) = &self.link {
             if let Err(e) = link.send(&msg) {
                 self.closed = Some(e.to_string());
                 self.link = None;
             }
         }
+    }
+}
+
+pub(super) fn remote_action_allowed(action: &Action) -> bool {
+    match action {
+        Action::Notice(_)
+        | Action::Show(MainView::Chat | MainView::Terminal)
+        | Action::CycleGrouping
+        | Action::FocusMachine(_)
+        | Action::CloseWorkspaceMenu
+        | Action::ToggleWorkspace(_)
+        | Action::ToggleElsewhere
+        | Action::ToggleKeySheet
+        | Action::ToggleChat(_)
+        | Action::OpenSheet(_)
+        | Action::CloseSheet
+        | Action::Copy(_)
+        | Action::Reconnect
+        | Action::DismissUpdate => true,
+        Action::Send(_)
+        | Action::Answer { .. }
+        | Action::OpenAnswer(_)
+        | Action::CloseAnswer
+        | Action::PickAnswer(_)
+        | Action::SubmitAnswer
+        | Action::Show(_)
+        | Action::NewWorkspace
+        | Action::OpenWorkspaceMenu(_)
+        | Action::OpenAddMenu(_)
+        | Action::NewTabIn(_)
+        | Action::RenameWorkspace(_)
+        | Action::MoveWorkspace(_, _)
+        | Action::RemoveWorkspace(_)
+        | Action::ConfirmCloseWorkspace(_)
+        | Action::KeepWorkspace
+        | Action::NewWorker(_)
+        | Action::NewShell(_)
+        | Action::SendChat
+        | Action::PickChoice(_)
+        | Action::AnswerChoice
+        | Action::SubmitLaunch
+        | Action::Mail(_)
+        | Action::OpenLaunch(_)
+        | Action::RestartForUpdate
+        | Action::OpenDiff
+        | Action::CommentLine(_, _, _)
+        | Action::SendFeedback => false,
+    }
+}
+
+impl Root {
+    pub(crate) fn watching_host(&self) -> Option<&str> {
+        self.target.remote_name()
+    }
+
+    pub(crate) fn switch_target(&mut self, target: crate::link::Target, cx: &mut Context<Self>) {
+        self.target_generation += 1;
+        self._retry = None;
+        self._reader = None;
+        self._chat = None;
+        self.chat = Chat::default();
+        self.link = None;
+        self.layout = Layout::default();
+        self.frames.clear();
+        self.panes.clear();
+        self.pinned = None;
+        self.offer = None;
+        self.target = target;
+        self.session = self.target.session().to_owned();
+        if self.watching_host().is_some() {
+            self._hq = None;
+            self.poller = None;
+            self._plugins = None;
+            self.board = Board::default();
+            self.main = MainView::Chat;
+            self.launch.open = false;
+        } else {
+            self.start_board_poll(cx);
+        }
+        self.dial_target(cx);
+    }
+
+    fn dial_target(&mut self, cx: &mut Context<Self>) {
+        let target = self.target.clone();
+        let generation = self.target_generation;
+        self.closed = Some("Connecting…".into());
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Link::connect_target(&target, 0, 0) })
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.target_generation != generation {
+                    return;
+                }
+                match result {
+                    Ok((link, rx)) => {
+                        root.link = Some(link);
+                        root.closed = None;
+                        root.retry_attempt = 0;
+                        root.spawn_reader(Vec::new(), rx, cx);
+                    }
+                    Err(error) => {
+                        root.closed = Some(error.to_string());
+                        if error.retryable() {
+                            root.retry_target(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn retry_target(&mut self, cx: &mut Context<Self>) {
+        let seconds = [1, 2, 4, 8, 15, 30][self.retry_attempt.min(5)];
+        self.retry_attempt += 1;
+        let generation = self.target_generation;
+        self._retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(seconds))
+                .await;
+            let _ = this.update(cx, |root, cx| {
+                if root.target_generation == generation {
+                    root.dial_target(cx);
+                }
+            });
+        }));
     }
 }

@@ -1716,7 +1716,7 @@ pub(super) fn render(
         .border_color(rgb(p.border))
         .font_family(ui::MONO)
         .child(pane)
-        .child(super::left_footer::render(&p))
+        .child(super::left_footer::render(&p, root.watching_host()))
 }
 
 #[cfg(test)]
