@@ -1,5 +1,10 @@
 ---
 status: design
+priority: p2
+blocks_everything: False
+blocked_by: []
+tags: []
+project: fno
 ---
 
 # Prune judgment tier live rulings
