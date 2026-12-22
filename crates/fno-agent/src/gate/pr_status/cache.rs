@@ -886,7 +886,6 @@ fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
 /// file survived while the resolved store changed). The key-matched serves
 /// need no check - their key digest
 /// already carries the word - and the degraded serves replace blockers.
-
 fn freeze_store_ok(row: &Value) -> bool {
     row.pointer("/freeze_store").and_then(Value::as_str)
         == Some(crate::pr_status_facts::freeze_store_word().as_str())

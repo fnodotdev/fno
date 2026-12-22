@@ -814,19 +814,16 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 
 #[test]
 fn the_warmer_names_the_repo_it_warms() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = temp_cache_dir("warmer-repo");
     let capture = dir.join("argv");
-    let exe = dir.join("agent");
-    std::fs::write(
-        &exe,
-        format!(
+    let exe = crate::write_exec_stub(
+        &dir,
+        "agent",
+        &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
             capture.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     assert!(warmer_command(exe, &dir, "Docs/Repo", 469)
         .status()
         .unwrap()
