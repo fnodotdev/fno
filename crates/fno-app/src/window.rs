@@ -736,6 +736,7 @@ impl Root {
         wire_window(root, window, cx);
         Self::attach_link(root, session, sent_size, prewarmed, cx);
         root.wire_alerts(cx);
+        Self::start_usage_poll(cx);
         if root.watching_host().is_none() {
             root.start_board_poll(cx);
             root.start_plugins(cx);
@@ -822,7 +823,6 @@ impl Root {
 
     /// The board poll: fleet, questions and seats arrive here.
     fn start_board_poll(&mut self, cx: &mut Context<Self>) {
-        Self::start_usage_poll(cx);
         match Poller::start() {
             Ok((poller, mut rx)) => {
                 self.poller = Some(poller);
@@ -1197,7 +1197,26 @@ impl Root {
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.watching_host().is_some() {
             if let Action::Send(Command::FocusPane(id)) = &action {
+                self.pinned = None;
                 self.layout.focus = *id;
+                self.sync_chat(cx);
+                cx.notify();
+                return;
+            }
+            if let Action::Send(Command::AttachAgent { id, .. }) = &action {
+                self.pinned = self
+                    .layout
+                    .agents
+                    .iter()
+                    .find(|row| row.reach_key() == *id)
+                    .and_then(|row| {
+                        Some(SessionKey {
+                            harness: row.harness.clone()?,
+                            session_id: row.harness_session_id.clone()?,
+                            subagent: None,
+                        })
+                    });
+                self.main = MainView::Chat;
                 self.sync_chat(cx);
                 cx.notify();
                 return;
@@ -1498,6 +1517,9 @@ impl Root {
     /// launch), then the panel's in-place refusals, then the door. The
     /// draft stays until the verdict lands.
     fn submit_launch(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if let Some(path) = launch::typed_project(&self.launch.state.draft) {
             self.add_project_path(path, cx);
             return;
@@ -1514,7 +1536,7 @@ impl Root {
                 return;
             }
         }
-        if let Some(link) = &self.link {
+        if self.link.is_some() {
             if let Some(why) = self.launch.state.block() {
                 self.launch.state.phase = launch::Phase::Refused(why);
                 cx.notify();
@@ -1523,10 +1545,7 @@ impl Root {
             let req = self.launch.state.request(self.launch.next_id);
             self.launch.next_id += 1;
             self.launch.state.phase = launch::Phase::Starting;
-            if let Err(e) = link.send(&ClientMsg::AgentLaunch(req)) {
-                self.closed = Some(e.to_string());
-                self.link = None;
-            }
+            self.send(ClientMsg::AgentLaunch(req));
             cx.notify();
             return;
         }
@@ -1675,6 +1694,9 @@ impl Root {
     /// taken it. Focus moving in between changes nothing. The draft leaves
     /// the composer only after the pane resolved, so a refused send keeps it.
     fn submit_chat(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if self.chat.closed.is_some() {
             return;
         }
@@ -1788,6 +1810,9 @@ impl Root {
     /// and the send re-puts it and types the harness's image-paste keystroke
     /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
             if self.main == MainView::Chat {
@@ -2044,9 +2069,10 @@ impl Root {
                     }
                     pr_sheet::demo_stamp(&mut l.agents);
                     if self.watching_host().is_some()
-                        && l.agents
-                            .iter()
-                            .any(|a| a.pane_id == Some(self.layout.focus))
+                        && (self.frames.contains_key(&self.layout.focus)
+                            || l.agents
+                                .iter()
+                                .any(|a| a.pane_id == Some(self.layout.focus)))
                     {
                         l.focus = self.layout.focus;
                     }
@@ -2447,6 +2473,9 @@ impl Root {
 
     /// Run one row-menu item and close the menu.
     pub(super) fn row_menu_run(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let item = self
             .row_menu
             .take()
@@ -2511,6 +2540,9 @@ impl Root {
     /// config off the UI loop, then open a workspace for it unless one already
     /// roots there.
     pub(super) fn add_project_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let typed =
             launch::typed_project(&self.launch.state.draft).as_deref() == Some(path.as_str());
         let rooted = self.layout.squads.iter().any(|s| s.canonical_cwd == path);
@@ -2549,6 +2581,9 @@ impl Root {
 
     /// Run `fno-agent` off the UI loop and say how it ended.
     fn run_agent_tool(&mut self, argv: Vec<String>, done: String, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let bin = fno::app_api::digest_overlay::fno_agent_bin();
         cx.spawn(async move |this, cx| {
             let out = cx
@@ -3400,6 +3435,9 @@ impl Root {
     /// the view took the key.
     fn view_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.main == MainView::Chat {
+            if self.refuse_remote_action(cx) {
+                return true;
+            }
             self.chat_key(key, window, cx);
             return true;
         }
@@ -3661,6 +3699,9 @@ impl Root {
     /// find bar, then the mods sheet, the chat draft, the board composer,
     /// or the focused pane.
     fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
@@ -4684,124 +4725,9 @@ fn install_menus(cx: &mut App) {
     ]);
 }
 
-pub fn run(
-    target: crate::link::Target,
-    main: MainView,
-    pinned: Option<SessionKey>,
-    family: String,
-    font_size: f32,
-    restored: Option<super::app_state::AppState>,
-) {
-    let session = target.session().to_owned();
-    gpui_platform::application().run(move |cx: &mut App| {
-        install_menus(cx);
-        let window_bounds = initial_window_bounds(restored.as_ref(), cx);
-        // The fold a quit left behind seeds the left pane; the exit paths
-        // read the rest from the UiState global.
-        let folds = restored
-            .as_ref()
-            .map(|s| s.folds.clone())
-            .unwrap_or_default();
-        let group_by = restored.as_ref().map(|s| s.group_by).unwrap_or_default();
-        let right = restored
-            .as_ref()
-            .map(|s| s.right.clone())
-            .unwrap_or_default();
-        // The widths a previous run dragged; the constants stand in when the
-        // state file carries none.
-        let left_w = restored.as_ref().and_then(|s| s.left_w);
-        let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
-        let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
-        // Where the exit paths write; a HOME-less environment saves nothing.
-        let state_path = super::app_state::state_path();
-        let first_run = restored.is_none();
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                // The content runs under the title bar; the traffic lights
-                // sit over the left pane, which pads its top for them.
-                titlebar: Some(TitlebarOptions {
-                    title: Some("fno".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(12.0))),
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let font = font(family);
-                let font_size = px(font_size);
-                let text = window.text_system();
-                let id = text.resolve_font(&font);
-                let width = text
-                    .advance(id, font_size, 'm')
-                    .map(|s| s.width)
-                    .unwrap_or(font_size * 0.6);
-                // Snap the cell to whole device pixels, so cell edges never
-                // land between pixels and drift across a wide row.
-                let scale = window.scale_factor();
-                let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-                let metrics = Metrics {
-                    font,
-                    font_size,
-                    cell: size(snap(width), snap(font_size * 1.25)),
-                };
-                cx.new(|cx| {
-                    let mut root = Root::unstarted(
-                        session,
-                        main,
-                        pinned.clone(),
-                        folds.clone(),
-                        group_by,
-                        left_w,
-                        board_next_w,
-                        board_feed_w,
-                        metrics,
-                        window,
-                        cx,
-                    );
-                    wire_window(&mut root, window, cx);
-                    root._right = Some(right_pane::start(cx));
-                    root.right.saved = right.clone();
-                    // The exit paths read this snapshot; the mutation sites
-                    // keep it current while the window lives.
-                    root.switch_target(target.clone(), cx);
-                    cx.set_global(UiState {
-                        remote_host: root.watching_host().map(str::to_owned),
-                        view: main,
-                        folds,
-                        group_by,
-                        left_w: root.left_w,
-                        board_next_w: root.board_next_w,
-                        board_feed_w: root.board_feed_w,
-                        chat_key: pinned,
-                        right,
-                        path: state_path,
-                    });
-                    window.on_window_should_close(cx, |window, cx| {
-                        persist_window_state(window, cx);
-                        true
-                    });
-                    root.first_run = first_run;
-                    window.focus(&root.focus, cx);
-                    root.start_update(cx);
-                    root
-                })
-            },
-        );
-        cx.spawn(async move |cx| {
-            if let Err(e) = opened.await {
-                eprintln!("fno-app: cannot open a window: {e}");
-                cx.update(|cx| cx.quit());
-                return;
-            }
-            cx.update(|cx| {
-                cx.on_window_closed(|cx, _| cx.quit()).detach();
-                cx.activate(true);
-            });
-        })
-        .detach();
-    });
-}
+pub use launch_window::{run, run_error};
+
+mod launch_window;
 
 /// The --shot-settings script on a built root: the panel opens through
 /// its real path, then the script drives it; the refusal shot submits
