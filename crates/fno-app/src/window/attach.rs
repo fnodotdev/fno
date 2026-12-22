@@ -287,6 +287,7 @@ impl Root {
                 }
             }
             Err(error) => {
+                self._retry = None;
                 self.closed = Some(error.to_string());
                 if self.watching_host().is_none() && crate::first_run::offers_start(&error) {
                     self.offer = Some(crate::first_run::Offer::Ask);

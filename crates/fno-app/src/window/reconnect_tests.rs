@@ -109,7 +109,6 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
             cx,
         );
         assert!(root._retry.is_some());
-        root._retry = None;
         root.adopt_target_link(
             2,
             Err(crate::link::LinkError::Gateway(

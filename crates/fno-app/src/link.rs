@@ -50,7 +50,7 @@ impl Target {
                 let mut stream = proto::connect_unix_timeout(&path, CONNECT_TIMEOUT)
                     .map_err(|source| LinkError::Connect { path, source })?;
                 check_server_wire(
-                    session,
+                    "",
                     fno::app_api::proto::server_wire(session),
                     MIN_SERVER_PROTO,
                 )?;
@@ -97,13 +97,39 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MIN_SERVER_PROTO: u32 = 131;
 
 /// A live server that stamps an older wire than the app needs, or none.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("fno on {session} is too old for this app. Update fno there, then restart it.\nServer {found}; app needs v{need} or newer. Restart with `fno agent restart --mux`.", found = found.map_or_else(|| "unstamped (predates the version stamp)".to_string(), |v| format!("v{v}")))]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ServerTooOld {
     pub session: String,
     pub found: Option<u32>,
     pub need: u32,
 }
+
+impl std::fmt::Display for ServerTooOld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.session.is_empty() {
+            write!(
+                f,
+                "The mux on this Mac is too old for this app. Update fno, then restart it."
+            )?;
+        } else {
+            write!(
+                f,
+                "fno on {} is too old for this app. Update fno there, then restart it.",
+                self.session
+            )?;
+        }
+        let found = self.found.map_or_else(
+            || "unstamped (predates the version stamp)".into(),
+            |v| format!("v{v}"),
+        );
+        write!(
+            f,
+            "\nServer {found}; app needs v{} or newer. Restart with `fno agent restart --mux`.",
+            self.need
+        )
+    }
+}
+impl std::error::Error for ServerTooOld {}
 
 /// Refuse a server older than `need`. A missing stamp is an older server:
 /// callers reach this only after a live connect, so it never reads "no

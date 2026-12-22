@@ -4718,9 +4718,6 @@ impl Render for Root {
 impl Root {
     /// The corner toast for a closed link or a notice, if either is set.
     fn corner_toast(&self) -> Option<gpui::Div> {
-        if self.watching_host().is_some() {
-            return None;
-        }
         // A closed link and a failed notice use the error color; a notice
         // is muted and expires. Neither takes a row: the toast floats over the corner.
         // In chat mode a closed stream's bar already carries the exit
@@ -4728,7 +4725,11 @@ impl Root {
         // covers that bar, where the toast is the only visible signal.
         let bar_shows_reason =
             self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
-        let (status, status_color) = match (&self.closed, &self.notice) {
+        let closed = self
+            .closed
+            .as_ref()
+            .filter(|_| self.watching_host().is_none());
+        let (status, status_color) = match (closed, &self.notice) {
             (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
             (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
             (_, n) if self.notice_failed => (n.clone(), self.palette.error),
