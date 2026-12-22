@@ -47,8 +47,10 @@ fn the_verdict_mapping_keeps_the_refusal_texts_and_refuses_only_a_picked_cohort(
 }
 
 #[test]
-fn daemon_repo_root_uses_only_pin_or_registered_workspace() {
+fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
     use std::path::PathBuf;
+    let outside = tempfile::tempdir().unwrap();
+    assert!(!outside.path().join(".git").exists());
     let pinned = PathBuf::from("/pinned");
     let workspace = PathBuf::from("/workspace");
     assert_eq!(
