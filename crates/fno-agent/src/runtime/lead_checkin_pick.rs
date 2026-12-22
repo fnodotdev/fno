@@ -227,6 +227,27 @@ pub(crate) fn lines(data: &Map<String, Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(crate) fn premise_warning(row: &Value, now: i64) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Evidence {
+        created_at: Option<String>,
+        pr_number: Option<Value>,
+        pr_url: Option<String>,
+        #[serde(default)]
+        additional_prs: Vec<Value>,
+    }
+    let evidence = Evidence::deserialize(row).ok()?;
+    if evidence.pr_number.is_some()
+        || evidence.pr_url.is_some_and(|url| !url.is_empty())
+        || !evidence.additional_prs.is_empty()
+    {
+        return None;
+    }
+    let created = chrono::DateTime::parse_from_rfc3339(evidence.created_at.as_deref()?).ok()?;
+    let days = (now - created.timestamp()) / 86_400;
+    (days > 14).then(|| format!("filed {days}d ago; verify the premise before spawn"))
+}
+
 pub(crate) fn titled_lines(
     data: &Map<String, Value>,
     graph: Result<&[Value], &str>,
@@ -244,6 +265,15 @@ pub(crate) fn titled_lines(
             return out;
         }
     };
+    if let Some(warning) = rows
+        .iter()
+        .find(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+        .and_then(|row| premise_warning(row, chrono::Utc::now().timestamp()))
+    {
+        if let Some(line) = out.first_mut() {
+            line.push_str(&format!(" ({warning})"));
+        }
+    }
     let title = rows
         .iter()
         .find(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))

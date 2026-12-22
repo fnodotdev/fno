@@ -237,6 +237,8 @@ struct Offer {
     near: String,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    premise_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
 }
 
@@ -479,6 +481,10 @@ pub(crate) fn adjacent_offers(
                 command,
                 near,
                 title: s_str(row, "title").unwrap_or("").to_string(),
+                premise_warning: crate::lead_checkin_pick::premise_warning(
+                    row,
+                    chrono::Utc::now().timestamp(),
+                ),
                 cwd: foreign_checkout(row, &homes),
             };
             if view.answered.contains(&offer.start(true)) {
@@ -945,10 +951,13 @@ pub(crate) fn render_lines(bp: &Value) -> Vec<String> {
     for offer in ids("offers") {
         let o = Offer::deserialize(&offer).unwrap_or_default();
         lines.push(format!(
-            "  offer: {} ({}, outside this scope): {}",
+            "  offer: {} ({}, outside this scope): {}{}",
             o.start(false),
             o.near,
             o.title,
+            o.premise_warning
+                .map(|warning| format!(" ({warning})"))
+                .unwrap_or_default(),
         ));
     }
     for id in ids("target_ready") {
