@@ -278,6 +278,48 @@ pub struct Link {
     watching: bool,
 }
 
+fn read_remote_layout(stream: &mut UnixStream, host: &str) -> Result<Vec<Event>, LinkError> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let mut initial = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(LinkError::NoLayout);
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|source| LinkError::Io {
+                what: "layout deadline",
+                source,
+            })?;
+        let msg =
+            proto::read_msg_sync::<_, ServerMsg>(stream).map_err(|source| LinkError::Write {
+                what: "first layout",
+                source,
+            })?;
+        let layout = if let ServerMsg::Layout { proto, .. } = &msg {
+            check_server_wire(host, *proto, MIN_SERVER_PROTO)?;
+            true
+        } else {
+            false
+        };
+        match to_event(msg) {
+            Some(Event::Closed(reason)) => return Err(LinkError::Closed(reason)),
+            Some(event) => initial.push(event),
+            None => {}
+        }
+        if layout {
+            stream
+                .set_read_timeout(None)
+                .map_err(|source| LinkError::Io {
+                    what: "layout deadline",
+                    source,
+                })?;
+            return Ok(initial);
+        }
+    }
+}
+
 impl LinkError {
     pub fn retryable(&self) -> bool {
         matches!(
@@ -322,45 +364,11 @@ impl Link {
         } else {
             attach(target.session(), rows, cols)?
         };
-        let mut initial = Vec::new();
-        if target.remote_name().is_some() {
-            stream
-                .set_read_timeout(Some(CONNECT_TIMEOUT))
-                .map_err(|source| LinkError::Io {
-                    what: "layout deadline",
-                    source,
-                })?;
-            loop {
-                let msg = proto::read_msg_sync::<_, ServerMsg>(&mut stream).map_err(|source| {
-                    LinkError::Write {
-                        what: "first layout",
-                        source,
-                    }
-                })?;
-                if let ServerMsg::Layout { proto, .. } = &msg {
-                    check_server_wire(
-                        target.remote_name().unwrap_or(target.session()),
-                        *proto,
-                        MIN_SERVER_PROTO,
-                    )?;
-                    if let Some(event) = to_event(msg) {
-                        initial.push(event);
-                    }
-                    break;
-                }
-                match to_event(msg) {
-                    Some(Event::Closed(reason)) => return Err(LinkError::Closed(reason)),
-                    Some(event) => initial.push(event),
-                    None => {}
-                }
-            }
-            stream
-                .set_read_timeout(None)
-                .map_err(|source| LinkError::Io {
-                    what: "layout deadline",
-                    source,
-                })?;
-        }
+        let initial = if let Some(host) = target.remote_name() {
+            read_remote_layout(&mut stream, host)?
+        } else {
+            Vec::new()
+        };
         let reader = stream.try_clone().map_err(|source| LinkError::Io {
             what: "socket clone",
             source,
@@ -513,7 +521,18 @@ fn read_loop(mut stream: UnixStream, tx: UnboundedSender<Event>) {
 /// and a frame for each of its panes, print one line, and return the exit
 /// code with the layout read. No window is opened.
 pub fn probe(session: &str, budget: Duration) -> (i32, Option<Layout>) {
-    let mut stream = match attach(session, 0, 0) {
+    probe_target(&Target::local(session), budget)
+}
+
+pub fn probe_target(target: &Target, budget: Duration) -> (i32, Option<Layout>) {
+    let session = target.session();
+    let mut stream = match target.open(&ClientMsg::Attach {
+        proto: PROTO_VERSION,
+        build: BUILD_VERSION.into(),
+        rows: 0,
+        cols: 0,
+        cwd: String::new(),
+    }) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("fno-app: {e}");
@@ -537,15 +556,29 @@ pub fn probe(session: &str, budget: Duration) -> (i32, Option<Layout>) {
         }
         let _ = stream.set_read_timeout(Some(left));
         match proto::read_msg_sync::<_, ServerMsg>(&mut stream) {
-            Ok(msg) => match to_event(msg) {
-                Some(Event::Layout(l)) => layout = Some(l),
-                Some(Event::Frame(id, _)) => *frames.entry(id).or_default() += 1,
-                Some(Event::Closed(reason)) => {
-                    failure = Some(reason);
-                    break;
+            Ok(msg) => {
+                if target.remote_name().is_some() {
+                    if let ServerMsg::Layout { proto, .. } = &msg {
+                        if let Err(e) = check_server_wire(
+                            target.remote_name().unwrap_or(session),
+                            *proto,
+                            MIN_SERVER_PROTO,
+                        ) {
+                            failure = Some(e.to_string());
+                            break;
+                        }
+                    }
                 }
-                _ => {}
-            },
+                match to_event(msg) {
+                    Some(Event::Layout(l)) => layout = Some(l),
+                    Some(Event::Frame(id, _)) => *frames.entry(id).or_default() += 1,
+                    Some(Event::Closed(reason)) => {
+                        failure = Some(reason);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
             Err(ProtoError::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(e) => {
@@ -685,5 +718,33 @@ mod remote_tests {
             proto::read_msg_sync::<_, ClientMsg>(&mut peer).unwrap(),
             ClientMsg::Detach
         ));
+    }
+}
+
+#[cfg(test)]
+mod remote_layout_tests {
+    use super::*;
+    #[test]
+    fn remote_first_layout_enforces_wire_before_exposing_events() {
+        for (wire, accepted) in [
+            (serde_json::Value::Null, false),
+            (130.into(), false),
+            (131.into(), true),
+        ] {
+            let (mut client, mut server) = UnixStream::pair().unwrap();
+            let message = serde_json::from_value::<ServerMsg>(serde_json::json!({
+                "Layout": { "squads": [], "active_squad": 0, "panes": [], "focus": 0,
+                "area": [20,80], "agents": [], "proto": wire }
+            }));
+            let layout = message.expect("layout fixture matches wire");
+            proto::write_msg_sync(&mut server, &layout).unwrap();
+            let result = read_remote_layout(&mut client, "test-host");
+            assert_eq!(result.is_ok(), accepted);
+            if !accepted {
+                assert!(
+                    matches!(result, Err(LinkError::TooOld(ServerTooOld { session, .. })) if session == "test-host")
+                );
+            }
+        }
     }
 }
