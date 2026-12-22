@@ -45,7 +45,7 @@ A mail-based fleet warning is therefore not a cap mitigation, and that is a reco
 | Project a probe-less window's close | local reads | `accounts::state::project_window`, `fno config accounts usage --window` |
 | Stop out of band | a signal | `stop_claude`'s survivor end in `crates/fno-agent/src/runtime/daemon/claude_stop.rs` |
 | Re-dispatch across the harness axis | a fresh process | `config.agents.fallback`, `recovery._default_failover` |
-| Turn silence into a finding | a read and an event write | `agents/sweep.py`, `fno agent fleet sweep` |
+| Turn silence into a finding | a read and an event write | `crates/fno-agent/src/runtime/silence_sweep.rs`, `fno agent fleet sweep` |
 | Cool the account at the refusal, before the next spawn | a file write | `recovery.recovery_sweep` via `quota_lock.record_quota_lock`, read by `spawn_gate.run_gate` |
 
 ## Who writes the quota lock
