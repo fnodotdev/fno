@@ -2563,9 +2563,9 @@ impl Probes for RealProbes {
                     ProbeOutcome::Clear
                 } else {
                     ProbeOutcome::Refused(format!(
-                        "the attested review round at {} has not landed as a GitHub review on #{}; \
-                         run `fno do pr publish-review --pr-number {}` (finalize/ship already do this \
-                         automatically on every terminal decision, so this normally self-clears)",
+                        "the attested review round at {} has not landed as a GitHub review on #{}. \
+                         If authorized, run `fno do pr publish-review --pr-number {}`. \
+                         Do not retry a denied post.",
                         &reviewed_head[..reviewed_head.len().min(8)],
                         facts.number,
                         facts.number
