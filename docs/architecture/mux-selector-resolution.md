@@ -16,7 +16,7 @@ A node-driven spawn mints `t-<node-id>-<slug>-<model>`. The prefix `t` marks tar
 - `<slug>`: given `--slug`, use it. Else use the node's graph slug. Else omit it.
 - `<model>`: `--model`/`-m`, or the model half of `--route <vendor>,<model>`. Lowercase it and strip every non-alphanumeric: `glm-5.2` becomes `glm52`. When no model is visible on argv, omit the tag.
 
-The mint routes through `agent_name` in `cli/src/fno/agents/naming.py`. That function is the single owner of the 64-character daemon budget, and only the slug gives way. Any mint failure (graph read, budget, contract) falls back to the adjective-noun mint. A spawn never dies on a naming lookup. A caller-supplied `--name` always wins and no mint fires.
+The mint routes through `agent_name` in `crates/fno-agent/src/spawn/naming.rs`. That function is the single owner of the 64-character daemon budget, and only the slug gives way. Any mint failure (graph read, budget, contract) falls back to the adjective-noun mint. A spawn never dies on a naming lookup. A caller-supplied `--name` always wins and no mint fires.
 
 ## The resolution tiers
 
@@ -52,7 +52,7 @@ Pane placement belongs to the mux pane commands. Worker start belongs to `fno ag
 
 Scripts that already placed a pane must use `fno agent spawn --pane <id>`. Spawn resolves that pane, requires the mux's positive `pristine_idle_shell` marker, refuses an occupied or unresolvable target, and starts the worker in place. The receipt keeps the pane id supplied by the script. This keeps future placement features in `fno mux pane` instead of duplicating them as more spawn flags.
 
-The older claim that spawn has no `--tab` is incorrect. `--tab` is declared in `cli/src/fno/agents/cli.py` and accepts a visible number, `id:<n>`, `name:<s>`, `ordinal:<n>`, `active`, `new`, or a pane-group name. The bare-number-versus-`id:` selector complaint belongs to `fno mux tab join --src`, not to spawn's `--tab`. The focus-race observation is a reason to target an explicit pane with `--pane`, not evidence that `--tab` is absent.
+The older claim that spawn has no `--tab` is incorrect. `--tab` is parsed in `crates/fno-agent/src/bin/client.rs` and accepts a visible number, `id:<n>`, `name:<s>`, `ordinal:<n>`, `active`, `new`, or a pane-group name. The bare-number-versus-`id:` selector complaint belongs to `fno mux tab join --src`, not to spawn's `--tab`. The focus-race observation is a reason to target an explicit pane with `--pane`, not evidence that `--tab` is absent.
 
 ## The web-bridge state file
 
