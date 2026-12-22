@@ -931,3 +931,47 @@ fn a_generated_question_file_is_admitted() {
     assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
     assert!(answer.qid.is_some());
 }
+
+#[test]
+fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
+    let home = tmp_home("visual-taste");
+    let root = tmp_root("visual-taste");
+    for (title, visual) in [
+        (
+            "Does the new Mods page look right to you, so PR 1585 can merge?",
+            true,
+        ),
+        ("How does the new page look in PR 1585?", true),
+        ("Should PR 1585 call it Mods or Extensions?", false),
+        ("Does this wording sound right?", false),
+    ] {
+        let question = QUESTION_FILE
+            .replace("recommend: 1", "recommend: 1\nclass: taste")
+            .replace("Is a net-zero Python repair legal with no grant?", title)
+            + "\n## Evidence\n/tmp/mods.html\n";
+        let mut r = req(&question, &root);
+        r.node = Some("x-aaaa".to_string());
+        r.subject = Some(title.to_string());
+        let answer = run_intake(&r, &home);
+        if visual {
+            assert_eq!(
+                answer.refusal.as_deref(),
+                Some("screens"),
+                "{:?}",
+                answer.lines
+            );
+            assert_eq!(
+                answer.lines,
+                ["outstanding: refused: attach screenshots with --image <path>."]
+            );
+            let image = root.join("mods.png");
+            std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+            r.images = vec![image];
+            r.screens_dir = Some(root.join("screens"));
+            let admitted = run_intake(&r, &home);
+            assert_eq!(admitted.exit_code, 0, "{:?}", admitted.lines);
+        } else {
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+        }
+    }
+}
