@@ -285,6 +285,13 @@ fn behind_rows() {
     assert!(out.contains("ci=settled"), "{out}");
     assert!(out.contains("sha=abc1234"), "{out}");
     assert!(out.contains("pushed=1"), "{out}");
+    // Every stage names its seconds, and the detached push is one of them.
+    for stage in ["fetch", "integrate", "preflight", "push"] {
+        assert!(
+            err.contains(&format!("pr-push: stage {stage} ")),
+            "{stage}: {err}"
+        );
+    }
     assert_eq!(log_of(&d, "git.log").matches("git push").count(), 1);
     assert!(
         log_of(&d, "git.log").contains("--force-with-lease=refs/heads/feature/x:deadbeef0000000"),

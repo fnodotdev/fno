@@ -886,7 +886,34 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT) {
+    let timeout = crate::bounded_cmd::push_deadline_limit(PUSH_TIMEOUT, "push");
+    let sha = ctx.source.as_deref().unwrap_or_default();
+    let detached = crate::pr_push_detached::Detached {
+        git_bin: &ctx.git_bin,
+        fno_bin: &ctx.fno_bin,
+        cwd: &ctx.cwd,
+        stamps_dir: &ctx.stamps_dir,
+        branch: target,
+        sha,
+    };
+    let detached_run = if timeout.is_zero() {
+        None
+    } else {
+        crate::pr_push_detached::run(&detached, &push_args, timeout)
+    };
+    if detached_run.is_some() {
+        mark_push_started();
+    }
+    let pushed = match detached_run {
+        Some(crate::pr_push_detached::Detach::Ran { ok, stderr }) => {
+            Ok((ok, String::new(), stderr))
+        }
+        Some(crate::pr_push_detached::Detach::Lost(error)) => Err(error),
+        None => {
+            crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT)
+        }
+    };
+    match pushed {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
         // The read died (timeout, spawn failure, budget refusal) with no exit
@@ -1852,6 +1879,22 @@ pub fn run_push_with_deadline(argv: &[String]) -> i32 {
     }
 }
 
+/// Seconds per stage of one push, one stderr line each as the stage ends, so a
+/// slow push names where the time went and a hung one shows the last stage
+/// that finished.
+struct Stages(std::time::Instant);
+
+impl Stages {
+    fn done(&mut self, name: &str) {
+        let now = std::time::Instant::now();
+        eprintln!(
+            "pr-push: stage {name} {:.1}s",
+            now.duration_since(self.0).as_secs_f64()
+        );
+        self.0 = now;
+    }
+}
+
 pub fn run_push(argv: &[String]) -> i32 {
     let mut a = match parse_command_args(argv) {
         Ok(a) => a,
@@ -1939,6 +1982,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         };
     }
 
+    let mut stages = Stages(std::time::Instant::now());
     // (1) Protected-branch and dirty-tree refusals, exit 3.
     let branch = run_labeled(
         "pr-push",
@@ -1965,6 +2009,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         return 4;
     }
 
+    stages.done("fetch");
+
     // (2b) The origin branch this push lands on, read after the fetch so a
     // tracked PR head is current. Every remote read and the push use it.
     let target = match push_target(&git, &a.gh_bin, &cwd, &branch) {
@@ -1981,6 +2027,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         eprintln!("pr-push: {refusal}");
         return 3;
     }
+
+    stages.done("target");
 
     // (3) behind-before.
     let before = behind(&git, &cwd);
@@ -2005,6 +2053,7 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (5) behind-after.
     let after = behind(&git, &cwd);
+    stages.done("integrate");
 
     // (5b) Ruling citations in the commit messages of exactly the commits
     // this push sends: the rebase has landed, so origin/main..HEAD is the
@@ -2135,6 +2184,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         _ => eprintln!("pr-push: the inline-tests read failed; no inline-tests check this push"),
     }
 
+    stages.done("commit-checks");
+
     // (5c) The configured test cap, the same gate the guards workflow runs in
     // CI with its own `--max-net 0`. The cap is `[test] max_net_new` in
     // .fno/config.toml; unset means no cap, so a repo that never opted in
@@ -2179,6 +2230,8 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
         }
     }
+
+    stages.done("test-delta");
 
     // (6) The fetched remote head of the TARGET branch, read BEFORE
     // preflight: a doomed push must not first spend a rehearsal of up to an
@@ -2341,6 +2394,8 @@ pub fn run_push(argv: &[String]) -> i32 {
         source: None,
     };
 
+    stages.done("remote-compare");
+
     // (7) Read the in-flight state before preflight: a doomed push must not
     // first spend a rehearsal of up to an hour.
     if !a.force {
@@ -2364,6 +2419,8 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
         }
     }
+
+    stages.done("in-flight");
 
     // (8) Preflight.
     let (mut mode, mut preflight_ok) = if a.preflight {
@@ -2434,6 +2491,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         }
         preflight_ok = preflight_ok && ok;
     }
+    stages.done("preflight");
     if !preflight_ok {
         return 1;
     }
@@ -2441,6 +2499,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     // (9) In-flight read + the push, leased against the fetched remote sha
     // when the branch was rebased.
     let outcome = guarded_push(&ctx, &remote_head);
+    stages.done("push");
     match outcome {
         PushOutcome::Pushed {
             sha,
