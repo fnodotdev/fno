@@ -144,8 +144,13 @@ impl PaneArm for CodexArm {
         // which is why the door answers one spawn per process.
         let baseline = take_baseline();
         if pane.child_pid.is_none() {
-            // Nothing to correlate the rollout fd against; the row is left
-            // id-less (mux_spawn.py:4118, the Codex P1/P2 guard).
+            if let Err(failure) =
+                super::readiness::wait_alive_for_arm(&pane.session, pane.pane_id, &super::FsMux)
+            {
+                return Ok(ArmBind::Died {
+                    reason: failure.detail,
+                });
+            }
             return Ok(ArmBind::Unbound {
                 reason: "no-child-pid-to-correlate".to_string(),
             });
@@ -627,9 +632,10 @@ fn await_binding(
             tail = fresh;
         }
         if pane_alive(mux, &pane.session, pane.pane_id) == Some(false) {
+            let detail = super::readiness::pane_read_detail(&pane.session, pane.pane_id, mux);
             eprintln!(
-                "codex pane bind: pane {} died before binding; last output:\n{tail}",
-                pane.pane_id
+                "codex pane bind: pane {} died before binding ({detail}); last output:\n{tail}",
+                pane.pane_id,
             );
             return ArmBind::Died {
                 reason: "pane-died-before-binding".to_string(),
