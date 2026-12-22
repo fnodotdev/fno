@@ -1637,10 +1637,7 @@ fn style_skip_receipt(names: &[String], err: bool) {
 }
 
 fn style_refuse_zero_read(hint: &str) -> i32 {
-    eprintln!(
-        "style: read 0 lines, because every input carried a style-exception, \
-so nothing was checked.\nstyle: {hint}"
-    );
+    eprintln!("style: read 0 lines after skipping inputs with a style-exception.\nstyle: {hint}");
     2
 }
 
@@ -2182,7 +2179,7 @@ gate rather than something to annotate in the file:\n  {}",
         if !skipped.is_empty() && read_lines == 0 {
             return style_refuse_zero_read(
                 "To check committed Markdown additions, run fno doctor lint style \
---surface markdown --diff-base <base>.",
+--surface markdown --diff-base origin/main.",
             );
         }
     } else {
