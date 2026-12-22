@@ -190,6 +190,10 @@ async fn phone_router_requires_credentials_on_every_route_and_rechecks_invites()
         let reply = get(addr, path, "").await;
         assert!(reply.starts_with("HTTP/1.1 401"), "{path}: {reply}");
     }
+    let refused = get(addr, "/app", "").await;
+    assert!(refused.contains("text/html"));
+    assert!(refused.contains("Phone access is unavailable"));
+    assert!(refused.contains("Open the address through Tailscale Serve"));
     for path in ["/app", "/v1", "/v1/attention/items"] {
         let reply = get(addr, path, LOGIN).await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{path}: {reply}");
@@ -324,4 +328,48 @@ async fn phone_answer_records_login_once_and_refuses_permission_without_writing(
     assert_eq!(rows[0]["data"]["sink"], "phone");
     assert_eq!(rows[0]["data"]["identity"], "operator@example.test");
     assert_eq!(rows[0]["data"]["authority"], "sink");
+}
+
+#[test]
+fn phone_permission_refusal_does_not_remove_sink_deny() {
+    let mut io = TestIo {
+        permission: true,
+        ..Default::default()
+    };
+    let sinks = [crate::attention_api::SinkAuth {
+        name: "ntfy".into(),
+        token: "sample".into(),
+    }];
+    let (status, _) = crate::attention_api::handle_answer(
+        &mut io,
+        &sinks,
+        "q-demo",
+        Some("sample"),
+        None,
+        br#"{"words":"deny","idempotency_key":"sink-deny"}"#,
+    );
+    assert_eq!(status, 200);
+    assert_eq!(io.rows.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn phone_client_preserves_drafts_retries_and_safe_content() {
+    use crate::process_admission::{OutputBounded, LOCAL_SECS};
+    let output = std::process::Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/phone-client.mjs"
+        ))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/serve/phone_app.html"
+        ))
+        .output_bounded(LOCAL_SECS)
+        .expect("Node is required for the phone client contract tests");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

@@ -134,6 +134,29 @@ fn browser_guard(h: &axum::http::HeaderMap, post: bool) -> Result<(), (StatusCod
     }
     Ok(())
 }
+fn refusal(req: &Request<Body>, status: u16, detail: &str) -> Response {
+    if req.uri().path() != "/app" {
+        return crate::attention_api::to_response((status, serde_json::json!({"detail":detail})));
+    }
+    let message = if status == 401 {
+        "This request has no Tailscale login. Open the address through Tailscale Serve."
+    } else if detail.contains("owner invite") {
+        "This Tailscale account is not on the invite list for this Mac."
+    } else {
+        "This address or browser request did not pass the phone access checks."
+    };
+    let data = serde_json::json!({"message":message,"detail":format!("web.invites · {detail}")})
+        .to_string()
+        .replace('<', "\\u003c");
+    let body = crate::web_core::house(include_str!("phone_refusal.html")).replacen(
+        "__REFUSAL__",
+        &data,
+        1,
+    );
+    let mut response = crate::web::html_response(body);
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+    response
+}
 pub(super) async fn gate(
     Extension(access): Extension<Arc<Access>>,
     Extension(file): Extension<TrustedFile>,
@@ -141,10 +164,7 @@ pub(super) async fn gate(
     next: Next,
 ) -> Response {
     if let Err(e) = browser_guard(req.headers(), req.method() == axum::http::Method::POST) {
-        return crate::attention_api::to_response((
-            e.0.as_u16(),
-            serde_json::json!({"detail":e.1}),
-        ));
+        return refusal(&req, e.0.as_u16(), e.1);
     }
     let token = crate::chat_ws::ws_token(req.headers()).or_else(|| {
         let path = req.uri().path();
@@ -163,7 +183,16 @@ pub(super) async fn gate(
         let sinks = crate::attention_api::load_sink_auth(&file);
         match crate::attention_api::authorize(&sinks, Some(&token)) {
             Ok(s) => Caller::Sink(s.clone()),
-            Err(e) => return crate::attention_api::to_response(e),
+            Err(e) => {
+                #[derive(Deserialize)]
+                struct Problem {
+                    detail: String,
+                }
+                let detail = serde_json::from_value::<Problem>(e.1)
+                    .map(|p| p.detail)
+                    .unwrap_or_else(|_| "invalid bearer token".into());
+                return refusal(&req, e.0, &detail);
+            }
         }
     } else {
         match access
@@ -177,12 +206,7 @@ pub(super) async fn gate(
             .await
         {
             Ok(login) => Caller::Phone(login),
-            Err((code, text)) => {
-                return crate::attention_api::to_response((
-                    code.as_u16(),
-                    serde_json::json!({"detail":text}),
-                ))
-            }
+            Err((code, text)) => return refusal(&req, code.as_u16(), text),
         }
     };
     req.extensions_mut().insert(caller);

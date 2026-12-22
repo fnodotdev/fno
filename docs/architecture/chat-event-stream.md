@@ -96,4 +96,4 @@ The loopback attention door serves `/app` and the same `/v1/chat/{harness}/{sess
 
 A sink bearer retains its existing access. A phone login requires a loopback peer and bind, exact tailnet Host and a live owner invite with scope `*`. When Origin is present, it must match Host. WebSockets require Origin. Cross-site fetches are refused. The socket checks revocation every second, including during a blocking transcript poll. When access is removed, it closes with 1008.
 
-Transcript content is untrusted. The page creates text nodes without HTML parsing. Links accept HTTPS only. Images accept HTTPS URLs or inline PNG, JPEG, GIF and WebP data. Thinking and injected context are folded. Tool input and output open in a sheet. Unknown events remain visible.
+Transcript content is untrusted. The page creates text nodes without HTML parsing. Links accept HTTPS only. Remote images stay as HTTPS links until the reader opens them. Inline PNG, JPEG, GIF and WebP data can render without a network request. Thinking and injected context are folded. Tool input and output open in a sheet. Unknown events remain visible.

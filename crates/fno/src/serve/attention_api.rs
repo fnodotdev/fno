@@ -270,7 +270,7 @@ pub fn handle_answer(
         Ok(sink) => sink,
         Err(refusal) => return refusal,
     };
-    answer_as(io, &sink.name, id, identity, body)
+    answer_as(io, &sink.name, id, identity, body, false)
 }
 
 fn answer_as(
@@ -279,6 +279,7 @@ fn answer_as(
     id: &str,
     identity: Option<&str>,
     body: &[u8],
+    phone: bool,
 ) -> (u16, Value) {
     let req: AnswerRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
@@ -328,10 +329,11 @@ fn answer_as(
     }
     let permission: Permission =
         serde_json::from_value(item.clone()).unwrap_or(Permission { subject: None });
-    if permission
-        .subject
-        .as_deref()
-        .is_some_and(|s| s.contains(" permission ask "))
+    if phone
+        && permission
+            .subject
+            .as_deref()
+            .is_some_and(|s| s.contains(" permission ask "))
     {
         return problem(
             403,
@@ -732,18 +734,19 @@ async fn answer(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let (sink, identity) = match caller {
+    let (sink, identity, phone) = match caller {
         super::phone::Caller::Sink(sink) => (
             sink.name,
             headers
                 .get("tailscale-user-login")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned),
+            false,
         ),
-        super::phone::Caller::Phone(login) => ("phone".to_string(), Some(login)),
+        super::phone::Caller::Phone(login) => ("phone".to_string(), Some(login), true),
     };
     let response = tokio::task::spawn_blocking(move || {
-        answer_as(&mut *io(), &sink, &id, identity.as_deref(), &body)
+        answer_as(&mut *io(), &sink, &id, identity.as_deref(), &body, phone)
     })
     .await
     .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));

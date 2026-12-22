@@ -268,3 +268,6 @@ agent-browser --session phone-demo screenshot /tmp/phone-refusal-dark.png
 ```
 
 Repeat with `set media light` and filenames ending in `-light.png`. Stop the fixture with Ctrl-C. These shots check the page layout. The real phone check also needs Safari sleep, reconnect, notification and invite-revocation checks on the attention door.
+
+
+The fixture also serves `/two/app` with two questions, `/permission/app` with a permission request, and `/phone/app?q=q-answered` with an answered question. `/retry/app` refuses the first answer with 422 so you can check recovery. All addresses use the same spare loopback port.
