@@ -132,10 +132,6 @@ fn backfill_into(
         let Some(r) = parse_row(row) else {
             continue;
         };
-        let open = r.completed_at.as_deref().unwrap_or("").is_empty();
-        if !open {
-            continue;
-        }
         let already = r
             .audience
             .as_deref()
