@@ -66,9 +66,9 @@ pass "live commands and arguments resolve"
 mkdir -p docs/architecture
 echo 'Historical: `fno retired-command`.' > docs/architecture/dual-implementation-inventory.md
 out=$(run_gate docs/good.md docs/architecture/dual-implementation-inventory.md); rc=$?
-[[ $rc -eq 0 ]] || fail "historical inventory should be skipped (rc=$rc): $out"
-grep -q 'skipped 1 historical inventory file(s)' <<< "$out" || fail "missing skip count: $out"
-pass "historical inventory is counted and skipped"
+[[ $rc -eq 1 ]] || fail "inventory drift should exit 1 (rc=$rc): $out"
+grep -q 'docs/architecture/dual-implementation-inventory.md:1:.*fno retired-command' <<< "$out" || fail "missing inventory drift: $out"
+pass "inventory commands are inspected"
 
 cat > docs/bad.md <<'DOC'
 Dead leaf under a group: `fno backlog retired-cmd --x`.
