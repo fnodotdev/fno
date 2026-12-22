@@ -13,7 +13,7 @@ body{margin:0}header{position:sticky;top:0;background:var(--base);border-bottom:
 </head>
 <body>
 <header><button id="home" hidden aria-label="Back to sessions">←</button><strong>Ｆ[no] · phone</strong><button id="refresh">Refresh</button></header>
-<main><p id="status" role="status" aria-live="polite">Connecting…</p><div id="home-view"><h1>Waiting on you</h1><section id="questions" aria-label="Questions"></section><h2 id="sessions-label">Sessions</h2><section id="seats" aria-label="Sessions"></section></div><section id="chat-view" hidden><h1 id="chat-title">Chat</h1><p id="chat-task" class="muted"></p><button id="earlier" hidden>Load earlier events</button><div id="events" aria-live="polite"></div></section><section id="refusal-view" hidden><h1>Phone access is unavailable</h1><p id="refusal-message"></p><p>At the Mac, ask its owner to check your Tailscale account and the invite list.</p><p id="refusal-detail" class="muted"></p></section></main>
+<main><p id="status" role="status" aria-live="polite">Connecting…</p><p id="draft-storage-note" class="muted" hidden></p><div id="home-view"><h1>Waiting on you</h1><section id="questions" aria-label="Questions"></section><h2 id="sessions-label">Sessions</h2><section id="seats" aria-label="Sessions"></section></div><section id="chat-view" hidden><h1 id="chat-title">Chat</h1><p id="chat-task" class="muted"></p><button id="earlier" hidden>Load earlier events</button><div id="events" aria-live="polite"></div></section><section id="refusal-view" hidden><h1>Phone access is unavailable</h1><p id="refusal-message"></p><p>At the Mac, ask its owner to check your Tailscale account and the invite list.</p><p id="refusal-detail" class="muted"></p></section></main>
 <button id="follow" hidden>Follow latest ↓</button>
 <dialog id="sheet"><button id="close-sheet">Close</button><h2 id="sheet-title">Tool</h2><pre id="sheet-body"></pre></dialog>
 <script>
@@ -39,8 +39,9 @@ function status(text,error=false){$('status').textContent=text;$('status').class
 let generation=0,socket=null,retry=null,current=null,nextSeq=null,tail=300,follow=true,stopped=false;
 const parts=new Map(),tools=new Map(),seatCache=new Map();
 const answers=new Map();
-try{for(const [id,value] of Object.entries(JSON.parse(sessionStorage.getItem('fno.phone.answers')||'{}')))answers.set(id,{...value,inFlight:false});}catch(e){/* Private browsing can block storage; drafts remain in memory for this tab. */}
-function saveAnswers(){try{sessionStorage.setItem('fno.phone.answers',JSON.stringify(Object.fromEntries([...answers].map(([id,s])=>[id,{draft:s.draft,pending:s.pending,receipt:s.receipt,error:s.error}]))));}catch(e){/* The in-memory map still survives app switches and Refresh. */}}
+function draftStorageUnavailable(){const note=$('draft-storage-note');note.textContent='Browser storage is unavailable. Keep this tab open to retain your drafts.';note.hidden=false;}
+try{for(const [id,value] of Object.entries(JSON.parse(sessionStorage.getItem('fno.phone.answers')||'{}')))answers.set(id,{...value,inFlight:false});}catch(e){draftStorageUnavailable();}
+function saveAnswers(){try{sessionStorage.setItem('fno.phone.answers',JSON.stringify(Object.fromEntries([...answers].map(([id,s])=>[id,{draft:s.draft,pending:s.pending,receipt:s.receipt,error:s.error}]))));}catch(e){draftStorageUnavailable();}}
 function answerState(id){if(!answers.has(id))answers.set(id,{draft:'',pending:null,receipt:null,error:'',inFlight:false});return answers.get(id);}
 function showRefusal(error){stopSocket();$('home-view').hidden=true;$('chat-view').hidden=true;$('refusal-view').hidden=false;$('status').hidden=true;$('follow').hidden=true;$('refusal-message').textContent=error.status===401?'This request has no Tailscale login. Open the address through Tailscale Serve.':'This Tailscale account is not on the invite list for this Mac.';$('refusal-detail').textContent='web.invites · '+error.message;}
 function updateQuestion(q){const old=document.getElementById('q-'+q.id);if(old)old.replaceWith(questionCard(q));}
