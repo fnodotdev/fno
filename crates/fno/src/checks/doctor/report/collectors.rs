@@ -80,13 +80,7 @@ impl Report {
                 map.insert(k, v);
             }
             map.insert("daemon_drift".into(), daemon_drift_warning());
-            let lock = fno_agent::runtime::index_lock::lock_path(&canonical_repo_root());
-            map.insert(
-                "index_lock".into(),
-                lock.filter(|p| p.symlink_metadata().is_ok())
-                    .map(|p| json!(p))
-                    .unwrap_or(Value::Null),
-            );
+            map.insert("index_lock".into(), index_lock_warning());
             map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
@@ -326,6 +320,13 @@ fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
 // ---------------------------------------------------------------------------
 // Advisory collectors
 // ---------------------------------------------------------------------------
+
+fn index_lock_warning() -> Value {
+    fno_agent::runtime::index_lock::lock_path(&canonical_repo_root())
+        .filter(|p| p.symlink_metadata().is_ok())
+        .map(|p| json!(p))
+        .unwrap_or(Value::Null)
+}
 
 fn daemon_drift_warning() -> Value {
     let Some(binary) = resolve_installed_binary() else {
