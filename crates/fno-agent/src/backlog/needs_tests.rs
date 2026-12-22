@@ -36,6 +36,49 @@ fn loop_check_i(
 const ALL: u64 = 0;
 
 #[test]
+fn ac1_windowed_event_read_matches_full_fold_and_keeps_unparsed_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("repo/events.jsonl");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let since = (now - DEFAULT_WINDOW_SECS as i64) as u64;
+    let recent = crate::spawn::provider_cap::epoch_to_rfc3339(now - 60);
+    let old = crate::spawn::provider_cap::epoch_to_rfc3339(now - (2 * DEFAULT_WINDOW_SECS) as i64);
+    let rows = [
+        serde_json::json!({"ts": recent, "type":"loop_check", "source":"test", "data":{"session_id":"recent","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"loop_check", "source":"test", "data":{"session_id":"old","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts":"not-a-timestamp", "type":"loop_check", "source":"test", "data":{"session_id":"unparsed","decision":"block","intent":"promise","ci":"SUCCESS","pr_state":"OPEN","reviewed":false,"fires":5}}),
+        serde_json::json!({"ts": old, "type":"operator_question", "source":"test", "data":{"question_id":"old-question","question":"still open","ask":"choose","node":"x-old"}}),
+    ];
+    let legacy_rows = rows.map(|row| row.to_string()).join("\n");
+    std::fs::write(&journal, format!("{legacy_rows}\n")).unwrap();
+
+    let full = crate::loopcheck::event_lines(&journal).unwrap().join("\n");
+    let windowed = super::needs_event_lines(&journal, since).unwrap();
+    let expected = super::fold(&full, &[], since, 0);
+    let actual = super::fold(&windowed, &[], since, 0);
+    assert_eq!(actual, expected);
+    assert!(actual.iter().any(|item| item.session_id == "unparsed"));
+    assert!(actual.iter().any(|item| item.session_id == "old-question"));
+    assert!(!actual.iter().any(|item| item.session_id == "old"));
+
+    let home = AgentsHome::at(tmp.path().join("agents"));
+    let collected = super::collect_needs_items(
+        &home,
+        std::slice::from_ref(&journal),
+        &tmp.path().join("runs.jsonl"),
+        since,
+        0,
+        tmp.path(),
+    );
+    assert!(collected.iter().any(|item| item.session_id == "unparsed"));
+    assert!(collected
+        .iter()
+        .any(|item| item.session_id == "old-question"));
+    assert!(!collected.iter().any(|item| item.session_id == "old"));
+}
+
+#[test]
 fn green_open_unreviewed_block_is_review_wedged() {
     let events = loop_check(
         "2026-07-03T02:00:00Z",
