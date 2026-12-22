@@ -121,6 +121,40 @@ pub(crate) fn rebind(
         listed_job.as_deref(),
     )
     .map_err(|e| e.to_string())?;
+    emit_rebind(
+        &home,
+        scope,
+        &harness,
+        &old,
+        new_session,
+        &manifest_path,
+        manifest_only,
+    );
+    let mut lines = vec![
+        if manifest_only {
+            "lead: role rebound (manifest only; the registry row already moved)".to_string()
+        } else {
+            "lead: role rebound".to_string()
+        },
+        format!("  scope: {scope}"),
+        format!("  manifest: {}", manifest_path.display()),
+        format!("  session: {old} -> {new_session}"),
+    ];
+    for name in &folded {
+        lines.push(format!("  folded stray row: {name}"));
+    }
+    Ok(lines)
+}
+
+fn emit_rebind(
+    home: &AgentsHome,
+    scope: &str,
+    harness: &str,
+    old: &str,
+    new_session: &str,
+    manifest_path: &Path,
+    manifest_only: bool,
+) {
     let events = crate::events::EventEmitter::new(home.events_jsonl(), "agents");
     let _ = events.emit(
         "session_id_restamped",
@@ -137,20 +171,6 @@ pub(crate) fn rebind(
             },
         }),
     );
-    let mut lines = vec![
-        if manifest_only {
-            "lead: role rebound (manifest only; the registry row already moved)".to_string()
-        } else {
-            "lead: role rebound".to_string()
-        },
-        format!("  scope: {scope}"),
-        format!("  manifest: {}", manifest_path.display()),
-        format!("  session: {old} -> {new_session}"),
-    ];
-    for name in &folded {
-        lines.push(format!("  folded stray row: {name}"));
-    }
-    Ok(lines)
 }
 
 /// Preflight the registry BEFORE any write: exactly one row must name the
