@@ -397,10 +397,10 @@ jobs:
             done
           done
           # A thread working in a linked worktree outside its checkout, beside
-          # a home-folder workspace: it groups under the checkout's project.
+          # a parent-folder workspace: it groups under the checkout's project.
           for group in workspace cwd; do
             for theme in dark light; do
-              bash scripts/ops/mux-demo-snapshot.sh --out "shots/worktree-thread-${group}-${theme}.png" --format png --theme "$theme" --size 200x56 --fit --worktree-thread --group "$group"
+              bash scripts/ops/mux-demo-snapshot.sh --out "shots/worktree-thread-${group}-${theme}.png" --format png --theme "$theme" --size 200x72 --fit --worktree-thread --group "$group"
             done
           done
           # Cards flat is the default above. Rows nest under their lead, the
