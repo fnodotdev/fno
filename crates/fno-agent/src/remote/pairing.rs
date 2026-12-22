@@ -231,6 +231,8 @@ pub struct Offer {
     pub secret_sha256: String,
     #[serde(default)]
     pub pending: Option<Pending>,
+    #[serde(default)]
+    pub approved: Option<String>,
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_at: Option<u64>,
@@ -531,7 +533,12 @@ pub fn confirm(home: &AgentsHome, hash: &str, id: &str, code: &str) -> Result<bo
             {
                 return false;
             }
-            let device = pending.device.clone();
+            let mut device = pending.device.clone();
+            if let Some(old) = store.devices.iter().find(|d| d.id == id) {
+                device.paired_at = old.paired_at;
+                device.last_seen_at = old.last_seen_at;
+            }
+            offer.approved = Some(id.to_string());
             offer.pending = None;
             offer.used_at = Some(now_unix());
             if let Some(old) = store.devices.iter_mut().find(|d| d.id == id) {
@@ -711,6 +718,7 @@ pub fn new_offer(
         store.offers.push(Offer {
             secret_sha256: secret_hash(&secret),
             pending: None,
+            approved: None,
             expires_at,
             used_at: None,
             grant,

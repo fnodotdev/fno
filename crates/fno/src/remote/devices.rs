@@ -3,6 +3,8 @@
 //! prints.
 
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use fno_agent::paths::AgentsHome;
 use fno_agent::remote::grant::{Capability, Grant, Scope};
@@ -35,10 +37,57 @@ fn fail(e: impl std::fmt::Display) -> i32 {
     1
 }
 
+static PAIR_INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn interrupt_pair(_: libc::c_int) {
+    PAIR_INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+struct PairSignals(Vec<(libc::c_int, libc::sighandler_t)>);
+
+impl PairSignals {
+    fn install() -> std::io::Result<Self> {
+        PAIR_INTERRUPTED.store(false, Ordering::SeqCst);
+        let mut guard = Self(Vec::new());
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: this handler only stores to an atomic.
+            let old = unsafe { libc::signal(signal, interrupt_pair as libc::sighandler_t) };
+            if old == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            guard.0.push((signal, old));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for PairSignals {
+    fn drop(&mut self) {
+        for (signal, previous) in &self.0 {
+            // SAFETY: restore the disposition returned by signal for this signal.
+            unsafe { libc::signal(*signal, *previous) };
+        }
+    }
+}
+
+struct OpenOffer<'a> {
+    home: &'a AgentsHome,
+    hash: &'a str,
+}
+
+impl Drop for OpenOffer<'_> {
+    fn drop(&mut self) {
+        let _ = pairing::refuse(self.home, self.hash);
+    }
+}
+
 /// Mint one offer and show it. The offer holds a one-time secret, so it goes
 /// to a person's terminal and nowhere else: piped output lands in
 /// transcripts and logs.
 pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i32 {
+    if let Err(reason) = fno_agent::remote::pairing_owner_proof() {
+        return fail(reason);
+    }
     if !std::io::stdout().is_terminal() {
         return fail("pair shows a one-time secret, so it needs a terminal. Run `fno config remote pair` yourself.");
     }
@@ -56,9 +105,17 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
     if !routed {
         return fail("no device can reach this machine yet; run `fno config remote enable` first");
     }
+    let _signals = match PairSignals::install() {
+        Ok(signals) => signals,
+        Err(e) => return fail(e),
+    };
     let ticket = match offer(home, &host, args) {
         Ok(ticket) => ticket,
         Err(e) => return fail(e),
+    };
+    let _open_offer = OpenOffer {
+        home,
+        hash: &ticket.offer,
     };
     if let Some(qr) = pairing::render_qr(&ticket.url) {
         println!("{qr}");
@@ -68,7 +125,80 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
         "One use, valid {} minutes. The device must be on this tailnet.",
         args.ttl_minutes
     );
-    0
+    loop {
+        if PAIR_INTERRUPTED.load(Ordering::SeqCst) {
+            return fail("pairing cancelled");
+        }
+        if pairing::now_unix() >= ticket.expires_at {
+            let _ = pairing::refuse(home, &ticket.offer);
+            return fail("pairing offer expired");
+        }
+        let pending = match pairing::with_store(home, |s| {
+            s.offers
+                .iter()
+                .find(|o| o.secret_sha256 == ticket.offer)
+                .and_then(|o| o.pending.clone())
+        }) {
+            Ok(pending) => pending,
+            Err(e) => return fail(e),
+        };
+        if let Some(pending) = pending.filter(|p| p.code.is_some()) {
+            let code = pending.code.as_deref().expect("code present");
+            println!(
+                "Unverified device name: {}\nDevice: {}\nComparison code: {}",
+                pending.device.name, pending.device.id, code
+            );
+            for capability in &pending.device.capabilities {
+                let description = match capability {
+                    Capability::Observe => "read sessions, chat, fleet and HQ",
+                    Capability::Answer => "answer questions",
+                    Capability::Message => "send messages to agents",
+                    Capability::Launch => "start and stop agents",
+                    Capability::Terminal => "type into terminals",
+                    Capability::Approve => "answer permission prompts",
+                    Capability::ManageDevices => "pair and revoke devices",
+                };
+                println!("Capability: {} ({description})", capability.word());
+            }
+            for scope in &pending.device.scopes {
+                println!("Scope: {scope}");
+            }
+            if pending.device.capabilities.contains(&Capability::Terminal) {
+                println!("This device can type anything, including answers to prompts.");
+            }
+            println!("Compare this code with the device. Allow pairing? [y/N]");
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut answer = String::new();
+                let result = std::io::stdin().read_line(&mut answer).map(|_| answer);
+                let _ = send.send(result);
+            });
+            let yes = loop {
+                if PAIR_INTERRUPTED.load(Ordering::SeqCst)
+                    || pairing::now_unix() >= ticket.expires_at
+                {
+                    break false;
+                }
+                match receive.recv_timeout(Duration::from_millis(100)) {
+                    Ok(Ok(answer)) => break answer.trim().eq_ignore_ascii_case("y"),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    _ => break false,
+                }
+            };
+            if yes {
+                return match pairing::confirm(home, &ticket.offer, &pending.device.id, code) {
+                    Ok(true) => 0,
+                    Ok(false) => fail("pairing changed or expired"),
+                    Err(e) => fail(e),
+                };
+            }
+            return match pairing::refuse(home, &ticket.offer) {
+                Ok(_) => fail("pairing refused"),
+                Err(e) => fail(e),
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 fn offer(

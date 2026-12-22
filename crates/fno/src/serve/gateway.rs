@@ -194,8 +194,11 @@ where
     let home = &shared.home;
     let shaken = timeout(HANDSHAKE_BOUND, async {
         let ws = WsStream::accept(stream).await?;
-        channel::respond(ws, &shared.daemon, |key, claim| {
-            pairing::admit(home, Transport::Gateway, key, claim)
+        channel::respond_pending(ws, &shared.daemon, |key, claim| {
+            pairing::prepare(home, key, claim).map(|admission| {
+                let pending = matches!(&admission, pairing::Admission::Pending { .. });
+                (admission, pending)
+            })
         })
         .await
     });
@@ -203,6 +206,66 @@ where
         Err(_) => return "refused: handshake timed out".into(),
         Ok(Err(e)) => return format!("handshake: {e}"),
         Ok(Ok(open)) => open,
+    };
+    let device = match device {
+        pairing::Admission::Paired(device) => device,
+        pairing::Admission::Pending {
+            offer,
+            device,
+            attempt,
+            expires_at,
+        } => {
+            match pairing::record_code(home, &offer, &device, attempt, ch.pairing_code()) {
+                Ok(true) => (),
+                _ => return "pairing request changed".into(),
+            }
+            loop {
+                match timeout(
+                    std::time::Duration::from_secs(expires_at.saturating_sub(pairing::now_unix())),
+                    ch.stream_mut().ping(),
+                )
+                .await
+                {
+                    Ok(Ok(())) => (),
+                    _ => {
+                        if pairing::now_unix() >= expires_at {
+                            let _ = pairing::refuse(home, &offer);
+                        }
+                        return "pairing ping failed or expired".into();
+                    }
+                }
+                let state = pairing::with_store(home, |s| {
+                    s.offers.iter().find(|o| o.secret_sha256 == offer).cloned()
+                });
+                match state {
+                    Ok(Some(row))
+                        if row
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.device.id == device && p.attempts == attempt)
+                            && pairing::now_unix() < expires_at
+                            && row.used_at.is_none() =>
+                    {
+                        ()
+                    }
+                    Ok(Some(row)) if row.approved.as_deref() == Some(device.as_str()) => {
+                        match pairing::live_device(home, &device, pairing::now_unix())
+                            .filter(|d| d.confirmed)
+                        {
+                            Some(device) => break device,
+                            None => return "pairing refused".into(),
+                        }
+                    }
+                    _ => {
+                        if pairing::now_unix() >= expires_at {
+                            let _ = pairing::refuse(home, &offer);
+                        }
+                        return "pairing expired or changed".into();
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
     };
     let id = device.id.clone();
     let hello = match timeout(HANDSHAKE_BOUND, ch.recv()).await {

@@ -273,3 +273,7 @@ fn status(home: &AgentsHome, json: bool) -> i32 {
     }
     0
 }
+
+pub fn pairing_owner_proof() -> Result<(), &'static str> {
+    crate::claims::attended_human_proof()
+}

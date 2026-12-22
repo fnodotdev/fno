@@ -62,6 +62,14 @@ pub struct WsStream<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
+    pub async fn ping(&mut self) -> io::Result<()> {
+        use futures_util::SinkExt;
+        self.ws
+            .send(Message::Ping(Bytes::new()))
+            .await
+            .map_err(ws_io)
+    }
+
     fn new(ws: WebSocketStream<S>) -> Self {
         Self {
             ws,
