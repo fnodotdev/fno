@@ -112,11 +112,15 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     let user_row = format!(
         r#"{{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{{"question_id":"q-user","question":"approve the rules?","node":"x-done","blocks":["x-done"],"why_user":"a product or taste call"}}}}"#
     );
+    let blocker = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-help","node":"x-done","session_id":"lead-sid","subject":"blocker:help:stuck","class":"gate-override","options":[],"question":"Worker stuck"}}"#;
     let paint_row = r#"{"ts":"2026-09-17T10:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-paint","question":"does the paint look right?","node":"x-done","blocks":["x-done"],"why_user":"taste - whether the paint looks right is the user's call","subject":"visual approval PR 7 at 1111111a"}}"#;
     let read = fixture_read_merged(
         vec![("x-done".to_string(), "done".to_string())],
         vec![("x-done".to_string(), 7)],
-        format!("{user_row}\n{paint_row}\n{}", open_row("q-mach", "x-done")),
+        format!(
+            "{user_row}\n{paint_row}\n{blocker}\n{}",
+            open_row("q-mach", "x-done")
+        ),
     );
     assert_eq!(
         question_sweep_in(&home, &emitter, 1_000_000, &read, &TEST_LADDER),
@@ -138,9 +142,15 @@ fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
     );
     assert!(
         questions.contains("q-mach")
-            && questions.contains(r#""reason":"node-closed: x-done done""#),
+            && questions.contains(r#""reason":"node-closed: x-done done (PR 7 merged)""#),
         "{questions}"
     );
+    assert!(questions
+        .lines()
+        .any(|line| line.contains("q-help") && line.contains(r#""closed_by":"question-sweep""#)));
+    let nudged = std::fs::read_to_string(home.root().join("question-nudged.json")).unwrap();
+    assert!(nudged.contains("q-user"));
+    assert!(!nudged.contains("q-help"));
 }
 
 #[test]

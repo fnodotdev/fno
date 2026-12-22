@@ -249,6 +249,31 @@ fn a_classed_ask_on_the_user_board_outlives_its_closed_node() {
     let lead = ask(r#","rung":{"level":"lead"}"#);
     assert_eq!(settled_questions(&lead, &facts).len(), 1);
     assert!(stale_user_asks(&lead, &facts).is_empty());
+
+    let raw = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-park","node":"x-park","question":"Waiting on PR 99","subject":"blocker:park-worker","class":"gate-override"}}"#;
+    let done = fold_facts(&[("x-park", "done")], &[("x-park", 1534)]);
+    assert_eq!(
+        settled_questions(raw, &done),
+        vec![(
+            "q-park".into(),
+            "node-closed: x-park done (PR 1534 merged)".into()
+        )]
+    );
+    assert!(stale_user_asks(raw, &done).is_empty());
+    assert!(prs_to_read(raw, &done).is_empty());
+    let replaced = fold_facts(&[("x-park", "superseded")], &[]);
+    assert_eq!(
+        settled_questions(raw, &replaced),
+        vec![("q-park".into(), "node-closed: x-park superseded".into())]
+    );
+    for status in ["in_review", "deferred"] {
+        let active = fold_facts(&[("x-park", status)], &[("x-park", 1534)]);
+        assert!(settled_questions(raw, &active).is_empty());
+    }
+    let choice = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-choice","node":"x-park","question":"Proceed?","subject":"blocker:park-worker","class":"gate-override","options":["yes"]}}"#;
+    let user = r#"{"ts":"t","type":"operator_question","source":"target","data":{"question_id":"q-user","node":"x-park","question":"Proceed?","why_user":"a product or taste call"}}"#;
+    assert!(settled_questions(choice, &done).is_empty());
+    assert!(settled_questions(user, &done).is_empty());
 }
 
 #[test]
