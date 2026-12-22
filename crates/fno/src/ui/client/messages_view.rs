@@ -2423,7 +2423,7 @@ async fn act(
 
 /// d on a chat-list or chat row: the session details modal. In the thread
 /// column it opens on the other party.
-fn open_detail(view: &mut View) {
+pub(crate) fn open_detail(view: &mut View) {
     let key = {
         let Some(b) = view.messages_board.as_ref() else {
             return;
