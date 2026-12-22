@@ -185,6 +185,7 @@ impl Root {
 
     pub(crate) fn switch_target(&mut self, target: crate::link::Target, cx: &mut Context<Self>) {
         self.target_generation += 1;
+        self.retry_attempt = 0;
         self._retry = None;
         self._reader = None;
         self._chat = None;
@@ -221,27 +222,36 @@ impl Root {
                 .spawn(async move { Link::connect_target(&target, 0, 0) })
                 .await;
             let _ = this.update(cx, |root, cx| {
-                if root.target_generation != generation {
-                    return;
-                }
-                match result {
-                    Ok((link, rx)) => {
-                        root.link = Some(link);
-                        root.closed = None;
-                        root.retry_attempt = 0;
-                        root.spawn_reader(Vec::new(), rx, cx);
-                    }
-                    Err(error) => {
-                        root.closed = Some(error.to_string());
-                        if error.retryable() {
-                            root.retry_target(cx);
-                        }
-                    }
-                }
-                cx.notify();
+                root.adopt_target_link(generation, result, cx);
             });
         })
         .detach();
+    }
+
+    pub(super) fn adopt_target_link(
+        &mut self,
+        generation: u64,
+        result: Result<(Link, tokio::sync::mpsc::UnboundedReceiver<Event>), crate::link::LinkError>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.target_generation != generation {
+            return;
+        }
+        match result {
+            Ok((link, rx)) => {
+                self.link = Some(link);
+                self.closed = None;
+                self.retry_attempt = 0;
+                self.spawn_reader(Vec::new(), rx, cx);
+            }
+            Err(error) => {
+                self.closed = Some(error.to_string());
+                if error.retryable() {
+                    self.retry_target(cx);
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn retry_target(&mut self, cx: &mut Context<Self>) {
