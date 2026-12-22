@@ -64,7 +64,9 @@ fn the_sweep_marks_a_ruled_escalation_instead_of_climbing() {
             "turn": "turn-1",
         },
     });
-    act_on_route_row(&home, dir.path(), &row, now_epoch());
+    act_on_route_row(&home, dir.path(), &row, now_epoch(), &mut |node| {
+        node_is_deferred(dir.path(), node)
+    });
     let journal = crate::event_store::journal_text(&home.events_jsonl(), &["help_route"]);
     assert!(
         journal.contains("\"route\":\"ruled\""),
@@ -821,9 +823,63 @@ fn a_deferred_nodes_help_arms_no_route() {
             3600,
             "run",
             "x-park",
-            json!({"route":route,"class":"wait","turn":"turn-park","backoff_secs":0}),
+            json!({"route":route,"class":"wait","turn":"turn-park","backoff_secs":0,"delivery":"queued"}),
         );
-        act_on_route_row(&home, dir.path(), &row, now_epoch());
+        act_on_route_row(&home, dir.path(), &row, now_epoch(), &mut |node| {
+            node_is_deferred(dir.path(), node)
+        });
     }
     assert!(!journal_text(&home).contains("turn-park"));
+}
+
+#[test]
+fn sweep_reads_deferred_status_once_and_only_for_actionable_rows() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let (_roots, home) = PinnedRoots::under(dir.path());
+    let mut reads = 0;
+    let mut check = |expected| {
+        sweep_with_deferred_read(&home, dir.path(), || {
+            reads += 1;
+            read_deferred_nodes(dir.path())
+        });
+        assert_eq!(reads, expected);
+    };
+    for (run, data) in [
+        ("retired", json!({"route":"fired"})),
+        ("future", json!({"route":"timer", "backoff_secs":86400})),
+        ("invalid", json!({"route":"off-session", "delivery":"none"})),
+        ("", json!({"route":"timer", "backoff_secs":0})),
+    ] {
+        journal_row(&home, &aged_row(0, run, "x-park", data));
+    }
+    check(0);
+    let graph = crate::graph_get::graph_path_for(dir.path());
+    crate::graph_store::seed_rows(
+        &graph,
+        &[json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "priority":"p2",
+            "deferred_at":"2026-06-05T00:00:00Z", "deferred_reason":"waiting"
+        })],
+    )
+    .unwrap();
+    for run in ["due-one", "due-two"] {
+        journal_row(
+            &home,
+            &aged_row(
+                3600,
+                run,
+                "x-park",
+                json!({"route":"timer", "backoff_secs":0}),
+            ),
+        );
+    }
+    check(1);
+    assert_eq!(
+        journal_text(&home).matches("\"route\":\"fired\"").count(),
+        1
+    );
 }

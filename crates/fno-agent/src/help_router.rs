@@ -695,10 +695,13 @@ fn parse_ts(raw: &str) -> Option<i64> {
 /// climb one its holder's beat passed without a read. Rows already fired,
 /// read or ruled are skipped by their route kind; a climbed row with a
 /// delivery sits with its new holder, on a clock of its own.
-fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, now: i64) {
-    if node_is_deferred(config_cwd, route_key(row).node) {
-        return;
-    }
+fn act_on_route_row(
+    home: &crate::paths::AgentsHome,
+    config_cwd: &Path,
+    row: &Value,
+    now: i64,
+    is_deferred: &mut impl FnMut(Option<&str>) -> bool,
+) {
     let kind = row
         .pointer("/data/route")
         .and_then(Value::as_str)
@@ -714,7 +717,7 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
                     .pointer("/data/backoff_secs")
                     .and_then(Value::as_u64)
                     .unwrap_or(300) as i64;
-            if now >= due {
+            if now >= due && !is_deferred(route_key(row).node) {
                 fire_timer(home, row, run);
             }
         }
@@ -727,7 +730,9 @@ fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Va
                 .pointer("/data/to")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if !matches!(delivery, "queued" | "handed" | "failed") {
+            if !matches!(delivery, "queued" | "handed" | "failed")
+                || is_deferred(route_key(row).node)
+            {
                 return;
             }
             // A proven read retires the row for good, so no later sweep
@@ -1157,7 +1162,20 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
 
 /// One sweep pass over the global log: timers past due fire their wake;
 /// off-session deliveries past the holder's beat without a read proof climb.
+fn read_deferred_nodes(cwd: &Path) -> std::collections::HashSet<String> {
+    crate::graph_store::read_deferred_node_ids(&crate::graph_get::graph_path_for(cwd))
+        .unwrap_or_default()
+}
+
 fn sweep(home: &crate::paths::AgentsHome, config_cwd: &Path) {
+    sweep_with_deferred_read(home, config_cwd, || read_deferred_nodes(config_cwd));
+}
+
+fn sweep_with_deferred_read(
+    home: &crate::paths::AgentsHome,
+    config_cwd: &Path,
+    mut read_deferred: impl FnMut() -> std::collections::HashSet<String>,
+) {
     let global = home.events_jsonl();
     let now = now_epoch();
     let rows = crate::event_store::journal_text(&global, &["help_route"]);
@@ -1174,8 +1192,12 @@ fn sweep(home: &crate::paths::AgentsHome, config_cwd: &Path) {
             }
         }
     }
+    let deferred = std::cell::OnceCell::new();
+    let mut is_deferred = |node: Option<&str>| {
+        node.is_some_and(|id| deferred.get_or_init(&mut read_deferred).contains(id))
+    };
     for (_key, row) in newest {
-        act_on_route_row(home, config_cwd, &row, now);
+        act_on_route_row(home, config_cwd, &row, now, &mut is_deferred);
     }
 }
 
