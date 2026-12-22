@@ -374,10 +374,14 @@ esac"#
                 "exit 1"
             },
         );
-        let git_script = r#"case "$*" in
-*porcelain*) echo dirty ;;
+        let git_script = if author == "dirty" {
+            "echo dirty"
+        } else {
+            r#"case "$*" in
+*porcelain*) ;;
 *) echo unpushed ;;
-esac"#;
+esac"#
+        };
         let git = make_script(
             tmp.path(),
             "git",
