@@ -2678,11 +2678,14 @@ pub(crate) async fn needs_rpc(
     leg: &str,
     since_epoch: Option<u64>,
 ) -> Result<NeedsRead, DaemonReadError> {
-    let mut params = serde_json::json!({"cwd": cwd.to_string_lossy(), "leg": leg});
+    let mut params = serde_json::Map::from_iter([
+        ("cwd".to_string(), serde_json::json!(cwd.to_string_lossy())),
+        ("leg".to_string(), serde_json::json!(leg)),
+    ]);
     if let Some(since) = since_epoch {
-        params["since_epoch"] = serde_json::json!(since);
+        params.insert("since_epoch".to_string(), serde_json::json!(since));
     }
-    let result = daemon_rpc(sock, "agent.needs", params)
+    let result = daemon_rpc(sock, "agent.needs", serde_json::Value::Object(params))
         .await
         .map_err(DaemonReadError)?;
     serde_json::from_value(result)
