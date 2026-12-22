@@ -606,6 +606,7 @@ fn run_all_agents_command_in(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("claude agents --json --all failed to start: {error}"))?;
+    crate::runtime::arm_pass::note_launch();
     let stdout = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
