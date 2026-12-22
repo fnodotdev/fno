@@ -109,6 +109,11 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         }
     }
     let n = v.queue.len();
+    let lines = v.selected.len();
+    let selected_label = format!(
+        "{lines} {} selected",
+        if lines == 1 { "line" } else { "lines" }
+    );
 
     div()
         .flex()
@@ -131,12 +136,9 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                 .pt_1()
                 .child(ui::text(
                     match n {
-                        0 => format!(
-                            "{} lines selected · click text to comment",
-                            v.selected.len()
-                        ),
-                        1 => format!("{} lines selected · 1 comment queued", v.selected.len()),
-                        n => format!("{} lines selected · {n} comments queued", v.selected.len()),
+                        0 => format!("{selected_label} · click text to comment"),
+                        1 => format!("{selected_label} · 1 comment queued"),
+                        n => format!("{selected_label} · {n} comments queued"),
                     },
                     Role::Meta,
                     &p,
@@ -164,6 +166,7 @@ fn recipient_picker(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
             .flex_wrap()
             .gap_2()
             .child(ui::text("Send to:", Role::Meta, &p));
+    let mut count = 0;
     for a in &root.layout.agents {
         let (Some(session), Some(harness)) = (&a.harness_session_id, &a.harness) else {
             continue;
@@ -176,6 +179,7 @@ fn recipient_picker(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
         if super::chat::target_pane(root, &key).is_none() {
             continue;
         }
+        count += 1;
         let chosen = key == v.recipient;
         recipients = recipients.child(
             ui::button(
@@ -195,6 +199,13 @@ fn recipient_picker(root: &Root, v: &DiffView, cx: &mut Context<Root>) -> Div {
                 cx.notify();
             })),
         );
+    }
+    if count == 0 {
+        recipients = recipients.child(ui::text(
+            "No running worker has a visible pane. Open a worker pane to send feedback.",
+            Role::Meta,
+            &p,
+        ));
     }
     recipients
 }
@@ -462,6 +473,12 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
 /// is bypassed and the diff is fixed. Paint only; the live app never
 /// calls this.
 pub(super) fn demo(root: &mut Root, session: &str) {
+    root.pinned = Some(SessionKey {
+        harness: "claude".into(),
+        session_id: session.into(),
+        subagent: None,
+    });
+    super::right_pane::demo_seat(&mut root.layout.agents, session);
     let mut queue = Queue::default();
     queue.push(Comment {
         path: "crates/fno-app/src/right_pane.rs".into(),

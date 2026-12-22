@@ -185,16 +185,16 @@ pub(crate) fn diff_target(root: &Root) -> Option<(SessionKey, String)> {
 /// seats the pinned demo session on it with fixed facts; the live app never
 /// calls this.
 pub(super) fn demo_seat(agents: &mut [AgentRow], session: &str) {
-    if agents
-        .iter()
-        .any(|a| a.harness_session_id.as_deref() == Some(session))
-    {
+    if agents.iter().any(|a| {
+        a.harness_session_id.as_deref() == Some(session) && a.pane_id.is_some() && !a.exited
+    }) {
         return;
     }
-    let Some(row) = agents.first_mut() else {
+    let Some(row) = agents.iter_mut().find(|a| a.pane_id.is_some()) else {
         return;
     };
     let base = row.cwd_base.clone().unwrap_or_else(|| "checkout".into());
+    row.exited = false;
     row.harness = Some("claude".into());
     row.harness_session_id = Some(session.to_string());
     row.context_used_pct = Some(62);
@@ -1084,6 +1084,31 @@ fn add_row(root: &Root, p: &Palette, cx: &mut Context<Root>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_seats_the_pane_row_instead_of_a_registry_only_row() {
+        let mut agents = vec![
+            AgentRow {
+                name: "registry".into(),
+                ..AgentRow::default()
+            },
+            AgentRow {
+                name: "worker".into(),
+                pane_id: Some(7),
+                exited: true,
+                ..AgentRow::default()
+            },
+        ];
+        demo_seat(&mut agents, "demo-session");
+        let [registry, worker] = agents.as_slice() else {
+            panic!("expected two demo rows")
+        };
+        assert_eq!(registry.harness_session_id, None);
+        assert_eq!(worker.harness_session_id.as_deref(), Some("demo-session"));
+        assert_eq!(worker.harness.as_deref(), Some("claude"));
+        assert!(!worker.exited);
+        assert_eq!(worker.pane_id, Some(7));
+    }
 
     #[test]
     fn numstat_totals_and_sorts_biggest_first_with_binary_as_zero() {
