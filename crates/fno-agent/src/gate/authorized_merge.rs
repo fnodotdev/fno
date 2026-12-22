@@ -2898,6 +2898,9 @@ impl Probes for RealProbes {
             "gh {}",
             args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
         ));
+        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+            return Ok(answer);
+        }
         if let [command, view, number, json_flag, fields] = args {
             if command == "pr" && view == "view" && json_flag == "--json" && fields == "labels" {
                 let body = crate::gate::pr_push::gh_api(
@@ -2907,14 +2910,18 @@ impl Probes for RealProbes {
                     &[],
                 )?;
                 let value = super::merge_reads::labels(&body).map_err(|error| error.to_string())?;
-                return Ok((true, value.to_string()));
+                let answer = (true, value.to_string());
+                crate::gate::gh_files_cache::remember(args, answer.clone());
+                return Ok(answer);
             }
         }
         // pulls/<n>/files reads memoize per process: one decide pass
         // paginated the same PR files 3-4 times, and the gate pins the head,
         // so the answer is stable for the process. A failed read stores
         // nothing; the reviews read never memoizes.
-        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+        if let Some(answer) = super::merge_reads::files(cwd, args) {
+            let answer = (true, answer.map_err(|error| error.to_string())?);
+            crate::gate::gh_files_cache::remember(args, answer.clone());
             return Ok(answer);
         }
         // The decide path is polled, so its plain-GET reads ride the ETag
