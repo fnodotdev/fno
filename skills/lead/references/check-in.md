@@ -6,6 +6,8 @@ One hop from [The check-in body](../SKILL.md#the-check-in-body). The root keeps 
 
 ## Naming, canon, and mail
 
+For the fno-web docs scope, include the [D2707 user docs sweep](#d2707-user-docs-sweep) in every beat.
+
 ## D2707 user docs sweep
 
 For the fno-web docs scope, report the merged fno PR range scanned since the prior beat. List each user-visible change and its docs node.
