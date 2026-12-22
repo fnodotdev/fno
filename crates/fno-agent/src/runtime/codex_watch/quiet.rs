@@ -1124,6 +1124,11 @@ impl<'a> QuietPass<'a> {
         &self,
         entry: &'entry RegistryEntry,
     ) -> Result<Option<QuietEligibility<'entry>>, QuietActionError> {
+        if entry.is_headless_once()
+            && (entry.node.is_none() || entry.node_basis.as_deref() == Some("first-turn"))
+        {
+            return Ok(None);
+        }
         let Some(sid) = entry
             .harness_session_id
             .as_deref()
