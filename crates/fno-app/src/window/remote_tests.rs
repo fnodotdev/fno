@@ -58,7 +58,9 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
             Action::SubmitLaunch,
             Action::SendChat,
         ] {
+            root.notice = None;
             root.act(action, cx);
+            assert!(root.notice.as_deref().unwrap().contains("only watches"));
         }
         let mut menu = mux_modes::RowMenu::of(None);
         menu.items = vec![(
@@ -67,8 +69,12 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
             false,
         )];
         root.row_menu = Some(menu);
+        root.notice = None;
         root.row_menu_run(0, cx);
+        assert!(root.notice.as_deref().unwrap().contains("only watches"));
+        root.notice = None;
         root.run_agent_tool(vec!["must-not-run".into()], "bad".into(), cx);
+        assert!(root.notice.as_deref().unwrap().contains("only watches"));
         root.submit_launch(cx);
         root.submit_chat(cx);
         root.paste_clipboard(cx);

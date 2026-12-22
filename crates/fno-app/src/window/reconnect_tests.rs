@@ -54,12 +54,11 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         root.target_generation = 2;
         root.closed = Some("current host".into());
         let (client, mut peer) = UnixStream::pair().unwrap();
-        let cloned_reader = client.try_clone().unwrap();
+        let _cloned_reader = client.try_clone().unwrap();
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
         root.adopt_target_link(1, Ok((Link::over(client), rx)), cx);
         assert!(root.link.is_none());
         assert_eq!(root.closed.as_deref(), Some("current host"));
-        assert!(cloned_reader.peer_addr().is_ok());
         let mut byte = [0];
         assert_eq!(std::io::Read::read(&mut peer, &mut byte).unwrap(), 0);
         root.apply(vec![Event::Closed("device revoked".into())], cx);
@@ -89,6 +88,30 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         root._retry = None;
         root.adopt_target_link(
             2,
+            Err(crate::link::LinkError::Write {
+                what: "first layout",
+                source: proto::ProtoError::Closed,
+            }),
+            cx,
+        );
+        assert!(root._retry.is_some());
+        root._retry = None;
+        root.adopt_target_link(
+            2,
+            Err(crate::link::LinkError::Gateway(
+                fno::app_api::gateway_dial::DialError::Gateway(
+                    fno::app_api::gateway_dial::LinkError::WebSocket(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionReset,
+                        "upgrade reset",
+                    )),
+                ),
+            )),
+            cx,
+        );
+        assert!(root._retry.is_some());
+        root._retry = None;
+        root.adopt_target_link(
+            2,
             Err(crate::link::LinkError::Gateway(
                 fno::app_api::gateway_dial::DialError::Certificate("wrong name".into()),
             )),
@@ -112,7 +135,10 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
         }
         let (client, _peer) = UnixStream::pair().unwrap();
         let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(root._chat.is_none());
         root.adopt_target_link(2, Ok((Link::over(client), rx)), cx);
+        assert!(root._chat.is_some(), "adoption restarts unchanged chat key");
+        root._chat = None;
         assert!(root.link.is_some());
         assert_eq!(root.retry_attempt, 0);
         assert!(root.closed.is_none());

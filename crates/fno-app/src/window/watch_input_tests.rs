@@ -43,13 +43,24 @@ fn remote_window_keys_paste_tabs_and_resize_never_write(cx: &mut TestAppContext)
         root
     });
     cx.update(|window, cx| {
-        window.focus(&root.read(cx).focus, cx);
+        let focus = root.read(cx).focus.clone();
+        window.focus(&focus, cx);
         window.refresh();
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("x enter ctrl-b c");
     cx.write_to_clipboard(ClipboardItem::new_string("must not send".into()));
     cx.simulate_keystrokes("cmd-v enter");
+    root.update(cx, |root, _| {
+        root.main = MainView::Chat;
+    });
+    cx.simulate_keystrokes("cmd-v enter");
+    root.update(cx, |root, _| {
+        assert!(root.chat.key.is_none());
+        assert!(root.chat.draft.text().is_empty());
+        assert!(root.chat.pending.is_empty());
+        root.main = MainView::Terminal;
+    });
     cx.simulate_resize(size(px(900.0), px(600.0)));
     cx.run_until_parked();
     root.update(cx, |root, cx| {
