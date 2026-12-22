@@ -57,6 +57,7 @@ if [[ -d "$root/crates/fno/src/ui/client" ]]; then
     "crates/fno/src/ui/theme.rs"
     "crates/fno/src/serve/web_backlog.html"
     "crates/fno/src/serve/web_hq.html"
+    "crates/fno/src/serve/phone_app.html"
     "crates/fno/src/serve/web_page.html"
     "crates/fno/src/serve/web_trace.html"
     "crates/fno/src/ui/wordmark.rs"

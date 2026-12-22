@@ -6,7 +6,7 @@
 //! attention arm appends, and the clear is the same `fno inbox outstanding
 //! clear` the mux overlay runs. Authority stays `sink`: a bearer token
 //! identifies a sink, never a person, and a Tailscale Serve identity header
-//! (loopback bind only) is recorded as evidence, never as authority.
+//! grants phone access only with an exact tailnet Host and a live owner invite.
 
 use crate::trusted_config::{Rows, TrustedFile, TrustedKey};
 use serde::Deserialize;
@@ -270,6 +270,16 @@ pub fn handle_answer(
         Ok(sink) => sink,
         Err(refusal) => return refusal,
     };
+    answer_as(io, &sink.name, id, identity, body)
+}
+
+fn answer_as(
+    io: &mut dyn ApiIo,
+    sink: &str,
+    id: &str,
+    identity: Option<&str>,
+    body: &[u8],
+) -> (u16, Value) {
     let req: AnswerRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(e) => {
@@ -312,6 +322,23 @@ pub fn handle_answer(
             Err(e) => problem(503, "journal unreadable", e),
         };
     };
+    #[derive(Deserialize)]
+    struct Permission {
+        subject: Option<String>,
+    }
+    let permission: Permission =
+        serde_json::from_value(item.clone()).unwrap_or(Permission { subject: None });
+    if permission
+        .subject
+        .as_deref()
+        .is_some_and(|s| s.contains(" permission ask "))
+    {
+        return problem(
+            403,
+            "permission requires the Mac",
+            "answer this permission request at the Mac".into(),
+        );
+    }
     // Every refusal below lands no row (AC15-ERR).
     if let Some(n) = req.option {
         let len = item
@@ -341,15 +368,15 @@ pub fn handle_answer(
     match prior_answer(&journal, id, &req.idempotency_key) {
         Prior::Replay(row) => {
             let superseded = row_bool(&row, "superseded").unwrap_or(false);
-            let sink_name = row_str(&row, "sink").unwrap_or(&sink.name).to_string();
+            let sink_name = row_str(&row, "sink").unwrap_or(sink).to_string();
             (200, receipt(&row, &sink_name, superseded))
         }
         Prior::Won => {
-            let row = answer_row(id, &sink.name, &req, identity, true);
+            let row = answer_row(id, sink, &req, identity, true);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }
-            (200, receipt(&row, &sink.name, true))
+            (200, receipt(&row, sink, true))
         }
         Prior::None => {
             // The clear shells out with id and the answer text as argv, and
@@ -359,7 +386,7 @@ pub fn handle_answer(
             if let Err(e) = argv_gate(id, &text) {
                 return problem(422, "invalid request", e);
             }
-            let row = answer_row(id, &sink.name, &req, identity, false);
+            let row = answer_row(id, sink, &req, identity, false);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }
@@ -368,7 +395,7 @@ pub fn handle_answer(
             if let Err(e) = io.clear(id, &text) {
                 eprintln!("fno attention api: clear failed for {id}: {e}");
             }
-            (200, receipt(&row, &sink.name, false))
+            (200, receipt(&row, sink, false))
         }
     }
 }
@@ -648,12 +675,25 @@ pub fn router(file: TrustedFile) -> axum::Router {
 /// The same routes over a caller-supplied IO factory, so a request test
 /// drives the router without a subprocess.
 pub(crate) fn router_with_io(file: TrustedFile, io: IoFactory) -> axum::Router {
+    let access = super::phone::Access::new(file.clone(), std::path::Path::new("/"), false);
+    router_with_access(file, io, Arc::new(access))
+}
+
+pub(super) fn router_with_access(
+    file: TrustedFile,
+    io: IoFactory,
+    access: Arc<super::phone::Access>,
+) -> axum::Router {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/attention/items", get(list))
         .route("/v1/attention/items/{id}/answer", post(answer))
         .route("/v1/attention/items/{id}", get(get_one))
         .merge(crate::chat_ws::router(crate::chat_events::ChatRoots::host()))
+        .merge(super::phone::router())
+        .layer(axum::middleware::from_fn(super::phone::gate))
+        .layer(axum::Extension(access))
+        .layer(axum::Extension(super::gateway_reads::HqReads::default()))
         .layer(axum::Extension(file))
         .layer(axum::Extension(io))
 }
@@ -666,16 +706,9 @@ pub(crate) fn to_response(r: (u16, Value)) -> axum::response::Response {
 }
 
 async fn list(
-    axum::Extension(file): axum::Extension<TrustedFile>,
     axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
-    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    // The list answers only a header client; the `t=` form exists for the
-    // ntfy tap, which opens the one-item route.
-    if let Err(refusal) = authorize(&load_sink_auth(&file), bearer(&headers).as_deref()) {
-        return to_response(refusal);
-    }
     let (status, body) = tokio::task::spawn_blocking(move || handle_list(&mut *io(), &query))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
@@ -683,18 +716,9 @@ async fn list(
 }
 
 async fn get_one(
-    axum::Extension(file): axum::Extension<TrustedFile>,
     axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::extract::Query(query): axum::extract::Query<TapQuery>,
-    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    // The bearer header wins; `t=` is the ntfy tap fallback, which a browser
-    // navigation carries because it cannot set a header.
-    let token = bearer(&headers).or(query.t);
-    if let Err(refusal) = authorize(&load_sink_auth(&file), token.as_deref()) {
-        return to_response(refusal);
-    }
     let (status, body) = tokio::task::spawn_blocking(move || handle_get(&mut *io(), &id))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
@@ -703,30 +727,27 @@ async fn get_one(
 
 async fn answer(
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Extension(file): axum::Extension<TrustedFile>,
+    axum::Extension(caller): axum::Extension<super::phone::Caller>,
     axum::Extension(io): axum::Extension<IoFactory>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let token = bearer(&headers);
-    let identity: Option<String> = headers
-        .get("tailscale-user-login")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let sinks = load_sink_auth(&file);
-    let (status, resp) = tokio::task::spawn_blocking(move || {
-        handle_answer(
-            &mut *io(),
-            &sinks,
-            &id,
-            token.as_deref(),
-            identity.as_deref(),
-            &body,
-        )
+    let (sink, identity) = match caller {
+        super::phone::Caller::Sink(sink) => (
+            sink.name,
+            headers
+                .get("tailscale-user-login")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        ),
+        super::phone::Caller::Phone(login) => ("phone".to_string(), Some(login)),
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        answer_as(&mut *io(), &sink, &id, identity.as_deref(), &body)
     })
     .await
     .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
-    to_response((status, resp))
+    to_response(response)
 }
 
 /// Bind 127.0.0.1 and serve; loopback is not configurable (the contract
@@ -742,9 +763,19 @@ pub async fn serve(port: u16, startup: PathBuf) -> Result<(), String> {
     for note in file.notes(TrustedKey::AttentionSinks, &project) {
         eprintln!("fno attention api: {note}");
     }
-    axum::serve(listener, router(file))
-        .await
-        .map_err(|e| e.to_string())
+    let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let access = Arc::new(super::phone::Access::new(file.clone(), &startup, loopback));
+    let app = router_with_access(
+        file,
+        Arc::new(|| -> Box<dyn ApiIo> { Box::new(RealIo) }),
+        access,
+    );
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -779,7 +810,19 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            axum::serve(listener, router(file)).await.unwrap();
+            let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+            let access = Arc::new(super::phone::Access::new(file.clone(), &startup, loopback));
+            let app = router_with_access(
+                file,
+                Arc::new(|| -> Box<dyn ApiIo> { Box::new(RealIo) }),
+                access,
+            );
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         let trusted = std::env::var("PATH").unwrap();
         let forged = std::env::var("HOME").unwrap();

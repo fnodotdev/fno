@@ -87,3 +87,13 @@ Each prints `chat_events=<n> unknown=<m>` and a count per kind. A nonzero `unkno
 ## Not covered
 
 Pi, agy and footnote-harness sessions get an unsupported-harness error. The WebSocket route for phone and web is [The app route](#the-app-route).
+
+## Phone reader
+
+The loopback attention door serves `/app` and the same `/v1/chat/{harness}/{session_id}` stream. The page uses relative URLs to work below a Tailscale Serve mount path. The reader and event vocabulary are shared with the mux stream.
+
+`tail=N` limits the first batch to the last N events. When it drops earlier events it first sends `{"v":1,"earlier":true}`. `tail=0` or no `tail` sends all available events. `since` is inclusive. A reconnect sends the last received sequence plus one. Events before that sequence are not emitted again. The page also drops repeated sequences.
+
+A sink bearer retains its existing access. A phone login requires a loopback peer and bind, exact tailnet Host and a live owner invite with scope `*`. Origin must match Host when present. WebSockets require Origin. Cross-site fetches are refused. The socket checks revocation every second, including while a blocking transcript poll is pending, and closes with 1008 when access is removed.
+
+Transcript content is untrusted. The page creates text nodes without HTML parsing. Links accept HTTPS only. Images accept HTTPS URLs or inline PNG, JPEG, GIF and WebP data. Thinking and injected context are folded. Tool input and output open in a sheet. Unknown events remain visible.

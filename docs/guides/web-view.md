@@ -214,3 +214,57 @@ The kept output covers only the pane you view. The browser can follow a whole-sc
 - There is no history from before you open the page. A frame carries the current visible grid, and the bridge keeps only the latest frame for each pane.
 - When an agent exits, its pane leaves the picker. A plain pane has no exit signal on the wire, and no timer removes it. Its entry stays until 128 panes push it out.
 - The page loads no external resource. `fno` serves it inline under a strict content-security policy, so it works offline and on an airgapped host.
+
+## Use it from your phone
+
+The phone page shows open questions, then sessions. Open a session to read its conversation. Thinking is folded. Select a tool row to read its input and output. Permission requests must be answered at the Mac. Sending messages to agents is not available on this page yet.
+
+The phone and Mac must be on the same tailnet, which is your private Tailscale network. Add the phone's Tailscale login to the trusted `web.invites` list with scope `*` and role `owner`. Preserve the existing rows when you change that list. No viewer, editor or node-scoped invite grants phone access.
+
+Start the attention door beside the web bridge, then publish its path through Tailscale Serve:
+
+```bash
+fno mux serve --web --attention-api
+tailscale serve --bg --https=443 --set-path=/phone http://127.0.0.1:8724
+```
+
+Open `https://<tailnet-name>/phone/app` on the phone. Replace `<tailnet-name>` with this Mac's Tailscale DNS name. Both listeners stay on loopback. The phone page uses the attention door. The existing bridge pages keep their token checks.
+
+The phone page needs no token. Every request checks the loopback connection, exact tailnet Host and current owner invite. A sent Origin must match Host. A WebSocket requires Origin. A browser POST requires Origin too. Requests marked `Sec-Fetch-Site: cross-site` are refused. No token and no login returns 401.
+
+An invite applies to every device with that login. Remove the device in Tailscale to revoke one lost phone. Remove the invite to revoke every phone with that login. An open chat checks the invite every second and closes with code 1008 when it is removed.
+
+The chat opens on the last 300 events. **Load earlier events** reads the whole history. A reconnect requests the sequence after the last received event. A remote Mac's session stays in the list, with a reason that its chat cannot open here. A failed fleet read shows its reason and the age of the last good read.
+
+Question notifications can use `https://<tailnet-name>/phone/hq?question=<id>`. The attention door redirects that link to `app?q=<id>`. An already answered question is identified when opened.
+
+Run `fno mux serve --web --status` to read the phone address and QR. A missing route, listener, or owner invite prints a setup hint. The QR is an address shortcut. It does not pair a device or carry a token.
+
+### Capture the phone fixture
+
+The visual fixture serves invented questions and conversation events from the current page source. It does not read your sessions or config. It requires Node.js and `agent-browser` with Chromium installed. Run it from this checkout:
+
+```bash
+node scripts/ops/phone-demo.mjs 18728
+```
+
+In another terminal, capture each view at phone width:
+
+```bash
+agent-browser skills get core
+agent-browser --session phone-demo open http://127.0.0.1:18728/phone/app
+agent-browser --session phone-demo set viewport 390 844 3
+agent-browser --session phone-demo set media dark
+agent-browser --session phone-demo screenshot /tmp/phone-home-dark.png
+agent-browser --session phone-demo open 'http://127.0.0.1:18728/phone/app?q=q-sample'
+agent-browser --session phone-demo screenshot /tmp/phone-question-dark.png
+agent-browser --session phone-demo open 'http://127.0.0.1:18728/phone/app?s=claude/sample-session'
+agent-browser --session phone-demo wait --text 'Read image dimensions'
+agent-browser --session phone-demo screenshot /tmp/phone-chat-dark.png
+agent-browser --session phone-demo find role button click --name 'Read image dimensions · done'
+agent-browser --session phone-demo screenshot /tmp/phone-tool-dark.png
+agent-browser --session phone-demo open http://127.0.0.1:18728/refusal/app
+agent-browser --session phone-demo screenshot /tmp/phone-refusal-dark.png
+```
+
+Repeat with `set media light` and filenames ending in `-light.png`. Stop the fixture with Ctrl-C. These shots check the page layout. The real phone check also needs Safari sleep, reconnect, notification and invite-revocation checks on the attention door.

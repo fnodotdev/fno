@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark light">
+<title>fno · phone</title>
+<style>
+/* fno-house */
+body{margin:0}header{position:sticky;top:0;background:var(--base);border-bottom:1px solid var(--surface0);padding:12px max(16px,env(safe-area-inset-left));z-index:2;display:flex;gap:12px;align-items:center}header strong{margin-right:auto}main{max-width:720px;margin:auto;padding:16px max(16px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}h1{font-size:22px}h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--subtext0)}button,input,textarea{font:inherit;font-size:16px;min-height:44px;color:var(--text);background:var(--mantle);border:1px solid var(--surface1);padding:10px}button{cursor:pointer;text-align:left}button:focus-visible,a:focus-visible{outline:2px solid var(--blue)}button:disabled{opacity:.6;cursor:wait}.card{border:1px solid var(--surface0);padding:16px;margin:12px 0;overflow-wrap:anywhere}.card>button,.card>textarea{display:block;width:100%;margin-top:8px;box-sizing:border-box}.recommended{border-color:var(--green)}.muted{color:var(--overlay1);font-size:13px}.error{color:var(--red);white-space:pre-wrap}.receipt{color:var(--green)}p,pre{white-space:pre-wrap;overflow-wrap:anywhere}pre{font:13px var(--mono);overflow:auto}summary{min-height:44px;cursor:pointer}.turn{border-left:2px solid var(--surface1);padding:4px 12px;margin:16px 0}.user{border-color:var(--blue)}.tool{display:block;width:100%;margin:8px 0;font-size:14px}.thinking{color:var(--overlay1)}img{max-width:100%;max-height:360px}a{color:var(--blue)}dialog{box-sizing:border-box;color:var(--text);background:var(--base);border:1px solid var(--surface1);width:min(720px,100%);max-height:80vh;margin:auto auto 0;padding:20px;overflow:auto}dialog::backdrop{background:#0009}#status{margin:0;font-size:12px}#follow{position:fixed;right:16px;bottom:max(16px,env(safe-area-inset-bottom))}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><button id="home" hidden aria-label="Back to sessions">←</button><strong>Ｆ[no] · phone</strong><button id="refresh">Refresh</button></header>
+<main><p id="status" role="status" aria-live="polite">Connecting…</p><div id="home-view"><h1>Waiting on you</h1><section id="questions" aria-label="Questions"></section><h2>Sessions</h2><section id="seats" aria-label="Sessions"></section></div><section id="chat-view" hidden><h1 id="chat-title">Chat</h1><button id="earlier" hidden>Load earlier events</button><div id="events" aria-live="polite"></div></section></main>
+<button id="follow" hidden>Follow latest ↓</button>
+<dialog id="sheet"><button id="close-sheet">Close</button><h2 id="sheet-title">Tool</h2><pre id="sheet-body"></pre></dialog>
+<script>
+'use strict';
+// The client speaks the versioned API; the screens below own only presentation.
+const api = (() => {
+  async function request(path, body) {
+    const response = await fetch(new URL(path, location.href), {method:body?'POST':'GET', headers:{...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+    const data = await response.json();
+    if (!response.ok) {const error=new Error(data.detail || data.error || ('Request failed: '+response.status));error.status=response.status;throw error;}
+    return data;
+  }
+  return {questions:()=>request('v1/attention/items?state=open'),question:id=>request('v1/attention/items/'+encodeURIComponent(id)),fleet:()=>request('v1/fleet'),answer:(id,body)=>request('v1/attention/items/'+encodeURIComponent(id)+'/answer',body),chat:(session,since,tail)=>{
+    const url = new URL('v1/chat/'+session.split('/').map(encodeURIComponent).join('/'),location.href);
+    url.protocol=location.protocol==='https:'?'wss:':'ws:';
+    if(since!==null)url.searchParams.set('since',since);else url.searchParams.set('tail',tail);
+    return new WebSocket(url,['fno.v1']);
+  }};
+})();
+const $=id=>document.getElementById(id);
+function el(tag,text,cls){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;}
+function status(text,error=false){$('status').textContent=text;$('status').className=error?'error':'muted';}
+let generation=0,socket=null,retry=null,current=null,nextSeq=null,tail=300,follow=true,stopped=false;
+const parts=new Map(),tools=new Map();
+function errorIn(box,error){box.append(el('p',error.message,'error'));}
+function showQuestion(q,box){
+  const card=el('article',undefined,'card');card.id='q-'+q.id;
+  card.append(el('p',q.node || 'Question','muted'),el('h2',q.title || q.subject || q.id));
+  if(q.body)card.append(el('p',q.body));
+  if(q.state && q.state!=='open'){card.append(el('p','Already answered. The earlier answer stands.','muted'));box.append(card);return;}
+  if((q.subject||'').includes(' permission ask ')){card.append(el('p','Answer this permission request at the Mac.','muted'));box.append(card);return;}
+  if(q.ready===false||q.settled){card.append(el('p','This question is not ready for an answer.','muted'));box.append(card);return;}
+  let pending=null,retryButton=null;
+  const receipt=el('p',undefined,'receipt');receipt.setAttribute('role','status');
+  async function answer(pick){
+    if(!pending)pending={...pick,idempotency_key:crypto.randomUUID()};
+    if(retryButton){retryButton.remove();retryButton=null;}
+    const controls=card.querySelectorAll('button,textarea');controls.forEach(b=>b.disabled=true);
+    try{const got=await api.answer(q.id,pending);receipt.textContent=got.superseded?'An earlier answer stands.':'Answer recorded.';}
+    catch(e){receipt.textContent=e.message;receipt.className='error';if(!e.status||e.status>=500){retryButton=el('button','Retry the same answer');retryButton.onclick=()=>answer(pending);card.append(retryButton);}}
+  }
+  const options=[...(q.options||[])].map((o,i)=>typeof o==='string'?{n:i+1,text:o}:o);
+  options.sort((a,b)=>Number(b.n===q.recommendation?.option)-Number(a.n===q.recommendation?.option));
+  options.forEach(o=>{const recommended=o.n===q.recommendation?.option;const b=el('button',o.text+(recommended?' · recommended':''),recommended?'recommended':'');b.onclick=()=>answer({option:o.n});card.append(b);});
+  if(q.kind==='pin'){const done=el('button','Mark done');done.onclick=()=>answer({done:true});card.append(done);}
+  const input=el('textarea');input.rows=2;input.maxLength=2000;input.placeholder='Your answer';input.setAttribute('aria-label','Written answer');
+  const send=el('button','Send answer');send.onclick=()=>{if(input.value.trim())answer({words:input.value.trim()});};
+  card.append(input,send,receipt);box.append(card);
+}
+async function home(){
+  current=null;stopSocket();$('home').hidden=true;$('home-view').hidden=false;$('chat-view').hidden=true;$('follow').hidden=true;
+  const gen=++generation;status('Reading questions and fleet…');
+  const results=await Promise.allSettled([api.questions(),api.fleet()]);if(gen!==generation)return;
+  const [questions,fleet]=results;$('questions').replaceChildren();$('seats').replaceChildren();
+  if(questions.status==='fulfilled'){const rows=questions.value.items||[];rows.forEach(q=>showQuestion(q,$('questions')));if(!rows.length)$('questions').append(el('p','Nothing waits on you.','muted'));}else errorIn($('questions'),questions.reason);
+  const id=new URL(location.href).searchParams.get('q');
+  if(id && questions.status==='fulfilled'){
+    if(!(questions.value.items||[]).some(q=>q.id===id)){try{showQuestion(await api.question(id),$('questions'));}catch(e){errorIn($('questions'),e);}}
+    document.getElementById('q-'+id)?.scrollIntoView();
+  }
+  if(fleet.status==='fulfilled'){
+    const f=fleet.value;if(f.error)$('seats').append(el('p',f.error.reason+' · last good read '+(f.age_s??'unknown')+'s ago','error'));
+    for(const s of f.seats){const card=el('article',undefined,'card');card.append(el('p',s.machine+' · '+s.state+(s.state_age_s!==null?' · '+s.state_age_s+'s':''),'muted'),el('h2',s.name),el('p',s.title || s.node || s.role || 'Session'));
+      if(s.chat.open){const b=el('button','Open chat →');b.onclick=()=>navigate({s:s.harness+'/'+s.session_id});card.append(b);}else card.append(el('p',s.chat.reason,'muted'));$('seats').append(card);}
+    if(!f.seats.length&&!f.error)$('seats').append(el('p','No active sessions.','muted'));
+  }else errorIn($('seats'),fleet.reason);
+  status('Read '+new Date().toLocaleTimeString());
+}
+function markdown(node,text){
+  let code=null;
+  for(const line of text.split('\n')){
+    if(line.startsWith('```')){if(code)code=null;else{code=el('pre','');node.append(code);}continue;}
+    if(code){code.textContent+=line+'\n';continue;}
+    const heading=/^(#{1,3}) (.*)$/.exec(line);
+    const row=el(heading?'h'+(heading[1].length+1):'div');
+    textWithLinks(row,heading?heading[2]:line);node.append(row);
+  }
+}
+function textWithLinks(node,text){
+  // Formatting remains text; only HTTPS URLs become links.
+  for(const piece of text.split(/(https:\/\/[^\s<>]+)/g)){if(piece.startsWith('https://')){const a=el('a',piece);a.href=piece;a.rel='noreferrer noopener';a.target='_blank';node.append(a);}else node.append(el('span',piece));}
+}
+function content(node,items){for(const p of items||[]){if(p.type==='text')markdown(node,p.text);else if(p.type==='image'){
+  const image=p.image;const img=el('img');img.alt='Transcript image';img.loading='lazy';
+  if(image.type==='url'&&image.url.startsWith('https://'))img.src=image.url;
+  else if(image.type==='inline'&&/^image\/(png|jpeg|gif|webp)$/.test(image.media_type)&&image.data)img.src='data:'+image.media_type+';base64,'+image.data;
+  else{node.append(el('p','Image available at the Mac.','muted'));continue;}node.append(img);
+}else node.append(el('p',p.path || 'Attachment','muted'));}}
+function toolSheet(tool){$('sheet-title').textContent=tool.name;$('sheet-body').textContent='Input\n'+JSON.stringify(tool.input,null,2)+'\n\nOutput\n'+JSON.stringify(tool.output??'Running…',null,2);if(!$('sheet').open)$('sheet').showModal();}
+function renderEvent(event){
+  const b=event.body,kind=b.kind,box=$('events');
+  if(kind==='user_message'){let node=el('div',undefined,'turn user');if(b.origin==='meta'){node=el('details',undefined,'turn muted');node.append(el('summary','Session context'));}else node.append(el('small','You','muted'));content(node,b.parts);box.append(node);}
+  else if(kind.startsWith('text_')||kind.startsWith('thinking_')){
+    if(kind.endsWith('_ended'))return;
+    let part=parts.get(b.part);if(!part){const thought=kind.startsWith('thinking_');const wrap=el(thought?'details':'div',undefined,thought?'turn thinking':'turn');if(thought)wrap.append(el('summary','Thinking'));part=el('p','');wrap.append(part);box.append(wrap);parts.set(b.part,part);}
+    if(b.text){part.dataset.text=(part.dataset.text||'')+b.text;part.replaceChildren();markdown(part,part.dataset.text);}
+  }else if(kind==='tool_called'||kind==='tool_finished'){
+    let tool=tools.get(b.call_id);if(!tool){tool={name:b.name||'Tool',input:b.input};tool.button=el('button',tool.name+' · running','tool');tool.button.onclick=()=>toolSheet(tool);tools.set(b.call_id,tool);box.append(tool.button);}
+    if(kind==='tool_finished'){tool.output=b.output;tool.button.textContent=tool.name+(b.ok?' · done':' · failed');}
+  }else if(kind!=='turn_started'&&kind!=='turn_ended')box.append(el('p',kind==='unknown'?'Unknown event: '+b.name:kind.replaceAll('_',' '),'muted'));
+}
+function stopSocket(){clearTimeout(retry);retry=null;if(socket){const old=socket;socket=null;old.onclose=null;old.close();}}
+function connect(){
+  stopSocket();if(!current||document.hidden||stopped)return;
+  const session=current;socket=api.chat(session,nextSeq,tail);status('Connecting to chat…');
+  socket.onopen=()=>status('Live · '+session.split('/')[0]);
+  socket.onmessage=message=>{try{const frame=JSON.parse(message.data);if(frame.error){status(frame.error.message,true);stopped=true;return;}
+    if(frame.earlier){$('earlier').hidden=false;return;}
+    for(const event of frame.events||[]){if(nextSeq!==null&&event.seq<nextSeq)continue;renderEvent(event);nextSeq=event.seq+1;}
+    if(follow)window.scrollTo(0,document.body.scrollHeight);
+  }catch(e){status('Unreadable chat frame: '+e.message,true);stopped=true;stopSocket();}};
+  socket.onclose=e=>{socket=null;if(e.code===1008||stopped){status(e.reason||'Access refused. Reload after your invite is restored.',true);return;}status('Disconnected · reconnecting…');retry=setTimeout(()=>{if(current===session)connect();},1500);};
+  socket.onerror=()=>status('Chat connection failed.',true);
+}
+function chat(session){++generation;current=session;nextSeq=null;tail=300;stopped=false;parts.clear();tools.clear();$('events').replaceChildren();$('home').hidden=false;$('home-view').hidden=true;$('chat-view').hidden=false;$('earlier').hidden=true;$('chat-title').textContent='Chat · '+session.split('/')[0];follow=true;connect();}
+function navigate(params){const u=new URL(location.href);u.search='';for(const [key,value]of Object.entries(params))u.searchParams.set(key,value);history.pushState({},'',u);route();}
+function route(){const s=new URL(location.href).searchParams.get('s');if(s)chat(s);else home();}
+$('home').onclick=()=>navigate({});$('refresh').onclick=()=>route();$('close-sheet').onclick=()=>$('sheet').close();
+$('earlier').onclick=()=>{tail=0;nextSeq=null;parts.clear();tools.clear();$('events').replaceChildren();$('earlier').hidden=true;follow=false;connect();};
+$('follow').onclick=()=>{follow=true;window.scrollTo(0,document.body.scrollHeight);$('follow').hidden=true;};
+window.addEventListener('scroll',()=>{follow=window.innerHeight+window.scrollY>=document.body.scrollHeight-100;$('follow').hidden=!current||follow;},{passive:true});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSocket();else if(current)connect();else home();});
+window.addEventListener('popstate',route);route();
+</script>
+</body>
+</html>
