@@ -26,7 +26,7 @@ fn pr_guard_candidates_follow_the_primary_pr_row() {
         vec!["n-open".to_string()]
     );
     {
-        let connection = crate::backlog::read_connection(&graph).unwrap();
+        let connection = crate::backlog::write_connection(&graph).unwrap();
         connection
             .execute(
                 "DELETE FROM pull_requests WHERE node_id = 'n-merged-open-extra' AND seq = 0",
