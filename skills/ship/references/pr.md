@@ -114,9 +114,9 @@ Load [create.md](create.md) and execute it in this same context. The flow is dra
 
 ### 2c. Mirror the local verdict and post the round's review after create
 
-Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding and any inline comments, even when the summary reports zero findings. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
+Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding and any inline comments. Clean rounds also post a summary. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
 
-Proceed only when the request covers publishing that review under those identities and the findings are safe to share with the repository audience. If authorization is missing or the target differs, keep the attestation local and report why. For an authorized match, run this command once on its own.
+Check that the request covers those identities and the findings are safe to share with the repository audience. If authorization is missing or the target differs, keep the attestation local and report why. For an authorized match, run this command once on its own.
 
 ```bash
 fno do pr publish-review --pr-number <N>
@@ -124,7 +124,7 @@ fno do pr publish-review --pr-number <N>
 
 If the harness denies permission, report the denial verbatim and continue with CI. Do not retry, change identities or post through another tool. Finalization leaves the round local.
 
-Report both receipts verbatim. An unset bot identity skips the mirror. The round can still post under the caller's account. A marker prevents duplicate reviews. If the head moves during publication, `stale-posted` names both commits. Surface failures and refusals even if the other post succeeded. A missing round produces a `review_not_posted` warning and does not block merge.
+Report both receipts verbatim. An unset bot identity skips the mirror. The round can still post under the caller's account. A marker prevents duplicate reviews. If the head moves during publication, `stale-posted` names both commits. Report each failure or refusal independently. A missing round produces a `review_not_posted` warning and does not block merge.
 
 A `Docs:` line naming a paired fno-web PR means that PR merges through the door too. Run `fno do pr merge <n>` in the fno-web checkout. Never `gh pr merge` and never a hand-rolled jq read. A commit status row carries its result in `state` and has no `conclusion` key, so a jq read of `conclusion` reports a failed status green.
 
