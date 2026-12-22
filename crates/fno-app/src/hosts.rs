@@ -14,6 +14,7 @@ use super::window::{Root, ShowHosts};
 /// The step's state while it shows: the line under the join command.
 pub(super) struct HostsState {
     pub note: Option<String>,
+    pub code: Option<String>,
     pub field: ui::LineField,
     pub generation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pairing: bool,
@@ -96,12 +97,18 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
             )
             .child(ui::kbd("esc", &p)),
     );
+    panel = panel.child(ui::role(div(), Role::Label, &p).pt_3().child("Targets"));
     panel = panel.child(
         ui::clickable(
-            div()
-                .id("this-mac")
-                .py_2()
-                .child(ui::text("This Mac", Role::Name, &p)),
+            div().id("this-mac").py_2().child(ui::text(
+                if root.watching_host().is_none() {
+                    "✓ This Mac"
+                } else {
+                    "  This Mac"
+                },
+                Role::Name,
+                &p,
+            )),
             &p,
         )
         .on_click(cx.listener(|root, _, _, cx| {
@@ -123,7 +130,19 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
                         div()
                             .id(SharedString::from(format!("paired-{}", host.name)))
                             .py_2()
-                            .child(ui::text(format!("{} · paired", host.name), Role::Name, &p)),
+                            .child(ui::text(
+                                format!(
+                                    "{} {} · paired",
+                                    if root.watching_host() == Some(host.name.as_str()) {
+                                        "✓"
+                                    } else {
+                                        " "
+                                    },
+                                    host.name
+                                ),
+                                Role::Name,
+                                &p,
+                            )),
                         &p,
                     )
                     .on_click(cx.listener(move |root, _, _, cx| {
@@ -141,24 +160,57 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         }
         Err(e) => panel = panel.child(ui::text(e.to_string(), Role::Hint, &p)),
     }
-    panel =
-        panel
-            .child(ui::text(
-                "Run fno config remote pair on the other Mac, then paste its link and press Enter.",
-                Role::Hint,
-                &p,
-            ))
-            .child(ui::role(div(), Role::Body, &p).py_2().child(
-                if state.field.text().is_empty() {
-                    "Paste pairing link ▏"
-                } else {
-                    "Pairing link entered ▏"
-                },
-            ));
+    panel = panel.child(
+        ui::role(div(), Role::Label, &p)
+            .pt_3()
+            .child("Watch another Mac"),
+    );
+    panel = panel.child(pairing_step(state, &p));
     if let Some(note) = &state.note {
         panel = panel.child(ui::text(note.clone(), Role::Hint, &p));
     }
     fleet_and_join(panel, root, &p, cx)
+}
+
+fn pairing_step(state: &HostsState, p: &Palette) -> Div {
+    let out = div().flex().flex_col().py_2();
+    if state.pairing {
+        return match state.code.as_deref() {
+            Some(code) => out
+                .child(
+                    div()
+                        .text_color(rgb(p.fg))
+                        .text_size(px(28.0))
+                        .child(grouped_code(code)),
+                )
+                .child(ui::text(
+                    "Check that the other Mac shows this code, then answer y there",
+                    Role::Hint,
+                    p,
+                )),
+            None => out.child(ui::text("Waiting for the other Mac…", Role::Body, p)),
+        };
+    }
+    out.child(ui::text(
+        "Run fno config remote pair on the other Mac, then paste its link and press Enter.",
+        Role::Hint,
+        p,
+    ))
+    .child(
+        ui::role(div(), Role::Hint, p)
+            .py_2()
+            .child(if state.field.text().is_empty() {
+                "▏Paste pairing link"
+            } else {
+                "▏Pairing link entered"
+            }),
+    )
+}
+
+fn grouped_code(code: &str) -> String {
+    let mut chars = code.chars();
+    let first: String = chars.by_ref().take(3).collect();
+    format!("{first} {}", chars.collect::<String>())
 }
 
 fn fleet_and_join(mut panel: Div, root: &Root, p: &Palette, cx: &mut Context<Root>) -> Div {
@@ -194,7 +246,7 @@ fn fleet_and_join(mut panel: Div, root: &Root, p: &Palette, cx: &mut Context<Roo
     panel = panel.child(
         ui::role(div(), Role::Label, p)
             .pt(px(12.0))
-            .child("Add a host"),
+            .child("Join the shared backlog"),
     );
     let config = crate::global_config_raw();
     match join_line(config.as_ref()) {
@@ -290,6 +342,7 @@ impl Root {
         self.close_hosts(cx);
         self.hosts = Some(HostsState {
             note: None,
+            code: None,
             field: ui::LineField::new(4096),
             generation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pairing: false,
@@ -395,6 +448,7 @@ impl Root {
             }
         };
         state.pairing = true;
+        state.code = None;
         state.field.clear();
         state.note = Some("Connecting…".into());
         let cancel = state.generation.clone();
@@ -402,15 +456,24 @@ impl Root {
         let cancelled = cancel.clone();
         cx.spawn(async move |this, cx| {
             while let Some(code) = rx.recv().await {
-                if cancelled.load(std::sync::atomic::Ordering::Relaxed) { break; }
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 this.update(cx, |root, cx| {
-                    if let Some(state) = root.hosts.as_mut().filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancelled)) {
-                        state.note = Some(format!("{code} · Check that the other Mac shows this code, then answer y there"));
+                    if let Some(state) = root
+                        .hosts
+                        .as_mut()
+                        .filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancelled))
+                    {
+                        state.code = Some(code);
+                        state.note = None;
                         cx.notify();
                     }
-                }).ok();
+                })
+                .ok();
             }
-        }).detach();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let worker_cancel = cancel.clone();
             let result = cx
@@ -433,6 +496,7 @@ impl Root {
                     return;
                 };
                 state.pairing = false;
+                state.code = None;
                 match result {
                     Ok(outcome) => {
                         if let Some(reason) = outcome.refusal {
