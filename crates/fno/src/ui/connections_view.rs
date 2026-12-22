@@ -3149,7 +3149,7 @@ pub async fn run_command_env(argv: Vec<String>, env: Vec<(String, String)>) -> A
 }
 
 fn account_action(argv: &[String]) -> String {
-    let verb = match argv.get(2).map(String::as_str) {
+    let action = match argv.get(2).map(String::as_str) {
         Some("add") => "adding",
         Some("register") => "registering",
         Some("remove") => "removing",
@@ -3157,8 +3157,8 @@ fn account_action(argv: &[String]) -> String {
         _ => "updating",
     };
     match argv.get(3).filter(|id| !id.starts_with('-')) {
-        Some(id) => format!("{verb} account {id}"),
-        None => format!("{verb} account"),
+        Some(id) => format!("{action} account {id}"),
+        None => format!("{action} account"),
     }
 }
 
