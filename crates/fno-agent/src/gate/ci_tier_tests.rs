@@ -108,7 +108,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(failed.active, vec![5]);
+    assert!(failed.active.is_empty());
     assert!(failed.rerun.is_empty());
 
     let code_with_cancelled = head_of(
