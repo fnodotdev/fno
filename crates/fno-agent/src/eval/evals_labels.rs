@@ -560,9 +560,8 @@ fn max_sessions(repo: &Path) -> usize {
     }
 }
 
-fn daily(state: &Path) -> Result<Value, String> {
-    let repo = crate::evals::canonical_repo_root();
-    score(state, now_ms(), max_sessions(&repo), &spawn_judge)
+fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
+    score(state, now_ms(), max_sessions(repo), &spawn_judge)
 }
 
 /// The categorical recall floor a judge's hand pairs must clear per label
@@ -1162,7 +1161,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             std::time::Duration::from_secs(86400),
         );
         if let Some(state) = home.root().parent() {
-            match daily(state) {
+            match crate::evals::daemon_repo_root().and_then(|repo| daily(state, &repo)) {
                 Ok(_) => crate::evals_traces::stamp_daily(&stamp),
                 Err(e) => {
                     eprintln!("eval labels: {e}");

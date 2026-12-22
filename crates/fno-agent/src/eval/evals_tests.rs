@@ -45,3 +45,22 @@ fn the_verdict_mapping_keeps_the_refusal_texts_and_refuses_only_a_picked_cohort(
     };
     assert!(text.contains("native cohort door failed (3)"));
 }
+
+#[test]
+fn daemon_repo_root_uses_only_pin_or_registered_workspace() {
+    use std::path::PathBuf;
+    let pinned = PathBuf::from("/pinned");
+    let workspace = PathBuf::from("/workspace");
+    assert_eq!(
+        super::daemon_repo_root_from(Some(pinned.clone()), Some(workspace.clone())),
+        Ok(pinned)
+    );
+    assert_eq!(
+        super::daemon_repo_root_from(None, Some(workspace.clone())),
+        Ok(workspace)
+    );
+    assert_eq!(
+        super::daemon_repo_root_from(None, None),
+        Err("no registered workspace contains evals/bank")
+    );
+}

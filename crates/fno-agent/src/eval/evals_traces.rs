@@ -458,7 +458,10 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent evals candidates --traces");
         return 2;
     }
-    match daily(&crate::evals_candidates::state_root()) {
+    match daily(
+        &crate::evals_candidates::state_root(),
+        &crate::evals::canonical_repo_root(),
+    ) {
         Ok(receipt) => {
             println!("{receipt}");
             0
@@ -601,11 +604,10 @@ pub(crate) fn stamp_daily(stamp: &Path) {
     }
 }
 
-fn daily(state: &Path) -> Result<Value, String> {
+fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
     let source = crate::state_layout::place(state, "corrections.log");
     let seeded = import_seed(state, &source)?;
     crate::evals_profile::local(state, None)?;
-    let repo = crate::evals::canonical_repo_root();
     let journal = state.join("events.jsonl");
     let local = pass(state, &journal, &repo, &[])?;
     let prs = crate::pr_list::rows(&["--state".into(), "closed".into()], &repo)?;
@@ -655,7 +657,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             std::time::Duration::from_secs(86400),
         );
         if let Some(state) = home.root().parent() {
-            match daily(state) {
+            match crate::evals::daemon_repo_root().and_then(|repo| daily(state, &repo)) {
                 Ok(_) => {
                     failures.store(0, Ordering::SeqCst);
                     stamp_daily(&stamp);

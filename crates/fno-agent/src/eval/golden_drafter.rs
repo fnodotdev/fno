@@ -371,16 +371,15 @@ fn spawn_reader(
 }
 
 /// The daemon's daily entry, called after the drafts pass.
-pub(crate) fn daily(dir: &Path) {
-    let Some(repo) = bank_repo() else { return };
+pub(crate) fn daily(dir: &Path, repo: &Path) {
     let open = |branch: &str, title: &str, body: &str, edits: &[(PathBuf, Vec<u8>)]| {
-        crate::bank_pr::ship(&repo, branch, title, body, edits).map_err(|e| e.to_string())
+        crate::bank_pr::ship(repo, branch, title, body, edits).map_err(|e| e.to_string())
     };
     match fill(
         dir,
-        &repo,
+        repo,
         std::time::SystemTime::now(),
-        max_per_day(&repo),
+        max_per_day(repo),
         &spawn_reader,
         &open,
     ) {
