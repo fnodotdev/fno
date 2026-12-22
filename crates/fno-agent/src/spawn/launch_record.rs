@@ -96,8 +96,8 @@ pub struct Child {
 }
 
 /// This process's claude-bg job head, when it runs as one: the
-/// `CLAUDE_JOB_DIR` stem. Proven live to equal the bg job's real session
-/// head (the job id is the session id claude mints for the job).
+/// `CLAUDE_JOB_DIR` stem. It equals the session head at birth; a resume
+/// can change the session while keeping this job id.
 pub fn claude_job_short() -> Option<String> {
     let dir = std::env::var_os("CLAUDE_JOB_DIR")?;
     let stem = Path::new(&dir).file_name()?.to_str()?.to_ascii_lowercase();

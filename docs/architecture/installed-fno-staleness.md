@@ -4,6 +4,7 @@ The `fno` on a developer's PATH is a snapshot, not a live repo view. The install
 
 The concrete failure involved a new capture group. The `deferrals_captured` gate depended on an event from that group. Older installed CLIs lacked the subcommand. The documented invocation then failed with `No such command`. No event landed, so the documented path was unable to satisfy the gate.
 
+<!-- docs-drift-ok -->
 That group was reachable as both `fno backlog capture` and `fno backlog inbox` at the time. The duplicate `inbox` spelling has since been removed, and the surviving spelling is `capture`. The staleness failure is unchanged by that: it is about a deployed binary predating a command, not about which name the command has.
 
 ## `fno doctor` (detection)

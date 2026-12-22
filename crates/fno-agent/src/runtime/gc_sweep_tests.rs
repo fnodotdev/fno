@@ -1,5 +1,32 @@
 use super::*;
 
+/// Candidate selection follows the min-seq pull_requests row, which supplies
+/// the primary PR facts in the node JSON.
+#[test]
+fn pr_guard_candidates_follow_the_primary_pr_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = crate::paths::AgentsHome::at(tmp.path().join("agents"));
+    let graph = graph_path(&home);
+    let extra = serde_json::json!({"number": 12, "merge_status": serde_json::Value::Null});
+    let rows = vec![
+        serde_json::json!({"id": "n-open", "title": "n-open", "status": "in_review",
+            "pr_number": 7, "merge_status": serde_json::Value::Null}),
+        serde_json::json!({"id": "n-merged", "title": "n-merged", "status": "done",
+            "pr_number": 8, "merge_status": "merged"}),
+        serde_json::json!({"id": "n-closed", "title": "n-closed", "status": "done",
+            "pr_number": 9, "merge_status": "closed"}),
+        serde_json::json!({"id": "n-nopr", "title": "n-nopr", "status": "ready"}),
+        serde_json::json!({"id": "n-merged-open-extra", "title": "n-merged-open-extra",
+            "status": "done", "pr_number": 11, "merge_status": "merged",
+            "additional_prs": [extra]}),
+    ];
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(
+        pr_guard_candidates(&graph).unwrap(),
+        vec!["n-open".to_string()]
+    );
+}
+
 #[test]
 fn worker_finished_reads_three_witnesses() {
     let grace = 900i64;

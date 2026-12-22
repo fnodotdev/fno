@@ -41,6 +41,16 @@ impl Core {
         // A `!` run reads its last screen before the entry goes.
         self.shell_run_settle(pid);
         if let Some(entry) = self.panes.remove(&pid) {
+            if kill {
+                let _ = entry.pty.is_child_alive();
+            }
+            if kill || entry.pty.is_reap_ready() {
+                super::dead_panes::remember(
+                    pid,
+                    entry.pty.exit_note(),
+                    &crate::vt::frame_text(&entry.vt.frame()),
+                );
+            }
             if let Ok(mut children) = self.pane_children.lock() {
                 if let Some(child_pid) = entry.pty.child_pid() {
                     let child = PaneChild {

@@ -48,9 +48,17 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
 
 /// Sweep the question journals against the graph on a fixed cadence.
 pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, now: i64) -> usize {
+    let repo = crate::backlog::settings::daemon_project_root();
     let stamp = || std::fs::read_to_string(home.root().join("question-sweep.stamp")).ok();
     let before = stamp();
-    let closed = question_sweep_in(home, emitter, now, &read_facts_with_prs, &LIVE_LADDER);
+    let closed = question_sweep_in_at(
+        home,
+        emitter,
+        now,
+        &repo,
+        &read_facts_with_prs,
+        &LIVE_LADDER,
+    );
     // A decision that expired with its node loses its reach copies on the
     // hourly pass (the stamp moved), since no door write marks that moment.
     if stamp() != before {
@@ -474,14 +482,11 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
     }
 }
 
-/// [`question_sweep`] with the reading injected, so tests drive the stamp,
-/// the fold, and the writes against fixtures instead of the live graph.
-/// `pub(crate)`: the reading type is crate-private, so the crate's public
-/// surface never names it.
-pub(crate) fn question_sweep_in(
+fn question_sweep_in_at(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
     now: i64,
+    cwd: &Path,
     read: &dyn Fn(&Path, &AgentsHome) -> RungFacts,
     ladder: &LadderDoors,
 ) -> usize {
@@ -493,8 +498,7 @@ pub(crate) fn question_sweep_in(
     if now.saturating_sub(last) < QUESTION_SWEEP_INTERVAL_SECS {
         return 0;
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let facts = read(&cwd, home);
+    let facts = read(cwd, home);
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);
     let legacy_ids = crate::fleet_task::legacy_question_ids(&facts.raw);

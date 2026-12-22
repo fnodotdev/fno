@@ -130,7 +130,7 @@ fn a_codex_thread_row_comes_from_its_approval_record_and_never_from_its_viewer_p
     assert_eq!(
         value.pointer("/rows/0/line").unwrap(),
         "WAITING ON APPROVAL: thread (codex thread sid-thread) asks \"touch /tmp/x\" in turn u item i, \
-         offers accept, cancel - a person answers: fno agent ask thread --answer allow_once|deny --approval ab12"
+         offers accept, cancel - answer in the owning session"
     );
     assert_eq!(
         value.pointer("/rows/0/approval/available_decisions"),

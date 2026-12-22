@@ -475,6 +475,12 @@ impl AgentsHome {
         self.remote_dir().join("daemon.key")
     }
 
+    /// The remote audit trail (0600): pairings, revokes, session opens and
+    /// refusals of the door and the gateway.
+    pub fn remote_audit_jsonl(&self) -> PathBuf {
+        self.remote_dir().join("audit.jsonl")
+    }
+
     /// Paired devices and open pairing offers (0600).
     pub fn remote_devices_json(&self) -> PathBuf {
         self.remote_dir().join("devices.json")

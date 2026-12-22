@@ -1130,6 +1130,15 @@ fn session_liveness_answer(
             .insert(session.clone(), crate::claims::SessionLiveness::Absent);
         return crate::claims::SessionLiveness::Absent;
     }
+    // Idle evidence outranks a primed live answer but never ends a lease early.
+    if super::claim_idle::shared_host_idle(
+        rec,
+        Some(&session),
+        codex_root,
+        crate::claims::now_ms() / 1000,
+    ) {
+        return crate::claims::SessionLiveness::Unresolved;
+    }
     if let Some(answer) = memo.borrow().get(&session) {
         return answer.clone();
     }

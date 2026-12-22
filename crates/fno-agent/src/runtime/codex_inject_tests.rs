@@ -245,6 +245,14 @@ async fn dead_socket_connect_reads_no_daemon_not_io_error() {
     // exists, nothing listens; the refusal must read no-daemon (the Python
     // demote and the start-the-daemon remedy key on that token), never
     // io-error. A missing file answers the same token.
+    assert_eq!(
+        connect_refused_reason(&std::io::Error::from_raw_os_error(1)),
+        "permission-denied"
+    );
+    assert_eq!(
+        connect_refused_reason(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        "permission-denied"
+    );
     let temp = tempfile::tempdir().unwrap();
     let socket = temp.path().join("codex.sock");
     UnixListener::bind(&socket).unwrap(); // dropped: inode survives, no listener

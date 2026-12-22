@@ -19,11 +19,11 @@ const CONFIG: &[(&str, &str)] = &[
     ("plugin", "install and inspect the plugin"),
     ("plugins", "the project's plugin list"),
     ("project", "the project registry"),
+    ("remote", "reach this machine from a paired device"),
     ("route", "provider route lanes"),
     ("schema", "the config schema"),
     ("set", "write a config key"),
     ("setup", "the setup wizard"),
-    ("status-sinks", "where status events go"),
     ("unset", "remove a config key"),
 ];
 

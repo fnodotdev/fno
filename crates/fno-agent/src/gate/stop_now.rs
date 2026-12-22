@@ -150,7 +150,7 @@ fn press(row: &Interrupted) -> Result<bool, &'static str> {
 /// keeps workers an earlier `--now` reached, so one all-clear resumes all.
 pub fn interrupt_running(home: &AgentsHome) -> std::io::Result<Sweep> {
     let skip = own_sessions();
-    let snapshot = claude_roster::read_all_agents_union();
+    let snapshot = claude_roster::read_all_agents_union_fresh();
     let mut candidates: Vec<Interrupted> = running_turns(&snapshot, &skip)
         .into_iter()
         .map(|row| Interrupted {

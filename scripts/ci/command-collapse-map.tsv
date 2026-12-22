@@ -182,12 +182,12 @@ config doctor	T1	config doctor	20
 config get	KEEP	config get	69	deliberate readability slack for a high-traffic distinct operation
 config history	T1	config history	1
 config project	T1	config project	9
+config remote sinks	T1	config remote sinks	2
 config rm	T1	config rm	0
 config route	T1	config route	16
 config routing	T1	config routing	6
 config schema	T1	config schema	10
 config set	KEEP	config set	43	deliberate readability slack for a high-traffic distinct operation
-config status-sinks	T1	config status-sinks	2
 config unset	T1	config unset	5
 cost	KEEP	cost	7	single-leaf group
 delivery evaluate	KEEP	delivery evaluate	7	single-leaf group

@@ -1595,7 +1595,9 @@ fn decided_reason(
 /// 3. `node-closed` - every node in the set reads done or superseded (one
 ///    done node of two holds the ask: the still-open node may still need
 ///    the answer), and every PR the question names is merged or read
-///    closed. A user-class ask never closes here: it is the filing
+///    closed. Worker blockers wait only on their nodes and ignore quoted
+///    PRs. The reason includes each node's merged PRs when known.
+///    A user-class ask never closes here: it is the filing
 ///    node's deliverable, and only the user's answer settles it. A
 ///    merge_status stamp alone is never a terminal rung: a multi-ship
 ///    node or a reopened node can carry one while work remains.
@@ -1698,7 +1700,7 @@ pub(crate) fn settled_questions(
                 {
                     let detail = rungs
                         .iter()
-                        .map(|(n, s)| format!("{n} {s}"))
+                        .map(|&(n, s)| closed_node_detail(n, s, facts))
                         .collect::<Vec<_>>()
                         .join(", ");
                     reason = Some(format!("node-closed: {detail}"));
@@ -1727,6 +1729,22 @@ pub(crate) fn settled_questions(
         }
     }
     out
+}
+
+fn closed_node_detail(
+    node: &str,
+    status: &str,
+    facts: &crate::question_sweep::RungFacts,
+) -> String {
+    let Some(prs) = facts.merged_prs.get(node).filter(|prs| !prs.is_empty()) else {
+        return format!("{node} {status}");
+    };
+    let listed = prs
+        .iter()
+        .map(|pr| format!("PR {pr}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{node} {status} ({listed} merged)")
 }
 
 /// One question the node-closed rule holds because a PR it names reads open.
@@ -1883,10 +1901,14 @@ fn closed_node<'a>(
 /// asker decides alone whose rung reads the user's board (no rung yet counts
 /// as the board). The node closing cannot answer it, so the sweep keeps it
 /// open and asks the node's lead whether it still stands. A row with no class
-/// is a legacy ask and keeps the old reading.
+/// is a legacy ask and keeps the old reading. A machine blocker uses a
+/// gate class for routing but needs no answer once its nodes close.
 fn user_owed(data: &Value) -> bool {
     if user_only(data) || live_request(data) {
         return true;
+    }
+    if crate::question_ladder::machine_blocker(data) {
+        return false;
     }
     let rules = crate::question_ladder::Rules::default();
     crate::question_judge::row_class(data).is_some_and(|class| !rules.asker_decides(class))
@@ -1923,6 +1945,9 @@ fn row_cwd(data: &Value) -> &str {
 /// The PRs a question names. A subject can be absent, so the text counts too,
 /// but only as `PR P`: a bare `#2` in prose can mean an option or an issue.
 fn question_prs(data: &Value) -> Vec<u64> {
+    if crate::question_ladder::machine_blocker(data) {
+        return Vec::new();
+    }
     let field = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("");
     let mut prs = named_prs(field("subject"), true);
     prs.extend(named_prs(field("question"), false));

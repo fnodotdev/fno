@@ -101,6 +101,12 @@ fn cadence_of(arm: &str) -> u64 {
     }
 }
 
+/// Whether an arm belongs to the fleet tail: the arms that run one tick in
+/// three and touch no PR.
+pub fn is_fleet_tail(arm: &str) -> bool {
+    cadence_of(arm) > 1
+}
+
 /// Every arm the readout shows, whether or not it has ever ticked.
 pub const KNOWN_ARMS: &[ArmSpec] = &[
     ArmSpec {
@@ -387,6 +393,9 @@ pub fn tick_data(
         "interval_s": interval_s,
     });
     let obj = data.as_object_mut().expect("literal is an object");
+    if let Some(launches) = crate::runtime::arm_pass::launches_for(arm) {
+        obj.insert("launches".into(), Value::from(launches));
+    }
     match skip_reason {
         Some(reason) => obj.insert("skip_reason".into(), Value::String(reason.to_string())),
         None => obj.insert("skip_reason".into(), Value::Null),

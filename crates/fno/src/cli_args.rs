@@ -115,6 +115,8 @@ pub enum MuxCmd {
     Command(MuxCommandArgs),
     /// `mux serve --web` opens one session read-only in a browser; `--stop`
     /// ends it, `--status` reads its state.
+    /// `mux serve --gateway` is the listener a paired device reaches this
+    /// machine through; `fno config remote enable` sets it up.
     /// `mux serve --share --pane <id> [--steer] [--tunnel]` shares one masked
     /// pane with viewers you admit.
     /// `mux serve --observe --pane <id> [--name <label>]` watches one masked

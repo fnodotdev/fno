@@ -34,10 +34,16 @@ Traps a fresh agent re-hits because no lint, guard or refusal catches them yet. 
 AC9 delivery sentinel (echoed verbatim by a fresh worker, asserted by unit test): `kdc-delivery-sentinel-1932`.
 
 ### No local compile: read each new crate path, serde default and import scope against its definition
-Before the push, find every new `crate::<mod>` path in `lib.rs`'s re-export lists, that every `#[serde(default)]` field's type, or container type, implements `Default`, and that every name a new helper uses is imported in the helper's own scope: a `use` inside one fn does not reach its sibling. A reading review calls all three verified, and rustc rejects them in one pass. PR 579 spent nine CI errors and a moved head on the first two. PR 1378's merge head failed E0433 on the third.
+Before push, verify each new `crate::<mod>` against `lib.rs` re-exports. Check every `#[serde(default)]` field and container against `Default`. Check each helper name in that helper's own imports. A `use` inside one fn does not reach siblings. Rustc rejects all three.
 - specimens: crates/fno-agent/src/lib.rs:203, crates/fno-agent/src/runtime/attention.rs:830, crates/fno-agent/src/gate/pr_status_facts.rs:231
 - graduates-to: A new crate-root path or serde default derive is read against lib.rs re-exports and the type's Default before the push
 - added: 2026-12-06
+
+### Sweep test files on signature changes
+Sweep every caller after a signature change, including tests. Source-only searches miss test fixtures with stale argument counts or types.
+- specimens: crates/fno/src/serve/web_hq.rs:127, crates/fno/src/serve/web_invite_tests.rs:104, crates/fno-app/src/orchestration.rs:751
+- graduates-to: A workspace-wide argument-count gate or pre-push cargo check
+- added: 2026-12-21
 
 ## Repository
 

@@ -547,6 +547,7 @@ pub fn turn_start_request_json_with_effort(
         &[],
         None,
         &CodexPosture::bounded(),
+        &[],
     )
 }
 
@@ -715,10 +716,17 @@ pub fn turn_start_request_json_full(
     state_dirs: &[String],
     resolved: Option<&Value>,
     requested: &CodexPosture,
+    images: &[String],
 ) -> String {
+    let mut input = vec![json!({"type": "text", "text": text})];
+    input.extend(
+        images
+            .iter()
+            .map(|path| json!({"type": "localImage", "path": path})),
+    );
     let mut params = json!({
         "threadId": thread_id,
-        "input": [{"type": "text", "text": text}],
+        "input": input,
     });
     if let Some(effort) = effort.filter(|effort| !effort.is_empty()) {
         params["effort"] = json!(effort);
@@ -955,6 +963,9 @@ pub struct CodexThread {
     /// [`SANDBOX_POSTURE_UNKNOWN`] when the response named no sandbox.
     resolved_sandbox_type: Option<String>,
     current_turn_id: Option<String>,
+    /// Local images the next `turn/start` carries as `localImage` input
+    /// items, then forgets: the spawn's `--image` rides the seed turn only.
+    seed_images: Vec<String>,
 }
 
 /// Park one inbound frame: id-matched responses stay `Value`s in the deque,
@@ -1179,6 +1190,7 @@ impl CodexThread {
             resolved_sandbox: None,
             resolved_sandbox_type: None,
             current_turn_id: None,
+            seed_images: Vec::new(),
         })
     }
 
@@ -1280,9 +1292,15 @@ impl CodexThread {
         }
     }
 
+    /// Images the next `turn/start` attaches beside its text.
+    pub fn attach_seed_images(&mut self, images: Vec<String>) {
+        self.seed_images = images;
+    }
+
     pub async fn drive_turn(&mut self, text: &str) -> Result<TurnResult, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
+        let images = std::mem::take(&mut self.seed_images);
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1291,6 +1309,7 @@ impl CodexThread {
             &self.state_dirs,
             self.resolved_sandbox.as_ref(),
             &self.requested,
+            &images,
         );
         let response = self.request(request_id, request).await?;
         let turn_id = parse_turn_start_response(&response)?;
@@ -1313,6 +1332,7 @@ impl CodexThread {
     pub async fn send_turn_start(&mut self, text: &str) -> Result<u64, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
+        let images = std::mem::take(&mut self.seed_images);
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
@@ -1321,6 +1341,7 @@ impl CodexThread {
             &self.state_dirs,
             self.resolved_sandbox.as_ref(),
             &self.requested,
+            &images,
         );
         self.write_frame(&request).await?;
         Ok(request_id)
@@ -2832,6 +2853,8 @@ pub struct HarnessCarry {
     /// `--permission-mode`: codex's `sandbox:approval` pair or a shortcut,
     /// read as the typed permission axis.
     pub permission_mode: Option<String>,
+    /// `--image`/`-i`: local images the seed turn attaches.
+    pub images: Vec<String>,
 }
 
 /// Parse the fenced `--` tokens a spawn routed to this lane. Only the
@@ -2859,6 +2882,7 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         model: None,
         effort: None,
         permission_mode: None,
+        images: Vec::new(),
     };
     let mut values = tokens.iter();
     while let Some(token) = values.next() {
@@ -2866,7 +2890,12 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
             Some((flag, rest))
                 if matches!(
                     flag,
-                    "--config" | "--add-dir" | "--model" | "--effort" | "--permission-mode"
+                    "--config"
+                        | "--add-dir"
+                        | "--model"
+                        | "--effort"
+                        | "--permission-mode"
+                        | "--image"
                 ) =>
             {
                 (flag, Some(rest))
@@ -2875,6 +2904,11 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         };
         match (flag, inline) {
             ("--add-dir", Some(dir)) => carry.add_dirs.push(dir.to_string()),
+            ("--image", Some(path)) => carry.images.push(path.to_string()),
+            ("--image" | "-i", None) => match values.next() {
+                Some(path) => carry.images.push(path.clone()),
+                None => return Err(format!("{flag} arrives with no image path")),
+            },
             ("--model", Some(model)) => carry.model = Some(model.to_string()),
             ("--effort" | "--permission-mode", inline) => {
                 let value = match inline {
@@ -2916,7 +2950,7 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
             _ => {
                 return Err(format!(
                     "harness token {token:?} is not one the codex thread lane carries \
-                     (-c/--config key=value, --add-dir dir, --model model, --effort level, --permission-mode mode); the spawn front door owns \
+                     (-c/--config key=value, --add-dir dir, --model model, --effort level, --permission-mode mode, --image path); the spawn front door owns \
                      the -- fence and should have routed it to the pane"
                 ));
             }

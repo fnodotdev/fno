@@ -156,6 +156,7 @@ pub struct ProviderRecord {
     pub api_key_env: Option<String>,
     pub api_key_file: Option<String>,
     pub tier_models: BTreeMap<TierAlias, String>,
+    pub extra_env: BTreeMap<String, String>,
     /// The server declaration beyond the endpoints: models, harness
     /// profiles, limits, probe paths, lifecycle hints.
     pub decl: ServerDecl,
@@ -344,6 +345,7 @@ struct RawRecord {
     api_key_file: Option<String>,
     haiku_model: Option<String>,
     tier_models: Option<toml::Table>,
+    extra_env: BTreeMap<String, String>,
     decl: ServerDecl,
 }
 
@@ -373,6 +375,10 @@ impl From<&toml::Table> for RawRecord {
                 .get("tier_models")
                 .and_then(toml::Value::as_table)
                 .cloned(),
+            extra_env: block::<BTreeMap<String, toml::Value>>(table, "extra_env")
+                .into_iter()
+                .filter_map(|(key, value)| scalar_string(&value).map(|value| (key, value)))
+                .collect(),
             decl: ServerDecl::from_table(table),
         }
     }
@@ -392,6 +398,7 @@ impl RawRecord {
             api_key_file: config.api_key_file.or(self.api_key_file),
             haiku_model: config.haiku_model.or(self.haiku_model),
             tier_models: config.tier_models.or(self.tier_models),
+            extra_env: self.extra_env.into_iter().chain(config.extra_env).collect(),
             decl: if config.decl == ServerDecl::default() {
                 self.decl
             } else {
@@ -429,6 +436,7 @@ impl RawRecord {
             api_key_env: self.api_key_env,
             api_key_file: self.api_key_file,
             tier_models: tiers,
+            extra_env: self.extra_env,
             decl: self.decl,
         }
     }
@@ -612,7 +620,7 @@ fn record_for(block: Option<&toml::Table>, cwd: &Path, name: &str) -> Option<Pro
 /// round trip, because the settings dumps these blocks carry hold only the
 /// scalars and tables TOML has; None when the field is absent or unsuitable.
 pub fn block_from_json(value: &serde_json::Value) -> Option<toml::Table> {
-    toml::from_str(&serde_json::to_string(value).ok()?).ok()
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// The record as the `toml::Table` the footnote-harness endpoint readers
@@ -655,6 +663,18 @@ pub fn record_table(cwd: &Path, name: &str) -> Option<toml::Table> {
             );
         }
         table.insert("tier_models".into(), toml::Value::Table(tiers));
+    }
+    if !record.extra_env.is_empty() {
+        table.insert(
+            "extra_env".into(),
+            toml::Value::Table(
+                record
+                    .extra_env
+                    .into_iter()
+                    .map(|(key, value)| (key, toml::Value::String(value)))
+                    .collect(),
+            ),
+        );
     }
     Some(table)
 }
@@ -777,6 +797,29 @@ fn model_pin_env(model: &str) -> BTreeMap<String, String> {
     env
 }
 
+/// A model the native lane can resolve: a tier alias or a `claude-` id, with
+/// or without the `[1m]` window suffix.
+fn is_native_anthropic_model(model: &str) -> bool {
+    let bare = model.strip_suffix("[1m]").unwrap_or(model);
+    crate::model_env_scrub::is_anthropic_model(bare)
+}
+
+/// The refusal for an `anthropic,<token>` route whose token is no alias and no
+/// id: the claude CLI would launch, then die on its first turn. The notice
+/// names the token and one corrected route that works.
+fn unknown_anthropic_model_notice(model: &str, fallback: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let alias = crate::model_env_scrub::TIER_ALIASES
+        .iter()
+        .find(|a| lower.contains(**a))
+        .copied()
+        .unwrap_or("opus");
+    format!(
+        "model-routing: model '{model}' is not a model the anthropic lane knows; use a tier alias ({}) or a claude-* id, for example --route anthropic,{alias}; {fallback}",
+        crate::model_env_scrub::TIER_ALIASES.join(", ")
+    )
+}
+
 /// The zai lane bills every call by the tokens it re-reads, so a worker
 /// compacts at 150K: a 200K window times a 75 percent trigger. A worker
 /// starts near 106K tokens, so a lower trigger would compact every turn. The
@@ -852,6 +895,11 @@ pub fn claude_route_with(
         // bare tier alias rides nothing here (model_pin_env answers empty for
         // one); the argv pin carries it.
         None if provider.eq_ignore_ascii_case("anthropic") && !model.is_empty() => {
+            if !is_native_anthropic_model(model) {
+                return ClaudeRoute::Skipped {
+                    notices: vec![unknown_anthropic_model_notice(model, fallback)],
+                };
+            }
             return ClaudeRoute::Routed {
                 env: model_pin_env(model),
                 provider: provider.to_string(),
@@ -947,6 +995,7 @@ pub fn claude_route_with(
             }
         }
     }
+    env.extend(record.extra_env);
     // Checked after extra_env so a hand pin that already differentiates the
     // tiers silences it. Four identical /model rows read as "the config did
     // not take"; this names the one lever that fixes it.

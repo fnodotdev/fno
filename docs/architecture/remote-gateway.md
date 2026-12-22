@@ -1,0 +1,94 @@
+# The remote gateway: a paired device opens a mux session
+
+A device on your tailnet can watch this machine's mux sessions, read chat, read the fleet and read HQ. It connects to one address, `https://<tailnet-name>/gateway`. It cannot type, launch, answer or approve: this phase routes no writes, and the gateway refuses and records each one a device sends.
+
+Four rulings govern this page. D2503 picks Noise IK, pairing by QR and the allow list. D2513 picks the tailnet and no relay. D2524 repeats the allow list. D4065 seats the commands at `fno config remote`. `fno inbox decisions` prints each one.
+
+## Set it up
+
+1. Run `fno config remote enable`. It checks Tailscale, installs the gateway as a launchd agent, routes `/gateway` to it and dials it once. A second run changes nothing on a healthy machine and repairs a broken one.
+2. Run `fno config remote pair` in a terminal. It shows a QR and the same code as a URL. The code is a one-time secret that works for 10 minutes. The command refuses to print it to a pipe. `--grant` and `--scope` narrow what the device gets.
+3. When a device cannot connect, read `fno config remote status`. It names the broken step and the command that fixes it.
+
+`fno config remote devices` lists each device with its grant, its scope and its last contact. `fno config remote revoke <id>` ends that device's open sessions within 5 seconds and refuses its key for good. `fno config remote enable --off` removes the route and the launchd agent. Paired devices stay listed.
+
+On Linux there is no launchd. Keep `fno mux serve --gateway` up with your init system, then run `enable` for the route.
+
+## How it is built
+
+The gateway is a client of the mux, never a second server. It runs as `fno mux serve --gateway` on `127.0.0.1:8726` and refuses any address that is not loopback before it opens a socket. `tailscale serve` carries the tailnet name's `/gateway` path to it and leaves every other route alone.
+
+For a mux session, the gateway opens that session's own Unix socket and passes messages both ways. The server's version check, layouts and frame handling apply unchanged. The gateway holds no queue. A slow device slows the gateway's read, and the server then keeps only the newest frame per pane. The device always attaches at size 0x0, so it resizes no pane.
+
+The code sits in `crates/fno/src/serve/gateway.rs` (the listener and the checks), `gateway_bridge.rs` (the mux session), `gateway_reads.rs` (the fleet and HQ) and `gateway_link.rs` (the device's end). The message types are in `crates/fno-proto/src/session_link.rs`. The store, grants and audit trail are in `crates/fno-agent/src/remote/`.
+
+## The wire
+
+The device opens a WebSocket. Each binary message holds one Noise message with a 4-byte little-endian length in front. The handshake and the framing inside it are the door's, described in [the remote door](remote-door.md#the-wire).
+
+After the handshake the device sends one hello:
+
+```json
+{"proto": 1, "build": "0.0.23", "target": {"Mux": {"session": "main", "first": {"Attach": {"proto": 139, "build": "0.0.23", "rows": 0, "cols": 0, "cwd": ""}}}}}
+```
+
+The target is one of three:
+
+| Target | What follows |
+|---|---|
+| `Mux` | One mux message per frame, both ways. `first` is an `Attach` or a `ChatTail` |
+| `"Daemon"` | One daemon request per frame. The door's allow list answers |
+| `"Hq"` | Any frame asks for the HQ model, which carries `"writable": false` |
+
+The gateway answers `{"Accepted": {...}}` or `{"Refused": {"reason": "..."}}`. A hello below the gateway's floor is refused with both versions named. A mux client below the mux floor gets the server's own refusal.
+
+The pairing URL is `fno-remote://<tailnet-name>:443/gateway#<blob>`, with the same blob as the door's offer. The path tells a gateway offer from a door offer.
+
+## Grants
+
+A device record holds capabilities and scopes. The words for capabilities are `observe`, `answer`, `message`, `launch`, `terminal`, `approve` and `manage_devices`. Only `observe` does anything today.
+
+| Scope | Covers |
+|---|---|
+| `*` | The whole machine |
+| `session:<name>` | One mux session, and chats that run in it |
+| `project:<id or repo root>` | Chats that run in that project |
+| `folder:<absolute path>` | Chats that run in that folder or below it |
+
+A mux session can hold panes of many projects, so a project or folder scope does not cover one. The fleet and HQ span the machine, so only `*` covers them. A chat with no registry row is outside every narrow scope. A device scoped to one session gets that session's layout without the agents and backlog of the rest of the machine.
+
+The gateway reads the store again on each message a device sends, and every 5 seconds while it only streams. A revoke or a narrower grant therefore reaches an open session.
+
+A phone the old door paired holds no capability. It keeps the door's four reads, and the gateway refuses it. Pair it again to give it a grant. The door in turn refuses a gateway device whose scope is not `*`, because both listeners share one store.
+
+## The audit trail
+
+`~/.fno/agents/remote/audit.jsonl` gets one row for each offer, pairing, revoke, session open and refusal, from the gateway and the door alike. `enable` checks the gateway by dialing it with a key nobody paired, so each run leaves one refused `handshake` row from an unknown device. A row holds `ts`, `transport`, `device`, `action`, `capability`, `target`, `result` and `reason`. It never holds a key, a secret or what a device typed. At 8 MiB the file moves to `audit.jsonl.1`, over the one before it.
+
+## The seven states
+
+| State | Meaning |
+|---|---|
+| `disabled` | Nothing is installed |
+| `starting` | The gateway is installed and has not reported yet |
+| `needs_login` | This machine is signed out of Tailscale |
+| `needs_tailnet_approval` | A tailnet admin has not approved this machine |
+| `running` | A paired device can connect |
+| `degraded` | The gateway runs and a device cannot reach it: no route, no HTTPS certificate or no tailnet name |
+| `failed` | The gateway is not running, or Tailscale does not answer |
+
+`status` reads all of this live and stores none of it. When `enable` finds an ntfy sink whose `view_base_url` still names this machine's old tailnet name, it rewrites the host to the live one. It refuses to write a loopback name, because that sends a phone to itself.
+
+## Files
+
+All of them sit under `~/.fno/agents/remote/`, a 0700 folder.
+
+| File | What |
+|---|---|
+| `daemon.key` | The static key both listeners prove (0600) |
+| `devices.json` | Paired devices, their grants and open offers (0600) |
+| `devices.json.lock` | The lock every store and audit write takes |
+| `audit.jsonl`, `audit.jsonl.1` | The audit trail (0600) |
+| `gateway-status.json` | The gateway's report, rewritten every 60 seconds |
+| `gateway.log` | The launchd agent's log: one line per session |
+| `door-status.json`, `door.log` | The same two for the old door |

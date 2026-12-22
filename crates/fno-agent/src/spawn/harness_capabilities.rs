@@ -391,6 +391,11 @@ pub struct HarnessCapabilities {
     /// list still works as a verbatim pill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_flags: Option<Vec<String>>,
+    /// The composer's `+` attach row: the form the first message carries a
+    /// file or an image in. Absent means the row is not offered. Not the
+    /// session-attach feature (`features.attach`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_attach: Option<AttachForms>,
     /// The composer read-back (pane send --harness <name>): the marker that
     /// names the composer as still holding the payload, the markers that
     /// report it queued, the keys that clear a resident payload, and the
@@ -499,6 +504,20 @@ pub struct HarnessCapabilities {
     /// carry one.
     #[serde(default)]
     pub conversion: Option<ConversionRow>,
+}
+
+/// One harness's attach forms: `mention` (` @<path>` in the message),
+/// `path` (the bare path in the message), or a `--flag` riding argv.
+/// `reason` is the refusal the composer shows for a kind with no form.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AttachForms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

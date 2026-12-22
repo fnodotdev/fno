@@ -288,8 +288,14 @@ fn receipt_door(args: &[&str]) -> Result<String, String> {
         .chain(args.iter().map(|s| s.to_string()))
         .collect();
     let captured = run_self_captured(argv, "", 10.0);
-    if captured.spawn_failed || captured.timed_out {
-        return Err("mail-receipt door failed".to_string());
+    if captured.spawn_failed {
+        return Err(format!(
+            "mail-receipt spawn failed: check executable {} and its permissions",
+            agents_binary()
+        ));
+    }
+    if captured.timed_out {
+        return Err("mail-receipt timed out after 10s: run fno agent internal mail receipt --help to check the renderer".to_string());
     }
     if captured.status != Some(0) {
         return Err(format!(
@@ -788,9 +794,9 @@ fn is_unsafe_short_address(token: &str) -> bool {
 // Control-lane word budget (mail/budget.py)
 // ---------------------------------------------------------------------------
 
-const BUDGET_WINDOW_SECONDS: f64 = 600.0;
+pub(super) const BUDGET_WINDOW_MINUTES: i64 = 10;
 
-const BUDGET_CONTROL_CAP: i64 = 60;
+pub(super) const BUDGET_CONTROL_CAP: i64 = 60;
 
 /// The lane that reaches an underway worker with no pane and no word cap.
 /// Every refusal on the correction path names it.
@@ -953,7 +959,7 @@ fn budget_reserve(
     let pair = budget_pair_label(sender_key, recipient_key);
     let path = budget_ledger_path(&pair);
     let now = now_unix();
-    let floor = now - BUDGET_WINDOW_SECONDS;
+    let floor = now - (BUDGET_WINDOW_MINUTES * 60) as f64;
     let lock = match lock_dir_acquire(&path, 10.0) {
         Ok(lock) => lock,
         Err(e) => return BudgetOutcome::Unavailable(pair, e),
@@ -966,18 +972,14 @@ fn budget_reserve(
         if let Some((reset_id, reset_ts)) =
             budget_last_inbound(display_sender, display_recipient, floor)
         {
-            let kept: Vec<Value> = entries
-                .iter()
-                .filter(|e| {
-                    if let Some(id) = e.get("inbound_id").and_then(Value::as_str) {
-                        id != reset_id
-                    } else {
-                        e.get("ts").and_then(Value::as_f64).unwrap_or(0.0) > reset_ts
-                    }
-                })
-                .cloned()
-                .collect();
-            entries = kept;
+            // A reservation already charged against this reply survives until the next one.
+            entries.retain(|e| {
+                if let Some(id) = e.get("inbound_id").and_then(Value::as_str) {
+                    id == reset_id
+                } else {
+                    e.get("ts").and_then(Value::as_f64).unwrap_or(0.0) > reset_ts
+                }
+            });
             inbound_id = Some(reset_id);
         }
         let running: i64 = entries
@@ -1044,16 +1046,27 @@ pub(crate) fn reserve_send_budget(
         BUDGET_CONTROL_CAP,
     ) {
         BudgetOutcome::Reserved(r) => {
-            eprintln!("control lane: reserved against its own 60-word rolling window");
+            eprintln!(
+                "control lane: reserved against its own {BUDGET_CONTROL_CAP}-word rolling window"
+            );
             Ok(Some(r))
         }
-        BudgetOutcome::Refused(pair, running, current, cap) => Err((
-            format!(
-                "refused: control word budget for {pair}: running {running} + {current} \
-over cap {cap}: trim the body, or drop the control: prefix"
-            ),
-            1,
-        )),
+        BudgetOutcome::Refused(pair, running, current, cap) => {
+            let left = (cap - running).max(0);
+            let unit = if left == 1 { "word" } else { "words" };
+            let hint = if left <= 1 {
+                "Keep control: and wait for a reply or for earlier words to expire"
+            } else {
+                "Trim the body to fit"
+            };
+            Err((
+                format!(
+                    "refused: control word budget for {pair}: running {running} + {current} \
+over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including the control: prefix. {hint}"
+                ),
+                1,
+            ))
+        }
         BudgetOutcome::Unavailable(pair, detail) => Err((format!("refused: {pair}: {detail}"), 1)),
     }
 }

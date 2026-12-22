@@ -25,7 +25,7 @@ git worktree add <location>/<name> -b <name> origin/main
 bash scripts/setup/setup-worktree.sh
 ```
 
-**`EnterWorktree` by NAME fails here**: name-only defers and the caller hard-fails with no worktree. So add first, enter by path. Any path in `git worktree list` is enterable, and a `/target` cold-start reads it from the `fno target start` receipt. A shell `cd` will not do. It does not persist across tool calls.
+**`EnterWorktree` by NAME fails here**: name-only defers and the caller hard-fails with no worktree. So add first, enter by path. Any path in `git worktree list` is enterable, and a `/target` cold-start reads it from the `fno do target start` receipt. A shell `cd` will not do. It does not persist across tool calls.
 
 Setup links shared state from canonical: vault symlink, gitignored `.claude/` subdirs, harness config roots. It warns and skips real files. Tracked files come from git checkout.
 

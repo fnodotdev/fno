@@ -24,7 +24,7 @@ fn no_recovery() -> Value {
 /// earlier attempt failed; `failed` names jobs, optional diagnostics.
 fn recovery_from_run_rows(
     run_rows: &[Value],
-    attempts_of: &dyn Fn(&str) -> Vec<Value>,
+    attempts_of: &dyn Fn(&str, i64) -> Vec<Value>,
     failed_jobs_of: &dyn Fn(&str, i64) -> Vec<String>,
 ) -> Value {
     let mut recovered = false;
@@ -48,7 +48,7 @@ fn recovery_from_run_rows(
         if run_id.is_empty() || run_id == "null" {
             continue;
         }
-        for attempt in attempts_of(&run_id) {
+        for attempt in attempts_of(&run_id, latest) {
             let n = attempt
                 .get("run_attempt")
                 .and_then(Value::as_i64)
@@ -118,18 +118,24 @@ pub(crate) fn rerun_recovery<P: GhProbe>(
         return no_recovery();
     }
     let bailed = std::cell::Cell::new(false);
-    let attempts_of = |run_id: &str| -> Vec<Value> {
-        if spent(deadline) {
-            bailed.set(true);
-            return Vec::new();
+    // GitHub serves one attempt per call (`attempts/<n>`); it has no listing
+    // of a run's attempts, and a `.../attempts` read is a 404.
+    let attempts_of = |run_id: &str, latest: i64| -> Vec<Value> {
+        let mut rows = Vec::new();
+        for n in 1..latest {
+            if spent(deadline) {
+                bailed.set(true);
+                return Vec::new();
+            }
+            if let Some(row) = gh_get_json(
+                probe,
+                cwd,
+                &format!("repos/{slug}/actions/runs/{run_id}/attempts/{n}"),
+            ) {
+                rows.push(row);
+            }
         }
-        gh_get_json(
-            probe,
-            cwd,
-            &format!("repos/{slug}/actions/runs/{run_id}/attempts?per_page=100"),
-        )
-        .and_then(|v| v.get("workflow_runs").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
+        rows
     };
     let failed_jobs_of = |run_id: &str, attempt: i64| -> Vec<String> {
         if spent(deadline) {

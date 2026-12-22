@@ -8,6 +8,38 @@ include!("lead_checkin_readings_tests.rs");
 
 include!("lead_checkin_attention_ledger_tests.rs");
 
+#[test]
+fn many_blueprint_skips_still_journal_a_checkin() {
+    let skips: Vec<Value> = (0..500)
+        .map(|i| json!({"id": format!("x-{i:04}"), "reason": format!("x-{i:04} is not scoped: --done-means is required; --audience is required {}", "x".repeat(150))}))
+        .collect();
+    let blueprint = json!({"skips": skips});
+    let readings = vec![Reading::took("blueprint", blueprint.clone())];
+    let mut data = build_data(&readings, "x-bbbb");
+    data.insert("change".into(), json!("no change"));
+    let summary = data.get("blueprint_skips").unwrap();
+    assert_eq!(summary.get("total"), Some(&json!(500)));
+    let missing = summary.get("missing_fields").unwrap();
+    assert_eq!(missing.get("done_means"), Some(&json!(500)));
+    assert_eq!(missing.get("audience"), Some(&json!(500)));
+    assert_eq!(
+        summary.get("samples").unwrap().as_array().unwrap().len(),
+        10
+    );
+    assert!(crate::lead_checkin_blueprint::render_lines(&blueprint)
+        .iter()
+        .any(|line| line.contains("500 skips")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    assert!(emit_row(&path, "loop", &data));
+    let rows = crate::event_store::query_events(&path, &crate::event_store::EventQuery::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let event: Value = serde_json::from_str(&rows.first().unwrap().line).unwrap();
+    assert_eq!(event.get("type"), Some(&json!("lead_checkin")));
+    assert_eq!(event.get("data"), Some(&json!(data)));
+}
+
 /// A repo fixture whose escalations dir resolves deterministically through
 /// the vault branch: `[project] id` names the project, `[obsidian]`
 /// enabled+vault names the vault root under `home`.
@@ -696,4 +728,53 @@ fn lone_change_appends_to_a_fresh_beat_and_refuses_a_stale_or_drifted_one() {
     assert!(appended_change_data(&chained, now, "again").is_some());
     let late: chrono::DateTime<chrono::Utc> = "2026-10-26T17:47:00Z".parse().unwrap();
     assert!(appended_change_data(&chained, late, "again").is_none());
+}
+
+#[test]
+fn explicit_checkin_heals_a_manifest_grant_before_resolving_the_level() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let session = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", dir.path().to_str().unwrap());
+    let spaces = dir.path().join("spaces");
+    let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+    let _identity: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .map(|name| crate::claims::EnvVarGuard::unset(name))
+        .collect();
+    let _session = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", session);
+    let leads = spaces.join("fixture/leads");
+    std::fs::create_dir_all(&leads).unwrap();
+    std::fs::write(leads.join("fno.md"), format!(
+        "---\nscope: fno\nharness_session_id: {session}\nrole_level: 2\nrole_scope: fno\nrole_grantor: human\n---\n"
+    )).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    for explicit in [true, false] {
+        crate::registry_store::seed_raw(&home.registry_json(), json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{"name": "grant-probe", "cwd": "/tmp", "created_at": "2026-12-22T00:00:00Z",
+                "status": "live", "harness": "claude", "harness_session_id": session}]
+        }).to_string());
+        let mut scope = if explicit {
+            "fno".into()
+        } else {
+            String::new()
+        };
+        let mut level = None;
+        resolve_missing_team_inputs(&mut scope, &mut level, &mut None, dir.path()).unwrap();
+        assert_eq!(scope, "fno");
+        assert_eq!(level, Some(2));
+        let registry = crate::state::load_registry(&home.registry_json()).unwrap();
+        assert_eq!(
+            registry
+                .entries
+                .first()
+                .expect("fixture registry row")
+                .role_scope
+                .as_deref(),
+            Some("fno")
+        );
+    }
 }

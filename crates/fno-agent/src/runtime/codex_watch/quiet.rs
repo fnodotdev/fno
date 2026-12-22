@@ -275,6 +275,11 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
         .then_some(out)
 }
 
+pub(crate) fn claim_activity(path: &Path, now: i64) -> Option<(i64, bool)> {
+    let tail = tail(path, None)?;
+    Some((tail.activity, tail.call_open(now)))
+}
+
 /// The future reset a quota-capped transcript tail names, when it does.
 /// Real work at the tail, a reset that already passed, and an unreadable
 /// tail all read `None`: the hold must never be older news than the worker.
