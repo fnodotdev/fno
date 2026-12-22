@@ -225,7 +225,7 @@ fn pairing_door_refuses_gateway_offer_without_consuming_it() {
     assert!(admit(&home, Transport::Door, &key.public, &offer.claim("phone")).is_err());
     with_store(&home, |store| {
         assert!(store.devices.is_empty());
-        assert!(store.offers[0].used_at.is_none());
+        assert!(store.offers.first().unwrap().used_at.is_none());
     })
     .unwrap();
     assert!(rows(&home)
@@ -372,7 +372,7 @@ fn pairing_expiry_cannot_confirm_or_write_device() {
     let id = device_id(&key.public);
     prepare(&home, &key.public, &offer.claim("phone")).unwrap();
     record_code(&home, &ticket.offer, &id, 0, "123456").unwrap();
-    with_store(&home, |s| s.offers[0].expires_at = 0).unwrap();
+    with_store(&home, |s| s.offers.first_mut().unwrap().expires_at = 0).unwrap();
     assert!(!confirm(&home, &ticket.offer, &id, "123456").unwrap());
     assert!(live_device(&home, &id, now_unix()).is_none());
 }

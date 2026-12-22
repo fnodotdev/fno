@@ -452,7 +452,7 @@ mod tests {
         let key = channel::generate_keypair().unwrap().public;
         let claim = pairing::parse_offer(&ticket.url).unwrap().claim("phone");
         pairing::prepare(&home, &key, &claim).unwrap();
-        let pending = pairing::with_store(&home, |s| s.offers[0].pending.clone())
+        let pending = pairing::with_store(&home, |s| s.offers.first().unwrap().pending.clone())
             .unwrap()
             .unwrap();
         let prompt = confirmation_prompt(&pending, "123456");
@@ -516,7 +516,7 @@ mod tests {
         assert_eq!(plain.scopes, [Scope::All]);
         assert!(Pair::try_parse_from(["pair", "--grant", "root"]).is_err());
         let stored = pairing::with_store(&home, |store| {
-            let device = &mut store.devices[0];
+            let device = store.devices.first_mut().unwrap();
             device.confirmed = false;
             device.capabilities.push(Capability::Terminal);
             device.last_seen_at = Some(7);
