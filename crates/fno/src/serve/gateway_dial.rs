@@ -10,7 +10,7 @@ pub use fno_agent::remote::pairing::{now_unix, parse_offer, ParsedOffer};
 use tokio::net::TcpStream;
 use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector};
 
-pub use super::gateway_link::{GatewayLink, WsStream};
+pub use super::gateway_link::{GatewayLink, LinkError, WsStream};
 pub use crate::proto::session_link::{GatewayOpen, GatewayTarget};
 use crate::proto::{ClientMsg, ServerMsg};
 
