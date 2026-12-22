@@ -3416,6 +3416,10 @@ impl Root {
     /// scan loop. A pending prefix announces itself once; a held chord
     /// candidate or tab number arms the quiet-window flush.
     fn mux_key(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            self.say("This app only watches the remote host.".into(), cx);
+            return;
+        }
         let was_pending = self.scanner.prefix_pending();
         for event in self.scanner.scan(&bytes, Instant::now()) {
             self.mux_event(event, &bytes, window, cx);
