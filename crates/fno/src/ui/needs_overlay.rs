@@ -835,3 +835,29 @@ mod tests {
         assert_eq!(fold.answered.len(), 1, "unreadable answered rows drop");
     }
 }
+
+/// A device answer uses the same bounded needs command as the overlay.
+pub(crate) async fn answer_remote(
+    item: &str,
+    option: u32,
+    device: &str,
+) -> crate::proto::session_link::ActReply {
+    use crate::proto::session_link::{ActReceipt, ActReply};
+    let args = vec![
+        "needs".into(),
+        "--answer".into(),
+        item.into(),
+        "--option".into(),
+        option.to_string(),
+        "--sink".into(),
+        "remote".into(),
+        "--device".into(),
+        device.into(),
+    ];
+    match run_door_coded(args).await {
+        Ok(receipt) => ActReply::Done {
+            receipt: ActReceipt::Answered(receipt),
+        },
+        Err((_, message, _)) => ActReply::Refused { reason: message },
+    }
+}

@@ -17,6 +17,8 @@ pub mod frame_html;
 #[cfg(feature = "web")]
 pub mod gateway;
 #[cfg(feature = "web")]
+mod gateway_acts;
+#[cfg(feature = "web")]
 mod gateway_bridge;
 #[cfg(feature = "app")]
 pub mod gateway_link;

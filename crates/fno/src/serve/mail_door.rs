@@ -54,6 +54,7 @@ fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
 pub enum MailVerdict {
     /// The porcelain's one-line stdout receipt.
     Sent(String),
+    Queued(String),
     /// The first stderr line, or the timeout.
     Refused(String),
 }
@@ -77,7 +78,7 @@ pub async fn send(target: &str, from_name: &str, text: &str) -> MailVerdict {
         Err(_) => MailVerdict::Refused("mail: timed out".into()),
         Ok(Err(e)) => MailVerdict::Refused(format!("mail: {e}")),
         Ok(Ok(o)) => verdict(
-            o.status.success(),
+            o.status.code(),
             &String::from_utf8_lossy(&o.stdout),
             &String::from_utf8_lossy(&o.stderr),
             target,
@@ -87,8 +88,10 @@ pub async fn send(target: &str, from_name: &str, text: &str) -> MailVerdict {
 
 /// The door's verdict from one child run: the CLI's one-line stdout on
 /// success, the first stderr line on failure, never an empty error.
-fn verdict(ok: bool, stdout: &str, stderr: &str, target: &str) -> MailVerdict {
-    if ok {
+fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailVerdict {
+    if code == Some(14) {
+        MailVerdict::Queued(crate::mux::server::first_line_or(stdout, "mail queued"))
+    } else if code == Some(0) {
         MailVerdict::Sent(crate::mux::server::first_line_or(
             stdout,
             &format!("mailed {target}"),
@@ -131,11 +134,15 @@ mod tests {
 
     #[test]
     fn a_failed_send_surfaces_the_first_stderr_line() {
-        let v = verdict(true, "", "", "philip");
+        assert_eq!(
+            verdict(Some(14), "queued", "", "philip"),
+            MailVerdict::Queued("queued".into())
+        );
+        let v = verdict(Some(0), "", "", "philip");
         assert_eq!(v, MailVerdict::Sent("mailed philip".into()));
-        let v = verdict(false, "", "graph locked\nmore\n", "philip");
+        let v = verdict(Some(1), "", "graph locked\nmore\n", "philip");
         assert_eq!(v, MailVerdict::Refused("graph locked".into()));
-        let v = verdict(false, "", "", "philip");
+        let v = verdict(Some(1), "", "", "philip");
         assert_eq!(v, MailVerdict::Refused("mail philip: failed".into()));
     }
 }

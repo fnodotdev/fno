@@ -526,6 +526,7 @@ struct NeedsArgs {
     archive: Vec<String>,
     sink: Option<String>,
     email: Option<String>,
+    device: Option<String>,
     events_override: Vec<PathBuf>,
 }
 
@@ -543,6 +544,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
     let mut archive: Vec<String> = Vec::new();
     let mut sink: Option<String> = None;
     let mut email: Option<String> = None;
+    let mut device = None;
     let mut events_override: Vec<PathBuf> = Vec::new();
 
     let mut it = expand_eq(rest).into_iter();
@@ -578,6 +580,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
             "--delegate" => delegate = true,
             "--archive" => archive.push(it.next().ok_or("--archive needs an item id")?),
             "--sink" => sink = Some(it.next().ok_or("--sink needs a sink name")?),
+            "--device" => device = Some(it.next().ok_or("--device needs an id")?),
             "--email" => email = Some(it.next().ok_or("--email needs a login")?),
             "--events" => {
                 events_override.push(PathBuf::from(it.next().ok_or("--events needs a path")?))
@@ -599,6 +602,7 @@ fn parse_args(rest: &[String]) -> Result<NeedsArgs, String> {
         archive,
         sink,
         email,
+        device,
         events_override,
     })
 }
@@ -950,7 +954,20 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
     }
     // The mux stamps no login. The command page stamps the invited login it
     // authenticated, and a login is legal only there.
+    if args.device.is_some() && args.sink.as_deref() != Some("remote") {
+        eprintln!("fno-agent: needs --device is legal only with --sink remote");
+        return 2;
+    }
     let (sink, email) = match (args.sink.as_deref(), args.email.as_deref()) {
+        (Some("remote"), None)
+            if args.device.as_deref().is_some_and(|d| !d.is_empty()) && !args.delegate =>
+        {
+            ("remote", None)
+        }
+        (Some("remote"), _) => {
+            eprintln!("fno-agent: needs --sink remote requires --device <id> and accepts no --email or --delegate");
+            return 2;
+        }
         (Some("mux"), None) => ("mux", None),
         (Some("mux"), Some(_)) => {
             eprintln!("fno-agent: needs --email is legal only with --sink command_page");
@@ -969,7 +986,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         }
         (other, _) => {
             eprintln!(
-                "fno-agent: needs --answer accepts only --sink mux or command_page (got {})",
+                "fno-agent: needs --answer accepts only --sink mux, command_page or remote (got {})",
                 other.unwrap_or("none")
             );
             return 2;
@@ -996,7 +1013,11 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         }
         return 2;
     };
-    if item.state != "open" {
+    if sink == "remote" && item.is_permission_ask() {
+        eprintln!("fno-agent: permission asks require approve");
+        return 2;
+    }
+    if item.state != "open" && !(sink == "remote" && item.state == "answered") {
         eprintln!("fno-agent: not open: {item_id} (state {})", item.state);
         return 2;
     }
@@ -1031,6 +1052,11 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         crate::attention_file::FileAnswer::Words(args.words.clone().unwrap_or_default())
     };
     let attested_by = email.map_or_else(|| "mux".to_string(), |e| format!("command_page:{e}"));
+    let attested_by = if let Some(device) = &args.device {
+        format!("device:{device}")
+    } else {
+        attested_by
+    };
     // A notes value rides beside an --option pick as trimmed free text;
     // whitespace-only notes are no notes.
     let notes = args
@@ -1048,7 +1074,7 @@ fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) ->
         "needs_door",
         &attested_by,
         email,
-        true,
+        sink != "remote",
     ) {
         Ok((_, superseded)) => {
             println!(
