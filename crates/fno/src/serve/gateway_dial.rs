@@ -114,6 +114,19 @@ async fn connect(
     first: &ClientMsg,
     on_code: impl FnOnce(&str),
 ) -> Result<(UnixStream, tokio::task::JoinHandle<()>), DialError> {
+    let config = fno_agent::backlog::store_remote::system_tls().map_err(DialError::Certificate)?;
+    connect_with_tls(endpoint, device, public, claim, first, on_code, config).await
+}
+
+pub async fn connect_with_tls(
+    endpoint: Endpoint<'_>,
+    device: &Keypair,
+    public: &[u8; KEY_LEN],
+    claim: &[u8],
+    first: &ClientMsg,
+    on_code: impl FnOnce(&str),
+    config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+) -> Result<(UnixStream, tokio::task::JoinHandle<()>), DialError> {
     let tcp = tokio::time::timeout(
         Duration::from_secs(10),
         TcpStream::connect((endpoint.host, endpoint.port)),
@@ -125,9 +138,13 @@ async fn connect(
             "gateway dial exceeded 10 seconds",
         )
     })??;
+    socket2::SockRef::from(&tcp).set_tcp_keepalive(
+        &socket2::TcpKeepalive::new()
+            .with_time(Duration::from_secs(30))
+            .with_interval(Duration::from_secs(10)),
+    )?;
     let name = ServerName::try_from(endpoint.host.to_owned())
         .map_err(|e| DialError::Certificate(e.to_string()))?;
-    let config = fno_agent::backlog::store_remote::system_tls().map_err(DialError::Certificate)?;
     let tls = tokio::time::timeout(
         Duration::from_secs(10),
         TlsConnector::from(config).connect(name, tcp),

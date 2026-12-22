@@ -211,7 +211,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
         hello: &GatewayOpen,
         on_code: impl FnOnce(&str),
     ) -> Result<Self, LinkError> {
-        let ws = WsStream::connect(stream, uri).await?;
+        let ws = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            WsStream::connect(stream, uri),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "gateway upgrade exceeded 10 seconds",
+            )
+        })??;
         let mut ch = channel::initiate(ws, device, gateway_public, claim).await?;
         if ch.pending() {
             on_code(ch.pairing_code());
