@@ -436,6 +436,7 @@ async fn the_gateway_refuses_strangers_and_narrow_scopes() {
     let watch = attach(PROTO_VERSION, 0, 0, w.scratch.home_cwd());
 
     let mut stranger = w.device("*");
+    stranger.key = channel::generate_keypair().unwrap();
     stranger.claim.clear();
     match stranger.open(mux(&watch)).await {
         Err(LinkError::Channel(ChannelError::Refused(reason))) => {
