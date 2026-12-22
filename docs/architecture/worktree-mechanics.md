@@ -221,7 +221,18 @@ The cache sits at the first `SCCACHE_DIR` in the environment. `fill_sccache_env`
 
 On studio-a on 2026-11-24, the first build of `fno-app` in a fresh worktree ran with sccache on and an empty cache. At `46351cdc06` it took 1018s and stored 531 compile results (508 MiB). It is no figure for what the cache buys. The machine was not quiet: a fleet stop held 43 of its compile calls at admission. The filed figure for a cold build is 6m47s (2026-11-20). The time a warm cache buys a fresh worktree has no reading yet, because the machine gave no quiet window that day. The machine's shared server, started with no base directories, answered 1660 compile requests between 07:20Z and 13:28Z with 86 hits and 1204 misses.
 
-A workspace crate keeps its worktree path in its cache key, so a second worktree misses it. A server reads `SCCACHE_BASEDIRS` at start and strips those directories from every path it hashes. One library crate in two checkouts missed without the list and hit with it. The wrapper sets no base directories, so workspace crates compile again in every worktree.
+A workspace crate keeps its worktree path in its cache key, so a second worktree misses it. A server reads `SCCACHE_BASEDIRS` at start and strips those directories from every path it hashes. The wrapper sets no base directories, so workspace crates compile again in every worktree.
+
+On 2026-12-22, two fresh sccache cases compared release builds of `fno-proto` and `fno-mail` in worktrees A and B. Each build had a fresh target directory, and each case used one cache shared by both worktrees. The table gives the cache-hit and cache-miss deltas from each tree-B build:
+
+| Case | Tree B crate | Hits | Misses | sccache | Date |
+|---|---|---:|---:|---|---|
+| no base dirs | `fno-proto` | 9 | 4 | 0.20.0 | 2026-12-22 |
+| no base dirs | `fno-mail` | 17 | 5 | 0.20.0 | 2026-12-22 |
+| both worktree roots in `SCCACHE_BASEDIRS` | `fno-proto` | 9 | 4 | 0.20.0 | 2026-12-22 |
+| both worktree roots in `SCCACHE_BASEDIRS` | `fno-mail` | 17 | 5 | 0.20.0 | 2026-12-22 |
+
+Case 2's server stats reported both roots, and its debug log confirmed path normalization with them before compile requests. The logs do not name the missed crates. `fno-app` itself was not measured. This small-crate result does not support changing the wrapper. Measured cacheable reuse was equal in both cases.
 
 ## Worktree builds and live stores
 
