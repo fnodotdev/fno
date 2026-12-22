@@ -80,6 +80,13 @@ impl Report {
                 map.insert(k, v);
             }
             map.insert("daemon_drift".into(), daemon_drift_warning());
+            let lock = fno_agent::runtime::index_lock::lock_path(&canonical_repo_root());
+            map.insert(
+                "index_lock".into(),
+                lock.filter(|p| p.symlink_metadata().is_ok())
+                    .map(|p| json!(p))
+                    .unwrap_or(Value::Null),
+            );
             map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),

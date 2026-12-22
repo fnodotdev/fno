@@ -4043,6 +4043,19 @@ event_types:
         skip_reason:
           type: [string, "null"]
 
+  - name: index_lock_sweep
+    description: "Removal or retention of a stale empty canonical Git index lock after ownership and identity checks."
+    sources: [daemon]
+    data:
+      required: [repo, path, outcome]
+      properties:
+        repo:
+          type: string
+        path:
+          type: string
+        outcome:
+          type: string
+
   - name: worktree_sweep
     description: "One repo's reading from the daemon's 6h worktree sweep: what `fno agent workspace worktree cleanup --merged` WOULD archive, and what its `--apply` pass archived. Report-only until a merge proof stands (a minted cleanup request, or the pass's own dry-run judgment finding an eligible tree when an outside merge minted none); a timer tick alone removes nothing. Emitted for every repo including those reading zero, so a quiet repo is never mistaken for a sweep that did not run. `error: unreadable-summary` when the verb's Summary line could not be parsed, since a zeroed report is indistinguishable from a clean machine."
     sources: [daemon]
