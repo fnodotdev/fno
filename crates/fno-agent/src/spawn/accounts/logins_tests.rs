@@ -175,3 +175,35 @@ fn codex_and_api_keys_read_their_endpoints() {
     let kimi = rows.iter().find(|r| r.provider == "kimi").unwrap();
     assert_eq!(kimi.reason, Some("usage-unsupported"));
 }
+
+#[test]
+fn opencode_rows_keep_null_active_and_never_read_the_credential_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE credential (integration_id TEXT, label TEXT, active INTEGER, value TEXT);\
+         INSERT INTO credential VALUES ('opencode-go', 'OpenCode Go', 1, 'secret-sentinel');\
+         INSERT INTO credential VALUES ('zai-coding-plan', 'OpenCode Zen', NULL, 'secret-sentinel');\
+         INSERT INTO credential VALUES ('disabled', 'Disabled', 0, 'secret-sentinel');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let previous = std::env::var_os("OPENCODE_DB");
+    std::env::set_var("OPENCODE_DB", &path);
+    let rows = opencode_logins(NOW);
+    match previous {
+        Some(value) => std::env::set_var("OPENCODE_DB", value),
+        None => std::env::remove_var("OPENCODE_DB"),
+    }
+
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .any(|row| { row.label == "OpenCode Go" && row.sources == ["opencode:opencode-go"] }));
+    assert!(rows
+        .iter()
+        .any(|row| { row.label == "OpenCode Zen" && row.sources == ["opencode:zai-coding-plan"] }));
+    assert!(!format!("{rows:?}").contains("secret-sentinel"));
+}
