@@ -115,7 +115,7 @@ Two states that are **not** death and must never be treated as such:
 
 Quote the user’s own words about the goal, including any constraints. If you have no direct quote, write `No direct quote available` and keep your summary in the task line. List each item the user asked to remove from the deliverable. These cuts do not limit what the worker can investigate.
 
-Assemble the payload with a quoted heredoc so the clause's single and double quotes pass through literally (the clause carries single quotes in its `RESULT:` line and a double quote in `<help reason="...">`; a plain double-quoted payload terminates at that inner double quote and splits the argument list during spawn):
+Use a quoted heredoc to preserve quotes and shell characters. If any payload line reads exactly `CLAUSE`, choose a delimiter absent from the payload and change both delimiter lines.
 
 ```bash
 read -r -d '' payload <<'CLAUSE' || true   # read -d '' exits 1 at EOF; absorb it so set -e does not abort
