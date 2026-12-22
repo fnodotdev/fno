@@ -96,3 +96,11 @@ Read the lead back with `fno agent hq history` (bare from the titled session, or
 ## Merge read and verdict inputs
 
 The open-PR count and the free-claim rows printed above are that read's inputs, not report-only indicators. The verdict combines role bounds (iterations, respawns, compactions, block cap) with inherited-scope delivery.
+
+## D2707 user docs sweep
+
+For the fno-web docs scope, report the merged fno PR range scanned since the prior beat. List each user-visible change and its docs node.
+
+A user-visible change alters what a user sees or types. File a node for each uncovered change. Name both `fno-doc-writing` and `asd-ste100` in its worker task.
+
+Follow the Claude Code docs bar. If no PR or change qualifies, say so explicitly.
