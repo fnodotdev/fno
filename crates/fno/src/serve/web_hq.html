@@ -55,7 +55,7 @@ tbody tr{cursor:pointer}tbody tr:hover,tbody tr:focus-visible{background:var(--b
 /* Mine: the caller's own views. The accent tints this frame only. */
 #mine{border-color:var(--accent,var(--surface0))}#mine[hidden]{display:none}#mine .mhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px}#mine .mhead h2{margin-right:auto;color:var(--accent,var(--overlay1))}#mine .mhead select{background:var(--base);border:1px solid var(--surface1);color:var(--text);font:12px var(--mono);min-height:26px}#mine table{min-width:0}#mine ul{margin:0;padding-left:18px}#mine p{margin:0}
 body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="compact"] .panel{padding:6px 8px;gap:3px}body[data-density="compact"] th,body[data-density="compact"] td{padding:3px 8px}
-@media (max-width:640px){#view-synapse{display:flex;flex-direction:column}.board{display:contents}.board>section[aria-label="Waiting on you"]{order:-1}.board>section[aria-label="Planning"]{order:1}}
+@media (max-width:640px){.board{display:contents}.board>section[aria-label="Waiting on you"]{order:-1}.board>section[aria-label="Planning"]{order:1}}
 </style>
 </head>
 <body>

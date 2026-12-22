@@ -810,19 +810,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
-            let access = Arc::new(super::phone::Access::new(file.clone(), &startup, loopback));
-            let app = router_with_access(
-                file,
-                Arc::new(|| -> Box<dyn ApiIo> { Box::new(RealIo) }),
-                access,
-            );
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap();
+            axum::serve(listener, router(file)).await.unwrap();
         });
         let trusted = std::env::var("PATH").unwrap();
         let forged = std::env::var("HOME").unwrap();
@@ -836,8 +824,8 @@ mod tests {
                 (
                     "GET",
                     "/v1/chat/no-such-harness/s-1",
-                    "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n",
-                    "101",
+                    "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1\r\n",
+                    if admitted {"101"} else {"401"},
                 ),
             ] {
                 let connection = if extra.is_empty() { "close" } else { "Upgrade" };
@@ -854,10 +842,7 @@ mod tests {
                     "{path} admitted={admitted}: {text}"
                 );
                 if !extra.is_empty() {
-                    // 1008 is the refusal; an admitted bearer reaches the
-                    // reader, which names the unknown harness.
-                    let policy = reply.windows(2).any(|w| w == 1008u16.to_be_bytes());
-                    assert_eq!(policy, !admitted, "{path}: {text}");
+                    // Refused credentials never upgrade; an admitted bearer reaches the reader.
                     assert_eq!(text.contains("unsupported_harness"), admitted, "{text}");
                 }
             }
