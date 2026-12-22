@@ -817,7 +817,9 @@ pub(crate) struct CachedFacts {
 pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
     let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
     let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
-    if !checkout_scope_ok(cwd, &slug, &row) { return None; }
+    if !checkout_scope_ok(cwd, &slug, &row) {
+        return None;
+    }
     let out = row.pointer("/output")?;
     let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
     let failed: Vec<String> = out["failures"]
@@ -865,13 +867,6 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
     }
 }
 
-/// A row answers only when it was minted under the freeze store this
-/// process resolves: a row minted under another store's word, or before
-/// rows carried the word, may replay a merge_freeze verdict this store
-/// cannot vouch for (a stale blocker once outlived a restart: the cache
-/// file survived while the resolved store changed). The key-matched serves
-/// need no check - their key digest
-/// already carries the word - and the degraded serves replace blockers.
 fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
     let Some(minted) = row.pointer("/checkout_repo").and_then(Value::as_str) else {
         return false;
@@ -881,6 +876,14 @@ fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
     let same = |a: &str, b: &str| crate::backlog::pr_link::same_repo_slug(a, b, &aliases);
     same(minted, slug) || same(minted, &local)
 }
+
+/// A row answers only when it was minted under the freeze store this
+/// process resolves: a row minted under another store's word, or before
+/// rows carried the word, may replay a merge_freeze verdict this store
+/// cannot vouch for (a stale blocker once outlived a restart: the cache
+/// file survived while the resolved store changed). The key-matched serves
+/// need no check - their key digest
+/// already carries the word - and the degraded serves replace blockers.
 
 fn freeze_store_ok(row: &Value) -> bool {
     row.pointer("/freeze_store").and_then(Value::as_str)

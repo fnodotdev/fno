@@ -488,6 +488,8 @@ fn latest_coverage_row(cwd: &Path, inputs: &ReviewInputs, pr: u64) -> (Option<Va
                     ) {
                         continue;
                     }
+                } else if journal == inputs.global_events {
+                    continue;
                 }
             }
             latest = Some(data);

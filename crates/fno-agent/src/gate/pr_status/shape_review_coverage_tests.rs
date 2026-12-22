@@ -104,6 +104,7 @@ fn a_same_number_coverage_row_of_another_repo_is_skipped() {
         "{\"type\":\"review_coverage\",\"ts\":\"1\",\"data\":{\"pr\":469,\"repo\":\"github.com/Docs/Repo\",\"coverage\":\"uncovered\"}}\n",
         "{\"type\":\"review_coverage\",\"ts\":\"2\",\"data\":{\"pr\":469,\"repo\":\"github.com/Code/Repo\",\"coverage\":\"covered\"}}\n",
     )).unwrap();
+    std::fs::write(&global, "{\"type\":\"review_coverage\",\"ts\":\"3\",\"data\":{\"pr\":469,\"coverage\":\"covered\"}}\n").unwrap();
     let (row, _) = latest_coverage_row(dir.path(), &inputs, 469);
     assert_eq!(row.unwrap()["coverage"], "uncovered");
 }
