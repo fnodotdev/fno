@@ -2165,6 +2165,15 @@ impl Root {
             self.panes.retain(|id, _| live.contains(id));
             if self.watching_host().is_none() {
                 self.frames.retain(|id, _| live.contains(id));
+            } else {
+                self.frames.retain(|id, _| {
+                    live.contains(id)
+                        || self
+                            .layout
+                            .agents
+                            .iter()
+                            .any(|row| row.pane_id == Some(*id))
+                });
             }
             self.ext.layout(&live);
             self.sync_panes(cx);
