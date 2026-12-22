@@ -195,6 +195,10 @@ impl Root {
         self.frames.clear();
         self.panes.clear();
         self.pinned = None;
+        self.diff = None;
+        self._diff = None;
+        self._right = None;
+        self.right = right_pane::Panel::default();
         self.offer = None;
         self.target = target;
         self.session = self.target.session().to_owned();

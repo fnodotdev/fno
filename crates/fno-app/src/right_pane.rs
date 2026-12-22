@@ -132,7 +132,8 @@ impl PanelAct {
 
 /// Whether the panel takes a column in this view.
 pub fn mounted(root: &Root) -> bool {
-    root.right.saved.open
+    root.watching_host().is_none()
+        && root.right.saved.open
         && matches!(
             root.main,
             MainView::Chat | MainView::Terminal | MainView::Diff
