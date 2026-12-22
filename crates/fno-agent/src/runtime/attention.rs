@@ -493,7 +493,7 @@ fn strip_marker_bracket(line: &str) -> &str {
 /// envelope-agnostically). `data.context`, when present, carries the
 /// structured context fields the Rust intake writes (wave 3); bare
 /// `options` strings arrive without `next`/`pros`/`cons` and read not-ready.
-fn item_from_question_row(row: &Value, ts: &str) -> Option<AttentionItem> {
+pub(crate) fn item_from_question_row(row: &Value, ts: &str) -> Option<AttentionItem> {
     let qid = str_field(row, "question_id")?;
     let question = str_field(row, "question").unwrap_or("");
     let title = display_title(question);

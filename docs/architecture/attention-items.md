@@ -315,4 +315,4 @@ The per-turn hook keeps one `seen.json` for the user, beside `items.json`. A tur
 
 ## Paired-device answers
 
-The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. It never mints an operator decision or grants merge authority. Permission asks are refused. The first answer wins, and a later remote answer records a superseded marker.
+The remote gateway calls the existing needs door with `--sink remote --device <id>`. Its answer row carries the device ID and `authority: sink`. It never mints an operator decision or grants merge authority. Permission asks are refused. The delivery worker closes the matching question and sends the answer to its asker without creating an operator decision. A different answer cannot overwrite the standing answer. The first answer wins, and a later remote answer records a superseded marker.
