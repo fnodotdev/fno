@@ -47,9 +47,9 @@ async fn sealed_frame_opens_exactly_and_sessions_differ() {
     for _ in 0..2 {
         // Both writes are the first transport message (nonce 0), so only
         // the session keys differ between them.
-        let (mut dev, _door) = pair_up(&daemon, &device).await;
+        let (dev, _door) = pair_up(&daemon, &device).await;
         let mut out = vec![0u8; 64];
-        let m = dev.noise.write_message(b"same", &mut out).unwrap();
+        let m = dev.noise.state().write_message(b"same", &mut out).unwrap();
         sealed.push(out.get(..m).unwrap().to_vec());
     }
     assert_ne!(sealed.first(), sealed.get(1));
@@ -63,7 +63,11 @@ async fn flipped_byte_and_unknown_key_are_refused() {
     let device = generate_keypair().unwrap();
     let (mut dev, mut door) = pair_up(&daemon, &device).await;
     let mut out = vec![0u8; 64];
-    let n = dev.noise.write_message(b"\x02\0\0\0{}", &mut out).unwrap();
+    let n = dev
+        .noise
+        .state()
+        .write_message(b"\x02\0\0\0{}", &mut out)
+        .unwrap();
     *out.get_mut(n - 1).unwrap() ^= 0x01;
     write_msg(&mut dev.stream, out.get(..n).unwrap())
         .await

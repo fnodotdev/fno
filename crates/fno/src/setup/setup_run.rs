@@ -2762,7 +2762,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    let mut tailnet = crate::remote::tailnet::CliTailnet;
     // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
     let bridge_token = if prompting {
         crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
@@ -2777,7 +2777,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &mut crate::setup_messaging::TermAsk::new(),
         &set_sinks,
         &set_invites,
-        &mut tailscale,
+        &mut tailnet,
         &home,
         bridge_token.as_deref(),
     );

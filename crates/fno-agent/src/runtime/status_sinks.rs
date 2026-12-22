@@ -1,4 +1,4 @@
-//! The status-fanout target resolver behind `fno config status-sinks`:
+//! The status-fanout target resolver behind `fno config remote sinks`:
 //! which projects the status-fanout supervisor should tick. The Rust owner,
 //! ported from the deleted half of `cli/src/fno/active_backlog.py`.
 //!

@@ -1836,6 +1836,7 @@ dependencies = [
  "fno-agent",
  "fno-mail",
  "fno-proto",
+ "futures-util",
  "image",
  "jsonc-parser",
  "libc",
@@ -1856,6 +1857,7 @@ dependencies = [
  "thiserror 2.0.21",
  "throbber-widgets-tui",
  "tokio",
+ "tokio-tungstenite",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "unicode-width",
@@ -1938,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "fno-proto"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "chrono",
  "rio-vt",
