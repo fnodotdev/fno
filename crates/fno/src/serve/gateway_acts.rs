@@ -11,7 +11,7 @@ use fno_agent::paths::AgentsHome;
 use fno_agent::remote::{
     audit::{self, Entry},
     channel::Channel,
-    grant::{self, Capability, Target},
+    grant::{self, Capability, Scope, Target},
     ledger::{self, Begin},
     pairing::{self, Transport},
 };
@@ -91,48 +91,9 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
     if !device.capabilities.contains(&cap) {
         return refused(format!("missing capability {cap}"));
     }
-    let (cap, target) = match &req.act {
-        GatewayAct::Message {
-            harness, session, ..
-        } => (
-            Capability::Message,
-            Target::Chat {
-                key: format!("{harness}/{session}"),
-                place: super::gateway::place_of(SessionKey {
-                    harness: harness.clone(),
-                    session_id: session.clone(),
-                })
-                .await,
-            },
-        ),
-        GatewayAct::Answer { item, .. } => {
-            let fold = match crate::needs_overlay::questions_now().await {
-                Ok(f) => f,
-                Err(_) => return refused("question store unavailable"),
-            };
-            let question = fold.items.iter().find(|q| q.id == *item);
-            let place = if let Some(asker) = question.and_then(|q| q.asker.as_ref()) {
-                match (&asker.harness, &asker.session_id) {
-                    (Some(h), Some(s)) => {
-                        super::gateway::place_of(SessionKey {
-                            harness: h.clone(),
-                            session_id: s.clone(),
-                        })
-                        .await
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            (
-                Capability::Answer,
-                Target::Chat {
-                    key: item.clone(),
-                    place,
-                },
-            )
-        }
+    let target = match target_of(&req.act, device.scopes.contains(&Scope::All)).await {
+        Ok(target) => target,
+        Err(reason) => return refused(reason),
     };
     let Some(device) = pairing::live_device(home, id, pairing::now_unix()) else {
         return refused("device revoked");
@@ -145,22 +106,7 @@ async fn apply(home: &AgentsHome, id: &str, req: ActRequest) -> ActReply {
         Ok(Begin::Run) => (),
         Err(e) => return refused(e),
     }
-    let reply = match &req.act {
-        GatewayAct::Message { session, text, .. } => {
-            match mail_door::send(session, &format!("device-{id}"), text).await {
-                MailVerdict::Sent(r) => ActReply::Done {
-                    receipt: ActReceipt::Delivered(r),
-                },
-                MailVerdict::Queued(r) => ActReply::Done {
-                    receipt: ActReceipt::Queued(r),
-                },
-                MailVerdict::Refused(r) => refused(r),
-            }
-        }
-        GatewayAct::Answer { item, option } => {
-            crate::needs_overlay::answer_remote(item, *option, id).await
-        }
-    };
+    let reply = run_door(id, &req.act).await;
     let saved = ledger::finish(home, id, &req.id, &req.act, &reply, pairing::now_unix());
     if let Err(e) = saved {
         eprintln!("fno gateway: act receipt persistence: {e}");
@@ -211,4 +157,80 @@ async fn execute(home: &AgentsHome, device: &str, req: ActRequest) -> ActReply {
         },
     );
     reply
+}
+
+async fn target_of(act: &GatewayAct, all: bool) -> Result<Target, &'static str> {
+    let target = match act {
+        GatewayAct::Message {
+            harness, session, ..
+        } => (
+            Capability::Message,
+            Target::Chat {
+                key: format!("{harness}/{session}"),
+                place: if all {
+                    None
+                } else {
+                    super::gateway::place_of(SessionKey {
+                        harness: harness.clone(),
+                        session_id: session.clone(),
+                    })
+                    .await
+                },
+            },
+        ),
+        GatewayAct::Answer { item, .. } => {
+            if all {
+                return Ok(Target::Chat {
+                    key: item.clone(),
+                    place: None,
+                });
+            }
+            let fold = match crate::needs_overlay::questions_now().await {
+                Ok(f) => f,
+                Err(_) => return Err("question store unavailable"),
+            };
+            let question = fold.items.iter().find(|q| q.id == *item);
+            let place = if let Some(asker) = question.and_then(|q| q.asker.as_ref()) {
+                match (&asker.harness, &asker.session_id) {
+                    (Some(h), Some(s)) => {
+                        super::gateway::place_of(SessionKey {
+                            harness: h.clone(),
+                            session_id: s.clone(),
+                        })
+                        .await
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            (
+                Capability::Answer,
+                Target::Chat {
+                    key: item.clone(),
+                    place,
+                },
+            )
+        }
+    };
+    Ok(target.1)
+}
+
+async fn run_door(id: &str, act: &GatewayAct) -> ActReply {
+    match act {
+        GatewayAct::Message { session, text, .. } => {
+            match mail_door::send(session, &format!("device-{id}"), text).await {
+                MailVerdict::Sent(r) => ActReply::Done {
+                    receipt: ActReceipt::Delivered(r),
+                },
+                MailVerdict::Queued(r) => ActReply::Done {
+                    receipt: ActReceipt::Queued(r),
+                },
+                MailVerdict::Refused(r) => refused(r),
+            }
+        }
+        GatewayAct::Answer { item, option } => {
+            crate::needs_overlay::answer_remote(item, *option, id).await
+        }
+    }
 }
