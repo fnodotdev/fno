@@ -373,7 +373,7 @@ impl Link {
         })?;
         let (tx, rx) = unbounded_channel();
         for event in initial {
-            let _ = tx.send(event);
+            drop(tx.send(event));
         }
         std::thread::Builder::new()
             .name("fno-app-reader".into())
