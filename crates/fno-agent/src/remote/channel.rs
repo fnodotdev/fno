@@ -265,9 +265,9 @@ struct Verdict {
 }
 
 /// The door's msg2 payload: accept, or a refusal reason the device shows.
-fn verdict_payload(refusal: Option<&Rejection>) -> Vec<u8> {
+fn verdict_payload(refusal: Option<&Rejection>, pending: bool) -> Vec<u8> {
     let v = match refusal {
-        None => json!({"ok": true}),
+        None => json!({"ok": true, "pending": pending}),
         Some(r) => json!({"ok": false, "reason": r.0}),
     };
     v.to_string().into_bytes()
@@ -321,13 +321,28 @@ pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
 /// msg2 (sealed to that device alone) so the device can show the reason,
 /// then the session ends.
 pub async fn respond<S, T, F>(
-    mut stream: S,
+    stream: S,
     daemon: &Keypair,
     authorize: F,
 ) -> Result<(Channel<S>, T), ChannelError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     F: FnOnce(&[u8; KEY_LEN], &[u8]) -> Result<T, Rejection>,
+{
+    respond_pending(stream, daemon, |key, claim| {
+        authorize(key, claim).map(|t| (t, false))
+    })
+    .await
+}
+
+pub async fn respond_pending<S, T, F>(
+    mut stream: S,
+    daemon: &Keypair,
+    authorize: F,
+) -> Result<(Channel<S>, T), ChannelError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnOnce(&[u8; KEY_LEN], &[u8]) -> Result<(T, bool), Rejection>,
 {
     let mut hs = Builder::new(params())
         .local_private_key(&daemon.private)?
@@ -342,10 +357,11 @@ where
         .ok_or(ChannelError::NoStaticKey)?;
     let outcome = authorize(&remote, upto(&claim, n)?);
     let mut out = vec![0u8; NOISE_MAX];
-    let m = hs.write_message(&verdict_payload(outcome.as_ref().err()), &mut out)?;
+    let pending = outcome.as_ref().is_ok_and(|(_, pending)| *pending);
+    let m = hs.write_message(&verdict_payload(outcome.as_ref().err(), pending), &mut out)?;
     write_msg(&mut stream, upto(&out, m)?).await?;
     match outcome {
-        Ok(t) => Ok((
+        Ok((t, _)) => Ok((
             Channel {
                 stream,
                 code: pairing_code(hs.get_handshake_hash()),

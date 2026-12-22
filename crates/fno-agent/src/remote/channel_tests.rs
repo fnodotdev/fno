@@ -94,3 +94,13 @@ async fn flipped_byte_and_unknown_key_are_refused() {
     assert!(matches!(dev, Err(ChannelError::Refused(r)) if r == "unknown device"));
     assert!(matches!(door.await.unwrap(), Err(ChannelError::Refused(_))));
 }
+
+#[tokio::test]
+async fn pairing_both_ends_show_the_same_six_digits() {
+    let daemon = generate_keypair().unwrap();
+    let device = generate_keypair().unwrap();
+    let (client, server) = pair_up(&daemon, &device).await;
+    assert_eq!(client.pairing_code(), server.pairing_code());
+    assert_eq!(client.pairing_code().len(), 6);
+    assert!(client.pairing_code().bytes().all(|b| b.is_ascii_digit()));
+}
