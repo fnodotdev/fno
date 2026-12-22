@@ -2563,9 +2563,9 @@ impl Probes for RealProbes {
                     ProbeOutcome::Clear
                 } else {
                     ProbeOutcome::Refused(format!(
-                        "the attested review round at {} has not landed as a GitHub review on #{}; \
-                         run `fno do pr publish-review --pr-number {}` (finalize/ship already do this \
-                         automatically on every terminal decision, so this normally self-clears)",
+                        "the attested review round at {} has not landed as a GitHub review on #{}. \
+                         If authorized, run `fno do pr publish-review --pr-number {}`. \
+                         Do not retry a denied post.",
                         &reviewed_head[..reviewed_head.len().min(8)],
                         facts.number,
                         facts.number
@@ -2594,29 +2594,18 @@ impl Probes for RealProbes {
         // clear, held, or unreadable. The probe reads the PR's head ref
         // through the trait's gh read and answers IN PROCESS (d-e11b2b3e:
         // the seam crossing to the Python command retires with the Python leg).
-        let read = self.run_gh(
+        let read = crate::gate::pr_push::gh_api(
+            "gh",
             cwd,
-            &[
-                "pr".to_string(),
-                "view".to_string(),
-                pr.to_string(),
-                "--json".to_string(),
-                "headRefName,headRefOid,state".to_string(),
-            ],
-        );
-        let pr_json: Value = match read {
-            Ok((true, stdout)) => serde_json::from_str(&stdout).unwrap_or(Value::Null),
-            Ok((false, stdout)) => {
-                return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable (the PR read failed: {}); \
-refusing to assume no review is running",
-                    stdout.trim().chars().take(200).collect::<String>()
-                ));
-            }
+            &format!("repos/{{owner}}/{{repo}}/pulls/{pr}"),
+            &[],
+        )
+        .and_then(|body| super::merge_reads::head(&body).map_err(|error| error.to_string()));
+        let pr_json = match read {
+            Ok(value) => value,
             Err(error) => {
                 return ProbeOutcome::Inconclusive(format!(
-                    "review-activity-unreadable ({error}); \
-refusing to assume no review is running"
+                    "review-activity-unreadable ({error}); refusing to assume no review is running"
                 ));
             }
         };
@@ -2909,11 +2898,30 @@ refusing to assume no review is running"
             "gh {}",
             args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
         ));
+        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+            return Ok(answer);
+        }
+        if let [command, view, number, json_flag, fields] = args {
+            if command == "pr" && view == "view" && json_flag == "--json" && fields == "labels" {
+                let body = crate::gate::pr_push::gh_api(
+                    "gh",
+                    cwd,
+                    &format!("repos/{{owner}}/{{repo}}/pulls/{number}"),
+                    &[],
+                )?;
+                let value = super::merge_reads::labels(&body).map_err(|error| error.to_string())?;
+                let answer = (true, value.to_string());
+                crate::gate::gh_files_cache::remember(args, answer.clone());
+                return Ok(answer);
+            }
+        }
         // pulls/<n>/files reads memoize per process: one decide pass
         // paginated the same PR files 3-4 times, and the gate pins the head,
         // so the answer is stable for the process. A failed read stores
         // nothing; the reviews read never memoizes.
-        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+        if let Some(answer) = super::merge_reads::files(cwd, args) {
+            let answer = (true, answer.map_err(|error| error.to_string())?);
+            crate::gate::gh_files_cache::remember(args, answer.clone());
             return Ok(answer);
         }
         // The decide path is polled, so its plain-GET reads ride the ETag
@@ -3345,6 +3353,7 @@ pub(crate) fn pr_bound_index(
     // refuses the whole bind, it never falls through to the next rank.
     let rank = |primary: bool| -> (Option<usize>, bool) {
         let mut hit: Option<usize> = None;
+        let mut exact: Option<usize> = None;
         let mut bare: Vec<usize> = Vec::new();
         for (i, e) in entries.iter().enumerate() {
             for r in crate::merge_gates::pr_refs_of(e) {
@@ -3354,6 +3363,13 @@ pub(crate) fn pr_bound_index(
                 if located(r.url.as_deref()) {
                     if ours(r.url.as_deref()) {
                         hit.get_or_insert(i);
+                        if crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref())
+                            .as_deref()
+                            .zip(here)
+                            .is_some_and(|(repo, here)| repo.eq_ignore_ascii_case(here))
+                        {
+                            exact.get_or_insert(i);
+                        }
                     }
                 } else {
                     bare.push(i);
@@ -3361,7 +3377,7 @@ pub(crate) fn pr_bound_index(
             }
         }
         if hit.is_some() {
-            return (hit, false);
+            return (exact.or(hit), false);
         }
         match bare.as_slice() {
             [] => (None, false),
@@ -3392,13 +3408,13 @@ fn main_repair_hold_probe(cwd: &Path, facts: &PrFacts) -> Option<String> {
              fno backlog update <node> tags+={MAIN_REPAIR_TAG}"
         ));
     };
-    main_repair_hold_from_entries(&entries, facts)
+    main_repair_hold_from_entries(cwd, &entries, facts)
 }
 
 /// The pure half of [`main_repair_hold_probe`], over already-read entries.
 /// The PR's node is found by the same binding keys the node-binding gate
 /// trusts; any one of them carrying the tag exempts the PR.
-fn main_repair_hold_from_entries(entries: &[Value], facts: &PrFacts) -> Option<String> {
+fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts) -> Option<String> {
     let keys = pr_binding_keys(
         facts.number as i64,
         &facts.head_ref,
@@ -3419,20 +3435,29 @@ fn main_repair_hold_from_entries(entries: &[Value], facts: &PrFacts) -> Option<S
     }
     // The lane is named within the PR's own project: another project's
     // main-repair tag declares that project's main, never this one.
-    let project = bound
-        .iter()
-        .find_map(|e| e.get("project").and_then(Value::as_str));
+    let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let entry_refs: Vec<&Value> = entries.iter().collect();
+    let project = detect_project(&entry_refs, &root.to_string_lossy()).or_else(|| {
+        bound
+            .iter()
+            .find_map(|e| e.get("project").and_then(Value::as_str).map(str::to_string))
+    });
     let lanes: Vec<&str> = entries
         .iter()
         .filter(|e| node_carries_tag(e, MAIN_REPAIR_TAG))
-        .filter(|e| match project {
+        .filter(|e| match project.as_deref() {
             Some(p) => e.get("project").and_then(Value::as_str) == Some(p),
-            None => true,
+            None => false,
         })
         // A done node cannot be the repair lane: its repair landed, so a
         // pointer that still names one is stale; the sentence names a live
         // node or none.
-        .filter(|e| e.get("status").and_then(Value::as_str) != Some("done"))
+        .filter(|e| {
+            !matches!(
+                e.get("status").and_then(Value::as_str),
+                Some("done" | "superseded" | "deferred")
+            )
+        })
         .filter_map(|e| RowFacts::id_of(e))
         .collect();
     Some(if lanes.is_empty() {

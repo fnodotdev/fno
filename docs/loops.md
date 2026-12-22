@@ -10,7 +10,7 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `watchdog` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno agent loops table` |
 | `pr_watch_merge` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
 | `pr_watch_sweep` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
-| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno config active-backlog` |
+| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno backlog active` |
 | `auto_continue` | `session` | 1800 | always | `control_plane_tick` | `fno agent loops table` |
 | `notify_watch` | `launchd:sh.fno.pr-watcher` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `stop_hook` | `hook:target-stop-hook` | 0 | always | `control_plane_tick` | `fno agent loops table` |
@@ -34,7 +34,9 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `attention` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
 | `heal` | `launchd:sh.fno.pr-watcher` | 600 | `auto_heal.enabled` | `pr_heal_tick` | `fno do pr watch status` |
 | `otlp_export` | `daemon` | 300 | `telemetry.otlp.enabled` | `control_plane_tick` | `fno agent feed --otlp` |
-| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno-agent evals events` |
+| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events` |
+| `usage_events` | `daemon` | 300 | `telemetry.usage_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events --usage` |
+| `usage_report` | `daemon` | 3600 | `telemetry.usage_report.enabled` | `control_plane_tick` | `fno doctor telemetry status` |
 | `evals` | `daemon` | 60 | always | `control_plane_tick` | `fno agent loops table` |
 | `pane_loop` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
 
@@ -66,7 +68,7 @@ Start: launchd:sh.fno.pr-watcher fires, every 600s. End: a `control_plane_tick` 
 
 ### active_backlog
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno config active-backlog`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno backlog active`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
 
 ### auto_continue
 
@@ -162,7 +164,15 @@ Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in th
 
 ### eval_events
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno-agent evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
+
+### usage_events
+
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events --usage`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_events.enabled true`.
+
+### usage_report
+
+Start: daemon fires, every 3600s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno doctor telemetry status`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_report.enabled true`.
 
 ### evals
 

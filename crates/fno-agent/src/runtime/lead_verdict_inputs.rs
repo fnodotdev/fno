@@ -286,6 +286,25 @@ fn resolve_scope_in(
         if canonical.is_empty() {
             return Err("--scope names no team territory.".to_string());
         }
+        let (session, harness) = crate::claims::resolve_identity();
+        if let (Some(session), Some(harness)) = (session, harness) {
+            if let Ok(registry) = crate::state::load_registry(registry_path) {
+                if let Some(row) =
+                    crate::lead_state::find_by_session(&registry.entries, &session, Some(&harness))
+                {
+                    let writing = crate::lead_state::served_live(&session, transcript_age_s);
+                    if writing
+                        || (!matches!(row.status, AgentStatus::Failed)
+                            && !matches!(
+                                crate::row_verdict::fno_verdict(row),
+                                crate::row_verdict::RowVerdict::Finished(_)
+                            ))
+                    {
+                        heal_role(registry_path, grants, &session, row, Some(&canonical));
+                    }
+                }
+            }
+        }
         return Ok(canonical);
     }
     let (session, harness) = crate::claims::resolve_identity();
@@ -329,7 +348,7 @@ fn resolve_scope_in(
         .map(str::to_string);
     let team = match stamped.filter(|_| row.role_level.is_some()) {
         Some(team) => team,
-        None => heal_role(registry_path, grants, &session, row).ok_or_else(|| {
+        None => heal_role(registry_path, grants, &session, row, None).ok_or_else(|| {
             format!(
                 "the registry row for {session} carries no complete role, and no live lead \
                  manifest or chat grant holds a grant the user made: the row is \
@@ -357,17 +376,44 @@ fn heal_role(
     grants: &Grants,
     session: &str,
     row: &crate::state::RegistryEntry,
+    requested: Option<&str>,
 ) -> Option<String> {
     let (scope, level) =
         manifest_grant(grants.spaces_root, session).or_else(|| chat_grant(grants, session, row))?;
+    if let Some(requested) = requested {
+        if crate::territory::canonical_scope(&scope) != requested {
+            let cwd = std::env::current_dir().ok()?;
+            let projects = crate::org_board::project_map(&cwd).ok()?;
+            let entries = crate::territory::graph_entries(&cwd).ok()?;
+            let entry_of = |id: &str| {
+                entries
+                    .iter()
+                    .find(|row| crate::org_board::s_str(row, "id") == Some(id))
+            };
+            if !crate::territory::scope_contains(&scope, requested, &entry_of, &projects) {
+                return None;
+            }
+        }
+    }
     stamp_role(registry_path, session, scope, level)
 }
 
 /// A law may name a row by handle, by short id, or by the 8-character session
 /// prefix a user reads off a status line.
 fn law_names_session(decision: &str, names: &[&str], session: &str) -> bool {
-    !decision.is_empty()
-        && (names.contains(&decision) || (decision.len() >= 8 && session.starts_with(decision)))
+    let matches = |target: &str| {
+        !target.is_empty()
+            && (names.contains(&target) || (target.len() >= 8 && session.starts_with(target)))
+    };
+    // A status line may annotate the grantee with " on <host>".
+    matches(decision)
+        || decision.split_once(" on ").is_some_and(|(target, host)| {
+            !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                && matches(target)
+        })
 }
 
 /// A user-ruling law row at `role-grant:<scope>` whose decision names this

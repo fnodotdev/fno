@@ -589,6 +589,27 @@ expect_silent_noclassify "forked-no-sidecar"
 run_hook "$(forked_skill_stop "$JSON_CLEAN" "code-review" "noflag")"
 expect_silent_noclassify "marker-without-forkedskill-flag"
 
+# The fork-signature read is record-only. Whatever the transcript's first row
+# says, a real code-review fork keeps its fresh stamp and its verdict; only the
+# status line differs.
+fork_signature_case() {
+  local label="$1" want="$2" row="$3" payload tpath
+  payload="$(forked_skill_stop "$JSON_CLEAN" "code-review")"
+  tpath="$(jq -r '.agent_transcript_path' <<<"$payload")"
+  [[ -z "$row" ]] || printf '%s\n' "$row" > "$tpath"
+  run_hook "$payload"
+  expect_attest_verdict "$label" pass
+  grep -q "fork_signature=$want " "$HOOK_STDERR" \
+    && pass "$label: fork_signature=$want" \
+    || fail "$label: expected fork_signature=$want: $(cat "$HOOK_STDERR")"
+  grep -q 'fresh' "$EMITTED" \
+    && pass "$label: stamp stays fresh" \
+    || fail "$label: fresh stamp lost: $(cat "$EMITTED")"
+}
+fork_signature_case "fork-signature-ok" ok '{"parentUuid":null,"type":"user"}'
+fork_signature_case "fork-signature-violated" violated '{"parentUuid":"abc-123","type":"user"}'
+fork_signature_case "fork-signature-unreadable-empty" unreadable ""
+
 # A spawned TASK is not a review. .meta.json exists for every subagent and
 # its description is caller prose; no marker, no name field, so prose naming
 # the command must not attest even over an empty fence.

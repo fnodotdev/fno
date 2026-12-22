@@ -90,6 +90,33 @@ fn supplied_string(value: Option<&Value>) -> String {
     }
 }
 
+fn review_receipt_lines(answer: &Value) -> Vec<&str> {
+    let mut lines = vec![answer["receipt"]
+        .as_str()
+        .unwrap_or("bot-review: skipped (no receipt)")];
+    if let Some(round) = answer["round"].as_str() {
+        lines.push(round);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::review_receipt_lines;
+    use serde_json::json;
+
+    #[test]
+    fn includes_failed_round_receipt_after_bot_receipt() {
+        assert_eq!(
+            review_receipt_lines(&json!({
+                "receipt": "bot-review: posted",
+                "round": "review-round: failed (HTTP 422)"
+            })),
+            ["bot-review: posted", "review-round: failed (HTTP 422)"]
+        );
+    }
+}
+
 fn repo_identity() -> Option<String> {
     let mut command = Command::new("git");
     command.current_dir(crate::config_cli::repo_root()).args([
@@ -353,6 +380,10 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
         }
         data.insert("attester_session_id".into(), json!(resolved));
         data.insert("attester_witness".into(), ctx["attester_witness"].clone());
+        data.remove("harness");
+        if let Some(harness) = ctx["harness"].as_str() {
+            data.insert("harness".into(), json!(harness));
+        }
         let observed = &ctx["observed_model"];
         if let Some(model) = observed
             .get("model")
@@ -504,12 +535,11 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             Some(payload.to_string().into_bytes()),
             45,
         ) {
-            Ok(receipt) => eprintln!(
-                "{}",
-                receipt["receipt"]
-                    .as_str()
-                    .unwrap_or("bot-review: skipped (no receipt)")
-            ),
+            Ok(answer) => {
+                for line in review_receipt_lines(&answer) {
+                    eprintln!("{line}");
+                }
+            }
             Err(error) => eprintln!("bot-review: skipped (mirror error: {error})"),
         }
     }

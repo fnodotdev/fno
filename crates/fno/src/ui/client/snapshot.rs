@@ -2785,6 +2785,7 @@ fn hq_shot(view: &mut View, kind: Option<&ViewKind>) -> Result<(), ShotError> {
                 efforts: Some(Vec::new()),
                 permission_modes: Some(Vec::new()),
                 launch_flags: None,
+                attach: Default::default(),
             }],
             None,
             Vec::new(),

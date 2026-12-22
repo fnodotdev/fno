@@ -346,28 +346,13 @@ pub fn ensure_codex_daemon() -> Result<crate::harness_daemon::EnsureResult, Stri
 /// Positive Codex app-server health: the control socket must complete the
 /// initialize handshake. Socket existence alone is deliberately insufficient.
 pub fn probe_codex_app_server(socket_path: &Path) -> bool {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        let socket_path = socket_path.to_path_buf();
-        return std::thread::spawn(move || probe_codex_app_server_fresh(&socket_path))
-            .join()
-            .unwrap_or(false);
-    }
-    probe_codex_app_server_fresh(socket_path)
-}
-
-fn probe_codex_app_server_fresh(socket_path: &Path) -> bool {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(_) => return false,
-    };
-    runtime.block_on(async {
-        codex_initialize_handshake_with_timeout(socket_path, HANDSHAKE_TIMEOUT)
+    let socket_path = socket_path.to_path_buf();
+    crate::runtime::sync_future::run(async move {
+        codex_initialize_handshake_with_timeout(&socket_path, HANDSHAKE_TIMEOUT)
             .await
             .is_ok()
     })
+    .unwrap_or(false)
 }
 
 async fn codex_initialize_handshake_with_timeout(
@@ -707,10 +692,11 @@ pub fn parse_review_start_response(raw: &str) -> Result<(String, String), Review
 
 /// A unix connect refusal is the dead-daemon marker: the socket file survives
 /// the process that created it, so a missing file and a refused connect both
-/// mean no daemon is listening. Any other io error (permission, wedged) stays
+/// mean no daemon is listening. Permission denial is distinct; other failures stay
 /// an `io-error`.
 fn connect_refused_reason(error: &std::io::Error) -> &'static str {
     match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission-denied",
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => "no-daemon",
         _ => "io-error",
     }

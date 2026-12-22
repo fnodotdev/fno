@@ -1655,6 +1655,19 @@ fn the_main_red_gate_refuses_red_and_exempts_only_the_declared_repair() {
             "{hold:?}"
         );
     }
+    {
+        let rows = [
+            json!({"id":"repair-own","cwd":"/repo","project":"own","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-foreign","cwd":"/other","project":"foreign","status":"in_progress","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-old","project":"own","status":"superseded","tags":[MAIN_REPAIR_TAG]}),
+            json!({"id":"repair-later","project":"own","status":"deferred","tags":[MAIN_REPAIR_TAG]}),
+        ];
+        let hold = main_repair_hold_from_entries(Path::new("/repo"), &rows, &open_facts()).unwrap();
+        assert_eq!(hold, "the declared repair lane is repair-own");
+        let unknown =
+            main_repair_hold_from_entries(Path::new("/unknown"), &rows, &open_facts()).unwrap();
+        assert!(unknown.starts_with("no node is declared"));
+    }
 }
 
 /// The refused word of a decide on `fake`, for a failure message.
@@ -1675,6 +1688,14 @@ fn an_old_name_url_binds_after_a_repo_transfer_when_the_alias_names_it() {
     ];
     let mut aliases = BTreeMap::new();
     aliases.insert("bllshttng/fno".to_string(), "fnodotdev/fno".to_string());
+    let mut collision = rows.to_vec();
+    collision.push(json!({"id": "x-current", "pr_number": 4327,
+        "pr_url": "https://github.com/fnodotdev/fno/pull/4327", "plan_path": null}));
+    assert_eq!(
+        crate::authorized_merge::pr_bound_index(&collision, 4327, Some("fnodotdev/fno"), &aliases),
+        Some(2),
+        "the current plan-less node outranks an aliased historical plan"
+    );
     assert_eq!(
         crate::authorized_merge::pr_bound_index(&rows, 4327, Some("fnodotdev/fno"), &aliases),
         Some(0)

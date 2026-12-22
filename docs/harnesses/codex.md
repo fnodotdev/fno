@@ -11,7 +11,7 @@ The plugin installs from the filtered stage of your checkout: git-tracked files 
 fno config plugin install codex
 ```
 
-The release channel installs `fno@fno` from the `stable` branch of `fnodotdev/fno`. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
+The release channel installs `fno@fno` at the release tag the catalog in `fnodotdev/fno` pins (`.agents/plugins/marketplace.json`). The marketplace is added sparse, so Codex clones the catalog and not the whole repo. `fno.sh` wires it after a verified install, through `fno config setup auto-wire`. That step runs `fno agent internal harness plugin-install codex --release`, which leaves a fresh install and any dev-channel install alone and converges anything else onto release. When the channel marker reads `release`, the dev install refuses with exit 3 and names the channel. Pass `--dev` to switch to your local checkout. To repair a release install, run `fno config setup run --only harness-wiring`.
 
 Codex caches plugins by version, so local edits at the same manifest version require an explicit refresh.
 `--force` removes and re-adds the copy through Codex, which deterministically rebuilds its cache.
@@ -98,7 +98,7 @@ state without modifying either hook layer:
 fno doctor --codex-hooks
 ```
 
-The presence of a `[hooks.state]` `trusted_hash` user-level layer is reported as `recorded-unverified`, not as proof that the current command is trusted. That leg reads the user-level fallback layer only. For the plugin hooks codex actually runs, the report carries a `plugin_hooks` verdict read from the codex daemon (`hooks/list`), and `fno doctor --codex-hooks --fix` refreshes plugin-hook trust by writing each fno hook's current hash back through codex's own `config/batchWrite`, the same write the Codex TUI's trust flow performs. A codex without `hooks/list`, or with the daemon down, reports the skip and the remedy; a user-disabled fno hook is never re-enabled.
+The presence of a `[hooks.state]` `trusted_hash` user-level layer is reported as `recorded-unverified`, not as proof that the current command is trusted. That leg reads the user-level fallback layer only. For the plugin hooks codex actually runs, the report carries a `plugin_hooks` verdict read from the codex daemon (`hooks/list`), and `fno doctor --codex-hooks --fix` refreshes plugin-hook trust by writing each fno hook's current hash back through codex's own `config/batchWrite`, the same write the Codex TUI's trust flow performs. A codex without `hooks/list`, or with the daemon down, reports the skip and the remedy; a user-disabled fno hook is never re-enabled. <!-- doc-claims-ok: a Codex RPC method -->
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the
 legacy `$CODEX_HOME/hooks.json` and preferred TOML layer both contain SessionStart hooks.

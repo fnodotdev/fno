@@ -63,6 +63,8 @@ fn arm_key_value(cwd: &Path, key: &str) -> String {
         "slot_cutover.enabled" => crate::agents_config::slot_cutover_enabled(cwd),
         "telemetry.otlp.enabled" => crate::agents_config::otlp_export_enabled(cwd),
         "telemetry.eval_events.enabled" => crate::eval_events::enabled(cwd),
+        "telemetry.usage_events.enabled" => crate::usage_events::enabled(cwd),
+        "telemetry.usage_report.enabled" => crate::usage_report::config_enabled(cwd),
         "questions.judge.enabled" => crate::question_judge::enabled(cwd),
         _ => return "unreadable".to_string(),
     };
@@ -163,7 +165,7 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("active_backlog.enabled"),
-        reader: Some("fno config active-backlog"),
+        reader: Some("fno backlog active"),
     },
     ArmSpec {
         arm: "auto_continue",
@@ -355,7 +357,23 @@ pub const KNOWN_ARMS: &[ArmSpec] = &[
         scheduler: SCHED_DAEMON,
         upstream: None,
         arm_key: Some("telemetry.eval_events.enabled"),
-        reader: Some("fno-agent evals events"),
+        reader: Some("fno agent internal evals evals events"),
+    },
+    ArmSpec {
+        arm: "usage_events",
+        default_interval_s: crate::usage_events::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_events.enabled"),
+        reader: Some("fno agent internal evals evals events --usage"),
+    },
+    ArmSpec {
+        arm: "usage_report",
+        default_interval_s: crate::usage_report::INTERVAL_S,
+        scheduler: SCHED_DAEMON,
+        upstream: None,
+        arm_key: Some("telemetry.usage_report.enabled"),
+        reader: Some("fno doctor telemetry status"),
     },
     ArmSpec {
         arm: "evals",

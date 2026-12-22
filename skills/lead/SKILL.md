@@ -18,7 +18,11 @@ When `$CODEX_THREAD_ID` is nonblank, the Codex provider goal is the primary cont
 
 You are the tenured lead over `<scope>`. With `--once` you rule one wave and step down. Without it you stay. Your job is not to build. It is to keep the territory moving. Read indicators on a beat, pull levers, and escalate what a lever cannot fix. If parked is the honest state, park.
 
+The fno-web docs lead runs the D2707 sweep each beat. See [the check-in contract](references/check-in.md#d2707-user-docs-sweep).
+
 A user turn that tells the lead to stand down blocks the stop gate until it is acked. Answer it as a verdict on this lead, not as a general question.
+
+When this session's transcript has a typed user turn from the last 15 minutes, `fno agents stop` refuses to stop it. The command has no force override. Read the turn and continue the conversation until the attended window expires.
 
 ## Who runs this
 

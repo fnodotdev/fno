@@ -70,7 +70,7 @@ Direct edits are blocked by `hooks/write-gate.sh`.
 <HARD-GATE>
 NEVER hand-edit `.fno/target-state.md` after init via Edit/Write/Bash.
 
-The manifest is WRITE-ONCE for agent tools: `fno do target init` writes it at session start. Three native writes stay legal: the plan_path first-fill via `fno do state set --field plan_path`, the claim-handover refresh, and the child rebind. The child rebind fires on the fork receipt's remedy (`fno do target start <child>`). It lands the child claim in the parent's worktree and re-points the node lines at the child. When a `--handover-from` acquire lands for this node, the refresh drops the stale line and appends the real claim lines. Any other field write exits 5.
+The manifest is WRITE-ONCE for agent tools. `fno do target init` creates it. Four native writes follow: the plan_path first-fill via `fno do state set --field plan_path`, claim-handover refresh, child rebind, and successor rebind. The successor rebind in `fno do target start` requires this session’s claim and holds the manifest lock. The child rebind claims the forked child and re-points the node lines. A `--handover-from` acquire refreshes the claim lines. Any other field write exits 5.
 
 There are NO gate booleans, NO `current_phase`, NO `status` field, NO `quality_check_passed` or similar. Do not attempt to write them.
 </HARD-GATE>

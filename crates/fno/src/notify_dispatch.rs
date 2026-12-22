@@ -147,7 +147,9 @@ fn usage_error(detail: &str, _flag: &str) -> i32 {
 
 fn print_help() {
     print!(
-        "Send an OS notification.\n\
+        "Usage: fno inbox notify [OPTIONS] <title> <message>\n\
+         \n\
+         Send an OS notification.\n\
          \n\
          Dispatches to the attached mux clients first, then the OS toast \
          (macOS osascript, Linux notify-send), then the status-sink lane. \

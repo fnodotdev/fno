@@ -128,8 +128,8 @@ jobs:
         run: |
           export PATH="$PWD/crates/fno/target/debug:$PATH"
           export FNO_HOME="$(mktemp -d)" FNO_AGENT_HOME="$(mktemp -d)"
-          fno config schema --markdown --write
-          fno config schema --toml --write
+          fno doctor schema --markdown --write
+          fno doctor schema --toml --write
           bash scripts/ci/regen-config-schema-goldens.sh
           git add -A
           git diff --cached --binary > "$RUNNER_TEMP/config-copies.patch"

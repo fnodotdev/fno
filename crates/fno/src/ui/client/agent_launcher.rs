@@ -18,6 +18,7 @@ use crate::clipboard::on_path;
 use crate::popup::{Anchor, NavDir, Popup, PopupRow};
 use crate::proto::agent_launch::{AgentLaunchRequest, AgentLaunchUpdate, LaunchState};
 
+pub(crate) mod attach;
 mod bang;
 pub(crate) use placement::Placement;
 pub(crate) mod card;
@@ -80,6 +81,8 @@ pub(crate) struct HarnessChoice {
     /// not installed on the capturing machine); a list of `--flag <value>`
     /// spellings.
     pub launch_flags: Option<Vec<String>>,
+    /// The capability table's attach forms; empty offers no attach row.
+    pub attach: attach::Forms,
 }
 
 impl HarnessChoice {
@@ -840,7 +843,8 @@ fn pill_argv(pills: &[(String, Option<String>)]) -> Result<Vec<String>, String> 
     for (flag, value) in pills {
         // The force pill is visual only: the request's force field carries
         // the override (journaled server-side), never a bare door flag.
-        if flag == "--force" {
+        // An attach pill maps at request build (`attach::apply`).
+        if flag == "--force" || flag == attach::PILL {
             continue;
         }
         flags.push(flag.clone());
@@ -875,6 +879,21 @@ pub(crate) fn open(view: &mut View) {
     open_in(view, view.layout.active_squad);
 }
 
+/// The demo codex row's modes: sandbox and approval pairs.
+const DEMO_CODEX_MODES: [&str; 11] = [
+    "full-auto",
+    "yolo",
+    "read-only:untrusted",
+    "read-only:on-request",
+    "read-only:never",
+    "workspace-write:untrusted",
+    "workspace-write:on-failure",
+    "workspace-write:on-request",
+    "workspace-write:never",
+    "danger-full-access:on-request",
+    "danger-full-access:never",
+];
+
 /// Snapshot seam: press Tab `tabs` times from the prompt, then optionally
 /// unfold the focused chip's list, so a shot shows what the keys show.
 pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
@@ -903,23 +922,18 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
         efforts: strs(&["low", "medium", "high"]),
         permission_modes: strs(&["auto", "plan", "ask"]),
         launch_flags: None,
+        attach: attach::Forms::default(),
+    };
+    let mut claude = harness("claude", &["opus", "sonnet", "haiku"]);
+    claude.attach = attach::Forms {
+        file: Some("mention".into()),
+        image: Some("mention".into()),
+        ..Default::default()
     };
     view.launcher_catalog = Some(CatalogOutcome::Ok(
-        vec![harness("claude", &["opus", "sonnet", "haiku"]), {
+        vec![claude, {
             let mut codex = harness("codex", &["gpt-6-sol", "gpt-6-luna"]);
-            codex.permission_modes = strs(&[
-                "full-auto",
-                "yolo",
-                "read-only:untrusted",
-                "read-only:on-request",
-                "read-only:never",
-                "workspace-write:untrusted",
-                "workspace-write:on-failure",
-                "workspace-write:on-request",
-                "workspace-write:never",
-                "danger-full-access:on-request",
-                "danger-full-access:never",
-            ]);
+            codex.permission_modes = strs(&DEMO_CODEX_MODES);
             codex
         }],
         None,
@@ -962,7 +976,7 @@ pub(crate) fn focus_chip_for_snapshot(view: &mut View, tabs: usize, show: u8) {
     if show == 4 {
         open_complete(l, &view.launcher_catalog, &view.backlog, '+');
         if let Some(mut picker) = l.picker.take() {
-            picker.filter = "op".to_string();
+            picker.filter = "at".to_string();
             rebuild_picker(l, picker);
         }
         return;
@@ -1400,7 +1414,6 @@ pub(crate) fn prepare_for(
     // The pills join extra_flags in order, one argv element per flag and
     // one per value, through the same validate the wire door runs.
     let extra_flags = pill_argv(&l.draft.pills)?;
-    crate::dispatch_launch::validate_extra_flags(&extra_flags)?;
     // The catalog stays the authority on availability: an unavailable
     // (not-installed or non-native) selection refuses pre-wire with its own
     // reason, draft intact.
@@ -1488,6 +1501,8 @@ pub(crate) fn prepare_for(
         .open_as(l.squad, l.draft.effective_placement())
         .map_err(|e| e.to_string())?;
     request.extra_flags = extra_flags;
+    // Attachments map onto the message and argv; the flags validate here.
+    attach::apply_request(&l.draft, &view.launcher_catalog, &mut request)?;
     request.worktree = worktree;
     request.branch = branch;
     request.force = l.draft.pills.iter().any(|(f, _)| f == "--force");
@@ -2849,6 +2864,7 @@ fn capability_rows() -> Result<Vec<HarnessChoice>, CatalogUnavailable> {
                 efforts,
                 permission_modes,
                 launch_flags,
+                attach: attach::Forms::parse(caps),
             }
         })
         .collect();
@@ -4096,6 +4112,7 @@ pub(crate) fn picker_rows(
                     );
                 }
             }
+            attach::push_row(&mut rows, &mut actions, catalog_rows, &harness);
             sets::push_save(&mut rows, &mut actions);
         }
         _ => {}
@@ -4860,7 +4877,7 @@ pub(crate) fn wrapped_cursor(message: &str, cursor_chars: usize, width: usize) -
 /// The footer key rule, per state: the whole grammar, one line, never
 /// replaced by the lifecycle line under it.
 impl Launcher {
-    fn keybar(&self) -> String {
+    pub(crate) fn keybar(&self) -> String {
         if matches!(self.phase, Phase::Unknown { .. } | Phase::Submitting { .. }) {
             return "^o detail \u{b7} esc cancel".to_string();
         }
@@ -4873,6 +4890,15 @@ impl Launcher {
         // Shell mode runs instead of launching: the bar names its own keys.
         if self.shell {
             return "\u{21b5} run \u{b7} \u{232b} back to \u{276f} \u{b7} ^j newline \u{b7} esc close"
+                .to_string();
+        }
+        // The open Branch picker's arrows switch its tabs, so the bar names them.
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.field == Focus::Branch)
+        {
+            return "\u{2190}/\u{2192} PR \u{b7} Branch \u{b7} Node \u{b7} \u{21b5} pick \u{b7} esc close"
                 .to_string();
         }
         // One grammar for the whole chip row: Tab moves, Enter opens the

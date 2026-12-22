@@ -54,7 +54,7 @@ fi
 
 check activation-gate \
   "refuses with the exact activate line when inactive" \
-  "grep -qF 'fno config plugins activate plugins/growth-studio/plugin.yaml' '$skill'"
+  "grep -qF 'fno config plugin activate plugins/growth-studio/plugin.yaml' '$skill'"
 check resolution-gate \
   "resolves each role (capability/context gates) before dispatch" \
   "grep -qiE 'resolve each role|fno agent roles resolve' '$skill'"

@@ -159,7 +159,7 @@ fn removing_a_blocker_a_held_hold_names_refuses() {
         Refusal { message, exit } => {
             assert_eq!(exit, 3);
             assert!(message.contains("t-fcb4"), "{message}");
-            assert!(message.contains("authorized-merge"), "{message}");
+            assert!(message.contains("fno do pr hold-release"), "{message}");
         }
     }
 

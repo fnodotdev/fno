@@ -1728,7 +1728,7 @@ pub fn changes_cli(args: &[String]) -> i32 {
     }
     let dry_run = args.iter().any(|a| a == "--dry-run");
     let json_out = crate::json_output::requested(args);
-    let Some(repo) = crate::golden_drafter::bank_repo() else {
+    let Some(repo) = crate::evals_arm::any_bank_repo() else {
         eprintln!("evals drafts changes: no bank checkout found");
         return 2;
     };

@@ -351,9 +351,7 @@ pub fn tick_pages(
             // its frontmatter; the live item's title is already clean, so
             // the index serves it instead of the stored words.
             let title = match open_by_id.get(page.front.question_id.as_str()) {
-                Some(item) if !item.title.trim().is_empty() => {
-                    attention_file::page_title(&item.title)
-                }
+                Some(item) if !item.title.trim().is_empty() => attention_file::index_title(item),
                 _ => attention_file::unescape_text(&page.front.title),
             };
             open_entries.push(IndexEntry {
@@ -373,7 +371,7 @@ pub fn tick_pages(
         open_entries.push(IndexEntry {
             stem: stem.clone(),
             id: item.id.clone(),
-            title: numbered(&item.id, attention_file::page_title(&item.title)),
+            title: numbered(&item.id, attention_file::index_title(item)),
             kind: item.kind.clone(),
             blocks: item.blocks.clone(),
             lead: routing.lead.clone().unwrap_or_else(|| "none".to_string()),
@@ -1580,7 +1578,7 @@ static PROJECTION: Mutex<Option<(Vec<String>, Vec<AttentionItem>, Vec<String>)>>
 /// escalation note's mtime, the operator lane's length and mtime. `None`
 /// when a journal holds bytes its store has not ingested, or a store cannot
 /// be read: then only a full read answers.
-fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
+pub(crate) fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
     let stamp = |path: &Path| {
         std::fs::metadata(path).ok().map(|m| {
             let mtime = m
@@ -2042,6 +2040,11 @@ pub(crate) fn append_answer_row_stamped(
         )),
     );
     fields.insert("decision_id".into(), serde_json::Value::Null);
+    if sink == "remote" {
+        if let Some(device) = attested_by.strip_prefix("device:") {
+            fields.insert("device".into(), serde_json::Value::from(device));
+        }
+    }
     if let Some(login) = email {
         fields.insert("email".into(), serde_json::Value::from(login));
         fields.insert("person".into(), serde_json::Value::from(login));

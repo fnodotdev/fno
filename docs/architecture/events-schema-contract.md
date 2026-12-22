@@ -251,7 +251,7 @@ The minimum ephemeral horizon is 672 hours because `human_touch` and claim conte
 
 `fno doctor event gc` refuses a shorter horizon and deletes only expired rows explicitly marked `ephemeral`.
 
-Durable rows also leave the files. `crates/fno/src/event_store.rs` ingests every complete durable journal line into the `events.db` beside the journal, before a rotation renames it and before a history read. The store keeps durable rows for 30 days. Ephemeral rows are never ingested. The `.ephemeral` siblings stay out of the store. A line the store cannot type or timestamp is still stored, with a `reject_reason` naming the first failure.
+Durable rows also leave the files. `crates/fno-agent/src/runtime/event_store.rs` ingests every complete durable journal line into the `events.db` beside the journal, before a rotation renames it and before a history read. Durable and gate rows do not expire automatically. Telemetry and ephemeral rows expire under their retention rules. The `.ephemeral` journal siblings stay out of the store. A line the store cannot type or timestamp is still stored, with a `reject_reason` naming the first failure.
 
 It also refuses the cross-project global daemon journal. That journal is shared by every project on the machine, so a single project's TTL policy must not rewrite it.
 

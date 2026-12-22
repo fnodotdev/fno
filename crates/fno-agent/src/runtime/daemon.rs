@@ -11,6 +11,7 @@
 //! Wave 6. The handlers here are deliberately the minimum that makes the daemon
 //! a working supervisor end-to-end.
 
+use super::daemon_read_rpc::rpc as read_rpc;
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
@@ -1596,7 +1597,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 
 /// Daemon-wide context passed to handlers.
 pub(super) struct Ctx {
-    home: AgentsHome,
+    pub(super) home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,
     started_at: Instant,
@@ -1798,9 +1799,8 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
             run_blocking(ctx, req, sandbox_host::handle_sandbox_plan).await
         }
         Some("truth") => run_blocking(ctx, req, crate::truth_probe::truth_rpc).await,
-        // Probe readings and the rule set, each built once per TTL or store
-        // change and served over the socket, never once per client or call.
-        Some("gate-probe") => run_blocking(ctx, req, crate::spawn_gate_probe::gate_probe_rpc).await,
+        // Cached read requests are served by the daemon rather than per-call children.
+        Some("gate-probe" | "lanes" | "needs") => run_blocking(ctx, req, read_rpc).await,
         Some("rule-set") => run_blocking(ctx, req, crate::rules_source::rule_set_rpc).await,
         Some("reconcile") => run_blocking(ctx, req, handle_reconcile).await,
         // Label rename: the registry transaction under the flock, off-loop.

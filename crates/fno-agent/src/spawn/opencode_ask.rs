@@ -6,7 +6,7 @@
 //! plus a headless
 //! one-shot `opencode run --dangerously-skip-permissions "<prompt>"` (this module's `dispatch_opencode_once`,
 //! substrate `headless`). The one-shot is STATELESS like agy: plain-text stdout,
-//! no session id minted here, no registry row, no `--continue` resume from this
+//! no session id minted here, no `--continue` resume from this
 //! path. It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
 //! watchdog, process-group SIGINT) rather than duplicating agy's error taxonomy.
 //!
@@ -348,7 +348,8 @@ pub(crate) fn run_one_shot(
     timeout: Option<Duration>,
     cwd: &Path,
     agent_self: &str,
-    row: Option<&crate::paths::AgentsHome>,
+    home: &crate::paths::AgentsHome,
+    watch_row: bool,
     extra_env: &[(String, String)],
 ) -> Result<String, (i32, String)> {
     use std::os::unix::process::CommandExt;
@@ -391,16 +392,15 @@ pub(crate) fn run_one_shot(
         Err(e) => return Err((2, format!("OSError invoking {harness}: {e}"))),
     };
     let pid = child.id();
-    // Stamp the row before the wait; `None` = the caller kept no row.
-    if let Some(home) = row {
-        crate::runtime::headless_row::stamp_spawn(
-            home,
-            agent_self,
-            harness,
-            &cwd.to_string_lossy(),
-            pid,
-        );
-    }
+    // Stamp the row before the wait, so the fleet counts the run at once.
+    crate::runtime::headless_row::stamp_spawn(
+        home,
+        agent_self,
+        harness,
+        &cwd.to_string_lossy(),
+        pid,
+        watch_row,
+    );
     // Forward operator Ctrl-C to the child's process group for this call. RAII
     // guard held for the whole function - do NOT discard to `_`.
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
@@ -437,9 +437,7 @@ pub(crate) fn run_one_shot(
     let _ = stderr_handle.join();
     let stderr_text = stderr_buf.lock().map(|s| s.clone()).unwrap_or_default();
     // The child is reaped, so the exit is observed: the row ends here.
-    if let Some(home) = row {
-        crate::runtime::headless_row::stamp_exit(home, agent_self, Some(exit_code));
-    }
+    crate::runtime::headless_row::stamp_exit(home, agent_self, Some(exit_code));
 
     // Operator Ctrl-C wins over every other classification.
     if crate::subprocess_ask::ask_interrupted() {
@@ -559,13 +557,12 @@ pub fn dispatch_opencode_once(
         let _ = std::fs::create_dir_all(parent);
     }
     let eff_timeout = timeout.or(Some(DEFAULT_ONE_SHOT_TIMEOUT));
-    // The row is opt-in (`fno agent spawn --mux`); without it the run keeps
-    // no row and stamps none.
-    let row = (std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+    // The run always keeps a row; `fno agent spawn --mux` only adds its
+    // sideline place.
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
         .ok()
         .as_deref()
-        == Some("1"))
-    .then_some(home);
+        == Some("1");
 
     match run_one_shot(
         "opencode",
@@ -574,7 +571,8 @@ pub fn dispatch_opencode_once(
         eff_timeout,
         cwd,
         name,
-        row,
+        home,
+        watch_row,
         &local_env,
     ) {
         Ok(reply) => AskOutcome::ok_reply(reply),

@@ -28,7 +28,7 @@ crates/fno-agent/src/spawn/plugins/version.rs    PEP 440 parsing and ordering fo
 crates/fno-agent/src/spawn/plugins/verify.rs     pure two-axis verification
 crates/fno-agent/src/spawn/plugins/registry.rs   installed packs, digests, activation receipts
 crates/fno-agent/src/spawn/plugins/activate.rs   projection into the plugin role layer
-crates/fno-agent/src/spawn/plugins/cli.rs        the `fno config plugins` administrative surface
+crates/fno-agent/src/spawn/plugins/cli.rs        the `fno config plugin` administrative surface
 crates/fno-agent/src/spawn/plugins/ui.rs         mod and layout declarations
 crates/fno-agent/src/spawn/plugins/install.rs    URL install behind the consent boundary
 crates/fno-agent/src/spawn/plugins/gallery.rs    published packs from GitHub topics
@@ -39,7 +39,7 @@ plugins/fno-panels/                         the first-party panels as mods
 
 Mods and layouts, the UI components, have their own page: [mods-and-layouts](mods-and-layouts.md).
 
-`manifest.rs` and `verify.rs` are pure over their inputs. `registry.rs` and `activate.rs` are the only modules that touch the filesystem outside a read. The `fno` front door claims `fno config plugins` and the moved `fno plugins` spelling, and execs `fno agent admit overlay plugins`.
+`manifest.rs` and `verify.rs` are pure over their inputs. `registry.rs` and `activate.rs` are the only modules that touch the filesystem outside a read. The `fno` front door claims `fno config plugin` and the moved `fno plugins` spelling, and execs `fno agent admit overlay plugins`.
 
 ## Identity reuse
 
@@ -59,7 +59,7 @@ surfaces read. Activation never acts on it.
 
 ## Two verification axes
 
-`fno config plugins verify` reports every condition twice on independent axes:
+`fno config plugin verify` reports every condition twice on independent axes:
 
 - `checked` or `unchecked`: was the condition evaluated at all?
 - `passed`, `failed`, `blocked`, or `unknown`: the result, reusing
@@ -104,7 +104,7 @@ blast radius than the same text reaching a bounded one.
 The registry persists installed packs (id, version, digest, declared effect
 ceiling) and activation receipts naming the exact role-layer paths each
 activation wrote. The receipt's written-path list is what makes deactivation
-surgical: `fno config plugins deactivate` removes only the paths this pack's receipt
+surgical: `fno config plugin deactivate` removes only the paths this pack's receipt
 recorded, leaving a hand-written definition in the same plugin layer untouched.
 
 Adapter conformance is attributed to its pack digest. The approval store cannot

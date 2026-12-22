@@ -22,7 +22,7 @@ fn live_claude_row(name: &str) -> RegistryEntry {
 #[test]
 fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
     let home = tmp_home("roundtrip");
-    stamp_spawn(&home, "t-once", "claude", "/w", 42);
+    stamp_spawn(&home, "t-once", "claude", "/w", 42, true);
     let reg = state::load_registry(&home.registry_json()).unwrap();
     let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
     assert_eq!(row.substrate.as_deref(), Some("headless"));
@@ -35,6 +35,45 @@ fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
     let row = reg.entries.iter().find(|e| e.name == "t-once").unwrap();
     assert_eq!(row.status, AgentStatus::Exited);
     assert_eq!(row.result, Some(HeadlessResult::Failed));
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn an_unwatched_spawn_stamp_keeps_the_row_off_the_sideline() {
+    let home = tmp_home("unwatched");
+    let me = std::process::id();
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, false);
+    let watch_of = |home: &AgentsHome| {
+        let reg = state::load_registry(&home.registry_json()).unwrap();
+        let row = reg.entries.iter().find(|e| e.name == "t-quiet").unwrap();
+        (row.is_headless_once(), row.watch, row.pid)
+    };
+    assert_eq!(watch_of(&home), (true, false, Some(me)));
+    // A repeat of the name is a new run: its own opt-in decides the place.
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, true);
+    assert_eq!(watch_of(&home), (true, true, Some(me)));
+    stamp_spawn(&home, "t-quiet", "claude", "/w", me, false);
+    assert_eq!(watch_of(&home), (true, false, Some(me)));
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn a_spawn_stamp_never_rewrites_a_live_interactive_row_that_shares_the_name() {
+    let home = tmp_home("live-name");
+    {
+        let mut reg = state::Registry::default();
+        reg.entries.push(live_claude_row("t-thread"));
+        let json = serde_json::to_string(&reg).unwrap();
+        std::fs::write(home.registry_json(), json).unwrap();
+    }
+    stamp_spawn(&home, "t-thread", "claude", "/w", 42, false);
+    stamp_exit(&home, "t-thread", Some(0));
+    let reg = state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(reg.entries.len(), 1);
+    let row = reg.entries.first().unwrap();
+    assert!(!row.is_headless_once());
+    assert_eq!(row.status, AgentStatus::Live);
+    assert_eq!(row.pid, None);
     std::fs::remove_dir_all(home.root()).ok();
 }
 

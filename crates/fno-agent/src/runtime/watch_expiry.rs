@@ -895,8 +895,13 @@ fn act(
         return Ok((false, "durable"));
     }
     let text = message_for(watch, why);
-    let (delivered, via) =
-        crate::burn_watch::wake_with_text(&watch.session_id, false, &text, "burn-watch", runner);
+    let (delivered, via) = crate::burn_watch::wake_with_text(
+        &watch.session_id,
+        false,
+        &text,
+        crate::burn_watch::SENDER,
+        runner,
+    );
     if crate::burn_watch::wake_reached(delivered, via) && (watch.blocker != "ci_tier" || delivered)
     {
         Ok((delivered, via))

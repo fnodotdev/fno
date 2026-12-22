@@ -428,7 +428,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `merge.architect.enabled` | bool | `true` | advanced | Run the final architect judgment at merge time. False skips it. |
 | `merge.architect.timeout_secs` | int | `900` | advanced | Maximum seconds for the architect reader and per-head claim wait. Unavailable judgments warn. |
 | `merge.architect.diff_chars` | int | `80000` | advanced | Maximum diff characters included with the complete changed-file list. |
-| `merge.architect.routes` | list[str] | `["claude-opus-5-5", "claude-opus", "codex-sol"]` | advanced | Named reader routes in preference order. Unsupported safe readers warn. |
+| `merge.architect.routes` | list[str] | `["claude-opus-5-5", "claude-opus-5-6", "claude-opus", "codex-sol"]` | advanced | Named reader routes in preference order. Unsupported safe readers warn. |
 | `merge.architect.vision_paths` | list[str] | `[]` | advanced | Additional project vision files. Paths may be absolute or relative to the canonical repository. |
 | `merge.visual_paint_paths` | list[str] \| None | _(none)_ | advanced | Render-surface paths whose PRs warn when no look is recorded at their head; the merge proceeds and the look request routes to the lead for the Visual Log page after it lands. Explicit head-scoped user declines retain authority. |
 | `merge.visual_shot_workflows` | list[str] \| None | _(none)_ | advanced | Legacy look workflow setting. Missing looks no longer cancel CI. |
@@ -455,3 +455,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `mail.hold.max_minutes` | int | `480` | never | Longest a mail hold may last, in minutes. Capped at one week. |
 | `providers.active` | str (optional) | _(none)_ | never | The provider the autonomous route falls back to when a node names none. |
 | `reclaim.backups_retention_days` | int | `14` | never | Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins. |
+| `fnod.url` | str | `http://127.0.0.1:8008` | never | URL of the fnod service. An empty value disables scoring. |
+| `fnod.timeout_ms` | int | `500` | never | Timeout in milliseconds for fnod scoring. |
+| `fnod.questions` | dict[str, Any] | `{}` | never | Question overrides keyed by question id. |
+| `fnod.judge.tags_file` | str | `` | never | Path to the judge decision tags file. |

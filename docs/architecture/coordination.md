@@ -88,11 +88,7 @@ is that contested or ambiguous liveness degrades to **skip**, never to
 - **dispatch** (`fno agent admit guard`, `dispatch-node.sh`, `backlog next`
   selection) skips a `suspect`-claimed node with a `skipped-contested` outcome
   and advances to the next unblocked ready node - it does not park the lane.
-- **lease renewal** rides `fno agent loop check`: on every stop, if the
-  manifest holder matches the lockfile holder it extends `expires_at` by the
-  claim TTL, so a respawned worker keeps its claim alive under any pid with no
-  separate heartbeat. Renewal is best-effort; a missed renewal only shortens
-  the lease, never blocks the loop.
+- **lease renewal** rides `fno agent loop check`. On every stop, a matching manifest holder extends `expires_at` by the claim TTL. With a shared primary, the daemon heartbeat also renews live local holders between stops. A shared-host node or task claim stops receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. An open tool call counts through its declared timeout. Missing activity evidence keeps renewal. The session witness answers unresolved for idle holders. An explicit park or watch lease still holds until expiry and the unresolved grace. Renewal is best-effort. A missed renewal only shortens the lease, never blocks the loop.
 - **`fno do target init`** may archive-and-reclaim a prior manifest only when the
   lockfile is `free`/`stale`/`corrupted` AND the worktree shows no fresh activity
   within `config.claims.activity_window` (default 15m, env override
@@ -235,7 +231,7 @@ The cap refuses (never queues) at `territory_cap`. It stays enforced under `--fo
 
 A node counts for the deepest live role whose scope holds it, then the lowest canonical scope on a tie (`territory::node_owners`). A node that no live role holds counts for its project's loose territory. The org's owned counts read the same rule. A spawn refusal and the org readout can never disagree about whose node a worker is on. Where the L1 fno role and live L2 roles coexist, an L2 node's worker counts for that L2 territory. It never counts for the fno root.
 
-Two CLI commands read the same Rust territory projection so no two surfaces disagree. `fno config active-backlog` (native door in `crates/fno/src/config/config_cli/leaves.rs`) renders the `active-backlog-receipt` binary call: territories resolved from the graph, the role registry, the workspace map, and `config.active_backlog`. It is read-only and exit 1 names the unreadable source. `fno agent internal backlog territory-rows`: one row per scope, with its missions, lead or leadless state, and live count against the cap. Both commands are read-only.
+Two CLI commands read the same Rust territory projection so no two surfaces disagree. `fno backlog active` (native door in `crates/fno/src/config/config_cli/leaves.rs`) renders the `active-backlog-receipt` binary call: territories resolved from the graph, the role registry, the workspace map, and `config.active_backlog`. It is read-only and exit 1 names the unreadable source. `fno agent internal backlog territory-rows`: one row per scope, with its missions, lead or leadless state, and live count against the cap. Both commands are read-only.
 
 ## A dispatch outcome is dispatched, skipped, or failed
 

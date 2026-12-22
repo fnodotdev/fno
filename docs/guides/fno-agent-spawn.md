@@ -72,6 +72,8 @@ Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno
 
 A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:
 
+If a pane exits before binding, spawn returns nonzero and keeps a failed row. The error includes its exit result and final screen output. Use the receipt's numeric pane id with `fno mux pane read`. Remove the row with `fno agents rm <name>`.
+
 ```bash
 fno agent spawn --name helper \
   -H codex --as pane --workspace helpers --split right "fix the failing test"

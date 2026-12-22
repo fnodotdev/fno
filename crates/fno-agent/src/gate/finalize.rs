@@ -919,20 +919,6 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // deliberately not returned into `failed`.
     if !delivery_ship {
         stamp_node_pr(&cwd, m.graph_node_id.as_deref());
-        // ── round-review backstop ─────────────────────────────────────
-        // A create flow that died between `gh pr create` and its
-        // publish-review step still owes the PR its pre-PR review.
-        // Idempotent by marker inside publish_round; log-only, never fatal.
-        // Reads the caller-pinned journal: events_path() migrates the
-        // checkout journal on read, and a backstop must not re-home the
-        // session's rows mid-finalize.
-        let round = round_review_backstop(&cwd, &project_events);
-        if round.status != "skipped" {
-            eprintln!(
-                "finalize: review round: {} ({})",
-                round.status, round.reason
-            );
-        }
     }
 
     // ── guarded do-provenance backstop ────────────────────────────
@@ -2963,19 +2949,6 @@ fn last_assistant_text(transcript: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// The round-review read for finalize: the caller-pinned journal only.
-/// `events_path` would migrate the checkout journal on read and re-home
-/// the session's rows mid-finalize; a finalize backstop scans for an
-/// unposted round without mutating path state as a side effect.
-fn round_review_backstop(cwd: &Path, journal: &Path) -> crate::publish_review::RoundAnswer {
-    let payload = serde_json::json!({ "cwd": cwd.to_string_lossy() });
-    crate::publish_review::publish_round(
-        &payload,
-        &crate::publish_review::GhReal,
-        &[journal.to_path_buf()],
-    )
 }
 
 // ── unit tests (process-free) ────────────────────────────────────────────────

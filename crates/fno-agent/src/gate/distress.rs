@@ -813,6 +813,9 @@ fn append_blocked_event(
     turn_key: &str,
     harness_session: Option<&str>,
 ) -> Appended {
+    if crate::help_router::node_is_deferred(cwd, node) {
+        return Appended::Skip;
+    }
     let cap = |s: &str| -> String { s.chars().take(BLOCKED_DATA_STR_CAP).collect() };
     let reason = cap(&distress.reason);
     // A re-fire on the same turn writes nothing. A later turn restating the

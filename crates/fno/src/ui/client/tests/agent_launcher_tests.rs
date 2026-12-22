@@ -70,6 +70,7 @@ fn catalog(names: &[(&str, bool, bool)]) -> Option<CatalogOutcome> {
                 efforts: Some(Vec::new()),
                 permission_modes: Some(Vec::new()),
                 launch_flags: None,
+                attach: Default::default(),
             })
             .collect(),
         None,
@@ -957,6 +958,7 @@ fn degraded_inventory_rows() {
             efforts: Some(Vec::new()),
             permission_modes: Some(Vec::new()),
             launch_flags: None,
+            attach: Default::default(),
         }],
         Some("routing inventory unavailable".into()),
         Vec::new(),
@@ -1038,6 +1040,7 @@ fn pill_view(_guard: &std::sync::MutexGuard<'static, ()>) -> (View, WireVersionF
             efforts: Some(Vec::new()),
             permission_modes: Some(Vec::new()),
             launch_flags: Some(vec!["--agent <agent>".into(), "--verbose".into()]),
+            attach: Default::default(),
         }],
         None,
         vec![super::agent_launcher::ProjectFacts {
@@ -2822,7 +2825,9 @@ mod source_picker_cases {
     use super::super::agent_launcher::source_picker::{
         land, PullRequest, SourceRead, SourceTab, Worktree,
     };
-    use super::super::agent_launcher::{apply_picker_action, picker_rows, PickerAction};
+    use super::super::agent_launcher::{
+        apply_picker_action, open_picker_at, picker_rows, PickerAction,
+    };
     use super::*;
     use crate::popup::PopupRow;
 
@@ -3075,5 +3080,20 @@ mod source_picker_cases {
         apply_picker_action(l, &cat, PickerAction::SetProject(1), Focus::Project);
         assert!(l.draft.pr.is_none() && l.draft.branch.is_none());
         assert!(l.source.read.is_none() && l.source.want);
+    }
+
+    #[test]
+    fn branch_picker_keybar_names_the_tab_arrows() {
+        let mut v = fixture();
+        let (cat, backlog) = (v.launcher_catalog.clone(), v.backlog.clone());
+        let l = v.launcher.as_mut().unwrap();
+        l.focus = Focus::Branch;
+        assert!(l
+            .keybar()
+            .starts_with("\u{21b5} open branch \u{b7} tab next"));
+        open_picker_at(l, &cat, &backlog, Some((0, 0)), Focus::Branch);
+        assert!(l
+            .keybar()
+            .starts_with("\u{2190}/\u{2192} PR \u{b7} Branch \u{b7} Node"));
     }
 }

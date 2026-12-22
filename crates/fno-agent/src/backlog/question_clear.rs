@@ -963,7 +963,12 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             let barred = bar.flatten().map_or_else(String::new, |why| {
                 format!(" It is not withdrawn as moot either: {why}.")
             });
-            let user_lane = user_answered.is_some() && !lead_withdraw;
+            let user_lane = (user_answered.is_some()
+                || req
+                    .answer
+                    .as_deref()
+                    .is_some_and(|text| remote_answer_matches(req, qid, text)))
+                && !lead_withdraw;
             // The rung holder answers the row the ladder placed on it,
             // unless the class is one only the user rules. A successor of
             // the rung's original holder answers too: the current
@@ -1143,6 +1148,54 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         continue;
                     }
                     (event, line, id, true)
+                }
+                None if remote_answer_matches(req, qid, &text) => {
+                    let (close, close_line) =
+                        close_event(req, qid, Some(&text), None, succession.as_ref());
+                    if let Err(error) =
+                        append_close(&req.journal_path, &close_line, qid).and_then(|_| {
+                            crate::provider_cap::append_questions_row(&req.index_path, &close)
+                        })
+                    {
+                        answer.exit_code = 1;
+                        answer
+                            .lines
+                            .push(format!("outstanding: remote answer close failed: {error}"));
+                        break;
+                    }
+                    let vault = crate::paths::canonical_repo_root(&req.repo_root)
+                        .unwrap_or_else(|| req.repo_root.clone());
+                    if let Err(error) = crate::attention_arm::close_open_page(
+                        &crate::escalation::questions_dir(&vault),
+                        qid,
+                        &text,
+                        "remote",
+                    ) {
+                        answer.lines.push(format!("outstanding: question page stays open ({error}); the board closes it on its next beat"));
+                    }
+                    answer.closed.push(ClosedQuestion {
+                        qid: qid.clone(),
+                        decision_id: None,
+                        decision_event: None,
+                        node: question_event
+                            .pointer("/data/node")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    });
+                    answer.deliveries.push(Delivery {
+                        qid: qid.clone(),
+                        question: question_text(question_event),
+                        asker: asker.to_string(),
+                        session_id: asker_session.map(str::to_string),
+                        decision_id: String::new(),
+                        body: Some(format!("{}\nAnswer: {text}", question_text(question_event))),
+                    });
+                    newly_closed += 1;
+                    closed_ids.insert(qid.clone());
+                    answer
+                        .lines
+                        .push(format!("outstanding: closed {shown} (remote answer)"));
+                    continue;
                 }
                 None if applied_answer_text(req, qid).is_some() => {
                     // A standing applied answer outranks the mint in this
@@ -1499,45 +1552,48 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     answer
 }
 
-/// The text of the unsuperseded answer row this machine already applied for
-/// `qid`, resolved the way the mint resolves it. A peer answer applied here
-/// mints no ruling (the machine that answered owns it, and the decisions
-/// share delivers that row), so this read is what stands in the window
-/// before the share lands.
+/// Only the matching remote answer reconciles without a ruling. Peer answers
+/// still wait for their owning machine’s decision to arrive.
+fn remote_answer_matches(req: &ClearRequest, qid: &str, text: &str) -> bool {
+    applied_answer(req, qid).is_some_and(|(sink, answer)| sink == "remote" && answer == text)
+}
+
 fn applied_answer_text(req: &ClearRequest, qid: &str) -> Option<String> {
-    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
-    let question = asked.get(qid)?;
-    let won = crate::event_store::journal_text(&req.index_path, &["attention_answer"])
-        .lines()
-        .find_map(|line| {
-            serde_json::from_str::<Value>(line).ok().filter(|v| {
-                v.get("type").and_then(Value::as_str) == Some("attention_answer")
-                    && v.get("data")
-                        .and_then(|d| d.get("item_id"))
-                        .and_then(Value::as_str)
-                        == Some(qid)
-                    && v.get("data")
-                        .and_then(|d| d.get("superseded"))
-                        .and_then(Value::as_bool)
-                        != Some(true)
-            })
-        })?;
-    let data = won.get("data")?;
-    if let Some(n) = data.get("option").and_then(Value::as_u64) {
-        return question
-            .get("data")
-            .and_then(|d| d.get("options"))
-            .and_then(Value::as_array)
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
+    applied_answer(req, qid).map(|(_, text)| text)
+}
+
+fn applied_answer(req: &ClearRequest, qid: &str) -> Option<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: Answer,
     }
-    let words = data
-        .get("words")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    (!words.is_empty()).then(|| words.to_string())
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        item_id: String,
+        #[serde(default)]
+        sink: String,
+        superseded: Option<bool>,
+        option: Option<u64>,
+        words: Option<String>,
+        done: Option<bool>,
+    }
+    let raw = crate::event_store::journal_text(&req.index_path, &["attention_answer"]);
+    let answer = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Envelope>(line).ok())
+        .find(|row| row.data.item_id == qid && row.data.superseded != Some(true))?
+        .data;
+    let (asked, _) = crate::question_intake::question_rows(&req.index_path);
+    let item = asked
+        .get(qid)
+        .and_then(|row| crate::attention::question_item(row.pointer("/data")?, ""));
+    let text = crate::attention_reply::render_answer_text(
+        item.as_ref(),
+        answer.option,
+        answer.words.as_deref().unwrap_or_default(),
+        answer.done == Some(true),
+    );
+    (!text.is_empty()).then_some((answer.sink, text))
 }
 
 fn live_decision(req: &ClearRequest, qid: &str) -> Result<Option<(Value, Value, String)>, String> {

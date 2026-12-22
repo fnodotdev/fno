@@ -1339,6 +1339,122 @@ fn rebind_manifest_for_child(manifest: &Path, child: &str, holder: &str) {
     }
 }
 
+fn rebind_manifest_content_for_successor(
+    content: &str,
+    predecessor: &str,
+    successor: &str,
+    legacy: &str,
+    pid: u32,
+    started: &str,
+) -> Option<String> {
+    if crate::hook::stop::first_raw_field(content, &["harness_session_id"]).as_deref()
+        != Some(predecessor)
+    {
+        return None;
+    }
+    let (harness, other) = if legacy == "codex_thread_id" {
+        ("codex", "claude_session_id")
+    } else {
+        ("claude", "codex_thread_id")
+    };
+    let mut fields = vec![
+        ("harness", harness.to_string()),
+        (other, "null".to_string()),
+        ("harness_session_id", successor.to_string()),
+        (legacy, successor.to_string()),
+        ("owner_pid", pid.to_string()),
+        ("owner_started_at", started.to_string()),
+        (
+            "target_claim_holder",
+            format!("\"target-session:{successor}\""),
+        ),
+    ];
+    let mut out = String::with_capacity(content.len() + 128);
+    for line in content.split_inclusive('\n') {
+        let key = line.split_once(':').map(|(key, _)| key.trim());
+        if let Some(index) = fields.iter().position(|(field, _)| Some(*field) == key) {
+            let (key, value) = fields.remove(index);
+            out.push_str(&format!("{key}: {value}"));
+            if line.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !fields.is_empty() {
+        let missing = fields
+            .into_iter()
+            .map(|(key, value)| format!("{key}: {value}\n"))
+            .collect::<String>();
+        let insert = if out.starts_with("---\n") { 4 } else { 0 };
+        out.insert_str(insert, &missing);
+    }
+    Some(out)
+}
+
+fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
+    let Some(holder) = session_holder() else {
+        return;
+    };
+    let Some(successor) = holder.strip_prefix("target-session:") else {
+        return;
+    };
+    let Ok(before) = std::fs::read_to_string(manifest) else {
+        return;
+    };
+    let Some(predecessor) = crate::hook::stop::first_raw_field(&before, &["harness_session_id"])
+    else {
+        return;
+    };
+    if predecessor == successor {
+        return;
+    }
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        eprintln!("target start: successor rebind skipped: manifest stayed locked");
+        return;
+    };
+    // Re-read the claim under the manifest lock: identity changes are legal
+    // only while this session still owns the requested node.
+    let (verdict, _, record) = classify_node_claim(node);
+    if verdict != "ours" || record.as_ref().map(|r| r.holder.as_str()) != Some(holder.as_str()) {
+        eprintln!("target start: successor rebind skipped: node claim changed");
+        return;
+    }
+    let (pid, harness) = crate::spawn_context::session_identity_ambient(std::process::id());
+    let legacy = match harness {
+        Some("codex") => "codex_thread_id",
+        Some("claude") => "claude_session_id",
+        _ => {
+            eprintln!("target start: successor rebind skipped: unsupported harness identity");
+            return;
+        }
+    };
+    let Some(pid) = pid else {
+        eprintln!("target start: successor rebind skipped: no durable owner pid");
+        return;
+    };
+    let result = std::fs::read_to_string(manifest).and_then(|content| {
+        let Some(out) = rebind_manifest_content_for_successor(
+            &content,
+            &predecessor,
+            successor,
+            legacy,
+            pid,
+            &crate::daemon::now_rfc3339_like(),
+        ) else {
+            eprintln!("target start: successor rebind skipped: predecessor changed");
+            return Ok(());
+        };
+        crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+        println!("successor rebind: manifest re-pointed from {predecessor}");
+        Ok(())
+    });
+    if let Err(error) = result {
+        eprintln!("target start: successor rebind failed: {error}");
+    }
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
@@ -1474,6 +1590,7 @@ fn bind_worktree(
         }
     }
     if verdict == "ours" {
+        rebind_manifest_for_successor(&manifest, node);
         let holder = claim_info
             .as_ref()
             .map(|r| r.holder.clone())
@@ -1515,6 +1632,7 @@ fn bind_worktree(
     // A successor inheriting a predecessor's worktree, or a stale-free claim:
     // re-acquire under this session so the lockfile names a live holder.
     reacquire_node_claim(node, wt_path)?;
+    rebind_manifest_for_successor(&manifest, node);
     let prior = match claim_info.as_ref() {
         Some(r) => format!(
             "prior holder {} (state={state_word})",
@@ -2342,6 +2460,7 @@ fn start_codex_native(
             }
         }
         if verdict == "ours" {
+            rebind_manifest_for_successor(&manifest, node);
             let holder = info
                 .as_ref()
                 .map(|r| r.holder.clone())
@@ -2361,6 +2480,7 @@ fn start_codex_native(
             return Ok(0);
         }
         reacquire_node_claim(node, cwd)?;
+        rebind_manifest_for_successor(&manifest, node);
         println!(
             "worktree={}  app-owned=codex  .fno=ok  base={}  node=reacquired",
             cwd.display(),

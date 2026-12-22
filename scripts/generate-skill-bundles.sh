@@ -111,6 +111,8 @@ _verify_pack() {
     printf '%s\n' "$out" >&2
     return 1
   elif command -v fno >/dev/null 2>&1; then
+    out=$(fno config plugin verify "$manifest" 2>&1) && return 0
+    # retired-ok: a lagging front door still uses the plural group
     out=$(fno config plugins verify "$manifest" 2>&1) && return 0
     printf '%s\n' "$out" >&2
     return 1
@@ -133,7 +135,7 @@ while IFS=$'\t' read -r TYPE SKILL SOURCE DEST META; do
   if [ "$rc" -eq 2 ]; then
     echo "ERROR: cannot verify pack $SKILL (no fno-agent build or fno on PATH); refusing to bundle unverified" >&2; exit 1
   elif [ "$rc" -ne 0 ]; then
-    echo "ERROR: pack $SKILL fails verification; refusing to bundle (run: fno config plugins verify $manifest)" >&2; exit 1
+    echo "ERROR: pack $SKILL fails verification; refusing to bundle (run: fno config plugin verify $manifest)" >&2; exit 1
   fi
 done < "$ROWS_FILE"
 

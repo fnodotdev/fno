@@ -50,14 +50,14 @@ capture() { # <golden-stem> <exit-code> <command...>
 # capture opens the store to land its usage row. Spend the notice on a
 # throwaway run so the captures see quiet stderr (two_modes stays the one
 # non-empty capture).
-fno config schema --json-schema >/dev/null 2>&1 || true
+fno doctor schema --json-schema >/dev/null 2>&1 || true
 
-capture json_schema 0 fno config schema --json-schema
-capture wizard_plan 0 fno config schema --wizard-plan
-capture markdown 0 fno config schema --markdown
-capture toml 0 fno config schema --toml
-capture markdown_check 0 fno config schema --markdown --check
-capture toml_check 0 fno config schema --toml --check
-capture two_modes 2 fno config schema --markdown --toml
+capture json_schema 0 fno doctor schema --json-schema
+capture wizard_plan 0 fno doctor schema --wizard-plan
+capture markdown 0 fno doctor schema --markdown
+capture toml 0 fno doctor schema --toml
+capture markdown_check 0 fno doctor schema --markdown --check
+capture toml_check 0 fno doctor schema --toml --check
+capture two_modes 2 fno doctor schema --markdown --toml
 capture setup_plan 0 fno config setup plan
 capture setup_plan_advanced 0 fno config setup plan --advanced
