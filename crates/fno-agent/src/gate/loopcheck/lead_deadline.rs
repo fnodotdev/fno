@@ -16,7 +16,11 @@ pub(crate) struct LeadDeadline {
 impl LeadDeadline {
     pub(crate) fn start() -> Self {
         if let Some(read) = ACTIVE.with(|cell| cell.borrow().upgrade()) {
-            return Self { cancel: None, read, started: std::time::Instant::now() };
+            return Self {
+                cancel: None,
+                read,
+                started: std::time::Instant::now(),
+            };
         }
         Self::with_limit(TOTAL)
     }
@@ -29,7 +33,9 @@ impl LeadDeadline {
         ACTIVE.with(|cell| *cell.borrow_mut() = Arc::downgrade(&read));
         let current = Arc::clone(&read);
         std::thread::spawn(move || {
-            if receiver.recv_timeout(expires.saturating_duration_since(std::time::Instant::now())) == Err(mpsc::RecvTimeoutError::Timeout) {
+            if receiver.recv_timeout(expires.saturating_duration_since(std::time::Instant::now()))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
                 let read = current.lock().map(|r| *r).unwrap_or("unknown");
                 let message = format!(
                     "lead checks unknown: timed out reading {read} (total bound {}s)",
@@ -49,17 +55,22 @@ impl LeadDeadline {
         Self {
             cancel: Some(cancel),
             read,
+            started,
         }
     }
 
     pub(crate) fn mark(&self, name: &'static str) {
-        if let Ok(mut read) = self.read.lock() {
-            eprintln!("lead checks: completed {} at {}ms; starting {name}", *read, self.started.elapsed().as_millis());
-            *read = name;
-        }
+        let previous = self
+            .read
+            .lock()
+            .map(|mut read| std::mem::replace(&mut *read, name))
+            .unwrap_or("unknown");
+        eprintln!(
+            "lead checks: completed {previous} at {}ms; starting {name}",
+            self.started.elapsed().as_millis()
+        );
     }
 }
-
 
 impl Drop for LeadDeadline {
     fn drop(&mut self) {

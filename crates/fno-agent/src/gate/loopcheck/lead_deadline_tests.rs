@@ -20,7 +20,7 @@ fn stuck_read_is_unknown_and_completed_read_cancels_deadline() {
             .args([
                 "stuck_read_is_unknown_and_completed_read_cancels_deadline",
                 "--nocapture",
-                    "--quiet",
+                "--quiet",
             ])
             .env(CHILD, mode)
             .output()
