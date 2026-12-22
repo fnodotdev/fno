@@ -719,11 +719,10 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
 
 /// Repository root for daemon arms: never inherit the daemon's own cwd.
 pub(crate) fn daemon_repo_root() -> Result<std::path::PathBuf, String> {
-    if let Some(root) = std::env::var_os("FNO_REPO_ROOT").filter(|v| !v.is_empty()) {
-        return Ok(std::path::PathBuf::from(root));
-    }
-    workspace_bank_root()
-        .ok_or_else(|| "no registered workspace project contains evals/bank".to_string())
+    let pinned = std::env::var_os("FNO_REPO_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    daemon_repo_root_from(pinned, workspace_bank_root()).map_err(str::to_string)
 }
 
 pub(crate) fn daemon_repo_root_from(
