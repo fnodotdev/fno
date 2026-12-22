@@ -305,6 +305,8 @@ fn deferred_stop_requires_another_author_and_only_closed_prs() {
     let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     for (author, prs, allow) in [
         (serde_json::json!("lead"), serde_json::json!([]), true),
+        (serde_json::json!("dirty"), serde_json::json!([]), false),
+        (serde_json::json!("unpushed"), serde_json::json!([]), false),
         (
             serde_json::json!("lead"),
             serde_json::json!([{"number":42,"merge_status":"closed"}]),
@@ -372,14 +374,23 @@ esac"#
                 "exit 1"
             },
         );
+        let git_script = r#"case "$*" in
+*porcelain*) echo dirty ;;
+*) echo unpushed ;;
+esac"#;
         let git = make_script(
             tmp.path(),
             "git",
-            r#"case "$*" in
+            if author == "dirty" || author == "unpushed" {
+                git_script
+            } else {
+                r#"case "$*" in
+  *"@{push}"*) exit 1 ;;
   *remote.origin.url*) echo "https://example.test/acme/widget" ;;
   *porcelain*|*rev-list*) ;;
   *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
-esac"#,
+esac"#
+            },
         );
         let (_, decision) = fire(&[
             "loop-check",

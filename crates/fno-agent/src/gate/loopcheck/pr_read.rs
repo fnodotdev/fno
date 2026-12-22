@@ -604,6 +604,7 @@ fn read_live_fixes_pr(
         return None;
     }
     let found: Value = serde_json::from_slice(&out.stdout).ok()?;
+    found.pointer("/items")?.as_array()?;
     Some(pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string()))
 }
 
