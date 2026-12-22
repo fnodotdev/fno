@@ -548,7 +548,7 @@ fn a_resume_report_under_a_kept_job_moves_the_row() {
         let params = report_params(
             "claude",
             new,
-            json!({"source":source, "job_short":"436aaa74", "transcript_path":format!("/repo/{new}.jsonl")}),
+            json!({"source":source, "job_short":"436aaa74", "payload":{"transcript_path":format!("/repo/{new}.jsonl")}}),
         );
         handle_session_report(&home, &emitter(&home), &req(params));
         let rows = read_rows(&home);
