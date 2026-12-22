@@ -49,7 +49,7 @@ fn an_answer_row_changes_the_mark_and_recomputes_items() {
     let journal = crate::paths::space_dir(&cwd).join("events.jsonl");
     crate::event_store::append_envelope(
         &journal,
-        &json!({"ts":"2026-12-19T19:00:00Z","type":"attention_answer","source":"test","data":{"item_id":"q-1"}}).to_string(),
+        &json!({"ts":"2026-12-19T19:00:00Z","type":"attention_answer","source":"test","data":{"item_id":"q-1","sink":"test","authority":"sink"}}).to_string(),
         None,
     )
     .unwrap();
