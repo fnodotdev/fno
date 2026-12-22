@@ -6,16 +6,6 @@ One hop from [The check-in body](../SKILL.md#the-check-in-body). The root keeps 
 
 ## Naming, canon, and mail
 
-For the fno-web docs scope, include the [D2707 user docs sweep](#d2707-user-docs-sweep) in every beat.
-
-## D2707 user docs sweep
-
-For the fno-web docs scope, report the merged fno PR range scanned since the prior beat. List each user-visible change and its docs node.
-
-A user-visible change alters what a user sees or types. File a node for each uncovered change. Name both `fno-doc-writing` and `asd-ste100` in its worker task.
-
-Follow the Claude Code docs bar. If no PR or change qualifies, say so explicitly.
-
 A lead names its role at the first beat: `fno agent hq checkin --name redraw`. The machine draws a fresh person name and binds it. Take the draw. If no machine ever used a hand-picked name, it binds. Models keep picking the same few (Wren, Rowan, Tamsin). A name is used once, on every machine. The name history lives on the shared store (`store.remote_url`). `--promote --name`, checkin, rename and hand-off refuse a name that any machine drew or bound. The refusal names the earlier holder, the scope, the machine and the time. For succession, run `fno agent spawn --promote <scope> --hand-off` with no `--name`: the machine draws the successor's name. Accept it with `--name <drawn>`, or pass `--name redraw` for another. The hand-off refuses a hand-typed name or a dispatch slug. The row and the team carry the same name. The successor's first beat binds it, with no numbered suffix. Re-scoping the same colleague keeps the existing name through `--keep-name-from <old-scope>`.
 
 To change the name later, run `fno agent registry rename <you> --name <new>`. It moves the label and role name together, without adding a numbered suffix.
@@ -106,3 +96,11 @@ Read the lead back with `fno agent hq history` (bare from the titled session, or
 ## Merge read and verdict inputs
 
 The open-PR count and the free-claim rows printed above are that read's inputs, not report-only indicators. The verdict combines role bounds (iterations, respawns, compactions, block cap) with inherited-scope delivery.
+
+## D2707 user docs sweep
+
+For the fno-web docs scope, report the merged fno PR range scanned since the prior beat. List each user-visible change and its docs node.
+
+A user-visible change alters what a user sees or types. File a node for each uncovered change. Name both `fno-doc-writing` and `asd-ste100` in its worker task.
+
+Follow the Claude Code docs bar. If no PR or change qualifies, say so explicitly.
