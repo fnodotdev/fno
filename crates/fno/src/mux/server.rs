@@ -69,7 +69,7 @@ use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
 pub(crate) mod agent_launch;
-mod agent_rows_apply;
+pub(crate) mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
 mod block_nav;

@@ -7,13 +7,13 @@ use super::*;
 /// id its `.fno/config.toml` declares under `[project]` when it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProjectRef {
-    pub(super) root: String,
-    pub(super) id: Option<String>,
+    pub(crate) root: String,
+    pub(crate) id: Option<String>,
 }
 
 /// Resolve one cwd's project. Runs git and reads one file, so callers keep it
 /// off the core loop (the reader's blocking pool).
-pub(super) fn resolve_project(cwd: &str) -> ProjectRef {
+pub(crate) fn resolve_project(cwd: &str) -> ProjectRef {
     let root = squad::resolve_key(cwd);
     let id = std::fs::read_to_string(Path::new(&root).join(".fno/config.toml"))
         .ok()
