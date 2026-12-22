@@ -75,7 +75,7 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
         &HashSet::new(),
         &HashSet::new(),
     );
-    assert_eq!(tier.active, vec![1]);
+    assert_eq!(tier.active, vec![2]);
     assert!(tier.rerun.is_empty());
 
     let aggregate_with_cancelled = head_of(

@@ -162,7 +162,7 @@ pub(crate) fn plan(
         )
     });
     for ((.., pr), head) in ordered {
-        let idle = head.in_flight.is_empty();
+        let idle = head.cancellable_in_flight.is_empty();
         let rerunnable =
             !head.failed && head.cancellable_in_flight.is_empty() && !head.cancelled.is_empty();
         if idle && (head.cancelled.is_empty() || head.failed) {
