@@ -98,6 +98,8 @@ The gated table: one row per arm the readout can show. The scheduler cell is the
 | `notice_route` | `daemon` | `fno agent internal runtime daemon` | routes reconcile warnings to the owning lead and folds repeated failures into one node | 300 s |
 | `otlp_export` | `daemon` | `fno agent internal runtime daemon` | exports the tick ledger's control-plane rows to the configured OTLP endpoint when `telemetry.otlp.enabled` is on | 300 s |
 | `eval_events` | `daemon` | `fno agent internal runtime daemon` | sends each eval attempt to PostHog as an event when `telemetry.eval_events.enabled` is on | 300 s |
+| `usage_events` | `daemon` | `fno agent internal runtime daemon` | exports opt-in CLI usage events when `telemetry.usage_events.enabled` is on | 300 s |
+| `usage_report` | `daemon` | `fno agent internal runtime daemon` | sends the opt-in daily usage report when `telemetry.usage_report.enabled` is on | 3600 s |
 | `pane_loop` | `daemon` | `fno agent internal runtime daemon` | types each due armed loop prompt into its session's pane, skipping a pane the manifest reads working or blocked | 30 s |
 | `heal` | `launchd:sh.fno.pr-watcher` | the pr-watch tick | the PR auto-heal drive, gated on `auto_heal.enabled` | 600 s |
 | `evals` | `daemon` | `fno agent internal runtime daemon` | checks the evals gate and launches due regression-bank work outside the pr-watch tick | 60 s |
