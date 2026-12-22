@@ -305,6 +305,7 @@ fn deferred_stop_requires_another_author_and_only_closed_prs() {
     let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     for (author, prs, allow) in [
         (serde_json::json!("lead"), serde_json::json!([]), true),
+        (serde_json::json!("remoteless"), serde_json::json!([]), true),
         (serde_json::json!("dirty"), serde_json::json!([]), false),
         (serde_json::json!("unpushed"), serde_json::json!([]), false),
         (
@@ -382,10 +383,17 @@ esac"#
 *) echo unpushed ;;
 esac"#
         };
+        let remoteless_script = r#"case "$*" in
+*remote.origin.url*) exit 1 ;;
+*porcelain*) ;;
+*) echo local-head ;;
+esac"#;
         let git = make_script(
             tmp.path(),
             "git",
-            if author == "dirty" || author == "unpushed" {
+            if author == "remoteless" {
+                remoteless_script
+            } else if author == "dirty" || author == "unpushed" {
                 git_script
             } else {
                 r#"case "$*" in
@@ -396,7 +404,9 @@ esac"#
 esac"#
             },
         );
-        let (_, decision) = fire(&[
+        let gh_arg = format!("--gh-bin={}", gh.display());
+        let git_arg = format!("--git-bin={}", git.display());
+        let args = [
             "loop-check",
             "--state",
             manifest.to_str().unwrap(),
@@ -406,9 +416,22 @@ esac"#
             tmp.path().to_str().unwrap(),
             "--now",
             "2026-06-05T00:30:00Z",
-            &format!("--gh-bin={}", gh.display()),
-            &format!("--git-bin={}", git.display()),
-        ]);
+            gh_arg.as_str(),
+            git_arg.as_str(),
+        ];
+        let (_, decision) = fire(&args);
+        if author == "dirty" {
+            assert!(decision.message.contains("open no PR"));
+            let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let now_index = args.iter().position(|s| s == "--now").unwrap() + 1;
+            for minute in [32, 34, 36, 38] {
+                args[now_index] = format!("2026-06-05T00:{minute}:00Z");
+                let (_, next) = fire(&args.iter().map(String::as_str).collect::<Vec<_>>());
+                if minute == 38 {
+                    assert_eq!(next.termination_reason.as_deref(), Some("NoProgress"));
+                }
+            }
+        }
         assert_eq!(
             decision.decision == "allow",
             allow,

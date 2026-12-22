@@ -854,6 +854,7 @@ pub(crate) fn decide_with_payload(
     // kind, after the same finding, local-work and probe holds. Batched and
     // plan units keep their own folds. A failed store read or an open node
     // keeps the REST read (fail-open).
+    let mut deferred_local_hold = false;
     if !manifest.batched && !manifest.planned {
         if let Some(node_terminal) = node_done_terminal(
             &cwd,
@@ -892,23 +893,13 @@ pub(crate) fn decide_with_payload(
             let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
             let unshipped_or_dirty = if deferred {
                 local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
-                    || local_output(&["rev-list", "HEAD", "--not", "--remotes"])
-                        .is_none_or(|s| !s.is_empty())
+                    || (!remoteless
+                        && local_output(&["rev-list", "HEAD", "--not", "--remotes"])
+                            .is_none_or(|s| !s.is_empty()))
             } else {
                 unshipped_or_dirty(remoteless, &local_output)
             };
-            if deferred && unshipped_or_dirty {
-                return (
-                    0,
-                    allow_output(
-                        "block",
-                        None,
-                        "node deferred; commit and push this work, open no PR",
-                        0,
-                        None,
-                    ),
-                );
-            }
+            deferred_local_hold = deferred && unshipped_or_dirty;
             let mut shortcut_holds = !held_by_findings && !unshipped_or_dirty;
             if shortcut_holds && !deferred {
                 shortcut_holds = !matches!(
@@ -1023,6 +1014,7 @@ pub(crate) fn decide_with_payload(
     let gh_available = !matches!(gh_probe.as_ref(), Some(GhProbeOutcome::Absent));
 
     if !gh_available
+        && !deferred_local_hold
         && matches!(
             generic,
             crate::delivery_completion::DeliveryCompletion::Inactive
@@ -1424,6 +1416,27 @@ pub(crate) fn decide_with_payload(
         }
         emit("loop_check", row);
     };
+
+    if deferred_local_hold {
+        let message = "node deferred; commit and push this work, open no PR";
+        if backstop_tripped {
+            term_row("NoProgress", message);
+            fire_row(
+                "allow",
+                "backstop",
+                false,
+                serde_json::json!({"pr_state":"none", "ci":"none"}),
+            );
+            return terminal("allow", Some(TerminationReason::NoProgress), message);
+        }
+        fire_row(
+            "block",
+            "deferred-local-work",
+            false,
+            serde_json::json!({"pr_state":"none", "ci":"none"}),
+        );
+        return terminal("block", None, message);
+    }
 
     // Run done() on active generic delivery, intent, backstop, or mute-probe; malformed findings cannot block.
     if generic.is_active()
