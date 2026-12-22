@@ -68,10 +68,6 @@ pub enum OpenError {
     TooOld(#[from] crate::link::ServerTooOld),
 }
 
-fn connect(session: &str, key: SessionKey, from_seq: u64) -> Result<ChatTail, OpenError> {
-    connect_target(&crate::link::Target::local(session), key, from_seq)
-}
-
 fn connect_target(
     target: &crate::link::Target,
     key: SessionKey,
@@ -395,8 +391,12 @@ fn newest_for(harness: &str) -> Option<String> {
 /// `--probe --chat <id|newest>`: stream one claude session from the server,
 /// count its events until no batch comes for `idle`, and print the count.
 pub fn probe(session: &str, key: SessionKey, idle: Duration) -> i32 {
+    probe_target(&crate::link::Target::local(session), key, idle)
+}
+
+pub fn probe_target(target: &crate::link::Target, key: SessionKey, idle: Duration) -> i32 {
     let id = key.session_id.clone();
-    let tail = match connect(session, key, 0) {
+    let tail = match connect_target(target, key, 0) {
         Ok(tail) => tail,
         Err(e) => {
             eprintln!("fno-app: {e}");
