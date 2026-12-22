@@ -991,7 +991,9 @@ fn facet_rows() {
     let mut scoped = board_with(inputs);
     let bar = |b: &BoardView| filter_bar_lines(b, b.body.as_ref().unwrap(), 120);
     let lines = bar(&scoped);
-    assert!(lines.iter().any(|l| l.text.contains("Scope: fno + unscoped")));
+    assert!(lines
+        .iter()
+        .any(|l| l.text.contains("Scope: fno + unscoped")));
     assert!(!lines.iter().any(|l| l.text.contains("Project: any")));
 
     scoped.query.sets.insert("project", vec!["other".into()]);
