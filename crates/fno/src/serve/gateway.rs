@@ -229,7 +229,11 @@ where
                     Ok(Ok(())) => (),
                     _ => {
                         if pairing::now_unix() >= expires_at {
-                            let _ = pairing::refuse(home, &offer);
+                            if let Err(error) = pairing::refuse(home, &offer) {
+                                eprintln!(
+                                    "fno gateway: could not close expired pairing offer: {error}"
+                                );
+                            }
                         }
                         return "pairing ping failed or expired".into();
                     }
@@ -262,7 +266,11 @@ where
                     }
                     _ => {
                         if pairing::now_unix() >= expires_at {
-                            let _ = pairing::refuse(home, &offer);
+                            if let Err(error) = pairing::refuse(home, &offer) {
+                                eprintln!(
+                                    "fno gateway: could not close expired pairing offer: {error}"
+                                );
+                            }
                         }
                         return "pairing expired or changed".into();
                     }

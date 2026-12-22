@@ -78,7 +78,9 @@ struct OpenOffer<'a> {
 
 impl Drop for OpenOffer<'_> {
     fn drop(&mut self) {
-        let _ = pairing::refuse(self.home, self.hash);
+        if let Err(error) = pairing::refuse(self.home, self.hash) {
+            eprintln!("fno config remote: could not close pairing offer: {error}");
+        }
     }
 }
 
@@ -131,7 +133,9 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
             return fail("pairing cancelled");
         }
         if pairing::now_unix() >= ticket.expires_at {
-            let _ = pairing::refuse(home, &ticket.offer);
+            if let Err(error) = pairing::refuse(home, &ticket.offer) {
+                eprintln!("fno config remote: could not close expired pairing offer: {error}");
+            }
             return fail("pairing offer expired");
         }
         let pending = match pairing::with_store(home, |s| {
@@ -156,7 +160,9 @@ pub fn pair(home: &AgentsHome, tailnet: &mut dyn Tailnet, args: &PairArgs) -> i3
             std::thread::spawn(move || {
                 let mut answer = String::new();
                 let result = std::io::stdin().read_line(&mut answer).map(|_| answer);
-                let _ = send.send(result);
+                if send.send(result).is_err() {
+                    return;
+                }
             });
             let yes = loop {
                 if PAIR_INTERRUPTED.load(Ordering::SeqCst)
