@@ -11,17 +11,12 @@ use std::ffi::OsString;
 /// The `config` group's commands.
 const CONFIG: &[(&str, &str)] = &[
     ("accounts", "harness accounts, failover and routing"),
-    ("active-backlog", "print the backlog this project reads"),
     ("doctor", "check the config files and their paths"),
     ("get", "read a config key"),
     ("history", "the config change log"),
-    ("paths", "the resolved state paths"),
     ("plugin", "install and inspect the plugin"),
-    ("plugins", "the project's plugin list"),
     ("project", "the project registry"),
     ("remote", "reach this machine from a paired device"),
-    ("route", "provider route lanes"),
-    ("schema", "the config schema"),
     ("set", "write a config key"),
     ("setup", "the setup wizard"),
     ("unset", "remove a config key"),
@@ -68,6 +63,10 @@ const DOCTOR: &[(&str, &str)] = &[
     ),
     ("observer", "skill evals over recorded sessions"),
     ("reclaim", "reclaim disk from stale state"),
+    (
+        "schema",
+        "the config schema: generate or --check committed files",
+    ),
     ("scratch", "sweep or report scratch files"),
     ("skill-diff", "skill drift between installs"),
     ("stalls", "stalled sessions"),
@@ -268,14 +267,28 @@ pub fn classify(args: &[OsString]) -> Option<String> {
     let help = match rest {
         [] => path != "doctor",
         ["--help" | "-h"] => true,
+        ["--help", "--all"] if path == "config" => true,
         _ => false,
     };
     help.then(|| {
-        render(
+        let mut text = render(
             &format!("Usage: fno {path} <command> [args]"),
             rows,
             &format!("Run fno {path} <command> --help for a command's own help.\n"),
-        )
+        );
+        if path == "config" {
+            text.push_str("Run fno config --help --all for the moved spellings.\n");
+            if rest.contains(&"--all") {
+                text.push_str("\nMoved spellings:\n");
+                for (old, new) in crate::command_names::moved_rows()
+                    .into_iter()
+                    .filter(|(old, _)| old.starts_with("config "))
+                {
+                    text.push_str(&format!("  fno {old} -> fno {new}\n"));
+                }
+            }
+        }
+        text
     })
 }
 

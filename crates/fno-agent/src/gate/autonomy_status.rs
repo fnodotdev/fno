@@ -323,6 +323,10 @@ fn format_table(rows: &[SpawnerStatus]) -> String {
 /// exits 0 (AC9-ERR): a read, never a gate. Even a repo with no fno config at
 /// all prints every spawner's fail-safe default rather than raising.
 pub fn run(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("usage: fno agent admit autonomy status [--project-root P] [--json|-J]");
+        return 0;
+    }
     if args.is_empty() || args[0] != "status" {
         eprintln!("usage: fno-agent autonomy status [--project-root P] [--json|-J]");
         return 2;

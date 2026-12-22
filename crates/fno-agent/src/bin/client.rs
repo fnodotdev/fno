@@ -463,23 +463,13 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
             .get(1)
             .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
         || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
-    let nested_overlay = command == "spawn-overlay"
-        && (args.get(1).is_some_and(|arg| arg == "accounts")
-            && args.get(2).is_some_and(|arg| {
-                matches!(arg.as_str(), "show" | "combos" | "--help" | "-h")
-                    || (arg == "benchmarks"
-                        && args.len() == 5
-                        && args
-                            .get(3)
-                            .is_some_and(|a| matches!(a.as_str(), "refresh" | "show" | "tiers")))
-                    || (args.len() == 4
-                        && !matches!(
-                            arg.as_str(),
-                            "state" | "switch" | "error-class" | "claude-dirs"
-                        ))
-            })
-            || args.get(1).is_some_and(|arg| arg == "plugins"));
-    if !status_leaf && !nested_overlay && args.get(1..).is_some_and(is_help_request) {
+    let nested_overlay_op = command == "spawn-overlay"
+        && args.get(1).is_some_and(|op| {
+            fno_agent::spawn::spawn_overlay::NESTED_OPS
+                .iter()
+                .any(|(name, _)| op.as_str() == *name)
+        });
+    if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {

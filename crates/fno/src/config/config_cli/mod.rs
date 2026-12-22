@@ -40,7 +40,6 @@ pub enum Door {
     Remote(Vec<OsString>),
     ActiveBacklog(Vec<OsString>),
     PluginInstall(Vec<OsString>),
-    PluginGroup(Vec<OsString>),
     Doctor(Vec<OsString>),
     Set(Vec<OsString>),
     /// `unset` and its `rm` alias; the command names the usage line.
@@ -57,7 +56,6 @@ pub fn run(door: Door) -> i32 {
         Door::Remote(rest) => crate::remote::run(&rest),
         Door::ActiveBacklog(rest) => leaves::run_active_backlog(&rest),
         Door::PluginInstall(rest) => plugin_install::run(&rest),
-        Door::PluginGroup(rest) => plugin_install::run_group(&rest),
         Door::Doctor(rest) => crate::config_doctor::run(&rest),
         Door::Set(rest) => write::set::run(&rest),
         Door::Unset(command, rest) => write::unset::run(command, &rest),
@@ -78,7 +76,7 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
             // `config_defaults::classify`; reaching here means the argv is
             // the plain read, whatever flags ride along.
             let _ = rest;
-            Some(Door::Get(args[2..].to_vec()))
+            Some(Door::Get(args.get(2..).unwrap_or_default().to_vec()))
         }
         ["config", "history", rest @ ..] => Some(Door::History(
             rest.iter().map(|w| OsString::from(*w)).collect(),
@@ -92,17 +90,22 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
         ["config", "remote", rest @ ..] => Some(Door::Remote(
             rest.iter().map(|w| OsString::from(*w)).collect(),
         )),
-        ["config", "active-backlog", ..] => Some(Door::ActiveBacklog(
+        ["backlog", "active", ..] => Some(Door::ActiveBacklog(
             args.get(2..).unwrap_or_default().to_vec(),
         )),
-        ["config", "plugin", "install", ..] => Some(Door::PluginInstall(args[3..].to_vec())),
-        ["config", "plugin", rest @ ..] => Some(Door::PluginGroup(
-            rest.iter().map(|w| OsString::from(*w)).collect(),
+        ["config", "plugin", "install", ..]
+            if plugin_install::is_dev_install(args.get(3..).unwrap_or_default()) =>
+        {
+            Some(Door::PluginInstall(
+                args.get(3..).unwrap_or_default().to_vec(),
+            ))
+        }
+        ["config", "doctor", ..] => Some(Door::Doctor(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "set", ..] => Some(Door::Set(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "unset", ..] => Some(Door::Unset(
+            "unset",
+            args.get(2..).unwrap_or_default().to_vec(),
         )),
-        ["config", "doctor", ..] => Some(Door::Doctor(args[2..].to_vec())),
-        ["config", "set", ..] => Some(Door::Set(args[2..].to_vec())),
-        ["config", "unset", ..] => Some(Door::Unset("unset", args[2..].to_vec())),
-        ["config", "rm", ..] => Some(Door::Unset("rm", args[2..].to_vec())),
         _ => None,
     }
 }
@@ -795,7 +798,7 @@ mod tests {
             Some(Door::Remote(rest)) if rest == os(&["sinks", "--json"])
         ));
         assert!(matches!(
-            classify(&os(&["config", "active-backlog", "-h"])),
+            classify(&os(&["backlog", "active", "-h"])),
             Some(Door::ActiveBacklog(_))
         ));
         assert!(matches!(
@@ -820,10 +823,7 @@ mod tests {
             classify(&os(&["config", "set", "a.b", "1"])),
             Some(Door::Set(_))
         ));
-        assert!(matches!(
-            classify(&os(&["config", "rm", "a.b"])),
-            Some(Door::Unset("rm", _))
-        ));
+        assert!(classify(&os(&["config", "rm", "a.b"])).is_none());
         // The bare group and unknown leaves forward.
         assert_eq!(classify(&os(&["config"])), None);
         assert_eq!(classify(&os(&["config", "no-such-leaf"])), None);

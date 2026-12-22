@@ -19,6 +19,7 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .env("HOME", state.path())
         .env("FNO_HOME", state.path())
         .env("FNO_AGENT_HOME", state.path().join("agents"))
+        .env("FNO_STATE_DIR", state.path().join("state"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
         .env("GH_CONFIG_DIR", state.path().join("gh"))
         .env_remove("GH_TOKEN")
@@ -294,6 +295,68 @@ fn fno_tsv_rows_answer_help() {
         "advertised help failures:\n{}",
         failures.join("\n")
     );
+    let menu = run(bin, &["config", "--help"]);
+    assert!(menu.status.success());
+    let menu = String::from_utf8_lossy(&menu.stdout);
+    let commands: Vec<&str> = menu
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(commands.len(), 10, "{menu}");
+    let mut paths: Vec<Vec<&str>> = commands
+        .iter()
+        .map(|command| vec!["config", *command, "--help"])
+        .collect();
+    paths.extend([
+        vec!["doctor", "observer", "--help"],
+        vec!["agent", "admit", "autonomy", "--help"],
+    ]);
+    for args in paths {
+        let out = run(bin, &args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fno {} must exit 0",
+            args.join(" ")
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!(
+                "fno {}",
+                args.get(..args.len().saturating_sub(1))
+                    .unwrap_or_default()
+                    .join(" ")
+            )),
+            "wrong help for {}: {stdout}",
+            args.join(" ")
+        );
+        assert!(
+            !stdout.contains("fno agent overlay"),
+            "overlay help leaked for {}",
+            args.join(" ")
+        );
+    }
+    for (old, new) in fno::command_names::moved_rows() {
+        let mut old_args: Vec<&str> = old.split_whitespace().collect();
+        old_args.push("--help");
+        let mut new_args: Vec<&str> = new.split_whitespace().collect();
+        new_args.push("--help");
+        let before = run(bin, &old_args);
+        let after = run(bin, &new_args);
+        assert_eq!(before.status.code(), after.status.code(), "{old} -> {new}");
+        assert_eq!(before.stdout, after.stdout, "{old} -> {new}");
+        let notice =
+            format!("fno {old} is now fno {new}; the old spelling goes after one release.\n");
+        assert_eq!(
+            String::from_utf8_lossy(&before.stderr),
+            format!("{notice}{}", String::from_utf8_lossy(&after.stderr)),
+            "{old}"
+        );
+    }
+    let bad = run(bin, &["config", "paths", "bogus"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("fno config doctor --paths"));
 }
 
 /// The transcript door's own command table, walked against the real binary:

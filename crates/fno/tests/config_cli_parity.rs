@@ -227,19 +227,19 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "backlog_empty_object",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_empty",
         },
         Case {
             name: "backlog_rows",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_rows",
         },
         Case {
             name: "backlog_list_shape",
-            argv: &["config", "active-backlog"],
+            argv: &["backlog", "active"],
             env: FAKE_BIN,
             fixture: "fake_agents_list",
         },
@@ -459,8 +459,8 @@ fn leaf_help_answers_natively() {
             "Usage: fno config build-dir [OPTIONS]",
         ),
         (
-            &["config", "active-backlog", "--help"][..],
-            "Usage: fno config active-backlog [OPTIONS]",
+            &["backlog", "active", "--help"][..],
+            "Usage: fno backlog active [OPTIONS]",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_fno"))

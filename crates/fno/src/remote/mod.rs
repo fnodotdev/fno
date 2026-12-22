@@ -16,6 +16,7 @@ use fno_agent::paths::AgentsHome;
 #[derive(Parser)]
 #[command(
     name = "fno config remote",
+    bin_name = "fno config remote",
     about = "Reach this machine from a paired device on your tailnet."
 )]
 struct Cli {

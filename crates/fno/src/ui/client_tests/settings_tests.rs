@@ -274,12 +274,12 @@ fn mods_tab_lists_switches_and_names_a_failed_read() {
     v.mods.confirm = None;
 
     v.mods.installed = Some(parse_installed(Err(ReadFailed(
-        "`fno config plugins ls --json` exited 1".into(),
+        "`fno config plugin ls --json` exited 1".into(),
     ))));
     let (rows, actions) = v.settings_rows_for(SettingsTab::Mods);
     let text = format!("{rows:?}");
     assert!(
-        text.contains("`fno config plugins ls --json` exited 1"),
+        text.contains("`fno config plugin ls --json` exited 1"),
         "{text}"
     );
     assert!(!actions

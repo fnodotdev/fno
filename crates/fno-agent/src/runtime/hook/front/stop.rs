@@ -1162,7 +1162,7 @@ fn sweep_latches(dir: &Path) {
     }
 }
 
-/// The live state root (`fno config paths shell-stub`'s STATE_DIR), or
+/// The live state root (`fno config doctor --paths shell-stub`'s STATE_DIR), or
 /// `$HOME/.fno` when it cannot be resolved.
 fn state_dir(cwd: &Path) -> PathBuf {
     crate::paths_cli::state_dir_absolute(cwd)

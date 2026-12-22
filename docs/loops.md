@@ -10,7 +10,7 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `watchdog` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno agent loops table` |
 | `pr_watch_merge` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
 | `pr_watch_sweep` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
-| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno config active-backlog` |
+| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno backlog active` |
 | `auto_continue` | `session` | 1800 | always | `control_plane_tick` | `fno agent loops table` |
 | `notify_watch` | `launchd:sh.fno.pr-watcher` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `stop_hook` | `hook:target-stop-hook` | 0 | always | `control_plane_tick` | `fno agent loops table` |
@@ -66,7 +66,7 @@ Start: launchd:sh.fno.pr-watcher fires, every 600s. End: a `control_plane_tick` 
 
 ### active_backlog
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno config active-backlog`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno backlog active`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
 
 ### auto_continue
 

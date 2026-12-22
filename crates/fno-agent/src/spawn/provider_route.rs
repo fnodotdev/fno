@@ -94,7 +94,7 @@ impl TierAlias {
 }
 
 /// WHERE a provider's key resolved, never the key value itself: the
-/// `fno config route ls` key column.
+/// `fno config accounts route ls` key column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySource {
     /// The env-var name or file path that yielded a key, `None` when missing.

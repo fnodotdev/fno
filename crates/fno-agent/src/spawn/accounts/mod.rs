@@ -50,9 +50,20 @@ pub mod use_switch;
 pub mod window;
 pub mod writer;
 
-const USAGE: &str = "usage: fno-agent spawn-overlay accounts show <id> [--print-binding]\n       fno-agent spawn-overlay accounts add <id> -H <harness> -a <auth> [OPTIONS]\n       fno-agent spawn-overlay accounts doctor [--json]\n       fno-agent spawn-overlay accounts list [--json]\n       fno-agent spawn-overlay accounts reconcile-slot [<harness>]\n       fno-agent spawn-overlay accounts register <id> [-H <harness>] [--config-dir <path>] [OPTIONS]\n       fno-agent spawn-overlay accounts remove <id> [--force] [--scope global|project]\n       fno-agent spawn-overlay accounts usage [--refresh] [--logins] [--json]\n       fno-agent spawn-overlay accounts pick [--combo <name>] [--exclude <id>]... [--json] [--print-env] [--if-armed]\n       fno-agent spawn-overlay accounts use <id> [--scope project|global]\n       fno-agent spawn-overlay accounts combos <add|list|remove|test|use|update> [ARGS]\n       fno-agent spawn-overlay accounts window [--json] [--warn-seconds N]\n       fno-agent spawn-overlay accounts required-bot-check [--json]\n       fno-agent spawn-overlay accounts switch  (a JSON payload on stdin)\n       fno-agent spawn-overlay accounts test <id> [--smoke]\n       fno-agent spawn-overlay accounts benchmarks <refresh|show|tiers>\n       fno-agent spawn-overlay accounts state <op>  (a JSON payload on stdin)\n       fno-agent spawn-overlay accounts error-class  (a JSON payload on stdin)\n       fno-agent spawn-overlay accounts claude-dirs";
+const USAGE: &str = "usage: fno config accounts show <id> [--print-binding]\n       fno config accounts add <id> -H <harness> -a <auth> [OPTIONS]\n       fno config accounts doctor [--json]\n       fno config accounts list [--json]\n       fno config accounts reconcile-slot [<harness>]\n       fno config accounts register <id> [-H <harness>] [--config-dir <path>] [OPTIONS]\n       fno config accounts remove <id> [--force] [--scope global|project]\n       fno config accounts usage [--refresh] [--logins] [--json]\n       fno config accounts pick [--combo <name>] [--exclude <id>]... [--json] [--print-env] [--if-armed]\n       fno config accounts use <id> [--scope project|global]\n       fno config accounts combos <add|list|remove|test|use|update> [ARGS]\n       fno config accounts route <ls|set|unset|env|inventory|init|settings>\n       fno config accounts required-bot-check [--json]\n       fno config accounts switch  (a JSON payload on stdin)\n       fno config accounts test <id> [--smoke]\n       fno config accounts benchmarks <refresh|show|tiers>\n       fno config accounts state <op>  (a JSON payload on stdin)\n       fno config accounts error-class  (a JSON payload on stdin)\n       fno config accounts claude-dirs";
 
 pub fn run(args: &[String]) -> i32 {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("state" | "switch" | "error-class" | "claude-dirs")
+    ) && args.iter().any(|arg| arg == "--help" || arg == "-h")
+    {
+        println!(
+            "usage: fno config accounts {} (JSON on stdin where required)",
+            args.first().map(String::as_str).unwrap_or_default()
+        );
+        return 0;
+    }
     match args.first().map(String::as_str) {
         Some("show") => show::run(&args[1..]),
         Some("add") => add::run(&args[1..]),
@@ -68,16 +79,12 @@ pub fn run(args: &[String]) -> i32 {
         Some("use") => use_switch::run(&args[1..]),
         Some("switch") => use_switch::run_switch(&args[1..]),
         Some("combos") => combos::run(&args[1..]),
-        Some("window") => window::run(&args[1..]),
         Some("benchmarks") => benchmarks::run(&args[1..]),
         Some("required-bot-check") => required_bot::run(&args[1..]),
         Some("error-class") => error_class_door(),
         Some("claude-dirs") => claude_dirs_door(),
         Some("-h" | "--help") => {
-            println!(
-                "{}",
-                USAGE.replace("fno-agent spawn-overlay accounts", "fno config accounts")
-            );
+            println!("{USAGE}");
             0
         }
         Some(other) => {
