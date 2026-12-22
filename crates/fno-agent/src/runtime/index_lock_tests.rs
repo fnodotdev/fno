@@ -82,6 +82,7 @@ fn git_resolves_a_separate_directory_and_lsof_keeps_an_open_lock() {
     )
     .unwrap();
     assert!(result.status.success());
+    assert_eq!(canonical_root(&repo), Some(repo.canonicalize().unwrap()));
     let lock = lock_path(&repo).unwrap();
     assert_eq!(lock, gitdir.canonicalize().unwrap().join("index.lock"));
     let file = fs::File::create(&lock).unwrap();

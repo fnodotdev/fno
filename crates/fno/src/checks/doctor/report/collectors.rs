@@ -737,12 +737,8 @@ fn canonical_repo_root() -> PathBuf {
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(gitdir) = crate::git_paths::common_dir(&cwd) {
-        if let Some(parent) = gitdir.parent() {
-            if !parent.as_os_str().is_empty() {
-                return parent.to_path_buf();
-            }
-        }
+    if let Some(root) = fno_agent::runtime::index_lock::canonical_root(&cwd) {
+        return root;
     }
     cwd
 }

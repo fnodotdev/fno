@@ -46,6 +46,19 @@ fn eligible(s: &Snapshot) -> bool {
     s.len == 0 && s.modified.elapsed().is_ok_and(|age| age >= MIN_AGE)
 }
 
+pub fn canonical_root(repo: &Path) -> Option<PathBuf> {
+    if let Some(root) = crate::paths::canonical_repo_root(repo) {
+        return Some(root);
+    }
+    let lock = lock_path(repo)?;
+    // A separate git directory has no commondir marker. Linked worktrees
+    // must resolve through their canonical root, never through this fallback.
+    if lock.parent()?.join("commondir").try_exists().ok()? {
+        return None;
+    }
+    crate::paths::worktree_toplevel(repo)
+}
+
 pub fn lock_path(repo: &Path) -> Option<PathBuf> {
     let out = crate::loopcheck::bounded_read_unadmitted(
         "git".as_ref(),
