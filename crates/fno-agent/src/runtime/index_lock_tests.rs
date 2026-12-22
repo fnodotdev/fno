@@ -80,8 +80,12 @@ fn git_resolves_a_separate_directory_and_lsof_keeps_an_open_lock() {
         "index-lock-test",
         Duration::from_secs(10),
     )
-    .unwrap();
-    assert!(result.status.success());
+    .unwrap_or_else(|_| panic!("git init probe did not complete"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr_tail)
+    );
     assert_eq!(canonical_root(&repo), Some(repo.canonicalize().unwrap()));
     let lock = lock_path(&repo).unwrap();
     assert_eq!(lock, gitdir.canonicalize().unwrap().join("index.lock"));
