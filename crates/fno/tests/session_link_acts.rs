@@ -254,8 +254,8 @@ async fn answer_refused() {
 #[tokio::test]
 async fn answer_allowed() {
     let w = World::new("act-answer");
-    let registry = serde_json::json!({"schema_version":6,"agents":[{"name":"worker","harness":"claude","harness_session_id":"s1","cwd":"/repo/fno","status":"live","mux":{"session":"main","pane_id":"%1"}}]});
-    std::fs::write(w.home.registry_json(), registry.to_string()).unwrap();
+    let registry = serde_json::json!({"schema_version":6,"agents":[{"name":"worker","harness":"claude","harness_session_id":"s1","cwd":"/repo/fno","status":"live","mux":{"session":"main","pane_id":1}}]});
+    fno_agent::registry_store::replace_document(&w.home.registry_json(), registry);
     let path = w.scratch.0.join("questions.jsonl");
     for (id, subject) in [
         ("q-act", "choose"),
@@ -274,12 +274,16 @@ async fn answer_allowed() {
         },
     };
     let reply = ch.act(&req).await.unwrap();
-    assert!(matches!(
-        &reply,
-        ActReply::Done {
-            receipt: ActReceipt::Answered(_)
-        }
-    ));
+    assert!(
+        matches!(
+            &reply,
+            ActReply::Done {
+                receipt: ActReceipt::Answered(_)
+            }
+        ),
+        "reply: {reply:?}\ngateway: {}",
+        std::fs::read_to_string(w.scratch.0.join("gateway.log")).unwrap()
+    );
     let denied = ch
         .act(&ActRequest {
             id: "permission-1".into(),
@@ -312,7 +316,10 @@ async fn answer_allowed() {
     assert_eq!(row.data.option, 2);
     let close = serde_json::json!({"ts":"2026-12-22T00:01:00Z","type":"operator_question_closed","source":"test","data":{"question_id":"q-act","answer":"b"}});
     fno_agent::event_store::append_envelope(&path, &close.to_string(), None).unwrap();
-    std::fs::remove_file(w.home.registry_json()).unwrap();
+    fno_agent::registry_store::replace_document(
+        &w.home.registry_json(),
+        serde_json::json!({"schema_version":6,"agents":[]}),
+    );
     drop(ch);
     let mut ch = w.open(&d).await;
     assert_eq!(ch.act(&req).await.unwrap(), reply);
