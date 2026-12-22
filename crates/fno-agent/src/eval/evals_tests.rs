@@ -65,7 +65,7 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
     );
     assert_eq!(
         super::daemon_repo_root_from(None, Some(workspace.clone())),
-        Ok(workspace)
+        Ok(workspace.clone())
     );
     assert_eq!(
         super::daemon_repo_root_from(None, None),
@@ -85,5 +85,10 @@ fn daemon_repo_root_ignores_a_cwd_outside_every_repo() {
         output.status.success(),
         "outside-repo child failed: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "outside-repo child did not run the test: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
