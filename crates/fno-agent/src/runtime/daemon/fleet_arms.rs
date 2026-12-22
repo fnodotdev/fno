@@ -527,7 +527,9 @@ impl FleetArms {
         if warm.admit("arm_watch") && crate::runtime::arm_pass::admit_on("arm_watch", &ctx.home) {
             crate::arm_watch::maybe_tick(&self.arm_watch, ctx.home.clone());
         }
-        crate::runtime::schedule_fire::maybe_tick(&self.schedule_fire, ctx.home.clone());
+        if crate::runtime::arm_pass::admit_on("schedule_fire", &ctx.home) {
+            crate::runtime::schedule_fire::maybe_tick(&self.schedule_fire, ctx.home.clone());
+        }
         if warm.admit("provider_cap_commands")
             && crate::runtime::arm_pass::admit_on("provider_cap_commands", &ctx.home)
         {
@@ -590,7 +592,9 @@ impl FleetArms {
         }
         // The cargo build marks: every 5s the doors are read once and the
         // per-session sidecars the mux rows paint from are rewritten.
-        crate::build_marks::maybe_tick(&self.build_marks);
+        if crate::runtime::arm_pass::admit_on("build_marks", &ctx.home) {
+            crate::build_marks::maybe_tick(&self.build_marks);
+        }
         // Every claimed node has a live run, a wait or a recovery task.
         if warm.admit("node_liveness")
             && crate::runtime::arm_pass::admit_on("node_liveness", &ctx.home)
@@ -689,7 +693,9 @@ impl FleetArms {
         // With a shared primary set, renew this machine's dispatch leases.
         crate::lease_heartbeat::maybe_tick(&self.lease_heartbeat);
         // With the backlog shared, keep this machine's replica fresh.
-        crate::backlog_share::maybe_tick(&self.backlog_share);
+        if crate::runtime::arm_pass::admit_on("backlog_share", &ctx.home) {
+            crate::backlog_share::maybe_tick(&self.backlog_share);
+        }
         // With a shared primary set, pull cross-host mail rows, drain the
         // send-side outbox, and expire rows past their TTL.
         crate::mail_arm::maybe_tick(&self.mail);

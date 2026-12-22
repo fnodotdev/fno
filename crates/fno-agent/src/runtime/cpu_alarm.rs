@@ -118,15 +118,18 @@ pub(crate) fn notify(org: &serde_json::Value) {
     }
     #[derive(serde::Deserialize)]
     struct Role {
-        scope: String,
+        scope: Option<String>,
     }
     let Ok(org) = serde_json::from_value::<Org>(org.clone()) else {
         return;
     };
     for role in org.roles {
+        let Some(scope) = role.scope else {
+            continue;
+        };
         let pending = {
             let alarm = state().lock().unwrap_or_else(|e| e.into_inner());
-            if alarm.episode.mailed.contains(&role.scope) {
+            if alarm.episode.mailed.contains(&scope) {
                 None
             } else {
                 alarm.body.clone().zip(alarm.episode.since)
@@ -135,10 +138,10 @@ pub(crate) fn notify(org: &serde_json::Value) {
         let Some((body, since)) = pending else {
             continue;
         };
-        if crate::lead_mail::send("fno/cpu-alarm", &role.scope, &body).is_ok() {
+        if crate::lead_mail::send("fno/cpu-alarm", &scope, &body).is_ok() {
             let mut alarm = state().lock().unwrap_or_else(|e| e.into_inner());
             if alarm.episode.since == Some(since) {
-                alarm.episode.mailed.insert(role.scope);
+                alarm.episode.mailed.insert(scope);
             }
         }
     }

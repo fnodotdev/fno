@@ -188,8 +188,12 @@ pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> b
     false
 }
 
+fn deadline_protected(name: &str) -> bool {
+    matches!(name, "lead_wake" | "lead_settle" | "mail_arm" | "arm_watch")
+}
+
 pub(crate) fn admit(name: &'static str) -> bool {
-    if matches!(name, "lead_wake" | "lead_settle" | "mail_arm" | "arm_watch") {
+    if deadline_protected(name) {
         return true;
     }
     if lane(name) == Lane::Wake {
@@ -213,7 +217,7 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
     let rows = rows();
     let background: Vec<_> = rows
         .iter()
-        .filter(|row| lane(row.name) != Lane::Wake)
+        .filter(|row| lane(row.name) != Lane::Wake && !deadline_protected(row.name))
         .collect();
     let demands: Vec<_> = background
         .iter()
@@ -222,7 +226,7 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
     let allocation = shares(&demands, background_budget());
     let mut slowed: Vec<_> = rows
         .iter()
-        .filter(|row| lane(row.name) == Lane::Wake && !matches!(row.name, "lead_wake" | "mail_arm"))
+        .filter(|row| lane(row.name) == Lane::Wake && !deadline_protected(row.name))
         .filter_map(|row| {
             let gap = wake_gap(row.interval, row.cost_ns);
             (gap > row.interval).then_some((row.name, row.interval, gap))
@@ -496,6 +500,7 @@ mod tests {
                 launches: std::sync::atomic::AtomicU64::new(100),
             });
             assert!(admit(name), "{name} must retain its deadline");
+            assert!(!gaps().iter().any(|(slowed, _, _)| *slowed == name));
         }
     }
 
