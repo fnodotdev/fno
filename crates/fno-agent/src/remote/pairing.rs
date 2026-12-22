@@ -232,7 +232,7 @@ pub struct Offer {
     #[serde(default)]
     pub pending: Option<Pending>,
     #[serde(default)]
-    pub approved: Option<String>,
+    pub approved: Option<(String, u8)>,
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_at: Option<u64>,
@@ -538,7 +538,7 @@ pub fn confirm(home: &AgentsHome, hash: &str, id: &str, code: &str) -> Result<bo
                 device.paired_at = old.paired_at;
                 device.last_seen_at = old.last_seen_at;
             }
-            offer.approved = Some(id.to_string());
+            offer.approved = Some((id.to_string(), pending.attempts));
             offer.pending = None;
             offer.used_at = Some(now_unix());
             if let Some(old) = store.devices.iter_mut().find(|d| d.id == id) {

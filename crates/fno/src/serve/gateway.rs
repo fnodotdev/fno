@@ -248,7 +248,11 @@ where
                     {
                         ()
                     }
-                    Ok(Some(row)) if row.approved.as_deref() == Some(device.as_str()) => {
+                    Ok(Some(row))
+                        if row.approved.as_ref().is_some_and(|(id, approved_attempt)| {
+                            id == &device && *approved_attempt == attempt
+                        }) =>
+                    {
                         match pairing::live_device(home, &device, pairing::now_unix())
                             .filter(|d| d.confirmed)
                         {
