@@ -48,9 +48,23 @@ pub fn daemon_tick(home: &AgentsHome, now: i64) {
 
 /// Sweep the question journals against the graph on a fixed cadence.
 pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, now: i64) -> usize {
+    let repo = match crate::evals::daemon_repo_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("question sweep: {error}");
+            return 0;
+        }
+    };
     let stamp = || std::fs::read_to_string(home.root().join("question-sweep.stamp")).ok();
     let before = stamp();
-    let closed = question_sweep_in(home, emitter, now, &read_facts_with_prs, &LIVE_LADDER);
+    let closed = question_sweep_in_at(
+        home,
+        emitter,
+        now,
+        &repo,
+        &read_facts_with_prs,
+        &LIVE_LADDER,
+    );
     // A decision that expired with its node loses its reach copies on the
     // hourly pass (the stamp moved), since no door write marks that moment.
     if stamp() != before {
@@ -485,6 +499,18 @@ pub(crate) fn question_sweep_in(
     read: &dyn Fn(&Path, &AgentsHome) -> RungFacts,
     ladder: &LadderDoors,
 ) -> usize {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    question_sweep_in_at(home, emitter, now, &cwd, read, ladder)
+}
+
+fn question_sweep_in_at(
+    home: &AgentsHome,
+    emitter: &crate::events::EventEmitter,
+    now: i64,
+    cwd: &Path,
+    read: &dyn Fn(&Path, &AgentsHome) -> RungFacts,
+    ladder: &LadderDoors,
+) -> usize {
     let stamp = home.root().join("question-sweep.stamp");
     let last = std::fs::read_to_string(&stamp)
         .ok()
@@ -493,8 +519,7 @@ pub(crate) fn question_sweep_in(
     if now.saturating_sub(last) < QUESTION_SWEEP_INTERVAL_SECS {
         return 0;
     }
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let facts = read(&cwd, home);
+    let facts = read(cwd, home);
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);
     let legacy_ids = crate::fleet_task::legacy_question_ids(&facts.raw);
