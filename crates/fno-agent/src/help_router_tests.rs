@@ -797,7 +797,8 @@ fn a_deferred_nodes_help_arms_no_route() {
     crate::graph_store::seed_rows(
         &graph,
         &[serde_json::json!({
-            "id":"x-park", "title":"parked", "status":"deferred",
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "priority":"p2",
             "deferred_at":"2026-06-05T00:00:00Z", "deferred_reason":"waiting"
         })],
     )

@@ -1425,15 +1425,15 @@ pub(crate) fn decide_with_payload(
                 "allow",
                 "backstop",
                 false,
-                serde_json::json!({"pr_state":"none", "ci":"none"}),
+                serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
             );
             return terminal("allow", Some(TerminationReason::NoProgress), message);
         }
         fire_row(
             "block",
-            "deferred-local-work",
+            "none",
             false,
-            serde_json::json!({"pr_state":"none", "ci":"none"}),
+            serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
         );
         return terminal("block", None, message);
     }
