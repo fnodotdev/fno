@@ -962,7 +962,8 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
         .unwrap()
         .join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
-    std::fs::write(sessions.join(format!("rollout-{sid}.jsonl")), format!("{}\n",
+    std::fs::write(sessions.join(format!("rollout-{sid}.jsonl")), format!("{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":sid,"cwd":"/tmp"}}),
         json!({"type":"response_item","timestamp":chrono::Utc::now().to_rfc3339(),
             "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"keep working here"}]}})
     )).unwrap();
