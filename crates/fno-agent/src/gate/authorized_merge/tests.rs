@@ -21,6 +21,7 @@ struct Fake {
     facts_error: Option<String>,
     /// Answer for the binding probe alone; `None` (the default) reads Clear.
     node_binding: Option<ProbeOutcome>,
+    binding_graph: Option<PathBuf>,
     dispatch_hold: Option<ProbeOutcome>,
     outside_pr: Option<ProbeOutcome>,
     pr_hold: Option<ProbeOutcome>,
@@ -279,7 +280,13 @@ impl Probes for Fake {
             _ => Ok(main),
         }
     }
-    fn node_binding(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+    fn node_binding(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        if let Some(graph) = &self.binding_graph {
+            return match node_binding_entries(graph, facts) {
+                Some(rows) => node_binding_from_entries(cwd, &rows, facts),
+                None => ProbeOutcome::Inconclusive("graph unreadable".into()),
+            };
+        }
         self.node_binding.clone().unwrap_or(ProbeOutcome::Clear)
     }
     fn dispatch_hold(&self, _cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
@@ -908,6 +915,45 @@ fn a_self_held_slot_retests_the_base_at_most_once_then_merges_on_the_next_settle
         "a second settle must not retest the base again: {:?}",
         fake.gh_calls.borrow()
     );
+}
+
+#[test]
+fn merge_authorization_ignores_a_warm_advisory_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.db");
+    crate::graph_store::seed_rows(&graph, &[]).unwrap();
+    crate::gc_sweep::graph_snapshot::advisory(|| {
+        assert!(node_projection(&graph).unwrap().is_empty());
+    });
+    crate::graph_store::seed_rows(
+        &graph,
+        &[json!({
+            "id": "x-bbbb", "cwd": "/tmp", "project": "fno",
+            "type": "feature", "status": "ready", "title": "node", "slug": "node"
+        })],
+    )
+    .unwrap();
+    let fake = Fake {
+        binding_graph: Some(graph),
+        ..clean()
+    };
+    let req = request(Effect::Merge);
+    let refused = crate::gc_sweep::graph_snapshot::advisory(|| run(&fake, &req));
+    assert_eq!(refused.word(), "refused", "{refused:?}");
+    assert!(refused.detail().contains("closure-trailer"), "{refused:?}");
+    assert!(fake
+        .gh_calls
+        .borrow()
+        .iter()
+        .all(|args| { args.get(1).map(String::as_str) != Some("merge") }));
+    let mut bound = open_facts();
+    bound.body = Some("Backlog-Closure: x-bbbb\n".into());
+    let bound_fake = Fake {
+        facts: Some(bound),
+        ..fake
+    };
+    let allowed = crate::gc_sweep::graph_snapshot::advisory(|| run(&bound_fake, &req));
+    assert_eq!(allowed.word(), "merged", "{allowed:?}");
 }
 
 #[test]
