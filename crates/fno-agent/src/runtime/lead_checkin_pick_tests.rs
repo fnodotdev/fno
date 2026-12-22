@@ -230,7 +230,9 @@ fn premise_warning_reaches_pick_and_offer_lines() {
     let row = json!({"id": "old", "title": "old bug", "created_at": "2020-01-01T00:00:00Z"});
     let data = serde_json::from_value(json!({"pick_node": "old", "pick_line": "pick: start old"}))
         .unwrap();
-    assert!(titled_lines(&data, Ok(&[row]))[0].contains("verify the premise before spawn"));
+    assert!(titled_lines(&data, Ok(&[row]))
+        .first()
+        .is_some_and(|line| line.contains("verify the premise before spawn")));
     let lines = crate::lead_checkin_blueprint::render_lines(&json!({"offers": [{
         "id": "old", "command": "/target", "premise_warning": "filed 43d ago; verify the premise before spawn"
     }]}));
