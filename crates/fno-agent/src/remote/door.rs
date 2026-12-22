@@ -8,7 +8,7 @@
 //! The door never binds a non-loopback address and never starts a daemon.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,10 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 
 use super::allow;
-use super::channel::{self, Keypair, Rejection};
-use super::pairing::{self, now_unix};
+use super::audit::{self, Entry};
+use super::channel::{self, Keypair};
+use super::grant::{self, Capability, GrantRefusal, Target};
+use super::pairing::{self, now_unix, Device, Transport};
 use crate::client::{self, ClientError};
 use crate::paths::AgentsHome;
 use crate::protocol::{ErrorCode, Request, Response};
@@ -25,18 +27,22 @@ use crate::protocol::{ErrorCode, Request, Response};
 /// The door's port when none is given: next to the attention door's 8724.
 pub const DEFAULT_PORT: u16 = 8725;
 /// A handshake that does not finish in this long is dropped.
-const HANDSHAKE_BOUND: Duration = Duration::from_secs(10);
+pub const HANDSHAKE_BOUND: Duration = Duration::from_secs(10);
 /// A session with no request for this long is closed. The phone polls
 /// every 2 s while open, so this only reaps a backgrounded app.
-const SESSION_IDLE: Duration = Duration::from_secs(120);
-/// How often the status file is rewritten.
-const BEAT: Duration = Duration::from_secs(60);
+pub const SESSION_IDLE: Duration = Duration::from_secs(120);
+/// How often a listener rewrites its status file.
+pub const BEAT: Duration = Duration::from_secs(60);
+/// The door's `state` word while it runs.
+const STATE: &str = "listening";
 /// The message prefix a client reads as "the daemon is down".
 pub const DAEMON_DOWN: &str = "daemon_down";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DoorError {
-    #[error("refusing to bind {0}: the door binds loopback only; tailscale serve exposes it")]
+    #[error(
+        "refusing to bind {0}: a remote listener binds loopback only; tailscale serve exposes it"
+    )]
     NotLoopback(SocketAddr),
     #[error("bind {0}: {1}")]
     Bind(SocketAddr, std::io::Error),
@@ -49,7 +55,12 @@ pub fn status_path(home: &AgentsHome) -> PathBuf {
     home.remote_dir().join("door-status.json")
 }
 
-/// What `door-status.json` holds.
+/// The status file the gateway rewrites each beat, in the same shape.
+pub fn gateway_status_path(home: &AgentsHome) -> PathBuf {
+    home.remote_dir().join("gateway-status.json")
+}
+
+/// What a listener's status file holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DoorStatus {
     pub state: String,
@@ -61,7 +72,7 @@ pub struct DoorStatus {
     pub devices: usize,
 }
 
-/// Bind the door. Anything but a loopback address is refused before the
+/// Bind a remote listener: the door or the gateway. Anything but a loopback address is refused before the
 /// socket exists.
 pub async fn bind(addr: SocketAddr) -> Result<TcpListener, DoorError> {
     if !addr.ip().is_loopback() {
@@ -72,13 +83,20 @@ pub async fn bind(addr: SocketAddr) -> Result<TcpListener, DoorError> {
         .map_err(|e| DoorError::Bind(addr, e))
 }
 
-fn write_status(home: &AgentsHome, bind: SocketAddr, tailnet_dns: &Option<String>) {
+/// Rewrite one listener's status file: `state`, where it listens, and now.
+pub fn write_status(
+    home: &AgentsHome,
+    path: &Path,
+    state: &str,
+    bind: SocketAddr,
+    tailnet_dns: &Option<String>,
+) {
     let devices = pairing::with_store(home, |s| {
         s.devices.iter().filter(|d| d.revoked_at.is_none()).count()
     })
     .unwrap_or(0);
     let status = DoorStatus {
-        state: "listening".into(),
+        state: state.into(),
         bind: bind.to_string(),
         port: bind.port(),
         tailnet_dns: tailnet_dns.clone(),
@@ -86,10 +104,9 @@ fn write_status(home: &AgentsHome, bind: SocketAddr, tailnet_dns: &Option<String
         updated_at: now_unix(),
         devices,
     };
-    let path = status_path(home);
     let body = serde_json::to_vec_pretty(&status).expect("status serializes");
     let tmp = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &path)) {
+    if let Err(e) = std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, path)) {
         eprintln!("fno-agent remote: status write {}: {e}", path.display());
     }
 }
@@ -104,7 +121,8 @@ pub async fn serve(
     let local = listener
         .local_addr()
         .map_err(|e| DoorError::Bind(SocketAddr::from(([127, 0, 0, 1], 0)), e))?;
-    write_status(&home, local, &tailnet_dns);
+    let status = status_path(&home);
+    write_status(&home, &status, STATE, local, &tailnet_dns);
     eprintln!("fno-agent remote: listening on {local}");
     let beat_home = home.clone();
     tokio::spawn(async move {
@@ -120,7 +138,7 @@ pub async fn serve(
                     .await
                     .unwrap_or(None);
             }
-            write_status(&beat_home, local, &dns);
+            write_status(&beat_home, &status, STATE, local, &dns);
         }
     });
     loop {
@@ -147,16 +165,9 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     home: &AgentsHome,
     daemon: &Keypair,
 ) -> String {
-    let authorize =
-        |key: &[u8; channel::KEY_LEN], claim: &[u8]| match pairing::with_store(home, |s| {
-            pairing::authorize(s, key, claim, now_unix())
-        }) {
-            Ok(verdict) => verdict.map_err(|r| Rejection(r.to_string())),
-            Err(e) => {
-                eprintln!("fno-agent remote: device store: {e}");
-                Err(Rejection("device store unavailable".into()))
-            }
-        };
+    let authorize = |key: &[u8; channel::KEY_LEN], claim: &[u8]| {
+        pairing::admit(home, Transport::Door, key, claim)
+    };
     let (mut ch, device) =
         match tokio::time::timeout(HANDSHAKE_BOUND, channel::respond(stream, daemon, authorize))
             .await
@@ -180,10 +191,27 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(Err(e)) => return format!("device {}: session ended: {e}", device.id),
             Ok(Ok(body)) => body,
         };
-        if !still_live(home, &device.id) {
+        let Some(now) = pairing::live_device(home, &device.id, now_unix()) else {
+            audit::record(
+                home,
+                &Entry::new(Transport::Door, "session")
+                    .device(&device.id)
+                    .refused("revoked"),
+            );
             return format!("device {}: revoked; session closed", device.id);
+        };
+        if let Err(refusal) = may_read_fleet(&now) {
+            audit::record(
+                home,
+                &Entry::new(Transport::Door, "session")
+                    .device(&device.id)
+                    .needs(Capability::Observe)
+                    .target(FLEET)
+                    .refused(&refusal.to_string()),
+            );
+            return format!("device {}: {refusal}; session closed", device.id);
         }
-        let resp = answer(home, &body).await;
+        let resp = answer_for(home, Transport::Door, &device.id, &body).await;
         let bytes = serde_json::to_vec(&resp).expect("response serializes");
         if let Err(e) = ch.send(&bytes).await {
             return format!("device {}: reply failed: {e}", device.id);
@@ -192,17 +220,32 @@ pub async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Whether a device is still paired and unrevoked. Read per request, so a
-/// revoke ends an open session at its next request rather than at idle
-/// close, which a polling phone never reaches. An unreadable store reads
-/// as not live.
-fn still_live(home: &AgentsHome, id: &str) -> bool {
-    pairing::with_store(home, |s| {
-        s.devices
-            .iter()
-            .any(|d| d.id == id && d.revoked_at.is_none())
-    })
-    .unwrap_or(false)
+/// What the four daemon methods reach.
+pub const FLEET: Target = Target::Machine("the fleet");
+
+/// The door and the gateway share one device store and one daemon key, so a
+/// device the gateway scoped must meet its grant here too. A door-paired
+/// device holds no grant and keeps the four reads.
+fn may_read_fleet(device: &Device) -> Result<(), GrantRefusal> {
+    match device.transport {
+        Transport::Door => Ok(()),
+        Transport::Gateway => grant::decide(device, Capability::Observe, &FLEET),
+    }
+}
+
+/// [`answer`] for one device, with an audit row for a method off the list.
+pub async fn answer_for(home: &AgentsHome, via: Transport, device: &str, body: &[u8]) -> Response {
+    let resp = answer(home, body).await;
+    if let Some(e) = resp.error().filter(|e| e.code == ErrorCode::UnknownMethod) {
+        audit::record(
+            home,
+            &Entry::new(via, "request")
+                .device(device)
+                .target(FLEET)
+                .refused(&e.message),
+        );
+    }
+    resp
 }
 
 /// Answer one opened request: refuse off-list methods here, forward the
