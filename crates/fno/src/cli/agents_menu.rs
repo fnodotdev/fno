@@ -875,7 +875,7 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
         (Some("agents"), _) => {}
         _ => return None,
     }
-    if let Some(line) = retired_remote(&args[1..]) {
+    if let Some(line) = args.get(1..).and_then(retired_remote) {
         return Some(Agents::Refuse(line));
     }
     if let Some(command) = args.get(1).and_then(|a| a.to_str()) {

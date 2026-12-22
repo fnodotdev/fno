@@ -190,7 +190,7 @@ impl Device {
 fn mux(first: &ClientMsg) -> GatewayTarget {
     GatewayTarget::Mux {
         session: "main".into(),
-        first: first.clone(),
+        first: Box::new(first.clone()),
     }
 }
 
@@ -468,7 +468,7 @@ async fn the_gateway_refuses_strangers_and_narrow_scopes() {
     assert!(backlog.is_empty());
     let no_such = GatewayTarget::Mux {
         session: "../main".into(),
-        first: watch,
+        first: Box::new(watch),
     };
     let whole = w.device("*");
     assert!(whole.refusal(no_such).await.contains("not a mux session"));

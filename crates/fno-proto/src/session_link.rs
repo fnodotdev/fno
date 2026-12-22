@@ -31,7 +31,10 @@ pub struct GatewayOpen {
 pub enum GatewayTarget {
     /// One mux session. `first` is the message a local client would send
     /// first: an `Attach` or a `ChatTail`.
-    Mux { session: String, first: ClientMsg },
+    Mux {
+        session: String,
+        first: Box<ClientMsg>,
+    },
     /// The daemon's allow-listed fleet reads, one request per frame.
     Daemon,
     /// The HQ model: each frame the device sends asks for a fresh one.

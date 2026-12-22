@@ -163,7 +163,9 @@ where
         };
         // Best effort: a device cut off mid-frame cannot read it, and its
         // session is over either way.
-        let _ = timeout(BYE_BOUND, send(&to_device, &encode(&bye))).await;
+        if let Ok(Err(e)) = timeout(BYE_BOUND, send(&to_device, &encode(&bye))).await {
+            eprintln!("fno mux serve --gateway: the parting reason did not leave: {e}");
+        }
     }
     end
 }

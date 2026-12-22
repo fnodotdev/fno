@@ -220,7 +220,7 @@ where
                 Err(e) => return refuse(&mut ch, home, entry, &e.to_string()).await,
             };
             match accept(&mut ch, home, &entry).await {
-                Ok(()) => gateway_bridge::run(ch, mux, first, home, &pass).await,
+                Ok(()) => gateway_bridge::run(ch, mux, *first, home, &pass).await,
                 Err(e) => End::from(e),
             }
         }
@@ -253,7 +253,7 @@ fn read_hello(body: &[u8]) -> Result<GatewayOpen, BadHello> {
 /// What a hello reaches, for the grant check.
 async fn target_of(device: &Device, open: &GatewayTarget) -> Result<Target, BadHello> {
     Ok(match open {
-        GatewayTarget::Mux { session, first } => match first {
+        GatewayTarget::Mux { session, first } => match &**first {
             ClientMsg::Attach { .. } => Target::MuxSession(session.clone()),
             ClientMsg::ChatTail { session, .. } => Target::Chat {
                 key: format!("{}/{}", session.harness, session.session_id),
