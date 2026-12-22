@@ -665,7 +665,9 @@ struct Buckets {
 
 impl Buckets {
     fn of(rows: &[AgentRow], sid: &str) -> Self {
-        let grantor = my_row(rows, sid).and_then(|row| row.role_grantor.as_deref());
+        let grantor = my_row(rows, sid)
+            .and_then(|row| row.role_grantor.as_deref())
+            .filter(|g| !g.is_empty());
         let mut b = Buckets::default();
         for r in rows {
             let name = r.name.clone().unwrap_or_default();
@@ -685,11 +687,20 @@ impl Buckets {
                 .as_deref()
                 .or(r.harness_session_id.as_deref())
                 .unwrap_or("");
+            // A top-level lead is level 0, so the scope is what proves a role.
+            let holds_role = r.role_scope.as_deref().is_some_and(|s| !s.is_empty());
+            // A grantor is stored as a session id or as a name.
+            let granted_me = grantor.is_some_and(|g| {
+                r.session_id.as_deref() == Some(g)
+                    || r.harness_session_id.as_deref() == Some(g)
+                    || r.name.as_deref() == Some(g)
+            });
             let unlinked = r.spawned_by_session.as_deref().unwrap_or("").is_empty()
                 && r.origin.as_deref() != Some("operator")
                 && level_is_zero(&r.role_level)
                 && own != sid
-                && own != grantor.unwrap_or("")
+                && !holds_role
+                && !granted_me
                 && r.spawn_provenance.is_null();
             if unlinked {
                 if alive {

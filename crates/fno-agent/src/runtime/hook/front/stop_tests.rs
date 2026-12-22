@@ -25,7 +25,10 @@ fn orphan_buckets_partition_by_served_liveness_and_link() {
         row(json!({"name": "op", "origin": "operator", "liveness": "alive"})),
         row(json!({"name": "owned", "liveness": "alive", "spawn_provenance": {"kind": "team"}})),
         row(json!({"name": "peer", "role_level": 1, "role_scope": "other", "liveness": "alive"})),
-        row(json!({"name": "grantor", "session_id": "grantor-sid", "role_level": 0, "liveness": "alive"})),
+        row(
+            json!({"name": "grantor", "session_id": "grantor-sid", "role_level": 0, "liveness": "alive"}),
+        ),
+        row(json!({"name": "boss", "role_level": 0, "role_scope": "all", "liveness": "alive"})),
     ];
     let b = Buckets::of(&rows, "me");
     assert_eq!(b.linked.names(), "a");
@@ -43,6 +46,15 @@ fn orphan_buckets_partition_by_served_liveness_and_link() {
         reason.contains("Linked count: 1. 2 spawned worker row(s) have unresolved liveness (u, n)")
     );
     assert!(reason.contains("'fno agent spawn -k \"x-epic\" \"<seed prompt>\"'"));
+
+    let named = vec![
+        row(
+            json!({"name": "lead", "harness_session_id": "me", "role_level": 1, "role_scope": "x-epic", "role_grantor": "vellum"}),
+        ),
+        row(json!({"name": "vellum", "harness_session_id": "v-sid", "liveness": "alive"})),
+    ];
+    let b = Buckets::of(&named, "me");
+    assert!(b.unlinked.0.is_empty() && b.unlinked_unknown.0.is_empty());
 }
 
 #[test]
