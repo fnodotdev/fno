@@ -5,6 +5,15 @@ use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
 #[test]
+fn fmt_gate_runs_cargo_through_rustup_not_path_cargo() {
+    let source = include_str!("pr_push.rs");
+    assert!(
+        source.contains("&[\"run\", PINNED_FMT, \"cargo\", \"fmt\", \"--all\", \"--check\"]"),
+        "fmt gate must use rustup run so ambient Homebrew cargo cannot shadow rustup"
+    );
+}
+
+#[test]
 fn in_flight_hint_names_the_force_ci_cancel_command() {
     assert_eq!(
         in_flight_hint(),
