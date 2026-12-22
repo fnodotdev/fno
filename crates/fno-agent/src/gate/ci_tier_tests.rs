@@ -148,6 +148,20 @@ fn wait_cancelled_run_returns_only_after_its_cause_is_clear() {
     ));
     assert!(!wait_cause_is_clear(&cause, &[]));
     assert!(!wait_cause_is_clear(&[], &[]));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pending"})]
+    ));
+    assert!(wait_cause_is_clear(
+        &[
+            "check-pr-node-closure".into(),
+            crate::pr_status::AGGREGATE_JOB.into()
+        ],
+        &[
+            json!({"name": "check-pr-node-closure", "bucket": "pass"}),
+            json!({"name": crate::pr_status::AGGREGATE_JOB, "bucket": "pending"})
+        ]
+    ));
 }
 
 #[test]

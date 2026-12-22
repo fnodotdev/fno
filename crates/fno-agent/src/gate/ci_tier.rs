@@ -463,11 +463,16 @@ fn stays_on_ledger(
 }
 
 fn wait_cause_is_clear(cause: &[String], checks: &[Value]) -> bool {
-    !cause.is_empty()
-        && !cause.iter().any(|name| {
-            checks
-                .iter()
-                .any(|row| word(row, "/name") == name && word(row, "/bucket") == "fail")
+    let causes: Vec<_> = cause
+        .iter()
+        .filter(|name| name.as_str() != crate::pr_status::AGGREGATE_JOB)
+        .collect();
+    !causes.is_empty()
+        && causes.iter().all(|name| {
+            checks.iter().any(|row| {
+                word(row, "/name") == name.as_str()
+                    && matches!(word(row, "/bucket"), "pass" | "skipping")
+            })
         })
 }
 
