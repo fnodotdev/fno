@@ -274,6 +274,7 @@ fn cpu_status(uptime: f64, graph: &std::path::Path) -> Option<crate::status_rend
     top.truncate(5);
     Some(crate::status_render::CpuStatus {
         cores,
+        alarm: crate::runtime::cpu_alarm::reading(),
         lifetime,
         graph_read_cpu_ns: crate::gc_sweep::graph_snapshot::last_read_cpu_ns(graph),
         children: if elapsed > 0.0 {

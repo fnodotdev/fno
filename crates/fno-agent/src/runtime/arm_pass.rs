@@ -189,8 +189,14 @@ pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> b
 }
 
 pub(crate) fn admit(name: &'static str) -> bool {
-    if lane(name) == Lane::Wake {
+    if matches!(name, "lead_wake" | "lead_settle" | "mail_arm" | "arm_watch") {
         return true;
+    }
+    if lane(name) == Lane::Wake {
+        return rows()
+            .iter()
+            .find(|row| row.name == name)
+            .is_none_or(|row| row.ended.elapsed() >= wake_gap(row.interval, row.cost_ns));
     }
     gaps()
         .into_iter()
@@ -214,17 +220,34 @@ pub(crate) fn gaps() -> Vec<(&'static str, Duration, Duration)> {
         .map(|row| row.cost_ns as f64 / 1e9 / row.interval.as_secs_f64().max(1.0))
         .collect();
     let allocation = shares(&demands, background_budget());
-    background
+    let mut slowed: Vec<_> = rows
         .iter()
-        .zip(allocation)
-        .filter_map(|(arm, rate)| {
-            if arm.cost_ns == 0 || rate <= 0.0 {
-                return None;
-            }
-            let gap = gap_for(arm.name, arm.interval, arm.cost_ns, rate);
-            (gap > arm.interval).then_some((arm.name, arm.interval, gap))
+        .filter(|row| lane(row.name) == Lane::Wake && !matches!(row.name, "lead_wake" | "mail_arm"))
+        .filter_map(|row| {
+            let gap = wake_gap(row.interval, row.cost_ns);
+            (gap > row.interval).then_some((row.name, row.interval, gap))
         })
-        .collect()
+        .collect();
+    slowed.extend(
+        background
+            .iter()
+            .zip(allocation)
+            .filter_map(|(arm, rate)| {
+                if arm.cost_ns == 0 || rate <= 0.0 {
+                    return None;
+                }
+                let gap = gap_for(arm.name, arm.interval, arm.cost_ns, rate);
+                (gap > arm.interval).then_some((arm.name, arm.interval, gap))
+            })
+            .collect::<Vec<_>>(),
+    );
+    slowed
+}
+
+// Wake jobs keep their normal cadence until a pass spends more than its
+// 0.1-core allowance. The cooldown charges child launches as well as CPU.
+fn wake_gap(interval: Duration, cost_ns: u64) -> Duration {
+    interval.max(Duration::from_secs_f64(cost_ns as f64 / 1e9 / 0.1))
 }
 
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
@@ -453,8 +476,27 @@ mod tests {
         let wake = Pass::enter("worker_wake", Duration::from_secs(1));
         note_launch();
         assert_eq!(current_launches(), Some(1));
-        assert!(admit("worker_wake"));
         drop(wake);
+    }
+
+    #[test]
+    fn wake_job_budget_preserves_small_jobs_and_bounds_heavy_jobs() {
+        let interval = Duration::from_secs(10);
+        assert_eq!(wake_gap(interval, 1_000_000), interval);
+        assert_eq!(wake_gap(interval, 2_000_000_000), Duration::from_secs(20));
+    }
+
+    #[test]
+    fn lead_and_mail_deadlines_are_not_cpu_throttled() {
+        for name in ["lead_wake", "lead_settle", "mail_arm", "arm_watch"] {
+            drop(PassCost {
+                name,
+                interval: Duration::from_secs(60),
+                cpu: std::sync::atomic::AtomicU64::new(60_000_000_000),
+                launches: std::sync::atomic::AtomicU64::new(100),
+            });
+            assert!(admit(name), "{name} must retain its deadline");
+        }
     }
 
     #[test]
@@ -520,9 +562,6 @@ mod tests {
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
         assert_eq!(row.ended, ended);
-        assert!(admit("worker_wake"));
-        assert!(admit("lead_wake"));
-        assert!(admit("mail_arm"));
     }
 }
 
