@@ -21,6 +21,8 @@ use fno::proto::Color;
 pub struct DiffView {
     /// The session whose diff this is: the identity a send targets.
     pub key: SessionKey,
+    pub recipient: SessionKey,
+    pub selected: Queue,
     /// The working directory the read ran in.
     pub cwd: String,
     /// The view to return to when the diff closes.
@@ -35,6 +37,19 @@ pub struct DiffView {
     pub open_line: Option<(String, u64, bool)>,
     /// The comment field's draft.
     pub draft: Draft,
+}
+
+impl DiffView {
+    pub(super) fn batch(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if let Some(lines) = self.selected.batch() {
+            parts.push(lines.replacen("Diff comments", "Selected diff lines", 1));
+        }
+        if let Some(comments) = self.queue.batch() {
+            parts.push(comments);
+        }
+        (!parts.is_empty()).then(|| format!("Review of {}\n{}", self.cwd, parts.join("\n\n")))
+    }
 }
 
 /// The diff view: header over the scrollable hunks, each line clickable
@@ -94,6 +109,45 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         }
     }
     let n = v.queue.len();
+    let mut recipients =
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(ui::text("Send to:", Role::Meta, &p));
+    for a in &root.layout.agents {
+        let (Some(session), Some(harness)) = (&a.harness_session_id, &a.harness) else {
+            continue;
+        };
+        let key = SessionKey {
+            harness: harness.clone(),
+            session_id: session.clone(),
+            subagent: None,
+        };
+        if super::chat::target_pane(root, &key).is_none() {
+            continue;
+        }
+        let chosen = key == v.recipient;
+        recipients = recipients.child(
+            ui::button(
+                ElementId::Name(format!("diff-recipient-{}", a.name).into()),
+                format!("{}{}", if chosen { "● " } else { "" }, a.name),
+                if chosen {
+                    ui::Button::Primary
+                } else {
+                    ui::Button::Quiet
+                },
+                &p,
+            )
+            .on_click(cx.listener(move |root, _, _, cx| {
+                if let Some(v) = root.diff.as_mut() {
+                    v.recipient = key.clone();
+                }
+                cx.notify();
+            })),
+        );
+    }
     div()
         .flex()
         .flex_col()
@@ -105,6 +159,7 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
         .overflow_hidden()
         .child(header)
         .child(body)
+        .child(recipients)
         .child(
             div()
                 .flex()
@@ -114,9 +169,12 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
                 .pt_1()
                 .child(ui::text(
                     match n {
-                        0 => "click a line to comment on it".to_string(),
-                        1 => "1 comment queued".to_string(),
-                        n => format!("{n} comments queued"),
+                        0 => format!(
+                            "{} lines selected · click text to comment",
+                            v.selected.len()
+                        ),
+                        1 => format!("{} lines selected · 1 comment queued", v.selected.len()),
+                        n => format!("{} lines selected · {n} comments queued", v.selected.len()),
                     },
                     Role::Meta,
                     &p,
@@ -174,6 +232,26 @@ fn line_row(
     // A deleted line's number names the old file: a comment carries the
     // side, so it cannot land on the new-file line sharing the number.
     let deleted = matches!(line, DiffLine::Del { .. });
+    let selected = v.selected.contains(path, no, deleted);
+    let selection = Comment {
+        path: path.into(),
+        line: no,
+        deleted,
+        text: format!("{sign}{text}"),
+    };
+    let toggle = div()
+        .id(ElementId::Name(format!("diff-select-{n}").into()))
+        .w(px(24.0))
+        .flex_none()
+        .cursor_pointer()
+        .child(ui::text(if selected { "☑" } else { "☐" }, Role::Body, p))
+        .on_click(cx.listener(move |root, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(v) = root.diff.as_mut() {
+                v.selected.toggle(selection.clone());
+            }
+            cx.notify();
+        }));
     let fill = *p;
     let mut row =
         div()
@@ -188,6 +266,7 @@ fn line_row(
                     .flex()
                     .flex_row()
                     .w_full()
+                    .child(toggle)
                     .child(div().w(px(36.0)).flex_none().child(ui::text(
                         no.to_string(),
                         Role::Meta,
@@ -335,6 +414,8 @@ pub(super) fn open(root: &mut Root, key: SessionKey, cwd: String, cx: &mut Conte
         .is_some_and(|v| v.key == key && v.cwd == cwd);
     if !seated {
         root.diff = Some(DiffView {
+            recipient: key.clone(),
+            selected: Queue::default(),
             key,
             cwd: cwd.clone(),
             back,
@@ -390,7 +471,20 @@ pub(super) fn demo(root: &mut Root, session: &str) {
     });
     let mut draft = Draft::default();
     draft.replace_selection("wrap the enter in the settle spawn");
+    let mut selected = Queue::default();
+    selected.push(Comment {
+        path: "crates/fno-app/src/window.rs".into(),
+        line: 1702,
+        deleted: false,
+        text: "+        let text = self.deliver_feedback();".into(),
+    });
     root.diff = Some(DiffView {
+        recipient: SessionKey {
+            harness: "claude".into(),
+            session_id: session.into(),
+            subagent: None,
+        },
+        selected,
         key: SessionKey {
             harness: "claude".into(),
             session_id: session.to_string(),
@@ -433,3 +527,49 @@ index 55c10ab..2e9f8d3 100644
 -        let text = self.chat.draft.take();
 +        let text = self.deliver_feedback();
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_lines_and_comments_share_one_review_batch() {
+        let source = SessionKey {
+            harness: "claude".into(),
+            session_id: "source".into(),
+            subagent: None,
+        };
+        let mut view = DiffView {
+            key: source.clone(),
+            recipient: source,
+            selected: Queue::default(),
+            cwd: "/repo".into(),
+            back: MainView::Chat,
+            diff: None,
+            reading: false,
+            queue: Queue::default(),
+            open_line: None,
+            draft: Draft::default(),
+        };
+        assert_eq!(view.batch(), None);
+        view.selected.push(Comment {
+            path: "a.rs".into(),
+            line: 3,
+            deleted: true,
+            text: "-old".into(),
+        });
+        assert_eq!(
+            view.batch().unwrap(),
+            "Review of /repo\nSelected diff lines (1):\na.rs:3 (deleted line)  -old"
+        );
+        view.queue.push(Comment {
+            path: "a.rs".into(),
+            line: 3,
+            deleted: true,
+            text: "keep this".into(),
+        });
+        assert_eq!(view.batch().unwrap(), "Review of /repo\nSelected diff lines (1):\na.rs:3 (deleted line)  -old\n\nDiff comments (1):\na.rs:3 (deleted line)  keep this");
+        assert_eq!(view.selected.len(), 1);
+        assert_eq!(view.queue.len(), 1);
+    }
+}

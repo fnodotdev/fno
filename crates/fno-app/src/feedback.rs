@@ -32,6 +32,24 @@ impl Queue {
         self.rows.push(row);
     }
 
+    pub fn contains(&self, path: &str, line: u64, deleted: bool) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.path == path && r.line == line && r.deleted == deleted)
+    }
+
+    pub fn toggle(&mut self, row: Comment) {
+        if let Some(i) = self
+            .rows
+            .iter()
+            .position(|r| r.path == row.path && r.line == row.line && r.deleted == row.deleted)
+        {
+            self.rows.remove(i);
+        } else {
+            self.push(row);
+        }
+    }
+
     pub fn rows(&self) -> &[Comment] {
         &self.rows
     }
@@ -160,8 +178,8 @@ impl Root {
     /// every comment; an armed send clears the queue.
     pub(super) fn send_feedback(&mut self, cx: &mut Context<Self>) {
         let (text, key) = match self.diff.as_ref() {
-            Some(v) => match v.queue.batch() {
-                Some(t) => (t, v.key.clone()),
+            Some(v) => match v.batch() {
+                Some(t) => (t, v.recipient.clone()),
                 None => return,
             },
             None => return,
@@ -174,6 +192,7 @@ impl Root {
         if self.deliver_feedback(pane, identity, link, text, None, key.harness.clone(), cx) {
             if let Some(v) = self.diff.as_mut() {
                 v.queue.clear();
+                v.selected.clear();
             }
         }
     }
@@ -230,6 +249,24 @@ mod tests {
         assert_eq!(*rename_row, "src/app.rs:40  rename this");
         q.clear();
         assert_eq!(q.len(), 0);
+        assert_eq!(q.batch(), None);
+    }
+
+    #[test]
+    fn selection_toggles_by_file_line_and_side_and_batches_with_comments() {
+        let mut q = Queue::default();
+        let old = Comment {
+            deleted: true,
+            ..comment("src/app.rs", 38, "-old")
+        };
+        let new = comment("src/app.rs", 38, "+new");
+        q.toggle(old.clone());
+        q.toggle(new.clone());
+        assert_eq!(q.len(), 2);
+        q.toggle(old);
+        assert_eq!(q.rows(), &[new]);
+        assert!(q.batch().unwrap().contains("src/app.rs:38  +new"));
+        q.clear();
         assert_eq!(q.batch(), None);
     }
 
