@@ -1,16 +1,14 @@
-#
-# Deleting a workflow file is deleting a trap somebody already hit,
-# Every workflow file under .github/workflows/ that is expected to exist.
-# catch a reviewer has to remember to make. Adding a workflow needs a line
-# check-workflow-manifest.sh diffs this against the live directory listing.
-# here too, in the same PR.
 # scripts/ci/workflow-manifest.txt
+#
+# Every workflow file under .github/workflows/ that is expected to exist.
+# check-workflow-manifest.sh diffs this against the live directory listing.
+# Deleting a workflow file is deleting a trap somebody already hit,
 # so a removal not paired with an edit here is a red check, not a review
-ci-required.yml
+# catch a reviewer has to remember to make. Adding a workflow needs a line
+# here too, in the same PR.
 cli-ci.yml
 codeql.yml
 coverage-context-parity.yml
-crate-semver.yml
 crates-publish.yml
 deferred-census.yml
 docs-regen.yml
@@ -18,19 +16,21 @@ executor-routing.yml
 guards.yml
 harness-launch-docs.yml
 homebrew-tap.yml
-install-channels.yml
 install-script-portability.yml
 main-binaries.yml
 merge-queue-gate.yml
 multiplayer-attestation.yml
+release.yml
 pitfalls.yml
 release-app.yml
 release-binaries.yml
-release.yml
 review-coverage-gate.yml
-rust-ci.yml
-sandbox-e2e.yml
 skill-limitations.yml
+rust-ci.yml
 stacked-base-guard.yml
+install-channels.yml
 tracker-live.yml
+ci-required.yml
+sandbox-e2e.yml
 wire-regen.yml
+crate-semver.yml
