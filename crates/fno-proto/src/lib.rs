@@ -2656,7 +2656,7 @@ pub enum GraftOutcome {
     Fno,
     /// A freshly spawned shell.
     Shell,
-    /// A pane running `fno config plugin open <pack>/<mod>` (v128).
+    /// A pane running `fno config plugins open <pack>/<mod>` (v128).
     Mod,
 }
 

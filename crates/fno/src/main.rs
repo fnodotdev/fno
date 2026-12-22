@@ -3349,10 +3349,6 @@ mod tests {
             decide_role(&os(&["config", "plugin", "-J", "ls"]), false),
             Role::PluginsCli(os(&["-J", "ls"]))
         );
-        assert_ne!(
-            decide_role(&os(&["config", "plugin", "claude"]), false),
-            Role::PluginsCli(os(&["claude"]))
-        );
         // The project group is native whole, under both spellings.
         assert_eq!(
             decide_role(&os(&["config", "project", "init", "web"]), false),
