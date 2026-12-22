@@ -588,7 +588,9 @@ An open do row wedges its node `in_progress`. The in-progress status hides the r
    Best-effort: one failing leg is named in the receipt and does not cost you the other three.
    A leg is `ok` only on exit 0; exit 4 is recorded as `partial` (in this CLI it always means a degraded result, such as PR queries `reconcile` could not resolve, never "nothing to do").
    If any leg comes back other than `ok` the receipt status is `degraded` and the command exits non-zero, and the worker names the leg in its report - a scheduler log nobody reads is not a signal.
-2. One Sonnet worker for the judgment calls, working from a fixed allowlist of reversible levers, finishing by mailing a one-screen report that leads with the mechanical outcomes.
+2. One worker makes judgment calls from a fixed list of reversible actions. The one-screen report starts with the mechanical outcomes.
+
+If exactly one live lead holds the `fno` scope, the worker mails that lead the report. Otherwise, the worker prints the report in its final message. If lookup or delivery fails, the final message includes the report and the error.
 
 The maintain pass carries a repo-rename sweep. An open node's PR url recorded under the repo's former name rewrites in place, primary or additional. The alias comes from config `[repo_aliases]` or GitHub's own redirect answer, cached in gh-facts. Closed rows keep their history.
 
