@@ -132,7 +132,7 @@ fn wait_alive(session: &str, pane_id: u64, mux: &dyn MuxCli) -> Result<(), Readi
     Ok(())
 }
 
-fn pane_read_detail(session: &str, pane_id: u64, mux: &dyn MuxCli) -> String {
+pub(crate) fn pane_read_detail(session: &str, pane_id: u64, mux: &dyn MuxCli) -> String {
     let args: Vec<String> = [
         "mux",
         "pane",

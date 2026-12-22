@@ -660,9 +660,10 @@ fn await_binding(
             tail = fresh;
         }
         if pane_alive(mux, &pane.session, pane.pane_id) == Some(false) {
+            let detail = super::readiness::pane_read_detail(&pane.session, pane.pane_id, mux);
             eprintln!(
-                "codex pane bind: pane {} died before binding; last output:\n{tail}",
-                pane.pane_id
+                "codex pane bind: pane {} died before binding ({detail}); last output:\n{tail}",
+                pane.pane_id,
             );
             return ArmBind::Died {
                 reason: "pane-died-before-binding".to_string(),
