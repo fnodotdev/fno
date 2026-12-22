@@ -858,7 +858,8 @@ pub(crate) fn decide_with_payload(
         if let Some(node_terminal) = node_done_terminal(
             &cwd,
             node_id.as_deref(),
-            harness_session.as_deref().unwrap_or(&session_id),
+            harness_session.as_deref(),
+            &parsed.gh_bin,
         ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
@@ -887,9 +888,28 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let unshipped_or_dirty = unshipped_or_dirty(remoteless, &local_output);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let unshipped_or_dirty = if deferred {
+                local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
+                    || local_output(&["rev-list", "HEAD", "--not", "--remotes"])
+                        .is_none_or(|s| !s.is_empty())
+            } else {
+                unshipped_or_dirty(remoteless, &local_output)
+            };
+            if deferred && unshipped_or_dirty {
+                return (
+                    0,
+                    allow_output(
+                        "block",
+                        None,
+                        "node deferred; commit and push this work, open no PR",
+                        0,
+                        None,
+                    ),
+                );
+            }
             let mut shortcut_holds = !held_by_findings && !unshipped_or_dirty;
-            if shortcut_holds {
+            if shortcut_holds && !deferred {
                 shortcut_holds = !matches!(
                     evaluate_done_probes(
                         manifest.plan_path.as_deref(),

@@ -815,5 +815,14 @@ fn a_deferred_nodes_help_arms_no_route() {
             "turn-park",
         );
     }
+    for route in ["timer", "off-session"] {
+        let row = aged_row(
+            3600,
+            "run",
+            "x-park",
+            json!({"route":route,"class":"wait","turn":"turn-park","backoff_secs":0}),
+        );
+        act_on_route_row(&home, dir.path(), &row, now_epoch());
+    }
     assert!(!journal_text(&home).contains("turn-park"));
 }

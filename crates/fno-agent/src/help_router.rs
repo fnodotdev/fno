@@ -696,6 +696,9 @@ fn parse_ts(raw: &str) -> Option<i64> {
 /// read or ruled are skipped by their route kind; a climbed row with a
 /// delivery sits with its new holder, on a clock of its own.
 fn act_on_route_row(home: &crate::paths::AgentsHome, config_cwd: &Path, row: &Value, now: i64) {
+    if node_is_deferred(config_cwd, route_key(row).node) {
+        return;
+    }
     let kind = row
         .pointer("/data/route")
         .and_then(Value::as_str)

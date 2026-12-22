@@ -310,6 +310,16 @@ fn deferred_stop_requires_another_author_and_only_closed_prs() {
             serde_json::json!([{"number":42,"merge_status":"closed"}]),
             true,
         ),
+        (
+            serde_json::json!("read-closed"),
+            serde_json::json!([{"number":42,"url":"https://github.com/acme/widget/pull/42"}]),
+            true,
+        ),
+        (
+            serde_json::json!("no-harness"),
+            serde_json::json!([]),
+            false,
+        ),
         (serde_json::json!(null), serde_json::json!([]), false),
         (serde_json::json!(""), serde_json::json!([]), false),
         (serde_json::json!("  "), serde_json::json!([]), false),
@@ -343,13 +353,31 @@ fn deferred_stop_requires_another_author_and_only_closed_prs() {
             "deferred_reason":"waiting", "deferred_by":author, "additional_prs":prs
         });
         let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
-        let gh = make_script(tmp.path(), "gh", "exit 1");
+        if author != "no-harness" {
+            let text = fs::read_to_string(&manifest).unwrap().replace(
+                "session_id: worker\n",
+                "session_id: worker\nharness_session_id: worker\n",
+            );
+            fs::write(&manifest, text).unwrap();
+        }
+        let gh = make_script(
+            tmp.path(),
+            "gh",
+            if author == "read-closed" {
+                r#"case "$*" in
+*search/issues*) echo '{"items":[]}' ;;
+*) echo '{"state":"CLOSED","number":42}' ;;
+esac"#
+            } else {
+                "exit 1"
+            },
+        );
         let git = make_script(
             tmp.path(),
             "git",
             r#"case "$*" in
   *remote.origin.url*) echo "https://example.test/acme/widget" ;;
-  *porcelain*) ;;
+  *porcelain*|*rev-list*) ;;
   *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
 esac"#,
         );

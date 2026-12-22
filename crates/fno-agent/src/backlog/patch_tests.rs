@@ -367,15 +367,10 @@ fn deferral_uses_session_identity_for_guard_and_authorship() {
     let _lock = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let _vendor_guards: Vec<_> = [
-        "CLAUDE_SESSION_ID",
-        "OPENCODE_SESSION_ID",
-        "GEMINI_SESSION_ID",
-        "CODEX_THREAD_ID",
-    ]
-    .iter()
-    .map(|key| crate::claims::EnvVarGuard::set(key, ""))
-    .collect();
+    let _vendor_guards: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .map(|key| crate::claims::EnvVarGuard::set(key, ""))
+        .collect();
     let _harness = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "codex");
     let _session = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "worker");
     for (holder, refuse) in [("worker", true), ("lead", false)] {
