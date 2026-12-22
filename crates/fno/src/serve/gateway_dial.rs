@@ -158,11 +158,11 @@ pub async fn connect_with_tls(
         build: crate::proto::BUILD_VERSION.to_owned(),
         target: GatewayTarget::Mux {
             session: endpoint.session.to_owned(),
+            first: Box::new(first.clone()),
         },
     };
     let mut link =
         GatewayLink::open_with_code(tls, &uri, device, public, claim, &hello, on_code).await?;
-    link.send(first).await?;
     let (app, relay) = UnixStream::pair()?;
     relay.set_nonblocking(true)?;
     let relay = tokio::net::UnixStream::from_std(relay)?;
@@ -198,4 +198,69 @@ pub async fn connect_with_tls(
         tokio::select! { _ = outbound => {}, _ = inbound => {} }
     });
     Ok((app, task))
+}
+
+/// Pair a fresh app key and persist it only after owner acceptance.
+pub async fn pair_with_tls(
+    offer: ParsedOffer,
+    store: &HostStore,
+    cancelled: &std::sync::atomic::AtomicBool,
+    on_code: impl FnOnce(&str),
+    config: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+) -> Result<PairedHost, Box<dyn std::error::Error + Send + Sync>> {
+    use std::sync::atomic::Ordering;
+    if offer.path.is_empty() || offer.expires_at <= now_unix() {
+        return Err("The pairing link is expired or does not name a gateway".into());
+    }
+    let key = generate_keypair()?;
+    let claim = offer.claim("fno-app");
+    let connection = connect_with_tls(
+        Endpoint {
+            host: &offer.host,
+            port: offer.port,
+            path: &offer.path,
+            session: "default",
+        },
+        &key,
+        &offer.daemon_public,
+        &claim,
+        &ClientMsg::Detach,
+        on_code,
+        config,
+    );
+    tokio::pin!(connection);
+    loop {
+        tokio::select! {
+            result = &mut connection => { let (stream, relay) = result?; drop(stream); relay.abort(); break; }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => if cancelled.load(Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
+        }
+    }
+    let host = PairedHost {
+        name: offer.host.clone(),
+        host: offer.host.clone(),
+        port: offer.port,
+        path: offer.path.clone(),
+        gateway_public: offer.daemon_public,
+        device_private: key.private,
+        session: "default".into(),
+        paired_at: now_unix(),
+    };
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("Pairing cancelled".into());
+    }
+    store.upsert(host.clone())?;
+    Ok(host)
+}
+
+pub fn pair(
+    offer: ParsedOffer,
+    store: &HostStore,
+    cancelled: &std::sync::atomic::AtomicBool,
+    on_code: impl FnOnce(&str),
+) -> Result<PairedHost, Box<dyn std::error::Error + Send + Sync>> {
+    let config = fno_agent::backlog::store_remote::system_tls().map_err(std::io::Error::other)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(pair_with_tls(offer, store, cancelled, on_code, config))
 }

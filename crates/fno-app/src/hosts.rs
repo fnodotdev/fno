@@ -424,41 +424,43 @@ impl Root {
         }).detach();
         cx.spawn(async move |this, cx| {
             let worker_cancel = cancel.clone();
-            let result = cx.background_executor().spawn(async move {
-                let pair = || -> Result<gateway::PairedHost, Box<dyn std::error::Error + Send + Sync>> {
-                    let key = gateway::generate_keypair()?;
-                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                    let claim = offer.claim("fno-app");
-                    rt.block_on(async {
-                        let dial = gateway::dial_with_code(gateway::Endpoint { host: &offer.host, port: offer.port, path: &offer.path, session: "default" }, &key, &offer.daemon_public, &claim, &fno::proto::ClientMsg::Detach, |code| { let _ = tx.send(code.into()); });
-                        tokio::pin!(dial);
-                        loop {
-                            tokio::select! {
-                                result = &mut dial => { result?; break; }
-                                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
-                                    if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
-                                }
-                            }
-                        }
-                        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-                    })?;
-                    let host = gateway::PairedHost { name: offer.host.clone(), host: offer.host, port: offer.port, path: offer.path, gateway_public: offer.daemon_public, device_private: key.private, session: "default".into(), paired_at: gateway::now_unix() };
-                    if worker_cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err("Pairing cancelled".into()); }
-                    host_store().upsert(host.clone())?;
-                    Ok(host)
-                };
-                pair()
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    gateway::pair(offer, &host_store(), &worker_cancel, |code| {
+                        let _ = tx.send(code.into());
+                    })
+                })
+                .await;
             this.update(cx, |root, cx| {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) { return; }
-                let Some(state) = root.hosts.as_mut().filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancel)) else { return; };
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let Some(state) = root
+                    .hosts
+                    .as_mut()
+                    .filter(|s| std::sync::Arc::ptr_eq(&s.generation, &cancel))
+                else {
+                    return;
+                };
                 state.pairing = false;
                 match result {
-                    Ok(host) => { root.close_hosts(cx); root.switch_target(crate::link::Target::Remote { session: host.session.clone(), host }, cx); }
+                    Ok(host) => {
+                        root.close_hosts(cx);
+                        root.switch_target(
+                            crate::link::Target::Remote {
+                                session: host.session.clone(),
+                                host,
+                            },
+                            cx,
+                        );
+                    }
                     Err(reason) => state.note = Some(reason.to_string()),
                 }
                 cx.notify();
-            }).ok();
-        }).detach();
+            })
+            .ok();
+        })
+        .detach();
     }
 }

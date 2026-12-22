@@ -316,7 +316,10 @@ async fn pairing_fixture(
         .await
         .unwrap();
         let code = channel.pairing_code().to_string();
-        let _: GatewayOpen = serde_json::from_slice(&channel.recv().await.unwrap()).unwrap();
+        let hello: GatewayOpen = serde_json::from_slice(&channel.recv().await.unwrap()).unwrap();
+        assert!(
+            matches!(hello.target, GatewayTarget::Mux { first, .. } if matches!(*first, ClientMsg::Detach))
+        );
         let verdict = match reason {
             Some(reason) => fno::proto::session_link::GatewayVerdict::Refused {
                 reason: reason.into(),
@@ -330,9 +333,6 @@ async fn pairing_fixture(
             .send(&serde_json::to_vec(&verdict).unwrap())
             .await
             .unwrap();
-        if reason.is_none() {
-            let _ = channel.recv().await;
-        }
         code
     });
     (offer, task)
