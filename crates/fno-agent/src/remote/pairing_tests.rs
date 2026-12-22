@@ -198,6 +198,7 @@ fn a_scope_covers_only_what_it_names() {
             capabilities: vec![Capability::Observe],
             scopes: vec![scope.parse().unwrap()],
             transport: Transport::Gateway,
+            confirmed: false,
             paired_at: 0,
             last_seen_at: None,
             revoked_at: None,
@@ -227,4 +228,59 @@ fn pairing_door_refuses_gateway_offer_without_consuming_it() {
     assert!(rows(&home)
         .iter()
         .any(|row| row.result == audit::Outcome::Refused));
+}
+
+#[test]
+fn pairing_legacy_grant_is_limited_to_observe() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let now = now_unix();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe, Capability::Terminal], &["*"]),
+        600,
+        now,
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    let admitted = admit(
+        &home,
+        Transport::Gateway,
+        &key.public,
+        &offer.claim("phone"),
+    )
+    .unwrap();
+    assert_eq!(admitted.capabilities, vec![Capability::Observe]);
+    assert_eq!(
+        live_device(&home, &admitted.id, now).unwrap().capabilities,
+        vec![Capability::Observe]
+    );
+}
+
+#[test]
+fn pairing_pending_requires_matching_owner_confirmation() {
+    let (_dir, home) = home();
+    let key = super::super::channel::generate_keypair().unwrap();
+    let ticket = new_offer(
+        &home,
+        gateway(&[Capability::Observe, Capability::Terminal], &["*"]),
+        600,
+        now_unix(),
+    )
+    .unwrap();
+    let offer = parse_offer(&ticket.url).unwrap();
+    let id = device_id(&key.public);
+    assert!(matches!(
+        prepare(&home, &key.public, &offer.claim("phone")).unwrap(),
+        Admission::Pending { attempt: 0, .. }
+    ));
+    assert!(live_device(&home, &id, now_unix()).is_none());
+    assert!(record_code(&home, &ticket.offer, &id, 0, "123456").unwrap());
+    assert!(!confirm(&home, &ticket.offer, &id, "000000").unwrap());
+    assert!(confirm(&home, &ticket.offer, &id, "123456").unwrap());
+    let dev = live_device(&home, &id, now_unix()).unwrap();
+    assert_eq!(
+        dev.capabilities,
+        vec![Capability::Observe, Capability::Terminal]
+    );
 }
