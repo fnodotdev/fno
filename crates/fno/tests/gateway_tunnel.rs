@@ -316,13 +316,13 @@ async fn pairing_fixture(
         .await
         .unwrap();
         let code = channel.pairing_code().to_string();
-        if reason == Some("owner refused") {
-            return code;
-        }
         let hello: GatewayOpen = serde_json::from_slice(&channel.recv().await.unwrap()).unwrap();
         assert!(
             matches!(hello.target, GatewayTarget::Mux { first, .. } if matches!(*first, ClientMsg::Attach { rows: 0, cols: 0, .. }))
         );
+        if reason == Some("owner refused") {
+            return code;
+        }
         let verdict = match reason {
             Some(reason) => fno::proto::session_link::GatewayVerdict::Refused {
                 reason: reason.into(),

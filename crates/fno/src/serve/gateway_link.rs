@@ -236,7 +236,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
         if ch.pending() {
             on_code(ch.pairing_code());
         }
-        ch.send(&serde_json::to_vec(hello)?).await?;
+        ch.send(&serde_json::to_vec(hello)?)
+            .await
+            .map_err(|error| pending_error(ch.pending(), error))?;
         let bound = if ch.pending() {
             std::time::Duration::from_secs(600)
         } else {
@@ -245,13 +247,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
         let body = tokio::time::timeout(bound, ch.recv())
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gateway verdict timed out"))?;
-        let body = body.map_err(|error| {
-            if ch.pending() && error.is_eof() {
-                ChannelError::Refused("The other Mac refused the pairing, or it expired".into())
-            } else {
-                error
-            }
-        })?;
+        let body = body.map_err(|error| pending_error(ch.pending(), error))?;
         let verdict: GatewayVerdict = serde_json::from_slice(&body)?;
         match verdict {
             GatewayVerdict::Accepted { .. } => Ok(Self { ch }),
@@ -267,6 +263,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> GatewayLink<S> {
     pub async fn call(&mut self, body: &[u8]) -> Result<Vec<u8>, ChannelError> {
         self.ch.send(body).await?;
         self.ch.recv().await
+    }
+}
+
+fn pending_error(pending: bool, error: ChannelError) -> ChannelError {
+    let disconnected = matches!(&error, ChannelError::Io(error) if matches!(error.kind(),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset |
+        io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe));
+    if pending && disconnected {
+        ChannelError::Refused("The other Mac refused the pairing, or it expired".into())
+    } else {
+        error
     }
 }
 
