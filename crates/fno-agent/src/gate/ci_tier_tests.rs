@@ -136,6 +136,21 @@ fn ci_required_does_not_block_cancelled_code_reruns_or_enter_cancellations() {
 }
 
 #[test]
+fn wait_cancelled_run_returns_only_after_its_cause_is_clear() {
+    let cause = vec!["check-pr-node-closure".to_string()];
+    assert!(wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "pass"})]
+    ));
+    assert!(!wait_cause_is_clear(
+        &cause,
+        &[json!({"name": "check-pr-node-closure", "bucket": "fail"})]
+    ));
+    assert!(!wait_cause_is_clear(&cause, &[]));
+    assert!(!wait_cause_is_clear(&[], &[]));
+}
+
+#[test]
 fn the_tier_fills_by_rank_cancels_the_rest_spares_near_green_and_reruns_on_entry() {
     let ranked = vec![
         (pr(1, 0), head(&[], &[], false, 4, 4)),

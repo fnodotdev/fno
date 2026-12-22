@@ -462,6 +462,15 @@ fn stays_on_ledger(
     rerunnable(run, named) || (wait_named.contains(&run) && ours.contains(&run))
 }
 
+fn wait_cause_is_clear(cause: &[String], checks: &[Value]) -> bool {
+    !cause.is_empty()
+        && !cause.iter().any(|name| {
+            checks
+                .iter()
+                .any(|row| word(row, "/name") == name && word(row, "/bucket") == "fail")
+        })
+}
+
 /// The PR a push of `branch` must wait for, and the refusal sentence. A
 /// push waits only when the pass row is under 20 minutes old, its tier is
 /// full, and the branch's PR ranks below every PR in the tier.
@@ -819,7 +828,46 @@ fn pass_repo(root: &Path, slug: &str, path: &Path) -> Result<(), String> {
     let passes = rows_of(path, PASS_EVENT, slug, now - DAY_MS)?;
     let ours = ours(&passes);
     let (named, wait_named) = named_cancels(path, slug, now - DAY_MS)?;
-    for (_, head) in &mut ranked {
+    let wait_rows = rows_of(path, "ci_wait_cancel", slug, now - DAY_MS)?;
+    for ((_, head), (pr, sha)) in ranked.iter_mut().zip(&shas) {
+        let has_wait_run = head.cancelled.iter().any(|run| wait_named.contains(run));
+        if !head.failed && has_wait_run {
+            if let Ok(rows) = crate::pr_push::read_checks_rows("gh", root, sha) {
+                let latest = crate::check_supersession::latest_per_name(&Value::Array(rows));
+                let checks = latest.as_array().cloned().unwrap_or_default();
+                let causes: std::collections::HashMap<u64, Vec<String>> = wait_rows
+                    .iter()
+                    .filter(|row| {
+                        row.pointer("/data/pr").and_then(Value::as_u64) == Some(*pr)
+                            && word(row, "/data/head") == sha
+                    })
+                    .flat_map(|row| {
+                        let cause = row
+                            .pointer("/data/cause")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>();
+                        row.pointer("/data/runs")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter(|post| post["ok"] == json!(true))
+                            .filter_map(|post| post["run"].as_u64())
+                            .map(move |run| (run, cause.clone()))
+                    })
+                    .collect();
+                head.cancelled.retain(|run| {
+                    stays_on_ledger(*run, &named, &wait_named, &ours)
+                        || causes
+                            .get(run)
+                            .is_some_and(|cause| wait_cause_is_clear(cause, &checks))
+                });
+                continue;
+            }
+        }
         head.cancelled
             .retain(|run| stays_on_ledger(*run, &named, &wait_named, &ours));
     }
