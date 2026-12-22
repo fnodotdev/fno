@@ -118,6 +118,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_CURSOR_AGENT_MODEL` | rs | unclear: crates/fno-agent/src/spawn/cursor_agent.rs:304 |
 | `FNO_CUSTOMERS_DIR` | rs | Overrides the persona store folder root that `customer:<persona>` scopes read; the per-project subfolder and `<slug>.md` naming stay fixed (crates/fno-agent/src/paths.rs::persona_customers_dir). Tests set it; the store stays machine-private (docs/state-root-inventory.md names no top-level row by the closed-folder-set rule). |
 | `FNO_DAEMON_NANO_REEXEC` | rs | Internal. The daemon sets it on its own re-exec with the nano zone off. The second image removes it and never re-execs. |
+| `FNO_DAEMON_ROOT_OUTSIDE_REPO_CHILD` | rs | Test seam: presence re-invokes the daemon-root test binary from a temporary cwd outside a repo, so it can assert `FNO_REPO_ROOT` wins over its own cwd. Production code never sets it. |
 | `FNO_DATA_HOME` | rs | The data class home pin: the install recorder's binary-homes record and the fno-agent ladders resolve env first, else config `paths.data_dir`, else `~/.local/share/fno`. |
 | `FNO_DEMO_EPOCH` | rs | Freezes the render clock to these epoch seconds for a demo shoot, so a seeded board's ages read the same on every shoot; a value that does not parse falls through to the real clock. Set only by the demo scripts. |
 | `FNO_DEMO_HOST` | rs | The host name painted text shows instead of the real machine's, so a demo shot never carries the live host; liveness checks keep the real host. Set only by the demo scripts. |

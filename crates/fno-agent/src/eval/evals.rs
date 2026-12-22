@@ -717,6 +717,23 @@ pub(crate) fn canonical_repo_root() -> std::path::PathBuf {
         .unwrap_or_else(|| cwd.clone())
 }
 
+/// Repository root for daemon arms: never inherit the daemon's own cwd.
+pub(crate) fn daemon_repo_root() -> Result<std::path::PathBuf, &'static str> {
+    let pinned = std::env::var_os("FNO_REPO_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    daemon_repo_root_from(pinned, workspace_bank_root())
+}
+
+pub(crate) fn daemon_repo_root_from(
+    pinned: Option<std::path::PathBuf>,
+    workspace: Option<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, &'static str> {
+    pinned
+        .or(workspace)
+        .ok_or("no registered workspace contains evals/bank")
+}
+
 /// The first `work.workspaces` project whose checkout holds `evals/bank`.
 fn workspace_bank_root() -> Option<std::path::PathBuf> {
     #[derive(serde::Deserialize)]
