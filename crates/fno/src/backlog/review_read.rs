@@ -288,21 +288,6 @@ fn attester_session() -> Option<String> {
         .then_some(id.attester_session_id)
 }
 
-fn write_receipt(receipt: &Receipt) -> bool {
-    let Some(dir) = receipts_dir() else {
-        return false;
-    };
-    let Ok(text) = serde_json::to_string(receipt) else {
-        return false;
-    };
-    std::fs::create_dir_all(&dir).is_ok()
-        && std::fs::write(
-            dir.join(receipt_file(&receipt.head, &receipt.session)),
-            text,
-        )
-        .is_ok()
-}
-
 /// The same receipt where no worker can write it.
 fn trust_receipt(receipt: &Receipt) {
     // The read the attestation uses, so one review carries one repo name.
@@ -322,6 +307,21 @@ fn trust_receipt(receipt: &Receipt) {
         receipt.head, receipt.session, receipt.diff_sha256
     );
     fno_agent::trust_store::record_review(&event_id, repo.as_deref(), None, &envelope);
+}
+
+fn write_receipt(receipt: &Receipt) -> bool {
+    let Some(dir) = receipts_dir() else {
+        return false;
+    };
+    let Ok(text) = serde_json::to_string(receipt) else {
+        return false;
+    };
+    std::fs::create_dir_all(&dir).is_ok()
+        && std::fs::write(
+            dir.join(receipt_file(&receipt.head, &receipt.session)),
+            text,
+        )
+        .is_ok()
 }
 
 const HELP: &str = "Usage: fno do review read
