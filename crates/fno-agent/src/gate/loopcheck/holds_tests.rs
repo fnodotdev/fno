@@ -235,21 +235,46 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
     );
 
     // A live lead's own hold asks nobody. The user's hold asks the user, with
-    // both choices and what each does.
+    // both choices and what each does, once for every worker and every head.
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    let store = |kind: &str, data: serde_json::Value| {
+        let row = serde_json::json!({"ts": "2026-12-18T22:00:00Z", "type": kind,
+            "source": "target", "data": data});
+        crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    };
     let mut cards: Vec<String> = Vec::new();
     let mut card = |argv: &[String], _: &str| {
-        let at = argv
-            .iter()
-            .position(|arg| arg == "--question-file")
-            .unwrap();
-        cards.push(std::fs::read_to_string(&argv[at + 1]).unwrap());
+        let after = |flag: &str| &argv[argv.iter().position(|arg| arg == flag).unwrap() + 1];
+        cards.push(std::fs::read_to_string(after("--question-file")).unwrap());
+        store(
+            "operator_question",
+            serde_json::json!({"question_id": "q-aa12", "session_id": "run",
+                "question": "Lift it?", "node": after("--node"),
+                "subject": after("--subject"), "blocks": []}),
+        );
         (0, "q-aa12".to_string(), String::new())
     };
-    let mut held = |by| raise_held(by, "outside_hold", Some(7), "22:00", &fire, &mut card);
-    assert_eq!(held(HeldBy::LiveLead), None);
-    let note = held(HeldBy::User).unwrap();
+    let next = Fire {
+        session_id: "run-2",
+        node_id: "x-2",
+        head_sha: "def",
+        ..fire
+    };
+    let user = |id: &str| HeldBy::User(format!("hold-o/r#7-{id}"));
+    let mut held =
+        |by, fire: &Fire<'_>| raise_held(by, "outside_hold", Some(7), "22:00", fire, &mut card);
+    assert_eq!(held(HeldBy::LiveLead, &fire), None);
+    let note = held(user("d-1"), &fire).unwrap();
     assert!(note.contains("asks the user"), "{note}");
-    assert_eq!(cards.len(), 1, "{cards:?}");
+    // The open card answers for the next commit and the next worker.
+    assert!(held(user("d-1"), &next).is_some());
+    store(
+        "operator_question_closed",
+        serde_json::json!({"question_id": "q-aa12", "answer": "Keep it"}),
+    );
+    assert_eq!(held(user("d-1"), &next), None, "an answer settles the hold");
+    assert!(held(user("d-2"), &next).is_some(), "a new hold asks again");
+    assert_eq!(cards.len(), 2, "{cards:?}");
     let options = crate::escalation::parse(&cards[0]).options;
     assert_eq!(options.len(), 2, "{}", cards[0]);
     assert!(options.iter().all(|option| !option.next.trim().is_empty()));

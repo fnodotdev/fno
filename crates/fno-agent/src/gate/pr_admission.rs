@@ -175,6 +175,14 @@ pub(crate) enum HoldSetter {
     Agent(String),
 }
 
+/// The live hold on one PR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveHold {
+    /// The decision that records it, by its stored id.
+    pub id: String,
+    pub setter: HoldSetter,
+}
+
 /// A hold row with the fields that name its setter. It is no part of
 /// [`HoldRow`]: a shape change here must not fail the merge gate's read.
 #[derive(Deserialize)]
@@ -196,25 +204,31 @@ struct SetterPayload {
     decisions: Vec<SetterRow>,
 }
 
-/// The setter of the live hold on `pr`, or `None` when no hold or no readable
-/// setter answers.
-pub(crate) fn hold_setter(cwd: &Path, slug: &str, pr: u64) -> Option<HoldSetter> {
-    setter_of(&hold_read(cwd, slug, pr).ok()?)
+/// The live hold on `pr`, or `None` when no hold or no readable setter
+/// answers.
+pub(crate) fn live_hold(cwd: &Path, slug: &str, pr: u64) -> Option<LiveHold> {
+    let hold = live_hold_of(&hold_read(cwd, slug, pr).ok()?)?;
+    // The read prints a number once one is minted, so a key needs the hash.
+    let id = crate::numbers::resolve('d', &hold.id).unwrap_or(hold.id);
+    Some(LiveHold { id, ..hold })
 }
 
-fn setter_of(stdout: &[u8]) -> Option<HoldSetter> {
+fn live_hold_of(stdout: &[u8]) -> Option<LiveHold> {
     let row = serde_json::from_slice::<SetterPayload>(stdout)
         .ok()?
         .decisions
         .into_iter()
         .find(|row| row.hold.is_live_hold())?;
-    if row.lane.as_deref() == Some("user") {
-        return Some(HoldSetter::User);
-    }
-    row.session_provenance
-        .and_then(|from| from.session_id)
-        .or(row.decided_by)
-        .map(HoldSetter::Agent)
+    let setter = if row.lane.as_deref() == Some("user") {
+        HoldSetter::User
+    } else {
+        let session = row.session_provenance.and_then(|from| from.session_id);
+        HoldSetter::Agent(session.or(row.decided_by)?)
+    };
+    Some(LiveHold {
+        id: row.hold.decision_id.unwrap_or_default(),
+        setter,
+    })
 }
 
 #[derive(Deserialize)]

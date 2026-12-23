@@ -536,9 +536,12 @@ pub(super) fn settle_repeats(intent: &Intent, fire: &Fire<'_>, run: crate::burn_
 }
 
 /// Who can end the hold a repeated wait stands on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HeldBy {
-    User,
+    /// The key of the user's hold. It names no head and no session, so every
+    /// worker the hold stops shares one card, and an answer settles it until
+    /// a new hold.
+    User(String),
     /// The lead set it and is there to lift it, so there is nothing to ask.
     LiveLead,
     /// No record names a setter, or the setter is gone.
@@ -554,21 +557,25 @@ fn held_by(blocker: &str, pr: Option<i64>, fire: &Fire<'_>) -> HeldBy {
     let on_pr = pr.map(i64::unsigned_abs).and_then(|pr| {
         let slug = super::pr_read::session_node_pr_repo(fire.cwd, pr)
             .or_else(|| crate::pr_status::cache::git_slug(fire.cwd))?;
-        crate::pr_admission::hold_setter(fire.cwd, &slug, pr)
+        let hold = crate::pr_admission::live_hold(fire.cwd, &slug, pr)?;
+        let key = format!("hold-{}#{pr}-{}", slug.to_lowercase(), hold.id);
+        Some((key, hold.setter))
     });
-    let setter = on_pr.or_else(|| {
+    let held = on_pr.or_else(|| {
         let graph = crate::graph_get::default_graph_path();
-        crate::question_intake::hold_set_by(fire.node_id, &graph).map(|by| {
-            if by.eq_ignore_ascii_case("user") {
-                HoldSetter::User
-            } else {
-                HoldSetter::Agent(by)
-            }
-        })
+        let hold = crate::question_intake::node_hold(fire.node_id, &graph)?;
+        // A node's hold has no id of its own, so its words stand in for one.
+        let words = [hold.reason, hold.release_when, hold.review_on].join("|");
+        let setter = if hold.set_by.eq_ignore_ascii_case("user") {
+            HoldSetter::User
+        } else {
+            HoldSetter::Agent(hold.set_by)
+        };
+        Some((format!("hold-{}-{}", hold.owner, digest8(&words)), setter))
     });
-    match setter {
-        Some(HoldSetter::User) => HeldBy::User,
-        Some(HoldSetter::Agent(by)) if is_live_lead(&by) => HeldBy::LiveLead,
+    match held {
+        Some((key, HoldSetter::User)) => HeldBy::User(key),
+        Some((_, HoldSetter::Agent(by))) if is_live_lead(&by) => HeldBy::LiveLead,
         _ => HeldBy::Unknown,
     }
 }
@@ -593,7 +600,8 @@ fn is_live_lead(by: &str) -> bool {
 /// the node's lead once. The watch keeps running, because a late review or an
 /// outside deploy ends the wait with no answer from anybody. `held_since` is
 /// the stamp of the earlier stop. Returns the line the stop message carries,
-/// or `None` when the lead already answered this exact wait or holds it now.
+/// or `None` when this exact wait or the user's hold is already answered, or
+/// a live lead holds it now.
 pub(super) fn raise_repeat(
     blocker: &str,
     pr: Option<i64>,
@@ -601,10 +609,6 @@ pub(super) fn raise_repeat(
     fire: &Fire<'_>,
     run: crate::burn_watch::Runner<'_>,
 ) -> Option<String> {
-    let subject_key = repeat_subject(blocker, pr, fire);
-    if crate::question_ladder::blocker_answered(Some(fire.node_id), &subject_key) {
-        return None;
-    }
     raise_held(
         held_by(blocker, pr, fire),
         blocker,
@@ -624,10 +628,15 @@ pub(super) fn raise_held(
     fire: &Fire<'_>,
     run: crate::burn_watch::Runner<'_>,
 ) -> Option<String> {
-    if held_by == HeldBy::LiveLead {
+    let (on_user, subject_key) = match held_by {
+        HeldBy::LiveLead => return None,
+        HeldBy::User(key) => (true, key),
+        HeldBy::Unknown => (false, repeat_subject(blocker, pr, fire)),
+    };
+    let node = (!on_user).then_some(fire.node_id);
+    if crate::question_ladder::blocker_answered(node, &subject_key) {
         return None;
     }
-    let subject_key = repeat_subject(blocker, pr, fire);
     let target = pr.map_or_else(|| "this node".to_string(), |pr| format!("PR #{pr}"));
     let unblock = match blocker {
         "review" => format!("Request the review of {target} again, or rule that it can go without"),
@@ -635,10 +644,7 @@ pub(super) fn raise_held(
         _ => format!("Tell the session what to do next on {target}"),
     };
     let hold = format!("the hold on {target}");
-    let asked = match held_by {
-        HeldBy::User => "the user",
-        _ => "your lead",
-    };
+    let asked = if on_user { "the user" } else { "your lead" };
     let raised = crate::question_ladder::raise_blocker(
         fire.cwd,
         &crate::question_ladder::Blocker {
@@ -655,7 +661,7 @@ pub(super) fn raise_held(
             tried:
                 "The stop gate compared the head, the PR state, CI and the reviews on both stops.",
             why: "A worker that only repeats itself gets unblocked by its lead",
-            user_hold: (held_by == HeldBy::User).then_some(hold.as_str()),
+            user_hold: on_user.then_some(hold.as_str()),
         },
         run,
     );

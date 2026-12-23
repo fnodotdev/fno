@@ -291,7 +291,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
 
     // The setter decides who a wait on the hold is for.
     let set = |lane: &str, lifecycle: &str| {
-        setter_of(
+        live_hold_of(
             serde_json::json!({"decisions": [{
                 "decision": HOLD_DECISION, "lifecycle": lifecycle, "decision_id": "d-1",
                 "lane": lane, "decided_by": "c94993f1",
@@ -300,11 +300,17 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
             .as_bytes(),
         )
     };
+    let hold = |setter| {
+        Some(LiveHold {
+            id: "d-1".into(),
+            setter,
+        })
+    };
     assert_eq!(
         set("agent", "live"),
-        Some(HoldSetter::Agent("s-lead".into()))
+        hold(HoldSetter::Agent("s-lead".into()))
     );
-    assert_eq!(set("user", "live"), Some(HoldSetter::User));
+    assert_eq!(set("user", "live"), hold(HoldSetter::User));
     assert_eq!(set("agent", "retracted"), None);
 
     // Recording a hold row at any authority disarms, drafts and

@@ -364,24 +364,29 @@ fn is_reversible_word(word: &str) -> bool {
 /// A node whose `dispatch_hold` the user set: only the user's ruling lifts
 /// it, so a gate-override question about it is the user's to answer.
 pub(crate) fn holds_set_by_user(node: &str, graph: &Path) -> bool {
-    hold_set_by(node, graph).is_some_and(|by| by.eq_ignore_ascii_case("user"))
+    node_hold(node, graph).is_some_and(|hold| hold.set_by.eq_ignore_ascii_case("user"))
 }
 
-/// The `set_by` word of a node's live `dispatch_hold`.
-pub(crate) fn hold_set_by(node: &str, graph: &Path) -> Option<String> {
+/// A live `dispatch_hold`: the node that carries it, and its words.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub(crate) struct NodeHold {
+    pub owner: String,
+    pub reason: String,
+    pub release_when: String,
+    pub review_on: String,
+    pub set_by: String,
+}
+
+/// The live hold over `node`, its own or an ancestor's, when it names a setter.
+pub(crate) fn node_hold(node: &str, graph: &Path) -> Option<NodeHold> {
     let raw = crate::gate::merge_hold::run(
         "hold-verdict",
         &json!({"node": node, "graph": graph.display().to_string()}),
     );
-    #[derive(Deserialize, Default)]
-    #[serde(default)]
-    struct Verdict {
-        set_by: String,
-    }
-    serde_json::from_str::<Verdict>(&raw)
+    serde_json::from_str::<NodeHold>(&raw)
         .ok()
-        .map(|v| v.set_by)
-        .filter(|by| !by.is_empty())
+        .filter(|hold| !hold.set_by.is_empty())
 }
 
 /// Explicit visual holds and PR questions asking the user to judge a look.
