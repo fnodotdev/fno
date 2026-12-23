@@ -775,6 +775,46 @@ fn a_flaky_head_passes_a_stable_main_keeps_the_call_and_an_unstable_main_withhol
         post.contains("g1 unstable on main (3/6 under the 6/6 stability bar)"),
         "{post}"
     );
+
+    // g1's grader passes a bad case, so its type is not proved and its
+    // regression is no red. g2's type is in no list, so it is not proved here.
+    for (bad, state, kept) in [
+        ("ok", "state=success", vec![]),
+        ("no", "state=failure", vec!["g1"]),
+    ] {
+        let w = World::new("skills/x/SKILL.md\n");
+        let evals = w.dir.path().join("evals");
+        std::fs::create_dir_all(evals.join("fixtures/metrics")).unwrap();
+        std::fs::write(
+            evals.join("bank/failure-types.yaml"),
+            "cost_order: [c]\ntypes:\n  - {id: t1, cost: c, description: d}\n  - {id: t2, cost: c, description: d}\n",
+        )
+        .unwrap();
+        let cases: String = (0..3)
+            .map(|n| format!("  - {{id: g{n}, label: good, files: {{a: \"ok\"}}}}\n  - {{id: b{n}, label: bad, files: {{a: \"{bad}\"}}}}\n"))
+            .collect();
+        for (id, failure_type, tag) in [("g1", "t1", GATE_TAG), ("g2", "t2", GOLDEN_TAG)] {
+            std::fs::write(
+                evals.join(format!("bank/{id}.yaml")),
+                format!("id: {id}\ntier: capability\nprompt: p\ngrade:\n  - kind: grep\n    path: a\n    pattern: ok\ntags: [{tag}]\ngolden:\n  source: {{kind: c, ref: r}}\n  expected: e\n  rule: r\n  failure_type: {failure_type}\n  outcome: failed\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                evals.join(format!("fixtures/metrics/{id}.yaml")),
+                format!("cases:\n{cases}"),
+            )
+            .unwrap();
+        }
+        w.with_baseline();
+        w.tick(true, Utc::now());
+        w.rows(&cohort, "g1", [false, false, false]);
+        w.tick(false, Utc::now());
+        let post = w.posts.borrow().last().cloned().unwrap();
+        assert!(post.contains(state), "{post}");
+        let proofs = std::fs::read_to_string(state_dir(&w.history()).join("proofs.json")).unwrap();
+        let proofs: BTreeMap<String, Value> = serde_json::from_str(&proofs).unwrap();
+        assert_eq!(proofs.into_keys().collect::<Vec<_>>(), kept);
+    }
 }
 
 #[test]
