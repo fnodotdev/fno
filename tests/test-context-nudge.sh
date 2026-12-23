@@ -270,8 +270,12 @@ run_hook() {  # run_hook <payload> ; sets OUT, RC
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
 
-# The project journal, from the resolver the hook uses.
-JOURNAL=$(cd "$SBX" && "$AGENTS_BIN" state path events)
+# The sandbox's own project journal, where the nudge writer lands. The smoke
+# runner pins FNO_EVENTS_PATH to a journal outside this sandbox, and the
+# resolver honors that pin while the writer does not.
+JOURNAL=$(cd "$SBX" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
+# clear_events deletes this journal's store, so it must be the sandbox's own.
+[[ "$JOURNAL" == "$SBX"/* ]] || { echo "FAIL: project journal escaped its sandbox: $JOURNAL" >&2; exit 1; }
 events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 
 # Clear the journal AND the physical store. The state-root layout relocates
