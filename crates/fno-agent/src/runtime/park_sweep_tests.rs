@@ -181,7 +181,10 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
     crate::graph_store::seed_rows(
         &graph,
-        &[json!({"id": "x-2", "title": "shipped", "status": "done"})],
+        &[
+            json!({"id": "x-2", "slug": "shipped", "title": "shipped", "type": "feature",
+            "priority": "p2", "status": "done"}),
+        ],
     )
     .unwrap();
     // Parked for more than a day, the window the watch readers stop at.
@@ -217,6 +220,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert!(crate::gate::loopcheck::node_is_done(td.path(), "x-2"));
     // The session on the done node gets nothing.
     assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
     assert_eq!(mails[0].0, "s-worker");
