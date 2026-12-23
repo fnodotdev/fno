@@ -233,9 +233,9 @@ fn a_pr_that_is_not_green_resets_without_the_full_read() {
     let temp = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(temp.path().join("agents"));
     let open: HashSet<u64> = [7].into();
-    let ci = |green| crate::pr_status::cache::CiRead {
+    let ci = |verdict: &str| crate::pr_status::cache::CiRead {
         head: "def".into(),
-        green,
+        verdict: verdict.into(),
         settled: true,
     };
     let clock = file(&home, "o/r", 7);
@@ -249,13 +249,13 @@ fn a_pr_that_is_not_green_resets_without_the_full_read() {
     state::write_json_atomic(&cursor, &OrderCursor { hold_comment_id: 9 }).unwrap();
 
     let (read, settled) =
-        read_past_ci(7, ci(false), || panic!("a red PR needs no preview")).unwrap();
+        read_past_ci(7, ci("red"), || panic!("a red PR needs no preview")).unwrap();
     assert_eq!((read.head.as_str(), settled), ("def", true));
     assert_eq!(sends(&home, RAISE_AFTER_MS * 9, &open, &[read]), (0, 0));
     assert!(!clock.exists(), "a PR that is not green starts over");
     assert_eq!(order_cursor(&home, "o/r", 7), 9);
 
-    let full = read_past_ci(7, ci(true), || Some((ready(7, "def"), false)));
+    let full = read_past_ci(7, ci("green"), || Some((ready(7, "def"), false)));
     assert_eq!(full, Some((ready(7, "def"), false)));
 }
 

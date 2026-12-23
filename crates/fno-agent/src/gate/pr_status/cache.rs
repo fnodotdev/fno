@@ -799,15 +799,16 @@ fn fresh_probe() -> CountingProbe<crate::pr_status_facts::RealGhProbe> {
 /// One PR's CI answer alone.
 pub(crate) struct CiRead {
     pub(crate) head: String,
-    pub(crate) green: bool,
+    pub(crate) verdict: String,
     pub(crate) settled: bool,
 }
 
 /// The CI half of the status read, for a reader that needs the merge preview
 /// only on a green PR. It writes no cache row: a row without the preview would
-/// answer a reader that wants one. None when GitHub did not answer.
-pub(crate) fn ci_read(cwd: &Path, slug: &str, pr: u64) -> Option<CiRead> {
-    let pr_json = super::read_pr_routes(&fresh_probe(), cwd, slug, pr, None).ok()?;
+/// answer a reader that wants one. `pulls` is a head read the caller already
+/// paid for. None when GitHub did not answer.
+pub(crate) fn ci_read(cwd: &Path, slug: &str, pr: u64, pulls: Option<&Value>) -> Option<CiRead> {
+    let pr_json = super::read_pr_routes(&fresh_probe(), cwd, slug, pr, pulls).ok()?;
     let view: super::de::ProjectionTail = crate::lenient_de::parse(&pr_json);
     let rollup = view
         .statusCheckRollup
@@ -819,10 +820,10 @@ pub(crate) fn ci_read(cwd: &Path, slug: &str, pr: u64) -> Option<CiRead> {
     let counts: super::de::CountsTail = crate::lenient_de::parse(&counts);
     Some(CiRead {
         head: view.headRefOid.filter(|sha| !sha.is_empty())?,
-        green: verdict == "green",
         settled: verdict != "unknown"
             && counts.total.is_some_and(|n| n > 0)
             && counts.unsettled == Some(0),
+        verdict,
     })
 }
 

@@ -263,9 +263,6 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
     const MINUTE: Duration = Duration::from_secs(60);
     let longest = match name {
         "ci_tier" | "merge_queue" => interval.saturating_mul(2),
-        // One pass spends most of a minute's worth of the daemon's whole
-        // target, so a one minute ceiling would cost more than it returns.
-        "ci_cadence" => Duration::from_secs(600),
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
@@ -588,11 +585,7 @@ mod tests {
                 "{name}"
             );
         }
-        for (name, interval, longest) in [
-            ("worker_wake", 60, 60),
-            ("notice_route", 5, 60),
-            ("ci_cadence", 60, 600),
-        ] {
+        for (name, interval, longest) in [("worker_wake", 60, 60), ("notice_route", 5, 60)] {
             assert_eq!(
                 wake_gap(name, Duration::from_secs(interval), 500_000_000_000),
                 Duration::from_secs(longest),
