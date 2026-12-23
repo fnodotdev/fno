@@ -1378,20 +1378,18 @@ fn question_snapshot_in(
         *caches = QuestionCaches::default();
     }
     // A set no read asked for lately drops out, with every journal only it named.
+    let sets = caches.answers.len();
     caches.answers.retain(|set, cache| {
         set.as_slice() == journals
             || cache
                 .read_at
                 .is_some_and(|at| now.duration_since(at) < ANSWER_IDLE)
     });
-    let named: std::collections::BTreeSet<PathBuf> = caches
-        .answers
-        .keys()
-        .flatten()
-        .chain(journals)
-        .cloned()
-        .collect();
-    caches.journals.retain(|path, _| named.contains(path));
+    if caches.answers.len() < sets {
+        let named: std::collections::BTreeSet<&PathBuf> =
+            caches.answers.keys().flatten().chain(journals).collect();
+        caches.journals.retain(|path, _| named.contains(path));
+    }
     let mut readable = true;
     for path in journals {
         let held = caches.journals.entry(path.clone()).or_default();
