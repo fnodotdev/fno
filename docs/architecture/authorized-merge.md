@@ -71,7 +71,7 @@ Two blockers hold the merge, the arm and the preview alike.
 
 Each reason names one command that clears it. That is a review round at the PR head, `fno mux app approve <pr>` for the person gate, or `fno do pr review-hold release --branch <branch>`.
 
-A record nobody could read is not a missing review. The gate reads it once more after two seconds. If the second read fails too, the receipt carries `review_coverage_unknown` with the name of the record, and the merge goes on (D3173). Failed reads include the coverage row, its recompute, the PR reviews, the file list and the override label.
+An unreadable record is not a missing review. The gate reads it once more after two seconds. If the second read fails too, the receipt carries `review_coverage_unknown` with the name of the record, and the merge goes on (D3173). Failed reads include the coverage row, its recompute, the PR reviews, the file list and the override label.
 
 A PR that changes only documentation needs no review. Documentation is a `.md` or `.mdx` file anywhere, plus every file under `docs/`. No size makes a code PR exempt.
 
