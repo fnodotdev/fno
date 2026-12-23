@@ -121,7 +121,7 @@ A paired device proves the user, but its `answer` grant is not a merge grant. It
 
 A gate finds a ruling by its subject, and an answer lands at the node its question names. The asker types that node. If that text is not a node id, a device, chat or unproven answer lands at `question:<id>` instead. So text such as `merge-freeze:` or `pr-draft:` opens no gate.
 
-A trusted answer stores `proven: true` and has a row in the trust store. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
+A trusted answer stores `proven: true`, and the same process then writes its row in the trust store. If that write fails, fno prints a warning and the field still reads `true`. So a gate must read the trust store, never this field. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
 
 An older answer has no `proven` field. Its stored text does not change. The listing prints `(operator, before proof)`, because many of these rows are the user's own and the row cannot tell. Until the gates read the trust store, they accept an older row as they did before.
 
