@@ -1044,6 +1044,27 @@ pub(crate) fn open_blockers(node: Option<&str>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The open cards of this machine about the user's own holds: question id and
+/// the key after `blocker:`.
+pub(crate) fn open_hold_cards(home: &crate::paths::AgentsHome) -> Vec<(String, String)> {
+    let index = crate::provider_cap::questions_path(home);
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    let here = crate::claims::machine_id();
+    asked
+        .iter()
+        .filter(|(qid, row)| {
+            let origin = row.pointer("/data/origin_machine").and_then(Value::as_str);
+            !closed.contains(*qid) && origin.is_none_or(|m| m == here)
+        })
+        .filter_map(|(qid, row)| {
+            let subject = row.pointer("/data/subject").and_then(Value::as_str)?;
+            let key = subject.strip_prefix(BLOCKER_SUBJECT)?;
+            (key.starts_with("hold-") || key.starts_with("freeze-"))
+                .then(|| (qid.clone(), key.to_string()))
+        })
+        .collect()
+}
+
 /// Close a blocker whose wait is over, through the same door a person uses.
 pub(crate) fn close_over_wait(qid: &str, cwd: &Path, run: crate::burn_watch::Runner) {
     let argv = [
