@@ -269,14 +269,35 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // The idle alarm fires at two hours, and finished sessions hold their
         // memory until they retire.
         "pr_idle" | "retirement_sweep" => 120 * MINUTE,
+        // The low-disk check and the hourly build cap run in this pass.
+        "worktree_sweep" => 120 * MINUTE,
+        "park_sweep" => 30 * MINUTE,
+        // A runaway, a full account, a lost worker or a red main waits here.
+        "machine_watch"
+        | "provider_cap_commands"
+        | "node_liveness"
+        | "slot_cutover"
+        | "main_revert" => 10 * MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
         _ => return None,
     };
     Some(longest.max(interval))
 }
 
+/// The shortest wait of a job nobody waits on. It keeps its share of the
+/// budget and leaves it unspent, which pays for the ceilings. A longer
+/// interval would not: [`shares`] would hand the difference to other jobs.
+fn rest(name: &str) -> Duration {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    match name {
+        "correction_fold" => 3 * HOUR,
+        "lead_eval" => 2 * HOUR,
+        _ => Duration::ZERO,
+    }
+}
+
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
-    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate);
+    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate).max(rest(name));
     ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
 }
 
@@ -581,8 +602,15 @@ mod tests {
             ("question_judge", 3_600, 3_600),
             ("pr_idle", 900, 7_200),
             ("retirement_sweep", 300, 7_200),
+            ("worktree_sweep", 600, 7_200),
+            ("park_sweep", 600, 1_800),
+            ("machine_watch", 300, 600),
+            ("provider_cap_commands", 120, 600),
+            ("node_liveness", 300, 600),
+            ("slot_cutover", 120, 600),
+            ("main_revert", 60, 600),
             // Nobody waits on this one, so its share alone sets the gap.
-            ("worktree_sweep", 600, 500_000),
+            ("symptom_recheck", 600, 500_000),
         ] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(interval), 500_000_000_000, 0.001),
@@ -597,6 +625,29 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_job_nobody_waits_on_rests_even_when_its_pass_is_cheap() {
+        for (name, interval, longest) in
+            [("correction_fold", 300, 10_800), ("lead_eval", 600, 7_200)]
+        {
+            assert_eq!(
+                gap_for(name, Duration::from_secs(interval), 10_000_000, 0.1),
+                Duration::from_secs(longest),
+                "{name}"
+            );
+        }
+        // A share that asks for more than the rest still gets it.
+        assert_eq!(
+            gap_for(
+                "lead_eval",
+                Duration::from_secs(600),
+                500_000_000_000,
+                0.001
+            ),
+            Duration::from_secs(500_000)
+        );
     }
 
     #[test]
