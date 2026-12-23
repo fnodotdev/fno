@@ -4660,14 +4660,14 @@ mod tests {
         let source = base.join("source");
         new_repo(&source);
         fs::create_dir_all(source.join("crates")).unwrap();
-        let mut revs = Vec::new();
-        for n in ["1", "2"] {
-            fs::write(source.join("crates/a"), n).unwrap();
+        let commit = |text: &str| {
+            fs::write(source.join("crates/a"), text).unwrap();
             git_in(&source, &["add", "-A"]);
-            git_in(&source, &["commit", "-q", "-m", n]);
+            git_in(&source, &["commit", "-q", "-m", text]);
             let argv = ["git", "rev-parse", "HEAD"].map(String::from);
-            revs.push(run_checked(&argv, Some(&source)).unwrap());
-        }
+            run_checked(&argv, Some(&source)).unwrap()
+        };
+        let (older, tip) = (commit("1"), commit("2"));
         let (stage, _) = build_stage(&source, &base).unwrap();
         let live = [PluginRoot {
             path: stage,
@@ -4677,14 +4677,19 @@ mod tests {
 
         // The pinned source is a folder inside the repo, never its root.
         let pinned = source.join("hooks");
-        let (report, _) = check_roots_report(&live, Vec::new(), &pinned, &revs[0]);
-        assert_eq!(report.roots[0].check.status, "fresh");
-        let blocker = report.roots[0].blocker.as_deref().expect("a mixed pair");
-        assert!(blocker.contains(&revs[0][..12]), "{blocker}");
-        assert!(blocker.contains(&revs[1][..12]), "{blocker}");
-
-        let (report, _) = check_roots_report(&live, Vec::new(), &pinned, &revs[1]);
-        assert_eq!(report.roots[0].blocker, None);
+        let beside = |binary: &str| {
+            let (report, _) = check_roots_report(&live, Vec::new(), &pinned, binary);
+            let root = report.roots.into_iter().next().expect("the live root");
+            (root.check.status, root.blocker)
+        };
+        let (status, blocker) = beside(&older);
+        assert_eq!(status, "fresh");
+        let blocker = blocker.expect("a mixed pair");
+        for rev in [&older, &tip] {
+            let short: String = rev.chars().take(12).collect();
+            assert!(blocker.contains(&short), "{blocker}");
+        }
+        assert_eq!(beside(&tip), ("fresh", None));
         let _ = fs::remove_dir_all(&base);
     }
 

@@ -552,20 +552,19 @@ fn the_plugin_stages_from_the_build_of_the_binary_left_installed() {
     );
     std::fs::create_dir_all(repo.join("crates")).unwrap();
     std::fs::create_dir_all(&source).unwrap();
-    let mut revs = Vec::new();
-    // Crates change, skill-only, crates change, skill-only.
-    for (n, file) in ["crates/a", "cli/skill", "crates/a", "cli/skill"]
-        .iter()
-        .enumerate()
-    {
-        std::fs::write(repo.join(file), n.to_string()).unwrap();
+    let commit = |file: &str, text: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
         git_ok(&repo, &["add", "-A"]);
-        git_ok(&repo, &["commit", "-q", "-m", &format!("c{n}")]);
-        revs.push(git_ok(&repo, &["rev-parse", "HEAD"]));
-    }
-    let trailing = plugin_source(&source, false, &revs[0]);
-    let level = plugin_source(&source, false, &revs[2]);
-    let built_here = plugin_source(&source, true, &revs[0]);
+        git_ok(&repo, &["commit", "-q", "-m", text]);
+        git_ok(&repo, &["rev-parse", "HEAD"])
+    };
+    let older_build = commit("crates/a", "older build");
+    let skill_after_it = commit("cli/skill", "for the older build");
+    let newer_build = commit("crates/a", "newer build");
+    let tip = commit("cli/skill", "for the newer build");
+    let trailing = plugin_source(&source, false, &older_build);
+    let level = plugin_source(&source, false, &newer_build);
+    let built_here = plugin_source(&source, true, &older_build);
     let foreign = plugin_source(&source, false, "0123456789abcdef");
     match prior {
         Some(v) => std::env::set_var("FNO_STATE_DIR", v),
@@ -575,13 +574,13 @@ fn the_plugin_stages_from_the_build_of_the_binary_left_installed() {
     // The fallback installed the older build. The skill-only commit after it
     // runs on the same bins, so the stage takes that commit, not the tip.
     let trailing = trailing.unwrap();
-    assert_eq!(git_ok(&trailing, &["rev-parse", "HEAD"]), revs[1]);
+    assert_eq!(git_ok(&trailing, &["rev-parse", "HEAD"]), skill_after_it);
     assert_eq!(
         std::fs::read_to_string(trailing.join("skill")).unwrap(),
-        "1"
+        "for the older build"
     );
     // The developer's checkout never moves.
-    assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]), revs[3]);
+    assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]), tip);
     // A binary with the source's crates/ rev, or one built from the source,
     // takes the source itself.
     assert_eq!(level.unwrap(), source);

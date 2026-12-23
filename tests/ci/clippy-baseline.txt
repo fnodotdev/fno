@@ -13357,8 +13357,6 @@ crates/fno/src/install/doctor_update.rs	clippy::unwrap_used	installed_bin.as_der
 crates/fno/src/install/doctor_update_tests.rs	clippy::indexing_slicing	args[i + 1].clone()
 crates/fno/src/install/doctor_update_tests.rs	clippy::indexing_slicing	assert_eq!(found["data"]["version"], "0.4.0");
 crates/fno/src/install/doctor_update_tests.rs	clippy::indexing_slicing	assert_eq!(found["type"], "fno_update_installed");
-crates/fno/src/install/doctor_update_tests.rs	clippy::indexing_slicing	assert_eq!(last_green_rev(&repo, &revs[0]).unwrap(), revs[1]);
-crates/fno/src/install/doctor_update_tests.rs	clippy::indexing_slicing	assert_eq!(last_green_rev(&repo, &revs[2]).unwrap(), revs[3]);
 crates/fno/src/events/event_audit.rs	clippy::indexing_slicing	assert_eq!(complete["ok"], true);
 crates/fno/src/events/event_audit.rs	clippy::indexing_slicing	assert_eq!(result["events"].as_array().unwrap().len(), 3);
 crates/fno/src/events/event_audit.rs	clippy::indexing_slicing	assert_eq!(result["gaps"], json!(["build: gate_written missing"]));
