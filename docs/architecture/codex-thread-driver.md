@@ -148,6 +148,19 @@ Three facts a future change is likely to get wrong, all measured:
 - **`thread/resume` resolves a session BY its rollout, and `thread/start` writes none.** A turnless thread cannot be opened. That is why a seedless codex spawn takes one warmup turn (`WARMUP_SEED` in `daemon.rs`). It is also why a thread row with no session id on file refuses by naming the rollout. The vendor's bare "no rollout found for thread id" never passes through.
 - **Detaching kills nothing.** The thread lives in the shared daemon. Closing the pane or exiting `codex resume` ends a viewer, not a worker.
 
+### A server born over SSH has no GitHub login
+
+macOS opens the login keychain only to processes of the desktop login session. When the first `codex` command after a reboot comes in over SSH, the shared server starts in launchd's `Background` session. Every thread it hosts then fails `gh` and `git push`, while a desktop shell passes. Measured 2026-12-22 on codex 0.180.0: `launchctl managername` run by the server read `Background`, `security show-keychain-info` exited 36, and `gh auth status` exited 1 with the sandbox off. The same binary started from the desktop read `Aqua` and passed.
+
+`crates/fno-agent/src/spawn/codex_daemon_login.rs` asks the live server through `command/exec`. It reads no token. What fno does with the answer:
+
+- A Codex code spawn on such a server refuses with exit 85 before any row, and the node stays dispatchable. Headless, `--machine` and seedless spawns pass.
+- One `fleet_task` alert reaches the board, whatever the number of workers. The next healthy read closes it. `fno doctor` prints the same line.
+- A worker already on the server reads that line on its failed GitHub call, and is told to file no question.
+- fno refuses to start a server from outside the desktop login, unless the caller carries `GH_TOKEN` or `GITHUB_TOKEN`.
+
+**The repair is `fno agent restart` in a terminal on the Mac's desktop, when no Codex turn is running.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
+
 ### The daemon is ensured at every use, not once at spawn
 
 The control socket FILE outlives the process that bound it, so an `exists()` probe reads healthy against a daemon dead for a day. Read the pid from `~/.codex/app-server-daemon/app-server.pid`, probe that pid, use its `processStartTime` as an incarnation token, and require the `initialize` handshake to return. `codex_inject::probe_codex_app_server` does exactly that.

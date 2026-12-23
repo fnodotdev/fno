@@ -1223,6 +1223,9 @@ fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
 
 fn emit_codex_app_server(view: &de::DoctorReport, err: bool) {
     let cas = view.codex_app_server.as_ref();
+    if let Some(line) = cas.and_then(|c| c.login_lost.as_deref()) {
+        emit(err, &format!("fno doctor: {line}"));
+    }
     if cas.and_then(|c| c.present) != Some(true) {
         emit(
             err,

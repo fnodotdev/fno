@@ -3,8 +3,9 @@
 //! node seed rewrite, normalization, the compose and the account pick), then
 //! the duties the Python front door ran around it before it exec'd this
 //! client: the codex git-grant refusal, the loop gate, the worker
-//! writable-dir export, the codex sandbox probe, the worktree-policy pin and
-//! the ambient identity scrub. A non-spawn argv passes through untouched.
+//! writable-dir export, the codex sandbox probe, the codex GitHub-login check,
+//! the worktree-policy pin and the ambient identity scrub. A non-spawn argv
+//! passes through untouched.
 
 use crate::harness::{AsHarness, Harness};
 use std::collections::HashSet;
@@ -181,6 +182,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
     refuse_codex_unreachable_tools(&argv, &cwd)?;
+    refuse_codex_without_github_login(&argv)?;
     pin_worktree_policy(&argv, &here);
     // The harness inference reads the live environment, which loses the markers
     // below, so the inferred harness rides the argv first.
@@ -459,6 +461,38 @@ fn is_codex_code_payload(args: &[String]) -> bool {
     false
 }
 
+fn is_headless(args: &[String]) -> bool {
+    has_flag(args, "", &["--once"])
+        || flag_value(&args[1..], &["--substrate"])
+            .is_some_and(|s| s.trim().to_lowercase() == "headless")
+}
+
+/// A codex code worker hosted by this machine's shared server. The headless
+/// lane runs in the caller's session, `--machine` names another host, and
+/// `--print` launches nothing.
+fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
+    spawn_harness(args).as_harness() == Harness::Codex
+        && is_codex_code_payload(args)
+        && !is_headless(args)
+        && !has_flag(args, "", &["--print"])
+        && flag_value(&args[1..], &["--machine"]).is_none()
+}
+
+/// A code worker on a shared server with no GitHub login builds a change it
+/// can never push. It refuses before any row, in every posture.
+fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
+    if !is_hosted_codex_code_spawn(args) {
+        return Ok(());
+    }
+    match crate::codex_daemon_login::code_spawn_refusal() {
+        None => Ok(()),
+        Some(line) => {
+            eprintln!("sandbox-probe: {line} No worker launched, node stays dispatchable");
+            Err(EXIT_SANDBOX_UNREACHABLE)
+        }
+    }
+}
+
 /// A codex code spawn that will run under a bounded sandbox. A bypass
 /// posture, a promoted spawn and the headless lane run with full access, so
 /// neither the git grant nor the probe applies to them.
@@ -480,10 +514,7 @@ fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
     if promoted {
         return false;
     }
-    let headless = has_flag(args, "", &["--once"])
-        || flag_value(tail, &["--substrate"])
-            .is_some_and(|s| s.trim().to_lowercase() == "headless");
-    if headless {
+    if is_headless(args) {
         return false;
     }
     let sandbox = flag_value(tail, &["--permission-mode"]).unwrap_or_default();

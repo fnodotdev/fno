@@ -231,7 +231,10 @@ impl Caller {
 
 impl Drop for Caller {
     fn drop(&mut self) {
-        for (key, saved) in [("PATH", self.path.take()), ("FNO_AGENT_HOME", self.home.take())] {
+        for (key, saved) in [
+            ("PATH", self.path.take()),
+            ("FNO_AGENT_HOME", self.home.take()),
+        ] {
             match saved {
                 Some(value) => unsafe { std::env::set_var(key, value) },
                 None => unsafe { std::env::remove_var(key) },
@@ -287,7 +290,10 @@ async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
     let after = code_spawn_refusal();
     drop(daemon);
     unsafe { std::env::remove_var("FNO_CODEX_BIN") };
-    assert!(matches!(outcome, UpgradeOutcome::Upgraded { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, UpgradeOutcome::Upgraded { .. }),
+        "{outcome:?}"
+    );
     assert_eq!(ran, "app-server daemon bootstrap --remote-control");
     assert_eq!(after, None);
     assert!(open_alerts(&root).is_empty(), "the repair closes the alert");

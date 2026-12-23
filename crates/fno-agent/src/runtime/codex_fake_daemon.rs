@@ -493,8 +493,8 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 } else {
                     behavior.login.clone()
                 };
-                let asks_manager = msg.pointer("/params/command/0").and_then(Value::as_str)
-                    == Some("launchctl");
+                let asks_manager =
+                    msg.pointer("/params/command/0").and_then(Value::as_str) == Some("launchctl");
                 match login {
                     None => json!({"id": id, "error": {"message": "failed to spawn command"}}),
                     Some((manager, _)) if asks_manager => json!({"id": id, "result": {

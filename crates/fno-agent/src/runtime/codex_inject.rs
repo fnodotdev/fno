@@ -232,6 +232,9 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
                 return Ok(state);
             }
         }
+        if let Some(reason) = crate::codex_daemon_login::birth_refusal() {
+            return Err(reason);
+        }
         // The daemon is a detached service: its startup output must never
         // land on the spawning client's stdout, whose bytes are the reply
         // stream by contract (`.status()` inherits, and an inherited child
