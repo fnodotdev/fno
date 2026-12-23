@@ -20,7 +20,7 @@ fn every_row_change_shows_on_the_next_poll() {
     let temp = tempfile::tempdir().unwrap();
     let (home, cwd) = scratch_home(temp.path());
     crate::paths::pin_test_claims_root(temp.path());
-    let root = temp.path().join(".fno");
+    let root = home.root().parent().unwrap();
     let _pins = ["FNO_HOME", "FNO_STATE_DIR"]
         .map(|var| crate::claims::EnvVarGuard::set(var, root.to_str().unwrap()));
     let journal = crate::paths::space_dir(&cwd).join("events.jsonl");
