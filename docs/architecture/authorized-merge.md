@@ -207,10 +207,10 @@ Each pass also checks every outside pull request that has a node. When the node 
 
 A merge freeze holds a release window. The team sets it, and only the user lifts it. The code is `merge_freeze.rs`. With `store.remote_url` set, the record lives in the primary's `merge_freeze` table, so a freeze set on one machine holds a merge made from any other. Without it, the record lives in `merge-freeze.json` in the agents home, beside the fleet breaker. If the primary holds no record, a machine with a primary still reads its local file, so a freeze an older build wrote keeps holding. An unreachable primary holds the merge. The lift is a ruling, so it reaches another machine only through the shared backlog (`store.share_backlog`).
 
-The record names a subject, a `set_by`, a reason, a repo and a pin. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
+The record names a subject, a `set_by`, a reason, a repo, a pin and the time of the set. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
 
 ```
-fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "rc 0.4", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
+fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "merge-freeze:0.4-rc", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
 ```
 
 The pin key is `sha:<first 12 hex>` and `prs:<n>+<n>` in ascending order, joined by a comma. A PR on the pin's PR list merges. A PR of another repo merges. Every other PR of the frozen repo holds. Version 1 records (an `allow` list with no repo) still read, as a PR pin over every repo.
@@ -225,11 +225,24 @@ fno inbox decide 'merge-freeze:<owner/repo>@<pin key>' 'lift' --authority operat
 
 The user records that row at a terminal (an `operator` row), or says lift in chat and a session records their words. The chat row is a `chat_attested` decision row whose rationale starts `user in chat:` or that stores a `quote` (`decision_index::is_user_ruling`). A bare `chat_attested` row does not lift it. Any process a harness session started can mint one, so only the user's words show the user ruled. The merge grant keeps the operator-only shape. A team or agent row at the subject does not lift it either. A row at another pin's subject does not lift it. A retracted lift row freezes the window again. An unreadable record or decision store holds the merge.
 
+The user can also withdraw the freeze itself. Give the record the same subject as the ruling that asked for the freeze, such as `merge-freeze:0.4-rc`. When the user withdraws that ruling, a session retracts it with their words:
+
+```
+fno inbox decisions retract '<decision id>' --reason '<why>' --quote '<their words>'
+```
+
+The retraction ends the freeze only when all of these hold:
+
+- It passes `is_user_ruling`, the test a lift passes. An agent's retraction, or one with no words of the user, does not count. An answer from a paired device does not count.
+- It is newer than the set. A record from an older build holds no set time, so only a lift ends it.
+- No live ruling stands at the subject. A new ruling there means the freeze was asked for again. A store with a damaged row cannot prove this, so the freeze holds.
+- The record's subject starts with `merge-freeze:` and is not a lift subject.
+
 The `freeze-clear` op only tidies the record. It removes the primary row and the local file. Its `evidence` must be the decision id of a live `operator` ruling at the current lift subject. Free text refuses, and the refusal names the user's terminal door.
 
 A new pin re-arms the freeze. While the current pin is unlifted, a set refuses. After the user lifts it, a set with the same pin refuses, and a set with a new pin writes the record. The new pin has its own lift subject and no ruling there, so it holds again.
 
-A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. The record is in [distribution](../distribution.md#the-release-record).
+A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. A withdrawn freeze stays ended, because the set time does not change. The record is in [distribution](../distribution.md#the-release-record).
 
 The pr-nudge ladder pauses on a frozen PR, so its owner gets no merge retry while the freeze holds.
 

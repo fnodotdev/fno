@@ -11,9 +11,10 @@
 //! Only the user lifts a freeze: a live user ruling at
 //! `merge-freeze:<repo>@<pin key>`, an `operator` row or a `chat_attested`
 //! row that stores the user's words (`decision_index::is_user_ruling`). A
-//! bare chat_attested row any session can mint never lifts. A team set with a new pin
-//! over a lifted one re-arms the freeze, because the new pin has its own lift
-//! subject and no ruling there. A PR on the pin's PR list merges normally: the
+//! bare chat_attested row any session can mint never lifts. The user's
+//! retraction of the ruling the freeze is named after ends it too, under the
+//! same test. A team set with a new pin over a lifted one re-arms the freeze,
+//! because the new pin has its own lift subject and no ruling there. A PR on the pin's PR list merges normally: the
 //! freeze scopes a release window, it is not a full stop. An unreadable record
 //! or decision store fails closed; absence is a real answer.
 //!
@@ -24,7 +25,9 @@
 //! unreadable file.
 
 use crate::authorized_merge::{PrFacts, ProbeOutcome};
-use crate::decision_index::{self, Index};
+use crate::backlog::decisions_cache::at_subjects;
+use crate::backlog::decisions_cli::CoreError;
+use crate::decision_index::{self, de, SubjectRows};
 use crate::paths::AgentsHome;
 use crate::store_remote::{Remote, SqlValue};
 use serde_json::{json, Value};
@@ -119,9 +122,9 @@ impl Store {
     }
 }
 
-/// The decision-store read the lift fold uses. A parameter so tests seed a
-/// store; production passes `decision_index::default_store_live`.
-type Laws<'a> = &'a dyn Fn() -> Result<Index, String>;
+/// The decision-store read the lift fold uses: the rows at the subjects it
+/// names. A parameter so tests seed a store; production passes `at_subjects`.
+type Laws<'a> = &'a dyn Fn(&[&str]) -> Result<SubjectRows, CoreError>;
 
 /// Ok((success, combined output)) for one `gh` call; injectable for tests.
 type GhRun<'a> = &'a dyn Fn(&[&str]) -> Result<(bool, String), String>;
@@ -150,6 +153,8 @@ struct Record {
     repo: Option<String>,
     sha: Option<String>,
     prs: Vec<u64>,
+    /// `None` on a record an older build wrote: no retraction ends that one.
+    set_at: Option<String>,
 }
 
 impl Record {
@@ -218,6 +223,7 @@ fn read_record(store: &Store) -> Result<Option<Record>, String> {
         repo,
         sha,
         prs,
+        set_at: text_of("set_at"),
     }))
 }
 
@@ -231,14 +237,47 @@ fn is_operator_lift(row: &Value, subject: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case(subject))
 }
 
-fn lift_row<'a>(index: &'a Index, subject: &str) -> Option<&'a Value> {
-    index.rows.iter().find(|row| is_operator_lift(row, subject))
+/// The user withdrew the ruling this freeze is named after. The retraction
+/// must pass the lift's own test and be newer than the set, so one from an
+/// earlier window never ends this one. A live ruling at the subject means the
+/// freeze was ruled again, and a damaged row may be that ruling. A subject
+/// shaped like a lift is out: a retracted lift freezes again.
+fn is_retracted(record: &Record, found: &SubjectRows) -> bool {
+    let subject = record.subject.to_lowercase();
+    let lifts = lift_subject(record.repo.as_deref().unwrap_or("*"), "").to_lowercase();
+    if !subject.starts_with("merge-freeze:") || subject.starts_with(&lifts) {
+        return false;
+    }
+    let when =
+        |ts: Option<&str>| ts.and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok());
+    let Some(set_at) = when(record.set_at.as_deref()) else {
+        return false;
+    };
+    let named = |row: &&Value| {
+        row.get(de::SUBJECT)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case(&record.subject))
+    };
+    found.live.damaged == 0
+        && !found.live.rows.iter().any(|row| named(&row))
+        && found.retractions.iter().filter(named).any(|row| {
+            decision_index::is_user_ruling(row)
+                && !decision_index::from_device(row)
+                && when(row.get(de::TS).and_then(Value::as_str)).is_some_and(|at| at > set_at)
+        })
 }
 
-/// `Ok(true)` when the user lifted this record's pin.
+/// `Ok(true)` when the user lifted this record's pin or withdrew its ruling.
 fn is_lifted(record: &Record, laws: Laws) -> Result<bool, String> {
-    let index = laws().map_err(|e| format!("the decision store is unreadable ({e})"))?;
-    Ok(lift_row(&index, &record.lift_subject()).is_some())
+    let lift = record.lift_subject();
+    let found = laws(&[lift.as_str(), record.subject.as_str()])
+        .map_err(|e| format!("the decision store is unreadable ({e})"))?;
+    Ok(found
+        .live
+        .rows
+        .iter()
+        .any(|row| is_operator_lift(row, &lift))
+        || is_retracted(record, &found))
 }
 
 /// The verdict for one PR. `repo` is the PR's `owner/repo`; `None` (the
@@ -286,12 +325,7 @@ fn holds_verdict(home: &AgentsHome, pr: u64, repo: Option<&str>) -> Option<Verdi
             file: record_path(&home.root()),
             primary,
         })?;
-    Some(verdict_for_in(
-        &store,
-        Some(pr),
-        repo,
-        &decision_index::default_store_live,
-    ))
+    Some(verdict_for_in(&store, Some(pr), repo, &at_subjects))
 }
 
 /// True when a live freeze holds this PR. The pr-nudge ladder reads it so
@@ -344,7 +378,7 @@ pub(crate) fn active_freeze_line(home: &AgentsHome, repo: Option<&str>) -> Optio
             file: record_path(&home.root()),
             primary,
         })?;
-    active_freeze_line_in(&store, repo, &decision_index::default_store_live)
+    active_freeze_line_in(&store, repo, &at_subjects)
 }
 
 /// `active_freeze_line` over injected parts (tests).
@@ -382,20 +416,7 @@ fn active_freeze_line_in(store: &Store, repo: Option<&str>, laws: Laws) -> Optio
 pub(crate) fn probe(facts: &PrFacts) -> ProbeOutcome {
     let repo = crate::merge_grant::repo_slug_from_pr_url(&facts.url);
     let verdict = match Store::from_env() {
-        Ok(store) => {
-            // The lift check reads one subject's rows, so the read loads only
-            // that subject's nodes, not every node a decision names.
-            let subject = read_record(&store)
-                .ok()
-                .flatten()
-                .map(|record| record.lift_subject());
-            let laws = || match subject.as_deref() {
-                Some(subject) => decision_index::default_store_live_for_subject_ci(subject)
-                    .ok_or_else(|| "the decision store is unreadable".to_string()),
-                None => decision_index::default_store_live(),
-            };
-            verdict_for_in(&store, Some(facts.number), repo.as_deref(), &laws)
-        }
+        Ok(store) => verdict_for_in(&store, Some(facts.number), repo.as_deref(), &at_subjects),
         Err(detail) => Verdict::Unavailable { detail },
     };
     probe_outcome(verdict, facts, &|n| {
@@ -439,13 +460,7 @@ fn probe_outcome(verdict: Verdict, facts: &PrFacts, disarm: &dyn Fn(u64)) -> Pro
 /// contract as the hold ops.
 pub fn run(op: &str, payload: &Value) -> String {
     match Store::from_env() {
-        Ok(store) => run_in(
-            &store,
-            op,
-            payload,
-            &decision_index::default_store_live,
-            &real_gh,
-        ),
+        Ok(store) => run_in(&store, op, payload, &at_subjects, &real_gh),
         Err(e) => receipt(
             "refused",
             5,
@@ -525,6 +540,7 @@ fn set_in(store: &Store, payload: &Value, laws: Laws, gh: GhRun) -> String {
         repo: Some(repo.to_string()),
         sha,
         prs,
+        set_at: Some(crate::law_match::now_iso()),
     };
     // Re-arm: an unlifted record refuses; a lifted one yields to a new pin
     // only, because the user lifted that pin and not the window after it.
@@ -580,6 +596,7 @@ fn set_in(store: &Store, payload: &Value, laws: Laws, gh: GhRun) -> String {
         "reason": payload_str(payload, "reason").unwrap_or(""),
         "repo": repo,
         "pin": pin,
+        "set_at": next.set_at,
     });
     if let Err(e) = store.write(&format!("{record}\n")) {
         return receipt("error", 2, e).to_string();
@@ -685,8 +702,8 @@ fn clear_in(store: &Store, payload: &Value, laws: Laws) -> String {
         }
     };
     let lift = record.lift_subject();
-    let index = match laws() {
-        Ok(i) => i,
+    let found = match laws(&[lift.as_str()]) {
+        Ok(found) => found,
         Err(e) => {
             return receipt(
                 "refused",
@@ -699,7 +716,7 @@ fn clear_in(store: &Store, payload: &Value, laws: Laws) -> String {
             .to_string()
         }
     };
-    let row = index.rows.iter().find(|r| {
+    let row = found.live.rows.iter().find(|r| {
         !evidence.is_empty()
             && r.get("decision_id")
                 .and_then(Value::as_str)

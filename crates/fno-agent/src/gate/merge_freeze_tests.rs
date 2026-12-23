@@ -16,17 +16,12 @@ fn home(test: &str) -> (tempfile::TempDir, Store) {
 }
 
 fn row(id: &str, subject: &str, authority: &str) -> Value {
-    json!({"decision_id": id, "subject": subject, "authority_source": authority,
-               "ts": "2026-10-20T00:00:00Z"})
+    json!({"_event_type": "operator_decision", "decision_id": id, "subject": subject,
+               "authority_source": authority, "ts": "2026-10-20T00:00:00Z"})
 }
 
-fn store(rows: Vec<Value>) -> impl Fn() -> Result<Index, String> {
-    move || {
-        Ok(Index {
-            rows: rows.clone(),
-            damaged: 0,
-        })
-    }
+fn store(rows: Vec<Value>) -> impl Fn(&[&str]) -> Result<SubjectRows, CoreError> {
+    move |subjects: &[&str]| Ok(decision_index::rows_at(rows.clone(), 0, subjects))
 }
 
 fn no_gh(_: &[&str]) -> Result<(bool, String), String> {
@@ -118,7 +113,8 @@ fn freeze_gate_contract() {
     );
 
     // AC4: an unreadable store fails closed.
-    let broken = || -> Result<Index, String> { Err("gone".to_string()) };
+    let broken =
+        |_: &[&str]| -> Result<SubjectRows, CoreError> { Err(CoreError::Read("gone".to_string())) };
     assert!(matches!(
         verdict_for_in(&home, Some(8), Some("o/r"), &broken),
         Verdict::Unavailable { .. }
@@ -290,4 +286,100 @@ fn freeze_on_the_primary_binds_every_machine() {
         verdict_for_in(&dead, Some(8), Some("o/r"), &empty),
         Verdict::Unavailable { .. }
     ));
+}
+
+/// A retraction of `d-9`. The set in the test below runs now, so `LATE` is
+/// after it and `EARLY` is before it.
+fn retraction(subject: &str, authority: &str, quote: &str, ts: &str) -> Value {
+    json!({"_event_type": "decision_retracted", "retraction_id": "r-9",
+               "target_decision_id": "d-9", "subject": subject,
+               "authority_source": authority, "quote": quote, "ts": ts})
+}
+
+#[test]
+fn only_the_users_later_retraction_of_its_ruling_ends_a_freeze() {
+    const CUT: &str = "merge-freeze:0.4.8-cut";
+    const EARLY: &str = "2026-10-21T00:00:00Z";
+    const LATE: &str = "2999-01-01T00:00:00Z";
+    let (_dir, home) = home("freeze-retracted");
+    let set_as = |subject: &str| {
+        let _ = std::fs::remove_file(&home.file);
+        let out = run_in(
+            &home,
+            "freeze-set",
+            &json!({"subject": subject, "set_by": "team", "repo": "o/r", "prs": [7]}),
+            &store(vec![]),
+            &no_gh,
+        );
+        assert!(out.contains("\"frozen\""), "{out}");
+    };
+    let read = |rows: Vec<Value>| verdict_for_in(&home, Some(8), Some("o/r"), &store(rows));
+    let ruling = || row("d-9", CUT, "operator");
+    let user = |ts: &str| retraction(CUT, "chat_attested", "why do we care about 0.4.8", ts);
+
+    set_as(CUT);
+    let mut device = user(LATE);
+    device
+        .as_object_mut()
+        .unwrap()
+        .insert("attested_by".into(), json!("device:phone"));
+    for (why, rows) in [
+        ("the ruling is live", vec![ruling()]),
+        (
+            "an agent retracted it",
+            vec![ruling(), retraction(CUT, "agent", "stale", LATE)],
+        ),
+        (
+            "a session gave no words of the user",
+            vec![ruling(), retraction(CUT, "chat_attested", "", LATE)],
+        ),
+        ("a paired device answered", vec![ruling(), device]),
+        ("it is older than the set", vec![ruling(), user(EARLY)]),
+        ("its time is unreadable", vec![ruling(), user("soon")]),
+        (
+            "it was ruled again",
+            vec![ruling(), user(LATE), row("d-10", CUT, "operator")],
+        ),
+        (
+            "it is another ruling's",
+            vec![
+                ruling(),
+                retraction("merge-freeze:0.5", "operator", "", LATE),
+            ],
+        ),
+    ] {
+        let verdict = read(rows);
+        assert!(
+            matches!(verdict, Verdict::Frozen { .. }),
+            "{why}: {verdict:?}"
+        );
+    }
+    assert_eq!(read(vec![ruling(), user(LATE)]), Verdict::Clear);
+    let damaged = |subjects: &[&str]| -> Result<SubjectRows, CoreError> {
+        let rows = vec![ruling(), user(LATE)];
+        Ok(decision_index::rows_at(rows, 1, subjects))
+    };
+    let unsure = verdict_for_in(&home, Some(8), Some("o/r"), &damaged);
+    assert!(matches!(unsure, Verdict::Frozen { .. }), "{unsure:?}");
+
+    // A release pin moves the sha and keeps the set time: still ended.
+    repin_sha_in(&home, SHA, "o/r").unwrap();
+    assert_eq!(read(vec![ruling(), user(LATE)]), Verdict::Clear);
+
+    // A record from an older build has no set time, so nothing proves order.
+    let text = std::fs::read_to_string(&home.file).unwrap();
+    let mut record: Value = serde_json::from_str(&text).unwrap();
+    record.as_object_mut().unwrap().remove("set_at").unwrap();
+    std::fs::write(&home.file, record.to_string()).unwrap();
+    let old = read(vec![ruling(), user(LATE)]);
+    assert!(matches!(old, Verdict::Frozen { .. }), "{old:?}");
+
+    // A freeze named like a lift: a retracted lift freezes again.
+    let lift = "merge-freeze:o/r@prs:7";
+    set_as(lift);
+    let relifted = read(vec![
+        row("d-9", lift, "operator"),
+        retraction(lift, "operator", "", LATE),
+    ]);
+    assert!(matches!(relifted, Verdict::Frozen { .. }), "{relifted:?}");
 }
