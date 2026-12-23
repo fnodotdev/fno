@@ -143,8 +143,8 @@ fn read_node(cwd: &Path, node_id: &str) -> Option<crate::backlog::api::Node> {
 
 /// The checkout whose project names the vault mux dir: the node's own `cwd`
 /// when it still exists, else the process cwd. A worker that runs from job
-/// tmp sits inside `~/.claude`, itself a git repo, so the process cwd alone
-/// files the shots under `internal/.claude/mux`.
+/// tmp sits inside the harness's home dir, itself a git repo, so the process
+/// cwd alone files the shots under that repo's remote slug.
 fn vault_anchor(cwd: &Path, node_cwd: Option<&str>) -> PathBuf {
     match node_cwd.map(PathBuf::from).filter(|p| p.is_dir()) {
         Some(p) => p,
