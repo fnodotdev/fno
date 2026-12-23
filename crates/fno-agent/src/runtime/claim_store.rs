@@ -459,8 +459,12 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         ));
     }
     let backup = parent.join("backups/claims-table");
-    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     if metadata.is_none() {
+        // No backup folder means no handoff was cut short. Making one here
+        // needs a write at the state root, which a sandboxed worker lacks.
+        if !backup.is_dir() {
+            return Ok(None);
+        }
         if let Some((temporary, source)) = interrupted_handoff(&backup)? {
             // A crash fell between retiring the directory and publishing the
             // marker. Finish the handoff so the archived claims still import.
@@ -476,6 +480,7 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         // existing root.
         return Ok(None);
     }
+    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?

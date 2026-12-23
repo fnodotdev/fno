@@ -191,6 +191,220 @@ impl Drop for EnvPin {
     }
 }
 
+/// One state root under a temp home, with every root pin a grant reads.
+struct GrantRoot {
+    base: tempfile::TempDir,
+    state: PathBuf,
+    _pins: Vec<EnvPin>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+fn grant_root() -> GrantRoot {
+    let lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let base = tempfile::tempdir().expect("tempdir");
+    let state = base.path().canonicalize().expect("resolves").join(".fno");
+    for dir in ["agents/remote", "install"] {
+        std::fs::create_dir_all(state.join(dir)).expect("mkdir");
+    }
+    std::fs::write(state.join("config.toml"), "[review]\nmax_rounds = 3\n").expect("writes");
+    let pins = vec![
+        EnvPin::set("FNO_STATE_DIR", &state),
+        EnvPin::set("FNO_HOME", &state),
+        EnvPin::set("FNO_AGENT_HOME", state.join("agents")),
+        EnvPin::set("FNO_CLAIMS_ROOT", state.parent().expect("a home")),
+        EnvPin::set("FNO_CONFIG", state.join("config.toml")),
+        EnvPin::set("FNO_CACHE_HOME", base.path().join("cache")),
+    ];
+    GrantRoot {
+        base,
+        state,
+        _pins: pins,
+        _lock: lock,
+    }
+}
+
+fn covers(grants: &[String], path: &Path) -> bool {
+    grants.iter().any(|grant| path.starts_with(grant))
+}
+
+#[test]
+fn a_worker_is_granted_named_state_folders_and_nothing_its_gates_trust() {
+    let root = grant_root();
+    std::fs::create_dir_all(root.state.join("a-new-folder")).expect("mkdir");
+    let grants = worker_writable_dirs(root.base.path());
+    for name in WORKER_STATE_DIRS {
+        assert!(
+            covers(&grants, &root.state.join(name)),
+            "{name}: {grants:?}"
+        );
+    }
+    for name in WORKER_AGENTS_DIRS {
+        let dir = root.state.join("agents").join(name);
+        assert!(covers(&grants, &dir), "{name}: {grants:?}");
+    }
+    for name in PROTECTED_STATE.iter().chain(&["a-new-folder"]) {
+        let path = root.state.join(name);
+        assert!(!covers(&grants, &path), "{name}: {grants:?}");
+    }
+    for name in PROTECTED_AGENTS {
+        let path = root.state.join("agents").join(name);
+        assert!(!covers(&grants, &path), "{name}: {grants:?}");
+    }
+    let codex = crate::provider::codex_writable_roots_for(root.base.path(), false);
+    assert!(
+        grants.iter().all(|grant| codex.contains(grant)),
+        "{codex:?}"
+    );
+
+    // A named folder that resolves into a protected one is no grant.
+    std::fs::remove_dir_all(root.state.join("db")).expect("removes");
+    std::os::unix::fs::symlink(root.state.join("install"), root.state.join("db")).expect("links");
+    let grants = worker_writable_dirs(root.base.path());
+    assert!(!covers(&grants, &root.state.join("install")), "{grants:?}");
+}
+
+/// Each lane builds its own argv or params from the one list, so each is read
+/// where it lands: a path is granted when it stands as a whole token or a
+/// quoted value.
+#[test]
+fn no_lane_grants_the_state_root_the_agents_home_or_the_trust_folder() {
+    let root = grant_root();
+    std::fs::create_dir_all(root.state.join("trust")).expect("mkdir");
+    let _carrier = EnvPin::set(WORKER_ADD_DIRS_ENV, "");
+    let cwd = root.base.path();
+    export_worker_dirs(cwd);
+    let mut thread = serde_json::json!({});
+    crate::codex_thread::attach_codex_thread_state_dirs(&mut thread);
+    let lanes = [
+        (
+            "exec",
+            crate::codex_ask::build_argv_create(cwd, "go", false, None, None, None, &[]),
+        ),
+        ("resume", crate::provider::codex_writable_config_args(cwd)),
+        (
+            "claude add-dir and pane",
+            crate::pane_spawn::simple::grant_tokens("claude"),
+        ),
+        ("thread", vec![thread.to_string()]),
+    ];
+    for (lane, tokens) in &lanes {
+        let grants = |path: &Path| {
+            let path = path.to_string_lossy();
+            let quoted = format!("\"{path}\"");
+            tokens
+                .iter()
+                .any(|token| *token == path || token.contains(&quoted))
+        };
+        assert!(grants(&root.state.join("db")), "{lane}: {tokens:?}");
+        for closed in ["", "trust", "agents"] {
+            let path = match closed {
+                "" => root.state.clone(),
+                name => root.state.join(name),
+            };
+            assert!(!grants(&path), "{lane} grants {}", path.display());
+        }
+    }
+}
+
+/// The state root and the agents home are read-only here, so each write
+/// lands only through a named folder.
+#[test]
+fn every_worker_write_lands_with_only_the_named_folders_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions. Root ignores the mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let root = grant_root();
+    worker_writable_dirs(root.base.path());
+    let mode = |path: &Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).expect("chmod");
+    };
+    let closed = [root.state.join("agents"), root.state.clone()];
+    for dir in &closed {
+        mode(dir, 0o555);
+    }
+    let ruling = |journal: &str| {
+        let row = serde_json::json!({
+            "ts": "2026-12-23T00:00:00Z", "type": "operator_decision", "source": "target",
+            "data": {"decision_id": "d-0aa0aa0a", "decision": "Park: wait"},
+        });
+        crate::event_store::append_envelope(&root.state.join(journal), &row.to_string(), None)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let folder = |name: &str| {
+        std::fs::write(
+            crate::state_layout::place(&root.state, name).join("probe"),
+            "x",
+        )
+        .map_err(|e| e.to_string())
+    };
+    let claim = crate::claims::acquire(
+        "node:x-aaaa",
+        "target-session:worker",
+        crate::claims::AcquireOpts {
+            pid: Some(std::process::id()),
+            events_dir: Some(root.state.join("spaces/demo")),
+            ..Default::default()
+        },
+    );
+    let writes = [
+        (
+            "claim",
+            match claim {
+                crate::claims::AcquireOutcome::Acquired(_) => Ok(()),
+                other => Err(format!("{other:?}")),
+            },
+        ),
+        (
+            "graph",
+            crate::backlog::open(&crate::graph_get::default_graph_path())
+                .map(drop)
+                .map_err(|e| e.to_string()),
+        ),
+        ("ruling journal", ruling("events.jsonl")),
+        ("ruling index", ruling("decisions.jsonl")),
+        ("space journal", ruling("spaces/demo/events.jsonl")),
+        ("push stamp", folder("push-stamps")),
+        ("review hold", folder("review-invocations")),
+        ("request budget", folder("locks")),
+        ("retro", folder("retro-pending")),
+    ];
+    let config = std::fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(root.state.join("settings.yaml"));
+    for dir in closed.iter().rev() {
+        mode(dir, 0o755);
+    }
+    for (name, wrote) in writes {
+        assert_eq!(wrote, Ok(()), "{name}");
+    }
+    assert!(config.is_err(), "a new settings file is refused");
+}
+
+#[test]
+fn a_thread_that_carries_the_whole_state_root_is_cut_to_the_named_grants() {
+    let root = grant_root();
+    let state = root.state.to_string_lossy().into_owned();
+    let policy = crate::codex_thread::sandbox_policy_with_roots(
+        &serde_json::json!({"type": "workspaceWrite", "writableRoots": [state, "/repo/.git"]}),
+        &[state.clone()],
+    );
+    let named = policy.pointer("/writableRoots").cloned().expect("roots");
+    let grants: Vec<String> = serde_json::from_value(named).expect("a root list");
+    assert!(!grants.contains(&state), "{grants:?}");
+    assert!(grants.contains(&"/repo/.git".to_string()), "{grants:?}");
+    assert!(covers(&grants, &root.state.join("db")), "{grants:?}");
+    assert!(
+        !covers(&grants, &root.state.join("config.toml")),
+        "{grants:?}"
+    );
+}
+
 #[test]
 fn the_vault_slice_beside_a_vault_plans_dir_is_granted_and_a_covered_parent_is_not() {
     let _lock = crate::claims::test_env_lock()

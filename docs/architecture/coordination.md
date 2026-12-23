@@ -441,6 +441,17 @@ Four funnels carry it and each is tested on its own lane. Three are Python token
 
 The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` carries into the binary. An env var carries it rather than a repeated flag. `--add-dir` is scalar in both runtimes: typer types it `str | None`, and the Rust arg parser's `params.insert` overwrites. Widening it on both sides plus its parity mirror buys nothing the env channel does not, and the resolver stays in one language either way. A grant on one of several reachable paths is decorative.
 
+### What a worker can write
+
+The grant names folders, never the state root (`~/.fno`). The root holds `config.toml`, the installed hooks and the device keys, and a worker that writes those can change its own gates. `WORKER_STATE_DIRS` and `WORKER_AGENTS_DIRS` in `crates/fno-agent/src/spawn/spawn_seam.rs` hold the list. A new state-root folder stays refused until someone adds it there. The spawn creates a missing folder first, because a sandbox cannot grant a path that does not exist.
+
+- `PROTECTED_STATE` and `PROTECTED_AGENTS` name what no grant reaches. A named folder that is a symlink into one of them is dropped, with one line on stderr.
+- `agents/events.db` sits beside protected files, so the Codex lanes grant the store and its side files by name.
+- A thread that still carries the old whole-root grant is cut to the list on its next turn.
+- A bounded worker cannot run `fno config set`, and it cannot spawn a peer. Its lead does both.
+
+The list stops writes only. A sandboxed worker can still read every file in the state root.
+
 **The provider with no additive grant.** opencode's `--dir` sets the working directory rather than adding one, so there is no cell to carry the set. An explicit operator `--add-dir` keeps its hard refusal there. The computed set is skipped with one named line on stderr instead. Fail-closed is right for something a human typed. For a default the caller never asked for, it is wrong: it refuses every opencode spawn.
 
 **The half a spawn cannot reach.** A per-spawn grant says nothing about a session the operator started by hand, or one that joined by `/fno-me`. The first session on any machine cannot come from `fno agent spawn`. So `fno doctor` probes it. It writes a real file into the claim store and removes it. On failure it prints the remedy for the detected harness and exits nonzero. It advises and never writes. The probe writes rather than parsing settings files. Doctor runs inside the session being asked about, so it is the sample. An absence has two explanations. A completed write has one.

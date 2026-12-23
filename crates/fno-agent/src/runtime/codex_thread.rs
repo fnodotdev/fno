@@ -591,7 +591,7 @@ pub(crate) fn sandbox_policy_with_roots(resolved: &Value, state_dirs: &[String])
             roots.push(dir.clone());
         }
     }
-    policy["writableRoots"] = json!(roots);
+    policy["writableRoots"] = json!(crate::spawn_seam::narrow_state_roots(roots));
     policy["networkAccess"] = json!(true);
     policy
 }
@@ -670,7 +670,7 @@ pub(crate) fn turn_policy(
     }
     let policy = json!({
         "type": requested.sandbox.as_policy_type(),
-        "writableRoots": state_dirs,
+        "writableRoots": crate::spawn_seam::narrow_state_roots(state_dirs.to_vec()),
         "networkAccess": true,
     });
     Some((policy, "requested"))
@@ -688,6 +688,9 @@ pub(crate) fn turn_policy(
 /// resolution can never break the spawn.
 fn granted_roots(cwd: &Path, state_dirs: &[String]) -> Vec<String> {
     let mut roots = state_dirs.to_vec();
+    if !state_dirs.is_empty() {
+        roots.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
     for git_dir in crate::provider::git_write_roots(cwd) {
         if !roots.iter().any(|root| root == &git_dir) {
             roots.push(git_dir);
@@ -1041,8 +1044,8 @@ impl CodexThread {
     ///
     /// The state-root grant cannot be reconstructed on this path, and
     /// the loss is announced rather than taken quietly. The roots resolve in
-    /// Rust now (`spawn_seam::granted_dirs`: state root, claims root,
-    /// registry dirs, plans dir) and the registry row carries the spawn-time
+    /// Rust now (`spawn_seam::granted_dirs`: the named state-root folders,
+    /// the plans dir) and the registry row carries the spawn-time
     /// grant as `granted_writable_roots`, which this lane re-applies. Reading
     /// the daemon's own env instead would grant whatever shell started it,
     /// which is wrong in a more dangerous direction.
