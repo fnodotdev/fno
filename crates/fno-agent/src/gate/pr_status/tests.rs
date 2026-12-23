@@ -310,7 +310,7 @@ fn composer_replays_the_goldens() {
         }
         let pr_json = read_pr(&fake, Path::new("/tmp"), "Owner/Repo", 42, None).unwrap();
         let rollup = pr_json
-            .get("statusCheckRollup")
+            .pointer("/statusCheckRollup")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
