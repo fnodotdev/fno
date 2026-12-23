@@ -204,9 +204,9 @@ fn rest_pr_rows(
     deadline: Option<Instant>,
     stop: &mut dyn FnMut(&[Value]) -> bool,
 ) -> Result<Vec<Value>, PrReadError> {
-    let Some(gh) = gh_executable() else {
+    if gh_executable().is_none() {
         return Ok(Vec::new());
-    };
+    }
     let slug = super::pr_link::resolve_current_repo_slug(cwd.to_str())
         .ok_or_else(|| PrReadError::new("could not resolve owner/repo from the checkout", ""))?;
     let mut rows: Vec<Value> = Vec::new();
@@ -238,7 +238,7 @@ fn rest_pr_rows(
             crate::gh_etag::conditional_api_get(cwd, door, |spawn_args| {
                 crate::pr_push::run_labeled(
                     "backlog-evidence",
-                    gh.to_str().unwrap_or("gh"),
+                    "gh",
                     spawn_args,
                     cwd,
                     Duration::from_secs(30),
@@ -249,7 +249,7 @@ fn rest_pr_rows(
         } else {
             crate::pr_push::run_labeled(
                 "backlog-evidence",
-                gh.to_str().unwrap_or("gh"),
+                "gh",
                 &["api", "--allow-escape-sequences", &path],
                 cwd,
                 Duration::from_secs(30),

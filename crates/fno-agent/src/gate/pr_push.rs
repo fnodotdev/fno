@@ -85,7 +85,8 @@ pub(crate) const PUSH_DEBOUNCE_SECS: u64 = 120;
 
 // ── shared push layer (moved here from heal.rs) ─────────────────────────────
 
-/// A bounded external read with a caller label for the diagnostic.
+/// A bounded external read with a caller label for the diagnostic. A plain
+/// GitHub GET answers through curl; everything else spawns `bin`.
 pub(crate) fn run_labeled(
     label: &str,
     bin: &str,
@@ -93,6 +94,9 @@ pub(crate) fn run_labeled(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<(bool, String, String), String> {
+    if let Some(answer) = curl_read(bin, args, cwd, timeout) {
+        return Ok(answer);
+    }
     match crate::loopcheck::bounded_read(bin.as_ref(), args, cwd, label, timeout) {
         Ok(out) => Ok((
             out.status.success(),
@@ -108,13 +112,18 @@ pub(crate) fn run_labeled(
 /// A `gh api` read answered by [`crate::gate::gh_curl`], or None for the
 /// caller's gh spawn. Only the bare `gh` name qualifies: a caller that names
 /// another binary (a test's staged fake) always gets that binary.
-fn curl_read(gh_bin: &str, args: &[&str], cwd: &Path) -> Option<(bool, String, String)> {
-    if gh_bin != "gh" {
+fn curl_read(
+    gh_bin: &str,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+) -> Option<(bool, String, String)> {
+    if gh_bin != "gh" || args.first() != Some(&"api") {
         return None;
     }
     let literal: Vec<String> = args.iter().map(|arg| literalize(cwd, arg)).collect();
     let literal: Vec<&str> = literal.iter().map(String::as_str).collect();
-    crate::gate::gh_curl::get(cwd, &literal, READ_TIMEOUT)
+    crate::gate::gh_curl::get(cwd, &literal, timeout)
 }
 
 /// Process-wide memo of each cwd's resolved `owner/repo`, so a heal tick
@@ -139,6 +148,9 @@ fn resolved_slug(cwd: &Path) -> Option<String> {
 /// `gh_etag::eligible`. An unresolvable origin leaves `path` unchanged -
 /// today's behavior, where gh substitutes the placeholder itself.
 pub(crate) fn literalize(cwd: &Path, path: &str) -> String {
+    if !path.contains('{') {
+        return path.to_string();
+    }
     match resolved_slug(cwd) {
         Some(slug) => match slug.split_once('/') {
             Some((owner, repo)) => path.replace("{owner}", owner).replace("{repo}", repo),
@@ -195,10 +207,8 @@ pub(crate) fn gh_api(
             if let Some(door_path) = door_path(cwd, path) {
                 let (ok, body, err) =
                     crate::gh_etag::conditional_api_get(cwd, &door_path, |args| {
-                        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
-                            Some(answer) => answer,
-                            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
-                        };
+                        let (ok, out, err) =
+                            run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
                         Ok((ok, out.into_bytes(), err))
                     })?;
                 if ok {
@@ -212,10 +222,7 @@ pub(crate) fn gh_api(
         }
         let mut args: Vec<&str> = vec!["api", "--allow-escape-sequences", path];
         args.extend_from_slice(extra);
-        let (ok, out, err) = match curl_read(gh_bin, &args, cwd) {
-            Some(answer) => answer,
-            None => run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?,
-        };
+        let (ok, out, err) = run_labeled("pr-push", gh_bin, &args, cwd, READ_TIMEOUT)?;
         if ok {
             return Ok(out);
         }
@@ -280,10 +287,7 @@ pub(crate) fn gh_api_pages_conditional(
             .map_err(|e| format!("gh api {path} pages unserializable: {e}"))
     };
     let spawn = |args: &[&str]| -> Result<(bool, Vec<u8>, String), String> {
-        let (ok, out, err) = match curl_read(gh_bin, args, cwd) {
-            Some(answer) => answer,
-            None => run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?,
-        };
+        let (ok, out, err) = run_labeled("pr-push", gh_bin, args, cwd, READ_TIMEOUT)?;
         Ok((ok, out.into_bytes(), err))
     };
     let (ok, raw, err) =
