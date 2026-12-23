@@ -591,7 +591,8 @@ pub(crate) fn sandbox_policy_with_roots(resolved: &Value, state_dirs: &[String])
             roots.push(dir.clone());
         }
     }
-    policy["writableRoots"] = json!(crate::spawn_seam::narrow_state_roots(roots));
+    let roots = crate::spawn_seam::narrow_state_roots(roots);
+    policy["writableRoots"] = json!(roots);
     policy["networkAccess"] = json!(true);
     policy
 }

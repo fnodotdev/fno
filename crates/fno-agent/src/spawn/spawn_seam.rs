@@ -636,7 +636,9 @@ impl WorkerState {
             dirs.extend(WORKER_AGENTS_DIRS.iter().map(|name| agents.join(name)));
         }
         for dir in &dirs {
-            let _ = std::fs::create_dir_all(dir);
+            if let Err(error) = std::fs::create_dir_all(dir) {
+                eprintln!("worker grant: cannot make {}: {error}", dir.display());
+            }
         }
         dirs
     }
