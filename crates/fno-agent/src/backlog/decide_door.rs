@@ -814,7 +814,7 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
     ) {
         Ok(g) => g,
         Err(e) => {
-            eprintln!("backlog decide: refused. {e}. Nothing was recorded.");
+            eprintln!("inbox decide: refused. {e}. Nothing was recorded.");
             return 2;
         }
     };
@@ -1532,7 +1532,7 @@ pub(crate) fn after_decide(
 /// `backlog_decide` prints for RefusedAuthorityError.
 fn decide_authority_refusal(agent: &str) -> i32 {
     eprintln!(
-        "backlog decide: refused. This session is agent {agent}, so it cannot record decisions HERE. \
+        "inbox decide: refused. This session is agent {agent}, so it cannot record decisions HERE. \
 The standing-decision door is open to it and the terms are narrow, so read them before you use it: \
 `fno inbox decisions set <subject> <decision> --rationale <why>` (the operator types \
 `/fno:decide <the ruling>` for the same thing) records a chat_attested row, never an \

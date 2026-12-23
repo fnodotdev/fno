@@ -469,9 +469,9 @@ impl Probes for Fake {
         args: &[String],
     ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
         self.fno_calls.borrow_mut().push(args.to_vec());
-        // The head-grant ask: `backlog decisions <subject> --lane law
+        // The head-grant ask: `inbox decisions <subject> --lane law
         // --state live --json`.
-        if args.len() >= 2 && args[0] == "backlog" && args[1] == "decisions" {
+        if args.len() >= 2 && args[0] == "inbox" && args[1] == "decisions" {
             return Ok((
                 self.decisions_exit.or(Some(0)),
                 self.decisions_stdout.clone().unwrap_or_default(),

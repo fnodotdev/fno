@@ -23,7 +23,7 @@ fn answer(warnings: Value) -> String {
 fn sends(home: &AgentsHome, now: i64, open: &HashSet<u64>, reads: &[Read]) -> (usize, u32) {
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phones: RefCell<u32> = Default::default();
@@ -71,11 +71,11 @@ fn sighted_pass(
     phones: &RefCell<u32>,
 ) {
     let mut deliver = |argv: &[String], _: &str| {
-        if argv.get(1).map(String::as_str) == Some("backlog")
+        if argv.get(1).map(String::as_str) == Some("inbox")
             && argv.get(2).map(String::as_str) == Some("decide")
         {
             decides.borrow_mut().push(argv.to_vec());
-        } else if let (Some(from), Some(to)) = (argv.get(8), argv.get(9)) {
+        } else if let (Some(from), Some(to)) = (argv.get(7), argv.get(8)) {
             mails.borrow_mut().push((from.clone(), to.clone()));
         }
         (0, "accepted-new-turn".into(), String::new())
@@ -105,7 +105,7 @@ fn a_ready_pr_alarms_every_lead_and_the_phone_at_two_hours_and_again_at_six() {
     let leads = vec!["lead-a".to_string(), "lead-b".to_string()];
     let mail: RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let phoned: RefCell<Vec<String>> = Default::default();

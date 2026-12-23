@@ -168,7 +168,7 @@ pub(crate) fn run_log() -> i32 {
             0
         }
         Err(reason) => {
-            eprintln!("backlog decisions: cannot write the decision log: {reason}");
+            eprintln!("inbox decisions: cannot write the decision log: {reason}");
             1
         }
     }

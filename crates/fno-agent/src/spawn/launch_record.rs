@@ -589,7 +589,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
         }
         "fno" | "fno-agent" => {
             let rest: &[String] = if bin == "fno" {
-                if args.first().map(String::as_str) != Some("agents") {
+                if !matches!(args.first().map(String::as_str), Some("agent" | "agents")) {
                     return;
                 }
                 &args[1..]

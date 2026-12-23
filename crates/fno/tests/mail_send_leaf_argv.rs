@@ -95,7 +95,7 @@ fn hex_target_reaches_leaf_with_send_intact() {
     );
 }
 /// The machine-mail door (`fno backlog note` notify, events push) execs the
-/// front with a flag-led send: `agents mail send --from-name <sender> --
+/// front with a flag-led send: `mail send --from-name <sender> --
 /// <recipient> <body>`. The flag-led target claims the native leg, so the
 /// reconstruction must still open with the send pair; dropping it made the
 /// leaf read `--from-name` as the command.

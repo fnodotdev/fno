@@ -99,7 +99,7 @@ Read this file: ${BRIEF}"
 # degrade to no line: no resolvable doc, no FAQ entry, never a failed hook.
 if [[ -n "$TEAM_SCOPE" ]]; then
 # retired-ok: fallback supports the preceding binary release
-    CANON_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
+    CANON_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
     if [[ -n "$CANON_PATH" && -f "$CANON_PATH" ]]; then
         # The opener rotates like a spinner word, picked by the doc's recall
         # word, so the line never reads as boilerplate the lead skims past.

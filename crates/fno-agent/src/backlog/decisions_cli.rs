@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use super::node_ref::{is_wellformed_node_id, ResolutionIndex};
 
-const LABEL: &str = "backlog decisions";
+const LABEL: &str = "inbox decisions";
 
 const USAGE: &str = "usage: fno inbox decisions [subject] [--limit N] [--lane user|agent|grant|unattributed] [--state live|retired|expired|superseded|retracted|unscoped|all] [--review-list] [--log] [--provenance] [--output PATH] [--format markdown|json] [--json|-J]";
 
@@ -1145,9 +1145,8 @@ pub(crate) fn near_miss_subjects(
     ranked.truncate(10);
     ranked
 }
-/// The run entry for both spellings. The label stays `backlog decisions`
-/// on every stream: the deleted Python command printed it from the inbox mount
-/// too, and scripts read the prefix.
+/// The run entry for `fno inbox decisions`, and for the old
+/// `fno backlog decisions` while it still runs.
 pub fn run(argv: &[String]) -> i32 {
     if argv.first().map(String::as_str) == Some("share") {
         return run_share(argv.get(1..).unwrap_or(&[]));

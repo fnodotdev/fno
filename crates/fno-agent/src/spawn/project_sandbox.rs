@@ -345,7 +345,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         let mut cmd = Command::new(program);
         cmd.args(rest).current_dir(&demo);
         apply_env(&mut cmd, manifest);
-        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
+        if !step_succeeds(&mut cmd, words.get(1).is_some_and(|w| w == "mail")) {
             eprintln!(
                 "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
                 words.join(" ")

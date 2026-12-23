@@ -113,7 +113,7 @@ _verify_pack() {
   elif command -v fno >/dev/null 2>&1; then
     out=$(fno config plugin verify "$manifest" 2>&1) && return 0
     # retired-ok: a lagging front door still uses the plural group
-    out=$(fno config plugin verify "$manifest" 2>&1) && return 0
+    out=$(fno config plugins verify "$manifest" 2>&1) && return 0
     printf '%s\n' "$out" >&2
     return 1
   else
