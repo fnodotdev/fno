@@ -42,7 +42,7 @@ const BACKSTOP_GRACE_S: f64 = 10.0;
 /// its whole cost inside one 150s slice and starves every phase after sweep.
 const MIN_REPOLL_TICKS: i64 = 2;
 
-pub(super) fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
+fn phase_cap(name: &str, merge_cap: f64) -> Option<f64> {
     Some(match name {
         "settings" => 10.0,
         "sweep" => SWEEP_CAP_S,

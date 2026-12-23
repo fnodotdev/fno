@@ -230,15 +230,6 @@ fn unfinished_line(sweep_file: &str) -> Option<String> {
     Some(line)
 }
 
-/// Said while the wake lane is armed and its floor is over the phase's time.
-fn wake_line() -> Option<String> {
-    let floor = crate::watchdog::tick::WAKE_APPLY_FLOOR_S;
-    let cap = super::tick::phase_cap("watchdog", 0.0).filter(|cap| *cap < floor)?;
-    Some(format!(
-        "Wakes:        never run: a wake or a reroute needs {floor:.0}s, the watchdog phase gets {cap:.0}s\n"
-    ))
-}
-
 /// The full JSON object: `enabled, verdict, detail, fix, loaded, last_tick,
 /// interval_seconds, bounce_pending`, then `merge_scan` when the newest tick
 /// carried a scan, then `watchdog` when the lane is armed.
@@ -400,9 +391,7 @@ fn watchdog_lines(inp: &Inputs) -> (String, String) {
         let file = crate::state_layout::place(&state_root(&inp.cwd), "watchdog-sweep.json");
         let last = std::fs::read_to_string(file).unwrap_or_default();
         out.push_str(&unfinished_line(&last).unwrap_or_default());
-        if crate::watchdog::tick::wake_armed() {
-            out.push_str(&wake_line().unwrap_or_default());
-        }
+        out.push_str(&crate::watchdog::restart::status_line(inp.now).unwrap_or_default());
     }
     (out, err)
 }
