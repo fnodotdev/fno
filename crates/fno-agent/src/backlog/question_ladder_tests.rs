@@ -34,6 +34,11 @@ fn held_by(session: &str, scope: &str, class: &str) -> Value {
         "rung": {"level": "lead", "holder_session": session, "scope": scope, "beat_secs": 3300}})
 }
 
+fn with(mut row: Value, key: &str, value: Value) -> Value {
+    row.as_object_mut().unwrap().insert(key.into(), value);
+    row
+}
+
 #[allow(clippy::indexing_slicing)]
 fn moved_to(step: Step) -> Option<String> {
     match step {
@@ -105,8 +110,7 @@ fn a_gone_holder_hands_the_row_to_its_successor_then_the_next_live_lead() {
     assert_eq!(late(&nobody, 1_600), Step::Wait);
     assert_eq!(late(&nobody, 4_900), Step::Move(None));
     // The same row as a worker blocker waits for the next lead instead.
-    let mut blocker = row.clone();
-    blocker["subject"] = json!("blocker:outside_hold-1");
+    let blocker = with(row.clone(), "subject", json!("blocker:outside_hold-1"));
     let late = |w: &World| step(&blocker, 1_000, HolderBeat::Gone, w, false, 4_900);
     assert_eq!(late(&nobody), Step::Wait);
     assert_eq!(moved_to(late(&gap)).as_deref(), Some("s-0"));
@@ -138,14 +142,13 @@ fn a_row_no_sweep_moved_for_two_intervals_shows_on_the_board() {
     assert!(on_board(&data, asked, 2 * 3_300 + BEAT_GRACE_SECS));
     // A worker blocker shows at no age, with a rung or without one. The same
     // row with choices is a question, so it shows.
-    let mut blocker = data;
-    blocker["subject"] = json!("blocker:park-1");
+    let blocker = with(data, "subject", json!("blocker:park-1"));
     assert!(!on_board(&blocker, asked, i64::MAX));
     assert!(!needs_user(&blocker, &Rules::default()));
-    blocker["rung"] = Value::Null;
+    let blocker = with(blocker, "rung", Value::Null);
     assert!(!on_board(&blocker, asked, i64::MAX));
-    blocker["options"] = json!([{"n": 1, "text": "Lift it"}]);
-    assert!(on_board(&blocker, asked, 0));
+    let choices = json!([{"n": 1, "text": "Lift it"}]);
+    assert!(on_board(&with(blocker, "options", choices), asked, 0));
 }
 
 #[test]
