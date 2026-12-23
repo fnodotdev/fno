@@ -177,15 +177,11 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
         ..ready(7, "abc")
     }];
     // Ready and green, and held all the same: the merge door holds on the
-    // Docs line, or nobody reviewed the head.
-    let held: Vec<Read> = [
-        "docs_line_missing",
-        "review_coverage_uncovered",
-        "review_coverage_unknown",
-    ]
-    .iter()
-    .map(|code| read_answer(7, &answer(json!([{ "code": code }]))).unwrap())
-    .collect();
+    // Docs line, or the review record could not be read.
+    let held: Vec<Read> = ["docs_line_missing", "review_coverage_unknown"]
+        .iter()
+        .map(|code| read_answer(7, &answer(json!([{ "code": code }]))).unwrap())
+        .collect();
     // A ready answer that carries no decision is no proof of review.
     let undecided = [read_answer(
         7,
