@@ -1708,6 +1708,10 @@ fn apply_mutators(
                         return Err(refused(e, 2));
                     }
                 }
+                // The claim is no row field, so the store's own stamp does not
+                // see it. Groom and the burn watch read this one for idleness.
+                let obj = rows[idx].as_object_mut().expect("row is an object");
+                obj.insert("touched_at".into(), json!(graph_store::now_isoformat()));
             }
             None => {
                 // Clearing drops the row mirror and releases the invoking
