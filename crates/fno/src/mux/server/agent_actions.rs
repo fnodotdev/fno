@@ -1295,7 +1295,7 @@ mod tests {
             (RowGesture::Remove, "agents|mux|rm agent"),
             (
                 RowGesture::Mail,
-                "fno|mux|agents mail send --from-name mux-peek -- agent hello",
+                "fno|mux|mail send --from-name mux-peek -- agent hello",
             ),
             (RowGesture::Reap, "agents|mux|reap --json --no-mux"),
         ];

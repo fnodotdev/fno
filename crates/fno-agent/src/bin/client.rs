@@ -473,7 +473,7 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {
-            if body.starts_with("fno agent ") {
+            if body.starts_with("fno agent ") || body.starts_with("fno mail ") {
                 println!("Usage: fno-agent {command} [args]\n\n{body}");
             } else {
                 println!("{body}");
