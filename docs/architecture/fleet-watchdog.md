@@ -68,16 +68,16 @@ These were measured by hand on 2026-08-15. Both are pinned by `crates/fno-agent/
 1. Node identity joins on recorded identity only, never a name regex. The worktree manifest comes first. The execution ledger is the fallback. Its rows are machine-written and map each claude session to its node. That covers a worker that ran in the canonical checkout and has no manifest of its own. Eight auto-named workers read as nobody-on-this-node under a name join and were nearly double-dispatched. The operator fleet's `t-` shorthand strips the node's dash, so no regex can find the slug boundary. Worker names are a convention, not a guarantee.
 2. A wake is confirmed by content in the recipient transcript, never by a state field. The scratch `wake.sh` printed `working -> working` for both a message that landed and one that did not. The watchdog calls `fno agent session resume`, which verifies the state move and holds a single-writer claim. It then separately requires the wake message to appear in the transcript after the pre-wake marker. This mirrors `confirm_content_after` in `crates/fno-agent/src/runtime/mail_inject.rs`.
 
-A single capped row never reaches the provider-cap actor: its lane opens only at quorum, and an unknown reset asks rather than moves. `stranded` closes that gap for one row. The tick restarts it with `--route anthropic/claude-sonnet-5-5`, the native target lane. Once the wake message is in the transcript, it mails the spawning lead. It also journals the route the row left in `recovery/stranded-reroutes.json`. That route is the recorded spawn model, else the observed model with the fleet's `[1m]` suffix for glm. So a glm row returns to `zai/glm-5.3-flash[1m]`. Five hours after the 429 the tick restarts a still-live, quiet row on that route. The entry goes when that restart is proved. A row found after the window already reset goes straight back to its own route, with no journal entry. A row that is no longer alive is forgotten, never relaunched. A 429 that names a reset stays `leave`, owned by provider-cap.
+A single capped row never reaches the provider-cap actor: its lane opens only at quorum, and an unknown reset asks rather than moves. `stranded` closes that gap for one row. The tick restarts it with `--route anthropic/claude-sonnet-5-5`, the native target lane. Once the wake message is in the transcript, it mails the spawning lead. It also journals the route the row left in `recovery/stranded-reroutes.json`. That route is the recorded spawn model, else the observed model with the fleet's `[1m]` suffix for glm. So a glm row returns to `zai/glm-5.3-flash[1m]`. Five hours after the 429 the tick restarts a still-live, quiet row on that route. A proved return removes the entry. A row found after the window already reset goes straight back to its own route, with no journal entry. A row that is no longer alive is forgotten, never relaunched. A 429 that names a reset stays `leave`, owned by provider-cap.
 
 ### Start in one pass, prove in a later one
 
 A resume can outlast the 30 seconds the `watchdog` phase gets. A phase cut kills every process in the tick's group. `resume --route` stops the session before it launches the new one, so a cut in between leaves the session down. The tick therefore starts each restart in its own process group and does not wait. This holds for a reroute, a return and a signed-out session (`crates/fno-agent/src/runtime/watchdog/restart.rs`).
 
 1. The session is written to `recovery/watchdog-restart.json` first. If that write fails, nothing starts. Only one restart is open at a time.
-2. The session is read again just before the start. There is no start after a new turn, or when a person typed in the last 30 minutes. There is none when the session is parked, or when a halt, a node hold or a ruling holds it. A source that cannot be read also holds.
+2. The session is read again just before the start. Each of these stops the start: a new turn, a person's turn in the last 30 minutes, a park, a halt, a node hold, a ruling. A source that cannot be read stops it too.
 3. The next pass looks for proof. For a reroute or a return, that is the wake message in the transcript. For a signed-out session it is a new process.
-4. A start with no process and no proof is a refusal, and so is one that still runs after 15 minutes. The lead gets one mail with the command that brings the session back. The watchdog does not try that session again for 24 hours.
+4. A start with no process and no proof is a refusal. So is a start that still runs after 15 minutes. The lead gets one mail with the command that brings the session back. The watchdog does not try that session again for 24 hours.
 
 `fno do pr watch status` shows an open or failed restart. The last restart's output is in `recovery/watchdog-restart.log`.
 
@@ -85,7 +85,7 @@ The lead check-in `quiet_workers` reading lists every quiet worker for a rung-0 
 
 ## Lanes
 
-`fno agent fleet watchdog` is a dry run by default and prints every row with its verdict and basis. `--apply` moves `stranded` rows. It wakes a session only when `--session-id` names it, and it prints that session's last turn first. A quiet session is most often parked on a person, so no flag wakes them in bulk, and the tick never sends a plain wake. `--apply-all` adds the sandbox-blocked reap. Cap moves belong to the provider-cap actor, so a capped row always reads `cap: owned by provider-cap` and stays put. A ghost never auto-acts at any level: the remedy is a respawn under a new id, and that is the operator's call.
+`fno agent fleet watchdog` is a dry run by default and prints every row with its verdict and basis. `--apply` moves `stranded` rows. A wake needs `--session-id` with the session's id, and prints that session's last turn first. A quiet session is most often parked on a person, so no flag wakes them in bulk, and the tick never sends a plain wake. `--apply-all` adds the sandbox-blocked reap. Cap moves belong to the provider-cap actor, so a capped row always reads `cap: owned by provider-cap` and stays put. A ghost never auto-acts at any level: the remedy is a respawn under a new id, and that is the operator's call.
 
 `--only <verdict>` validates and renders its help from `VERDICTS`, the same live set the classifier returns; `unclaimed` is advertised from the same source, so adding a verdict cannot require a second hand-maintained list.
 
@@ -166,7 +166,7 @@ The provider-outage MEASUREMENT stays here. `measure_provider_outages` collects 
 
 The ACTION half moved. Deciding, migrating, and bringing back sessions stranded by a provider usage cap is the provider-cap actor's job: [provider-cap.md](provider-cap.md). The watchdog never stops, moves, or respawns a row because of a quota refusal. Its capped rows read `cap: owned by provider-cap` and stay put.
 
-Manual inspection remains `fno agent fleet watchdog --json`. The base command is a dry run. `--apply` applies wake only. `--apply-all` adds the sandbox-blocked reap. Neither moves provider ownership. There is no watchdog handoff command.
+Manual inspection remains `fno agent fleet watchdog --json`. The base command is a dry run. `--apply` moves `stranded` rows and wakes the one session that `--session-id` names. `--apply-all` adds the sandbox-blocked reap. Neither moves provider ownership. There is no watchdog handoff command.
 
 ## The keeper lane
 
