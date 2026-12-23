@@ -1840,9 +1840,9 @@ pub fn run_status() -> i32 {
     0
 }
 
-/// `plugin-install codex --release`: setup's wiring. Any dev-channel install
-/// is left alone. A fresh install whose bytes are the ones fno staged only
-/// gets its hook trust refreshed; anything else converges onto release.
+/// `plugin-install codex --release`: setup's wiring. A dev-channel install and
+/// a fresh install whose bytes are the ones fno staged only get their hook
+/// trust refreshed; anything else converges onto release.
 /// `--json` prints `{status, note}` for the auto-wire receipt, and there a
 /// refused hook trust rides the note: the plugin itself is installed.
 pub fn run_release(json: bool) -> i32 {
@@ -1887,11 +1887,10 @@ pub fn run_release(json: bool) -> i32 {
     // A developer's checkout install is theirs to refresh; wiring never
     // moves it off the dev channel.
     if verdict["channel"] == "dev" {
-        report(
+        return settle(
             "already-installed",
             format!("dev channel kept; refresh with `{DEV_REMEDY}`"),
         );
-        return 0;
     }
     let req = Request {
         channel: "release",
