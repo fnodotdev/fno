@@ -454,6 +454,16 @@ pub(crate) fn production_readers() -> DoneNodeReaders<'static> {
     }
 }
 
+/// Does a claim hold any node this tree names? An unreadable claim holds.
+pub(crate) fn claim_holds(tree: &Path) -> bool {
+    let claim_live = production_readers().claim_live;
+    let mut ids = resolve_node_ids(tree, None);
+    if ids.is_empty() {
+        ids = resolve_node_ids(tree, branch_show_current(tree).as_deref());
+    }
+    ids.iter().any(|id| claim_live(id))
+}
+
 /// The done-node arm: with the flag, a tree whose node reads done or
 /// superseded (or, node-less, whose branch is merged) may be removed with
 /// its branch kept, untracked files salvaged by the caller first. Only

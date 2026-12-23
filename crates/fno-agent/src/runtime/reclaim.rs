@@ -597,12 +597,13 @@ fn cargo_build_dirs_lane(
     let mut lane = Lane::new("cargo_build_dirs", Vec::new());
     let mut notes: Vec<String> = Vec::new();
     for roots in roots_by_base(cargo_build_dirs_roots(home, include_cwd_root)).values() {
-        let rep = crate::cargo_build_dirs::sweep_roots_bounded(
-            roots,
+        let pass = crate::cargo_build_dirs::Pass {
             apply,
-            SystemTime::now(),
-            Some(budget),
-        );
+            now: SystemTime::now(),
+            budget: Some(budget),
+            cut_limit: (!include_cwd_root).then_some(crate::cargo_build_dirs::CAP_CEILING_BYTES),
+        };
+        let rep = crate::cargo_build_dirs::sweep_roots_bounded(roots, &pass);
         lane.bytes += rep.projected_bytes;
         if let Some(summary) = rep.lines.last() {
             notes.push(summary.clone());

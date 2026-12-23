@@ -815,6 +815,9 @@ impl Blockers {
                 disk.get("floor_gb").map(|v| v.to_string()).unwrap_or_default(),
             ));
         }
+        if let Some(late) = rep.pointer("/build_cap").and_then(Value::as_str) {
+            blockers.push(format!("{late}."));
+        }
         let git = rep.get("git_version").cloned().unwrap_or(Value::Null);
         if git.get("verdict").and_then(Value::as_str) == Some("old") {
             blockers.push(format!(

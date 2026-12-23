@@ -99,7 +99,7 @@ These five move or remove state around sessions. None stops or removes a session
 - The nudge ladder: keeps the row and sends input instead (`pr_nudge.rs` `run_ladder`). It fires on the daemon arm only. The manual dry run prints its plan as `would nudge {id} ({action})` and takes no effect.
 - The state-file sweep removes expendable files and dirs (`gc.rs` `state_file_sweep`). It covers the lock families (plan, agent, and cursor), the pr-status cache, and claim tmp files. It also reaps aged eval projects dirs. No row is touched.
 - The liveness sweep: bands the machine and writes status. It removes nothing (`daemon.rs` `liveness_sweep`).
-- The daily janitor runs `cargo_build_dirs` and `codex_cache_quarantines`. The daemon also runs `cargo_build_dirs` alone every hour (`maybe_run_cargo_hourly`). A busy fleet can fill the build base in less than a day. It removes cargo artifacts and stale Codex backups under `<codex home>/footnote`, never sessions (`reclaim.rs` `maybe_run_daily`, `reclaim.rs` `cargo_build_dirs_lane`).
+- The daily janitor runs `cargo_build_dirs` and `codex_cache_quarantines`. The daemon also runs `cargo_build_dirs` alone every hour (`maybe_run_cargo_hourly`). A busy fleet can fill the build base in less than a day. A folder whose tree has a live session or a held claim stays, over the cap or not. A daemon run that is about to remove more than 24 GB at once removes nothing. `fno doctor` then names the wait, and `fno-agent reclaim cargo-build-dirs --apply` does the first cut. The janitor removes cargo artifacts and stale Codex backups under `<codex home>/footnote`, never sessions (`reclaim.rs` `maybe_run_daily`, `reclaim.rs` `cargo_build_dirs_lane`).
 
 ## In what order
 

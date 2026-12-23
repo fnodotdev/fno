@@ -42,7 +42,7 @@ const CAP_MIN_QUIET_SECS: u64 = 15 * 60;
 /// The cap lane never defends more than this, and no more than half the free
 /// space (whichever is smaller) - the same shape as the bash sweep's
 /// `min(--cap-bytes, free-share-pct% of free)`.
-const CAP_CEILING_BYTES: u64 = 24 * 1024 * 1024 * 1024;
+pub(crate) const CAP_CEILING_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const CAP_FREE_SHARE_PCT: u64 = 50;
 
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
@@ -342,6 +342,7 @@ pub(crate) struct Resolved {
     build_dir: PathBuf,
     target_dir: Option<PathBuf>,
     names: Vec<String>,
+    manifests: Vec<PathBuf>,
 }
 
 pub(crate) fn resolve(manifest: &Path, fno_base: Option<&Path>) -> Result<Resolved, String> {
@@ -379,20 +380,23 @@ pub(crate) fn resolve(manifest: &Path, fno_base: Option<&Path>) -> Result<Resolv
         .get("target_directory")
         .and_then(Value::as_str)
         .map(PathBuf::from);
-    let names = value
-        .get("packages")
-        .and_then(Value::as_array)
-        .map(|pkgs| {
-            pkgs.iter()
-                .filter_map(|p| p.get("name").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let packages = value.get("packages").and_then(Value::as_array);
+    let each = |field: &str| -> Vec<String> {
+        packages
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get(field).and_then(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    };
     Ok(Resolved {
         build_dir,
         target_dir,
-        names,
+        names: each("name"),
+        manifests: each("manifest_path")
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
     })
 }
 
@@ -441,27 +445,33 @@ pub(crate) fn workspace_manifests(tree: &Path) -> Vec<PathBuf> {
     found
 }
 
-struct TreeAnswer {
-    dirs: Vec<PathBuf>,
-    names: BTreeSet<String>,
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TreeAnswer {
+    pub(crate) dirs: Vec<PathBuf>,
+    pub(crate) names: BTreeSet<String>,
+    /// The manifest of every package cargo named, path dependencies included.
+    pub(crate) manifests: Vec<PathBuf>,
 }
 
 /// Both resolutions of every workspace manifest of one tree. A manifest that
 /// cannot answer fails the tree: the sweep then disables only the orphan lane
 /// (a blind orphan reap is the one mistake this lane cannot undo).
-fn answer_tree(tree: &Path, fno_base: &Path) -> Result<TreeAnswer, String> {
+pub(crate) fn answer_tree(tree: &Path, fno_base: &Path) -> Result<TreeAnswer, String> {
     let mut dirs = BTreeSet::new();
     let mut names = BTreeSet::new();
+    let mut manifests = BTreeSet::new();
     for manifest in workspace_manifests(tree) {
         for base in [Some(fno_base), None] {
             let resolved = resolve(&manifest, base)?;
             dirs.insert(resolved.build_dir);
             names.extend(resolved.names);
+            manifests.extend(resolved.manifests);
         }
     }
     Ok(TreeAnswer {
         dirs: dirs.into_iter().collect(),
         names,
+        manifests: manifests.into_iter().collect(),
     })
 }
 
@@ -1018,19 +1028,21 @@ pub struct SweepReport {
     pub reclaimed_bytes: u64,
     /// Bytes this run reclaimed (`apply`) or would reclaim (dry run).
     pub projected_bytes: u64,
-    pub after_bytes: u64,
+    /// Bytes left at the end; `None` when a size was not read.
+    pub after_bytes: Option<u64>,
     pub effective_cap_bytes: u64,
-    /// Bytes read across both bases before any lane ran.
-    pub before_bytes: u64,
+    /// Bytes read across both bases before any lane ran; `None` when the walk
+    /// budget stopped one of the reads, and the cap then has nothing to judge.
+    pub before_bytes: Option<u64>,
     /// `before_bytes` started over the effective cap.
     pub cap_exceeded: bool,
     /// Why bytes are still over the cap at the end: kept reason -> row count.
     pub cap_held: BTreeMap<&'static str, usize>,
     /// `None` = the orphan lane ran; `Some(manifest)` = disabled, named.
     pub orphan_lane: Option<String>,
-    /// A row the walk budget stopped left bytes uncounted: the cap lane
-    /// skips on incomplete bytes, and the summary names the flag.
-    pub bytes_incomplete: bool,
+    /// Bytes this run would have removed, had they not been over its
+    /// `cut_limit`. Nothing was removed; a person runs the first cut.
+    pub waiting_bytes: u64,
     pub shards_removed: usize,
     /// The per-row lines, in print order, for the reclaim receipt's note.
     pub lines: Vec<String>,
@@ -1038,13 +1050,57 @@ pub struct SweepReport {
 
 struct Row {
     path: PathBuf,
-    bytes: u64,
+    /// `None` = not read. It is never a size of 0.
+    bytes: Option<u64>,
     quiet: Duration,
     under_fno: bool,
     membership: bool,
     /// The registered tree whose manifests resolve to this dir; `None` when
     /// no tree did (what the orphan lane acts on).
     owner: Option<PathBuf>,
+    /// Why the owner tree is in use: `claim`, `session` or `holder-unread`.
+    /// The age and cap lanes leave such a row, over the cap or not. While a
+    /// tree did not answer, a row nobody owns reads `owner-unknown`: it can be
+    /// that tree's, and the cap leaves it.
+    held: Option<&'static str>,
+}
+
+fn read_or_unread(bytes: Option<u64>) -> String {
+    bytes.map_or("unread".to_string(), |n| n.to_string())
+}
+
+/// Who uses a tree. Production reads the registry and the claim store; a test
+/// hands in its own.
+pub(crate) struct Holding {
+    registry: Option<Result<crate::state::Registry, ()>>,
+    claimed: fn(&Path) -> bool,
+}
+
+impl Holding {
+    fn read() -> Self {
+        match crate::paths::AgentsHome::from_env_opt() {
+            Some(home) => Self {
+                registry: Some(crate::state::load_registry(&home.registry_json()).map_err(drop)),
+                claimed: crate::worktree_reapable::claim_holds,
+            },
+            None => Self {
+                registry: None,
+                claimed: |_| false,
+            },
+        }
+    }
+}
+
+/// How one sweep runs.
+pub(crate) struct Pass<'a> {
+    pub(crate) apply: bool,
+    pub(crate) now: SystemTime,
+    pub(crate) budget: Option<&'a crate::disk_report::WalkBudget>,
+    /// The most one run may remove, `None` when a person asked for it. A cap
+    /// that did not run for a while has a backlog nobody has looked at, so the
+    /// daemon stops at `CAP_CEILING_BYTES`. The ceiling, not the effective
+    /// cap: that one shrinks on a full disk, where a cut is needed most.
+    pub(crate) cut_limit: Option<u64>,
 }
 
 /// Registry rows whose cwd falls under one tree.
@@ -1120,9 +1176,10 @@ fn row_line(command: &str, lane: &str, row: &Row, holders: &HolderView) -> Strin
         HolderView::Unread => ("unread".to_string(), "unread".to_string()),
     };
     format!(
-        "cargo-build-dir {command} lane={lane} bytes={} quiet_h={:.1} owner={owner} node={nodes} session={sessions} path={}",
-        row.bytes,
+        "cargo-build-dir {command} lane={lane} bytes={} quiet_h={:.1} owner={owner} node={nodes} session={sessions} held={} path={}",
+        read_or_unread(row.bytes),
         row.quiet.as_secs_f64() / 3600.0,
+        row.held.unwrap_or("none"),
         row.path.display()
     )
 }
@@ -1140,21 +1197,34 @@ pub fn sweep(root: &Path, apply: bool, now: SystemTime) -> SweepReport {
 /// live-cargo fence must read the union of all their trees: a per-repo sweep
 /// cannot see another repo's live cargo, and its cap would reap that row.
 pub fn sweep_roots(roots: &[PathBuf], apply: bool, now: SystemTime) -> SweepReport {
-    sweep_roots_bounded(roots, apply, now, None)
+    let pass = Pass {
+        apply,
+        now,
+        budget: None,
+        cut_limit: None,
+    };
+    sweep_roots_bounded(roots, &pass)
 }
 
 /// The same sweep under a walk budget: tree resolutions and row byte reads
 /// stop at the deadline. The orphan lane disables itself, named, exactly as
 /// it does on a failing manifest (a blind orphan reap is the one mistake
-/// this sweep cannot undo), rows measured past the deadline carry zero
-/// bytes, and the cap lane skips when bytes are incomplete. `None` runs
-/// unbounded.
-pub(crate) fn sweep_roots_bounded(
+/// this sweep cannot undo), rows measured past the deadline read `unread`,
+/// and the cap lane then skips. No budget runs unbounded.
+pub(crate) fn sweep_roots_bounded(roots: &[PathBuf], pass: &Pass) -> SweepReport {
+    let owners = crate::cargo_build_owners::Owners::default_path();
+    sweep_roots_with(roots, pass, owners, &Holding::read())
+}
+
+fn sweep_roots_with(
     roots: &[PathBuf],
-    apply: bool,
-    now: SystemTime,
-    budget: Option<&crate::disk_report::WalkBudget>,
+    pass: &Pass,
+    owners_path: Option<PathBuf>,
+    holding: &Holding,
 ) -> SweepReport {
+    let Pass {
+        apply, now, budget, ..
+    } = *pass;
     let mut rep = SweepReport::default();
     let Some(root) = roots.first() else {
         return rep;
@@ -1183,6 +1253,7 @@ pub(crate) fn sweep_roots_bounded(
     }
     rep.effective_cap_bytes = effective_cap_bytes(root);
 
+    let mut owners = crate::cargo_build_owners::Owners::open(owners_path, &fno_base);
     let mut names: BTreeSet<String> = BTreeSet::new();
     // phys dir -> the tree whose manifests resolve to it (phys tree). When
     // two trees resolve the same dir the LONGER tree path wins, the same
@@ -1195,7 +1266,7 @@ pub(crate) fn sweep_roots_bounded(
                 break;
             }
         }
-        match answer_tree(tree, &fno_base) {
+        match owners.answer(tree) {
             Ok(answer) => {
                 rep.trees_resolved += 1;
                 names.extend(answer.names);
@@ -1211,7 +1282,7 @@ pub(crate) fn sweep_roots_bounded(
                     }
                 }
             }
-            Err(manifest) => {
+            Err(crate::cargo_build_owners::Unanswered(manifest)) => {
                 rep.orphan_lane.get_or_insert(manifest);
             }
         }
@@ -1233,12 +1304,25 @@ pub(crate) fn sweep_roots_bounded(
 
     // One registry read per sweep, never per row; either step giving nothing
     // (no home under test, a read error) leaves the join unread.
-    let holders_join = crate::paths::AgentsHome::from_env_opt()
-        .and_then(|home| crate::state::load_registry(&home.registry_json()).ok())
-        .map(|registry| session_join(&trees, &registry));
+    let holders_join = match &holding.registry {
+        Some(Ok(registry)) => Some(session_join(&trees, registry)),
+        _ => None,
+    };
     let holders_view = match &holders_join {
         Some(join) => HolderView::Read(join),
         None => HolderView::Unread,
+    };
+    let held_by = |tree: &PathBuf| {
+        let sessions = holders_join.as_ref().and_then(|join| join.get(tree));
+        if matches!(holding.registry, Some(Err(()))) {
+            Some("holder-unread")
+        } else if sessions.is_some_and(|h| !h.sessions.is_empty()) {
+            Some("session")
+        } else if (holding.claimed)(tree) {
+            Some("claim")
+        } else {
+            None
+        }
     };
 
     let mut rows: Vec<Row> = Vec::new();
@@ -1246,18 +1330,23 @@ pub(crate) fn sweep_roots_bounded(
         let (paths, _) = inventory(base);
         for path in paths {
             let bytes = match budget {
-                Some(b) if b.expired() => {
-                    rep.bytes_incomplete = true;
-                    0
-                }
-                Some(b) => crate::disk_report::dir_bytes_bounded(&path, b).0,
-                None => crate::reclaim::tree_bytes(&path),
+                Some(b) if b.expired() => None,
+                Some(b) => match crate::disk_report::dir_bytes_bounded(&path, b) {
+                    (_, true) => None,
+                    (bytes, false) => Some(bytes),
+                },
+                None => Some(crate::reclaim::tree_bytes(&path)),
             };
+            let owner = owner_of.get(&phys(&path)).cloned();
             let quiet = quiet_of(&path, now);
             let membership = has_membership(&path, &names);
             rows.push(Row {
                 under_fno: phys(&path).starts_with(phys(&fno_base)),
-                owner: owner_of.get(&phys(&path)).cloned(),
+                held: match &owner {
+                    Some(tree) => held_by(tree),
+                    None => rep.orphan_lane.as_ref().map(|_| "owner-unknown"),
+                },
+                owner,
                 path,
                 bytes,
                 quiet,
@@ -1266,9 +1355,10 @@ pub(crate) fn sweep_roots_bounded(
         }
     }
     rep.rows = rows.len();
-    let before_bytes: u64 = rows.iter().map(|r| r.bytes).sum();
-    rep.before_bytes = before_bytes;
-    rep.cap_exceeded = before_bytes > rep.effective_cap_bytes;
+    rep.before_bytes = rows.iter().map(|r| r.bytes).sum();
+    rep.cap_exceeded = rep
+        .before_bytes
+        .is_some_and(|b| b > rep.effective_cap_bytes);
 
     // Lanes, first match wins: fresh, orphan, age. Cap runs after, over
     // whatever is still standing.
@@ -1291,13 +1381,15 @@ pub(crate) fn sweep_roots_bounded(
         {
             rep.orphans += 1;
             planned.push(i);
-            planned_bytes += row.bytes;
+            planned_bytes += row.bytes.unwrap_or(0);
             Decision::Reap("orphan")
         } else {
             let owned = row.under_fno || row.membership;
-            if owned && row.quiet >= Duration::from_secs(AGE_SECS) {
+            if let (true, Some(_), Some(why)) = (owned, &row.owner, row.held) {
+                Decision::Keep(why)
+            } else if owned && row.quiet >= Duration::from_secs(AGE_SECS) {
                 planned.push(i);
-                planned_bytes += row.bytes;
+                planned_bytes += row.bytes.unwrap_or(0);
                 Decision::Reap("age")
             } else if owned {
                 Decision::Keep("within-age")
@@ -1306,6 +1398,42 @@ pub(crate) fn sweep_roots_bounded(
             }
         };
         decisions.push(decision);
+    }
+
+    // An empty live set is no proof when the live-cargo read cannot be
+    // trusted, so the cap then keeps to the longer floor.
+    let cap_floor_secs = if live_reliable {
+        CAP_MIN_QUIET_SECS
+    } else {
+        FRESH_SECS
+    };
+    let over_cap = |bytes: u64| bytes.saturating_sub(rep.effective_cap_bytes);
+    let mut candidates: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            rep.before_bytes.is_some()
+                && (r.under_fno || r.membership)
+                && r.held.is_none()
+                && !planned.contains(i)
+                && !live.contains(&phys(&r.path))
+                && r.quiet >= Duration::from_secs(cap_floor_secs)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    // What this run is about to remove, before it removes any of it. Orphans
+    // of unread size count as too much: nobody can say how much they are.
+    let cap_cut = rep.before_bytes.map_or(0, |before| {
+        let can_go: u64 = candidates.iter().filter_map(|&i| rows.get(i)?.bytes).sum();
+        over_cap(before.saturating_sub(planned_bytes)).min(can_go)
+    });
+    let cut = planned_bytes + cap_cut;
+    let unknown = rep.before_bytes.is_none() && rep.orphans > 0;
+    let waits = apply && pass.cut_limit.is_some_and(|limit| cut > limit || unknown);
+    let apply = apply && !waits;
+    if waits {
+        rep.waiting_bytes = cut.max(1);
     }
 
     for &i in &planned {
@@ -1320,13 +1448,18 @@ pub(crate) fn sweep_roots_bounded(
             rep.lines.push(line);
             continue;
         }
-        match guard_remove(&row.path, SystemTime::now(), true) {
+        let in_use = row.owner.as_ref().and_then(&held_by);
+        let outcome = match in_use {
+            Some(why) => Err(why),
+            None => guard_remove(&row.path, SystemTime::now(), true),
+        };
+        match outcome {
             Ok(()) => {
                 let line = row_line("reaped", lane, row, &holders_view);
                 println!("{line}");
                 rep.lines.push(line);
                 rep.reaped += 1;
-                rep.reclaimed_bytes += row.bytes;
+                rep.reclaimed_bytes += row.bytes.unwrap_or(0);
                 if remove_empty_shard(&row.path) {
                     rep.shards_removed += 1;
                 }
@@ -1344,41 +1477,29 @@ pub(crate) fn sweep_roots_bounded(
     // owned rows least recently used first, rows past CAP_MIN_QUIET_SECS
     // included - FRESH_SECS instead when the live-cargo read cannot be
     // trusted, since an empty live set is then not proof nothing is live.
-    // The flock, the live-cargo check, and that floor are the only vetoes
-    // here (no FRESH_SECS recheck on TOP of that in the trustworthy case),
+    // The flock, the live-cargo check, a tree in use, and that floor are the
+    // only vetoes here (no FRESH_SECS recheck on TOP of that in the
+    // trustworthy case),
     // and a refused row never ends the loop - the next-oldest candidate
     // still goes. Both the live set and each candidate's own quiet are
     // re-read right before its `guard_remove`: the walk above and the
     // orphan/age deletes both take real time, and a cargo command starting
     // mid-sweep is exactly the gap this lane exists to close.
-    let cap_floor_secs = if live_reliable {
-        CAP_MIN_QUIET_SECS
-    } else {
-        FRESH_SECS
-    };
-    let mut remaining = if apply {
-        before_bytes.saturating_sub(rep.reclaimed_bytes)
-    } else {
-        before_bytes.saturating_sub(planned_bytes)
-    };
-    if rep.bytes_incomplete && remaining > rep.effective_cap_bytes {
-        rep.cap_held.insert("budget", 0);
+    let mut remaining = rep.before_bytes.map(|before| {
+        before.saturating_sub(if apply {
+            rep.reclaimed_bytes
+        } else {
+            planned_bytes
+        })
+    });
+    if rep.before_bytes.is_none() {
+        let unread = rows.iter().filter(|r| r.bytes.is_none()).count();
+        rep.cap_held.insert("unread", unread);
     }
-    if remaining > rep.effective_cap_bytes && !rep.bytes_incomplete {
-        let mut candidates: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(i, r)| {
-                (r.under_fno || r.membership)
-                    && !planned.contains(i)
-                    && !live.contains(&phys(&r.path))
-                    && r.quiet >= Duration::from_secs(cap_floor_secs)
-            })
-            .map(|(i, _)| i)
-            .collect();
+    if let (Some(remaining), false) = (&mut remaining, waits) {
         candidates.sort_by(|a, b| rows[*b].quiet.cmp(&rows[*a].quiet));
         for i in candidates {
-            if remaining <= rep.effective_cap_bytes {
+            if *remaining <= rep.effective_cap_bytes {
                 break;
             }
             let row = &rows[i];
@@ -1394,6 +1515,8 @@ pub(crate) fn sweep_roots_bounded(
             };
             let outcome = if recheck_live.contains(&phys(&row.path)) {
                 Err("cargo-live")
+            } else if let Some(why) = row.owner.as_ref().and_then(&held_by) {
+                Err(why)
             } else if quiet_of(&row.path, now2) < Duration::from_secs(recheck_floor) {
                 Err("build-in-progress")
             } else if apply {
@@ -1404,8 +1527,9 @@ pub(crate) fn sweep_roots_bounded(
             match outcome {
                 Ok(()) => {
                     planned.push(i);
-                    planned_bytes += row.bytes;
-                    remaining -= row.bytes;
+                    let bytes = row.bytes.unwrap_or(0);
+                    planned_bytes += bytes;
+                    *remaining = remaining.saturating_sub(bytes);
                     decisions[i] = Decision::Reap("cap");
                     let command = if apply { "reaped" } else { "would-reap" };
                     let line = row_line(command, "cap", row, &holders_view);
@@ -1413,7 +1537,7 @@ pub(crate) fn sweep_roots_bounded(
                     rep.lines.push(line);
                     if apply {
                         rep.reaped += 1;
-                        rep.reclaimed_bytes += row.bytes;
+                        rep.reclaimed_bytes += row.bytes.unwrap_or(0);
                         if remove_empty_shard(&row.path) {
                             rep.shards_removed += 1;
                         }
@@ -1452,9 +1576,9 @@ pub(crate) fn sweep_roots_bounded(
     // A budgeted sweep (the daemon's hourly lane) never re-walks: the full
     // walk of every build dir ran unbounded here after the budgeted one above
     // and was the daemon's largest idle cost. It reports what it removed.
-    rep.after_bytes = if apply && budget.is_some() {
-        before_bytes.saturating_sub(rep.reclaimed_bytes)
-    } else if apply {
+    rep.after_bytes = if waits {
+        rep.before_bytes
+    } else if apply && budget.is_none() {
         let mut after = 0u64;
         for base in &bases {
             let (paths, _) = inventory(base);
@@ -1462,13 +1586,20 @@ pub(crate) fn sweep_roots_bounded(
                 after += crate::reclaim::tree_bytes(&path);
             }
         }
-        after
+        Some(after)
     } else {
-        before_bytes.saturating_sub(planned_bytes)
+        let gone = if apply {
+            rep.reclaimed_bytes
+        } else {
+            planned_bytes
+        };
+        rep.before_bytes.map(|before| before.saturating_sub(gone))
     };
 
     rep.projected_bytes = if apply {
         rep.reclaimed_bytes
+    } else if waits {
+        0
     } else {
         planned_bytes
     };
@@ -1480,7 +1611,10 @@ pub(crate) fn sweep_roots_bounded(
     // cap_held answers "why are bytes still over the cap": counted only when
     // the sweep ended over it, with every standing row's reason - refusals
     // named by the reason they were refused, keeps by their lane.
-    if rep.after_bytes > rep.effective_cap_bytes {
+    let over_cap_bytes = rep
+        .after_bytes
+        .map(|after| after.saturating_sub(rep.effective_cap_bytes));
+    if over_cap_bytes.is_some_and(|over| over > 0) {
         for i in 0..rows.len() {
             if matches!(decisions[i], Decision::Reap(_)) {
                 continue;
@@ -1489,7 +1623,8 @@ pub(crate) fn sweep_roots_bounded(
                 Decision::Keep(lane) => *lane,
                 Decision::Reap(_) => unreachable!("reap rows are skipped above"),
             });
-            *rep.cap_held.entry(reason).or_insert(0) += 1;
+            let held = rows.get(i).and_then(|r| r.held);
+            *rep.cap_held.entry(held.unwrap_or(reason)).or_insert(0) += 1;
         }
     }
     let cap_held = if rep.cap_held.is_empty() {
@@ -1502,20 +1637,30 @@ pub(crate) fn sweep_roots_bounded(
             .join(",")
     };
     let summary = format!(
-        "cargo-build-dirs mode={} bases={} rows={} trees_resolved={} orphans={} reaped={} reclaimed_bytes={} after_bytes={} effective_cap_bytes={} orphan_lane={orphan_lane} shards_removed={} before_bytes={} cap_exceeded={} cap_held={cap_held}",
-        if apply { "apply" } else { "dry-run" },
+        "cargo-build-dirs mode={} bases={} rows={} trees_resolved={} orphans={} reaped={} reclaimed_bytes={} after_bytes={} effective_cap_bytes={} orphan_lane={orphan_lane} shards_removed={} before_bytes={} cap_exceeded={} cap_held={cap_held} over_cap_bytes={} waiting_bytes={}",
+        match (apply, waits) {
+            (true, _) => "apply",
+            (_, true) => "waiting",
+            _ => "dry-run",
+        },
         rep.bases,
         rep.rows,
         rep.trees_resolved,
         rep.orphans,
         rep.reaped,
         rep.reclaimed_bytes,
-        rep.after_bytes,
+        read_or_unread(rep.after_bytes),
         rep.effective_cap_bytes,
         rep.shards_removed,
-        rep.before_bytes,
-        rep.cap_exceeded,
+        read_or_unread(rep.before_bytes),
+        match rep.before_bytes {
+            Some(_) => rep.cap_exceeded.to_string(),
+            None => "unread".to_string(),
+        },
+        read_or_unread(over_cap_bytes),
+        rep.waiting_bytes,
     );
+    owners.save(now, rep.before_bytes.is_some(), rep.waiting_bytes);
     println!("{summary}");
     rep.lines.push(summary);
     rep
