@@ -250,13 +250,18 @@ fn save_episode(dir: &Path, sid: &str, episode: &Episode) -> Result<(), String> 
         .map_err(|e| e.to_string())
 }
 
+/// The node manifests and claims that name each worker's checkout.
+type Checkouts = (
+    std::collections::HashMap<String, Vec<crate::burn_watch::ManifestCwd>>,
+    Vec<crate::burn_watch::ClaimCwd>,
+);
+
 fn stall_evidence(
     entry: &RegistryEntry,
     sid: &str,
     node: &str,
     now: i64,
-    cwds: &std::collections::HashMap<String, Vec<crate::burn_watch::ManifestCwd>>,
-    claims: &[crate::burn_watch::ClaimCwd],
+    checkouts: &std::cell::LazyCell<Checkouts, impl FnOnce() -> Checkouts>,
 ) -> Option<Stall> {
     let goal_paused = entry
         .harness_session_id
@@ -279,8 +284,14 @@ fn stall_evidence(
         let (span, commits) = match path.and_then(|p| tail_text(Path::new(p))) {
             Some((text, skip)) => (
                 verify_span(&text, skip),
-                crate::burn_watch::resolve_worker_cwd(&cwds, &claims, sid, node, &entry.cwd)
-                    .and_then(|cwd| commits_past_base(&cwd)),
+                crate::burn_watch::resolve_worker_cwd(
+                    &checkouts.0,
+                    &checkouts.1,
+                    sid,
+                    node,
+                    &entry.cwd,
+                )
+                .and_then(|cwd| commits_past_base(&cwd)),
             ),
             None => (None, None),
         };
@@ -407,10 +418,14 @@ pub(super) fn run(
     let dir = home.root().join("blueprint-stall");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
-    let cwds = crate::burn_watch::manifest_cwds(&crate::paths::space_dir(
-        &std::env::current_dir().unwrap_or_default(),
-    ));
-    let claims = crate::burn_watch::node_claim_cwds(None);
+    // Only a blueprint row needs these, so a pass without one reads no manifest.
+    let checkouts = std::cell::LazyCell::new(|| {
+        let space = crate::paths::space_dir(&std::env::current_dir().unwrap_or_default());
+        (
+            crate::burn_watch::manifest_cwds(&space),
+            crate::burn_watch::node_claim_cwds(None),
+        )
+    });
     let mut owners = None;
     for entry in &registry.entries {
         let result = (|| -> Result<(), String> {
@@ -471,7 +486,7 @@ pub(super) fn run(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Episode::default(),
                 Err(e) => return Err(e.to_string()),
             };
-            let stall = stall_evidence(entry, sid, node, now, &cwds, &claims);
+            let stall = stall_evidence(entry, sid, node, now, &checkouts);
             handle_episode(home, &emitter, entry, stall, now, episode, &mut owners)
                 .map_err(|error| error.to_string())
         })();

@@ -3416,6 +3416,40 @@ pub(crate) fn read_session_node_ids(path: &Path, sid: &str) -> Result<Vec<String
     Ok(ids)
 }
 
+/// The closure fields of each named node, in the row shape `node_closure`
+/// reads: no other column or side table loads.
+pub(crate) fn read_closure_rows(path: &Path, ids: &[String]) -> Result<Vec<Value>, StoreError> {
+    let connection = crate::backlog::read_connection(path).map_err(StoreError::Db)?;
+    let slots = vec!["?"; ids.len()].join(",");
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT n.id, n.completed_at, n.superseded_by, s.node_id IS NOT NULL, s.verified_at
+             FROM nodes n LEFT JOIN supersessions s ON s.node_id = n.id
+             WHERE n.id IN ({slots})"
+        ))
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let mut rows = statement
+        .query_map(rusqlite::params_from_iter(ids), |row| {
+            let recorded: bool = row.get(3)?;
+            let verified: Option<String> = row.get(4)?;
+            Ok(json!({
+                "id": row.get::<_, String>(0)?,
+                "completed_at": row.get::<_, Option<String>>(1)?,
+                "superseded_by": row.get::<_, Option<String>>(2)?,
+                "supersession": recorded.then(|| json!({ "verified_at": verified })),
+            }))
+        })
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(|error| StoreError::Db(error.into()))?;
+    let raw = crate::backlog::nodes::raw_rows_where(&connection, Some(ids));
+    rows.extend(
+        raw.map_err(StoreError::Db)?
+            .into_iter()
+            .map(|(_, _, row)| row),
+    );
+    Ok(rows)
+}
+
 /// Every distinct folder a node names as its `cwd` or `source_cwd`, read from
 /// those columns alone.
 pub(crate) fn read_node_dirs(path: &Path) -> Result<Vec<String>, StoreError> {
