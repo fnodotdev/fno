@@ -1500,7 +1500,9 @@ fn needs_read(cwd: &Path) -> SourceRead {
     // The project journal anchors on the BOARD's cwd (the caller's
     // --cwd for an in-process reader), never the process cwd. The
     // checkout store still holds closes from before the move.
-    event_paths[0] = crate::paths::project_journal(cwd);
+    if let Some(project) = event_paths.first_mut() {
+        *project = crate::paths::project_journal(cwd);
+    }
     let history = crate::paths::checkout_journal(cwd);
     if crate::event_store::store_path(&history).is_file() && !event_paths.contains(&history) {
         event_paths.push(history);
