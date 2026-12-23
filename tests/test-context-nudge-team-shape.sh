@@ -100,8 +100,10 @@ run_hook() {
 }
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
-# The project journal, from the resolver the hook uses.
-JOURNAL=$(cd "$SBX" && "$AGENTS_BIN" state path events)
+# The sandbox's own project journal, where the nudge writer lands. The smoke
+# runner pins FNO_EVENTS_PATH to a journal outside this sandbox, and the
+# resolver honors that pin while the writer does not.
+JOURNAL=$(cd "$SBX" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
 events_has() { "$ROWS_BIN" doctor event rows --events "$JOURNAL" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 reset_events() {
   local store root
