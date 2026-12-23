@@ -27,8 +27,10 @@ const MAX_ROWS_PER_DAY: i64 = 20;
 /// How long a head's diff answers again without git, and how many are held.
 const HELD_FOR: Duration = Duration::from_secs(600);
 const HELD_DIFFS: usize = 2;
-/// A client's wait for one answer, and its tries while another diff is built.
-const ASK_BUDGET: Duration = Duration::from_secs(150);
+/// A client's wait for a diff, for any other answer, and its tries while
+/// another diff is built.
+const DIFF_BUDGET: Duration = Duration::from_secs(150);
+const ROW_BUDGET: Duration = Duration::from_secs(20);
 const ASK_TRIES: u32 = 20;
 
 /// What a bounded worker may ask for. No grant, ruling, waiver, coverage row
@@ -86,11 +88,14 @@ impl Ask {
     fn send(&self) -> Result<Value, AskError> {
         let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
         let params = serde_json::to_value(self).map_err(|_| AskError::Unreadable)?;
+        let budget = match self {
+            Self::Diff { .. } => DIFF_BUDGET,
+            _ => ROW_BUDGET,
+        };
         let mut tries = 0;
         loop {
             tries += 1;
-            let answer =
-                crate::protocol::blocking_response(&sock, METHOD, params.clone(), ASK_BUDGET)?;
+            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), budget)?;
             match answer.payload {
                 ResponsePayload::Ok(value) => return Ok(value),
                 ResponsePayload::Err(e) if e.code == ErrorCode::Busy && tries < ASK_TRIES => {
@@ -104,8 +109,17 @@ impl Ask {
     /// Record the row, or say on stderr why not and who can. The row in `db/`
     /// stands either way.
     pub fn record(&self) {
-        if let Err(error) = self.send() {
-            self.say_unrecorded(&error);
+        match self.send() {
+            Err(error) => self.say_unrecorded(&error),
+            Ok(answer) if answer["verdict"] == "fail" => {
+                if let Self::Review { passed: true, .. } = self {
+                    eprintln!(
+                        "trust: recorded as a fail: the findings hold a blocking one, or \
+                         were cut short"
+                    );
+                }
+            }
+            Ok(_) => {}
         }
     }
 
