@@ -78,17 +78,15 @@ if [[ "$IN_TARGET_LOOP" == 1 ]]; then
     fi
 fi
 
-# Log to events. REPO_ROOT-anchored (not bare cwd-relative), per the
-# placement rule (ab-f063 Wave 2) - avoids the nested ~/.fno/.fno accident
-# class when this hook fires with an unexpected cwd.
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")
+# Log to events. events.sh resolves EVENTS_FILE, the project journal, when it
+# is sourced.
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck source=../scripts/lib/events.sh
 source "$PLUGIN_ROOT/scripts/lib/events.sh" 2>/dev/null || true
 TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EVENT_LINE=$(printf '{"ts":"%s","type":"stop_failure","source":"hook","data":{"error":"%s","error_details":"%s"}}' "$TS" "$ERROR" "$(printf '%s' "${ERROR_DETAILS:-}" | tr -d '"\\')")
 if declare -F _append_bounded_event >/dev/null 2>&1; then
-    _append_bounded_event target_stopfailure "$EVENT_LINE" "${REPO_ROOT}/.fno/events.jsonl" || true
+    _append_bounded_event target_stopfailure "$EVENT_LINE" "$EVENTS_FILE" || true
 else
     echo "target stop-failure: event helper unavailable; skipping stop_failure" >&2
 fi

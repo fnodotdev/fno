@@ -129,8 +129,8 @@ fn parse_args_reads_every_flag() {
     let f = parse_args(&os(&["--published", "a3670af2", "-N"])).expect("parses");
     assert_eq!(f.published_rev.as_deref(), Some("a3670af2"));
     assert!(f.published && f.dry_run);
-    let f = parse_args(&os(&["--published", "-N"])).expect("parses");
-    assert!(f.published && f.dry_run && f.published_rev.is_none());
+    let f = parse_args(&os(&["--published", "--no-restart"])).expect("parses");
+    assert!(f.published && f.no_restart && f.published_rev.is_none());
 
     assert!(parse_args(&os(&["--bogus"])).is_err());
     assert!(parse_args(&os(&["--source"])).is_err());

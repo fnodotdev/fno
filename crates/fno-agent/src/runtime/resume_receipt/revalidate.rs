@@ -408,8 +408,9 @@ pub fn revalidate(
 /// Read + dedup the node's events across one or more journals: the
 /// coverage-aware reader's event view, kinds-filtered to the claim-lifecycle
 /// kinds. Each journal's `.ephemeral` sibling is read too; a missing file
-/// reads as empty.
-pub fn read_node_events(paths: &[std::path::PathBuf]) -> Vec<Value> {
+/// reads as empty. The store narrows by `node`, since a project journal holds
+/// the whole fleet's claims; uncommitted lines come back for every node.
+pub fn read_node_events(paths: &[std::path::PathBuf], node: &str) -> Vec<Value> {
     let kinds = [
         "delegated",
         "handoff_failed",
@@ -421,23 +422,23 @@ pub fn read_node_events(paths: &[std::path::PathBuf]) -> Vec<Value> {
         "claim_stale_reclaimed",
         "claim_released",
     ];
-    let mut journals: Vec<std::path::PathBuf> = Vec::new();
-    for p in paths {
-        journals.push(p.to_path_buf());
-        // journal_and_ephemeral_sibling: <name>.ephemeral beside the journal,
-        // where the claim lifecycle kinds live since retention routing.
-        let mut os = p.as_os_str().to_os_string();
-        os.push(".ephemeral");
-        journals.push(std::path::PathBuf::from(os));
-    }
+    let query = crate::event_store::EventQuery {
+        node_id: Some(node.to_string()),
+        ..crate::event_store::EventQuery::of_types(&kinds)
+    };
     let mut events: Vec<Value> = Vec::new();
-    for path in &journals {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in paths {
+        // <name>.ephemeral beside the journal held the claim lifecycle kinds
+        // before the store did; a row in both counts once.
+        let mut sibling = path.as_os_str().to_os_string();
+        sibling.push(".ephemeral");
+        let text = crate::event_store::journal_text_checked(path, &query).unwrap_or_default()
+            + "\n"
+            + &std::fs::read_to_string(sibling).unwrap_or_default();
         for line in text.lines() {
             let line = line.trim();
-            if line.is_empty() {
+            if line.is_empty() || !seen.insert(line.to_string()) {
                 continue;
             }
             let Ok(e) = serde_json::from_str::<Value>(line) else {

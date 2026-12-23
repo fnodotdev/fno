@@ -271,7 +271,7 @@ impl FakeReaders {
     /// Run the gate with this fixture's truth. The closures live in this
     /// frame beside the struct they feed, so the borrows compile.
     fn reap(&self, wt: &str, done_node: bool) -> Verdict {
-        let read_rows = || Some(self.rows.clone());
+        let read_rows = || Some(std::sync::Arc::new(self.rows.clone()));
         let claim_live = |id: &str| self.claims.iter().any(|c| c == id);
         let session_live = |_: &str| false;
         let readers = DoneNodeReaders {
@@ -285,7 +285,7 @@ impl FakeReaders {
     /// Arm a hand-built porcelain through the arm with the same injected
     /// truth, for a state git cannot be talked into printing here.
     fn reap_arm(&self, wt: &Path, porcelain: &str) -> Verdict {
-        let read_rows = || Some(self.rows.clone());
+        let read_rows = || Some(std::sync::Arc::new(self.rows.clone()));
         let claim_live = |id: &str| self.claims.iter().any(|c| c == id);
         let session_live = |_: &str| false;
         let readers = DoneNodeReaders {
@@ -330,7 +330,7 @@ fn done_node_rows() {
         "session_id: \"sess-live-1\"\ngraph_node_id: x-abc123\n",
     )
     .unwrap();
-    let read_rows = || Some(vec![value_row("x-abc123", "done")]);
+    let read_rows = || Some(std::sync::Arc::new(vec![value_row("x-abc123", "done")]));
     let claim_live = |_: &str| false;
     let session_live = |s: &str| s == "sess-live-1";
     let readers = DoneNodeReaders {

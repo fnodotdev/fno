@@ -35,9 +35,9 @@ const GUARD_MSG: &str = "[fno doctor update] refused: target-state.md shows stat
 /// legacy classifier must NOT reopen the unsafe cache path.
 const SOURCE_PIN_UNAVAILABLE: &str = "the deployed fno-agent could not answer source-pin (missing, pre-source-pin, or malformed); re-run the update with an explicit --source pointing at the canonical checkout, or rebuild the rust bins from it, so a stale helper cannot reopen the unsafe cache path";
 
-const UPDATE_USAGE: &str = "Usage: fno update [--check] [--dry-run|-N] [--force|-F] [--source PATH] [--rust|--no-rust] [--published [REV]] [--adopt DIR]
+const UPDATE_USAGE: &str = "Usage: fno update [--check] [--dry-run|-N] [--force|-F] [--source PATH] [--rust|--no-rust] [--published [REV]] [--no-restart] [--adopt DIR]
 
-A release install updates from the newest GitHub release; a wheel install moves to the binary install in ~/.fno/install/bin first. A source install rebuilds the Rust binaries from the checkout. `--adopt DIR` swaps an already-downloaded unpacked release into ~/.fno/install/bin (postinstall's staging door; no uv required). One install mode per machine: an update refuses a machine whose fno binaries live under more than one install root (the census lines name each, PATH winner included), and a release never installs over a proven-newer build (the installed-rev marker orders them; --force overrides both guards). `fno doctor update` is the same command.";
+A release install updates from the newest GitHub release; a wheel install moves to the binary install in ~/.fno/install/bin first. A source install rebuilds the Rust binaries from the checkout. `--adopt DIR` swaps an already-downloaded unpacked release into ~/.fno/install/bin (postinstall's staging door; no uv required). `--no-restart` leaves the running daemon on its old build, for a caller that restarts it itself. One install mode per machine: an update refuses a machine whose fno binaries live under more than one install root (the census lines name each, PATH winner included), and a release never installs over a proven-newer build (the installed-rev marker orders them; --force overrides both guards). `fno doctor update` is the same command.";
 
 const UPDATE_CLAIM_KEY: &str = "update:fno";
 const UPDATE_BUDGET_SECS: u64 = 60;
@@ -123,6 +123,8 @@ pub(crate) struct Flags {
     pub(crate) published: bool,
     /// `--published <rev>`: that exact published build, older included.
     pub(crate) published_rev: Option<String>,
+    /// Leave the daemon on its old build: the caller restarts it.
+    pub(crate) no_restart: bool,
     /// `--adopt <dir>`: the unpacked release dir postinstall.sh staged; the
     /// Rust side owns proof, swap, links, marker and uv retire.
     pub(crate) adopt: Option<PathBuf>,
@@ -147,6 +149,7 @@ pub(crate) fn parse_args(rest: &[std::ffi::OsString]) -> Result<Flags, String> {
             "--rust" => f.rust = true,
             "--no-rust" => f.no_rust = true,
             "--check" => f.check = true,
+            "--no-restart" => f.no_restart = true,
             "--published" => {
                 f.published = true;
                 if let Some(rev) = it
@@ -1683,6 +1686,9 @@ fn install_crate_bins(
 /// Chain the crate's drift-gated daemon swap; the command is quiet on fresh or
 /// down. A failed swap keeps its last stderr line for the closing verdict.
 fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
+    if NO_RESTART.get().is_some() {
+        return;
+    }
     let args: Vec<String> = ["restart".into(), "--if-drifted".into()].to_vec();
     if dry_run {
         println!("Would run: {} {}", binary.display(), args.join(" "));
@@ -1700,6 +1706,8 @@ pub(crate) struct RestartFailure {
     unfinished: bool,
 }
 
+/// Set for the whole run by `--no-restart`.
+static NO_RESTART: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
 
 pub(crate) fn restart_failure(
@@ -2860,6 +2868,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             return 2;
         }
     };
+    if flags.no_restart {
+        NO_RESTART.set(()).ok();
+    }
     if let Some(dir) = flags.adopt.as_ref() {
         if flags.check
             || flags.source.is_some()
@@ -2868,6 +2879,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
             || flags.no_rust
             || flags.force
             || flags.dry_run
+            || flags.no_restart
         {
             eprintln!("fno doctor update: --adopt takes no other flag");
             return 2;
@@ -3207,7 +3219,12 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
 
     release_update_claim();
 
-    let verdict = daemon_verdict(&fno_agent_bin(), RESTART_FAILURE.get());
+    // A daemon still on its old build is what `--no-restart` asked for.
+    let verdict = if flags.no_restart {
+        Ok("the daemon restart is left to the caller".to_string())
+    } else {
+        daemon_verdict(&fno_agent_bin(), RESTART_FAILURE.get())
+    };
 
     // The journal records the install; the daemon verdict only sets the exit.
     let code = if failed.is_empty() {

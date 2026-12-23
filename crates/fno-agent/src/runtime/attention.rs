@@ -1089,6 +1089,9 @@ pub struct Answered {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     pub at: String,
+    /// The epoch second this row leaves the panel.
+    #[serde(skip)]
+    pub until: u64,
 }
 
 /// The answered fold: closed or answered items whose answer or delivery row
@@ -1164,9 +1167,8 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
             .and_then(|d| d.get("ts"))
             .and_then(Value::as_str)
             .and_then(parse);
-        let fresh = answer_at.is_some_and(|t| now.saturating_sub(t) < ttl)
-            || delivery_at.is_some_and(|t| now.saturating_sub(t) < ttl);
-        if !fresh {
+        let until = answer_at.max(delivery_at).map_or(0, |t| t + ttl);
+        if until <= now {
             continue;
         }
         // The ask row supplies title, asker and the option texts the answer
@@ -1223,6 +1225,7 @@ pub fn answered(journals_raw: &str, now: u64) -> Vec<Answered> {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             at: at.clone(),
+            until,
         });
     }
     out.sort_by(|a, b| b.at.cmp(&a.at));

@@ -1067,6 +1067,16 @@ fn release_evidence_refusal(
             ),
         ));
     }
+    if decision_index::from_device(row) {
+        return Some(receipt(
+            "refused",
+            3,
+            format!(
+                "decision {evidence} was given on a paired device, which lifts no hold: ask again \
+                 and have the user answer on the board, then cite that ruling"
+            ),
+        ));
+    }
     let subject = row.get("subject").and_then(Value::as_str).unwrap_or("");
     let at_named_question = qids
         .iter()

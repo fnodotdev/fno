@@ -8,9 +8,8 @@ use serde_json::{json, Map, Value};
 
 use crate::decision_trace::{actor_kind_from_authority, emit_span_to, new_span_id, Trace};
 use crate::law_match::{
-    all_decision_rows, attended_terminal, checkout_events_journal_in, evidence_repo_root,
-    is_retraction_row, now_iso, project_events_journal, ruling_journal, text_cap,
-    UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
+    all_decision_rows, attended_terminal, evidence_repo_root, is_retraction_row, now_iso,
+    project_events_journal, ruling_journal, text_cap, UNATTRIBUTED_CALLER, WAIVER_SUBJECT_PREFIX,
 };
 
 // ---------------------------------------------------------------------------
@@ -591,7 +590,7 @@ pub fn run_decide_reindex(_argv: &[String]) -> i32 {
     let mut unusable = 0usize;
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     for journal in [
-        checkout_events_journal_in(&cwd),
+        crate::paths::checkout_journal(&cwd),
         project_events_journal(),
         ruling_journal(&decisions_jsonl_path()),
     ] {
@@ -1325,6 +1324,7 @@ decision index. Run `fno backlog decide-reindex` before retrying."
     }
     if let Some(map) = data.as_object_mut() {
         crate::identity::stamp_person(map);
+        crate::decision_index::stamp_proof(map);
     }
     // Minted after the route span: the row is the child, and its ts must not
     // precede the parent the trace names.

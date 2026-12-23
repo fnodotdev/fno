@@ -9,7 +9,7 @@
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -75,6 +75,14 @@ fn seed_termination_event(journal_path: &Path, session_key: &str, reason: &str) 
     f.write_all(line.as_bytes()).unwrap();
 }
 
+/// The project journal of a child pinned to `<dir>/spaces`.
+fn space_journal(dir: &Path) -> PathBuf {
+    let root = fs::canonicalize(dir).unwrap();
+    dir.join("spaces")
+        .join(fno_agent::paths::space_slug(&root))
+        .join("events.jsonl")
+}
+
 /// Read and parse a JSONL file.
 fn read_jsonl(path: &Path) -> Vec<serde_json::Value> {
     if !path.exists() && !fno_agent::event_store::store_path(path).exists() {
@@ -102,8 +110,7 @@ fn count_events(path: &Path, event_type: &str) -> usize {
 fn e2e_binary_happy_path() {
     let dir = TempDir::new().unwrap();
     let lib_dir = dir.path().join("lib");
-    let fno_dir = dir.path().join(".fno");
-    let events_file = fno_dir.join("events.jsonl");
+    let events_file = space_journal(dir.path());
 
     // driver_invoke writes a DonePRGreen termination event then exits 0.
     let events_path = events_file.display().to_string();
@@ -134,6 +141,7 @@ fn e2e_binary_happy_path() {
             "--max-iterations",
             "5",
         ])
+        .env("FNO_SPACES_DIR", dir.path().join("spaces"))
         .env("PATH", path_with(&bin_dir))
         .output()
         .unwrap();
@@ -203,6 +211,7 @@ fn e2e_binary_missing_driver_binary() {
             "--max-iterations",
             "1",
         ])
+        .env("FNO_SPACES_DIR", dir.path().join("spaces"))
         .env("PATH", path_without_claude())
         .output()
         .unwrap();
@@ -222,7 +231,7 @@ fn e2e_binary_missing_driver_binary() {
     );
 
     // No loop_unit_dispatched should be in the journal (preflight fails before dispatch).
-    let events_file = dir.path().join(".fno").join("events.jsonl");
+    let events_file = space_journal(dir.path());
     assert_eq!(
         count_events(&events_file, "loop_unit_dispatched"),
         0,
@@ -249,8 +258,7 @@ fn e2e_binary_missing_driver_binary() {
 fn e2e_resume_no_duplicate_session() {
     let dir = TempDir::new().unwrap();
     let lib_dir = dir.path().join("lib");
-    let fno_dir = dir.path().join(".fno");
-    let events_file = fno_dir.join("events.jsonl");
+    let events_file = space_journal(dir.path());
     let marker_file = dir.path().join("dispatch_marker.txt");
 
     // Seed a termination event BEFORE running the loop.
@@ -280,6 +288,7 @@ fn e2e_resume_no_duplicate_session() {
             "--max-iterations",
             "3",
         ])
+        .env("FNO_SPACES_DIR", dir.path().join("spaces"))
         .env("PATH", path_with(&bin_dir))
         .output()
         .unwrap();
@@ -467,7 +476,7 @@ fn lead_walk_terminates_budget_at_the_respawn_ceiling() {
         stderr.contains("respawn ceiling"),
         "names the ceiling: {stderr}"
     );
-    let events = read_jsonl(&dir.path().join(".fno").join("events.jsonl"));
+    let events = read_jsonl(&space_journal(dir.path()));
     let budget = events
         .iter()
         .find(|v| v["type"].as_str() == Some("loop_terminated"))

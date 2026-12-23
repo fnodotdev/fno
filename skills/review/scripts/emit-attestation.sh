@@ -244,30 +244,34 @@ head_sha="$(run_git rev-parse HEAD 2>/dev/null)" || {
 # is created off the repo's default branch and tracks IT until `push -u`
 # fires at PR create, so an upstream naming the BASE, not the PR, would
 # mis-scope every pre-push emit and kill the branch-arm carry this field
-# exists to preserve. The base is whatever `refs/remotes/origin/HEAD`
-# actually points at (round 3, PR 917: a literal `main` comparison recorded
-# `branch=develop` on every develop-based repo, scoping the author's
-# feature-branch attestation to a branch no PR would ever carry), falling
-# back to `main` only when the symbolic ref is unset - a fresh clone without
-# it behaves exactly as before. A detached HEAD names no branch at all:
+# exists to preserve. The base is the branch `fno do review read` measured
+# from (a literal `main` comparison recorded `branch=develop` on every
+# develop-based repo, scoping the author's feature-branch attestation to a
+# branch no PR would ever carry). It is never `refs/remotes/origin/HEAD`: a
+# clone made from another checkout points that ref at whatever branch the
+# checkout sat on, so a 2-file review was recorded as 216 files. The remote's
+# own default, then `main`, answer only when the reader does not: the script
+# can be newer than the installed fno. A detached HEAD names no branch at all:
 # refuse rather than record "" - the empty string is byte-identical to the
 # pre-branch-field backlog, so a live emit would mint a fresh legacy member
-# no later carry can scope. git rev-parse is local and free; do NOT reach
-# for `gh pr view` here - a network call on the emit path turns a review
-# receipt into something that fails when GitHub is slow.
+# no later carry can scope. A receipt for this head answers with no network
+# read, and an unanswered base read never refuses the emit.
 branch="$(run_git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 if [[ -z "$branch" || "$branch" == "HEAD" ]]; then
   echo "emit-attestation: detached HEAD names no PR branch (an empty branch field would read as a pre-branch-field event and never carry past a head move); no event emitted" >&2
   exit 1
 fi
-base="$(run_git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-base="${base#*/}"
+base="$(cd "${repo_root_target:-.}" && "${FNO:-fno}" do review read --base 2>/dev/null || true)"
+if [[ "$base" != origin/* || "$base" == *$'\n'* ]]; then
+  base="$(run_git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|origin/\1|p' || true)"
+fi
+base="${base#origin/}"
 base="${base:-main}"
 upstream="$(run_git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
 # The upstream is the PR branch only when this checkout carries NO WORK OF ITS
 # OWN. That is what separates the two shapes, and the base name never was: an
-# author worktree tracking any branch other than origin/HEAD (origin/HEAD at
-# main, the worktree created off origin/develop) passes the name test and
+# author worktree tracking any branch other than the base (a base of main,
+# the worktree created off origin/develop) passes the name test and
 # recorded branch=develop - the round-3 `main`-literal bug relocated, since it
 # still loses the branch arm for the real PR AND puts the event in scope for
 # any PR whose headRefName is literally develop. A reviewer worktree sits AT
@@ -279,11 +283,9 @@ upstream="$(run_git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>
 # just-created author worktree has zero commits yet, and without it that
 # worktree would record its BASE as the branch. Both must hold.
 #
-# Deliberately NOT `gh pr view --json baseRefName`. It costs a network call on
-# the emit path, which turns a review receipt into something that fails when
-# GitHub is slow, and it does not even close this bug: with a PR based on main
-# and a worktree tracking origin/develop, baseRefName is main, develop != main,
-# and the wrong name is recorded exactly as before.
+# The PR's own base does not close this alone: with a PR based on main and a
+# worktree tracking origin/develop, the base is main, develop != main, and the
+# wrong name is recorded exactly as before.
 ahead=1
 if [[ -n "$upstream" ]]; then
   ahead="$(run_git rev-list --count '@{upstream}..HEAD' 2>/dev/null || echo 1)"
