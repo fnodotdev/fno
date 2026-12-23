@@ -167,8 +167,8 @@ fn remote_base() -> Result<String, ScopeError> {
         info.base_ref
             .filter(|name| !name.is_empty())
             .ok_or(ScopeError::Git("the PR base branch"))?
-    } else if out.status.success()
-        && info.pr.is_none()
+    // A branch with no PR answers on stdout and exits 4, so the words decide.
+    } else if info.pr.is_none()
         && info.error.as_deref() == Some("no pull request exists for the current branch")
     {
         let remote = git_text(&["ls-remote", "--symref", "origin", "HEAD"])
