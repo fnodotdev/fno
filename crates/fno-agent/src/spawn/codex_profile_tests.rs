@@ -19,7 +19,7 @@ const OPEN: Open = Open {
 };
 
 fn named(table: Value) -> Profile {
-    let name = format!("{PREFIX}1");
+    let name = format!("{PREFIX}-1");
     Profile { name, table }
 }
 
