@@ -231,7 +231,7 @@ The user can also withdraw the freeze itself. Give the record the same subject a
 fno inbox decisions retract '<decision id>' --reason '<why>' --quote '<their words>'
 ```
 
-The retraction ends the freeze only when all of these hold:
+The retraction must meet four conditions to end the freeze:
 
 - It passes `is_user_ruling`, the test a lift passes. An agent's retraction, or one with no words of the user, does not count. An answer from a paired device does not count.
 - It is newer than the set. A record from an older build holds no set time, so only a lift ends it.
