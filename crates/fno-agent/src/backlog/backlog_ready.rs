@@ -1133,13 +1133,31 @@ pub(crate) struct HoldVerdictReceipt {
     pub exempt: String,
 }
 
+/// A row by id. The owned map and the shared-rows view both answer, so a
+/// daemon sweep walks holds without copying the graph.
+pub(crate) trait RowLookup {
+    fn row(&self, id: &str) -> Option<&Value>;
+}
+
+impl RowLookup for BTreeMap<String, Value> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id)
+    }
+}
+
+impl RowLookup for crate::graph_store::RowsById {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id)
+    }
+}
+
 /// Find a hold on a node, its parents, or its contained delivery owner
 /// (`ladder.dispatch_hold_verdict`): bounded BFS, enqueue-time dedup, first
 /// non-ABSENT verdict wins. A hold whose `exempt` list names the entry's id
 /// does not bind the entry; the walk goes on to the next ancestor.
 pub(crate) fn hold_verdict_receipt(
     entry: &Value,
-    by_id: &BTreeMap<String, Value>,
+    by_id: &impl RowLookup,
 ) -> Option<HoldVerdictReceipt> {
     if !is_dict(entry) {
         return None;
@@ -1193,7 +1211,7 @@ pub(crate) fn hold_verdict_receipt(
         for relation in ["contained_in", "parent"] {
             if let Some(related) = get_str(&current, relation) {
                 if !related.is_empty() && !seen.contains(related) && !enqueued.contains(related) {
-                    if let Some(ancestor) = by_id.get(related).filter(|a| is_dict(a)) {
+                    if let Some(ancestor) = by_id.row(related).filter(|a| is_dict(a)) {
                         enqueued.insert(related.to_string());
                         queue.push(ancestor.clone());
                     }
