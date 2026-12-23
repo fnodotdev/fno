@@ -8,6 +8,7 @@ use super::status::{
     PLIST_FILENAME,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// One JSON scalar, kept in insertion order the way the Python dict was.
 enum Jv {
@@ -185,6 +186,57 @@ fn sweep_staleness_at(path: &std::path::Path, now: f64, stale_after_s: f64) -> S
         source: Some(source),
         at: Some(at),
     }
+}
+
+/// The unfinished work the last watchdog pass left in its file.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct LastReport {
+    unfinished_found: BTreeMap<String, u64>,
+    /// Null for a kind that was not read to the end.
+    unfinished_counts: BTreeMap<String, Option<u64>>,
+    unfinished_unread_trees: u64,
+}
+
+fn unfinished_line(sweep_file: &str) -> Option<String> {
+    use crate::watchdog::unfinished::{KIND_DIRTY, KIND_DONE_AHEAD, KIND_PR, KIND_STARTED};
+    let last: LastReport = serde_json::from_str(sweep_file).ok()?;
+    let found: Vec<String> = [
+        (
+            KIND_DONE_AHEAD,
+            "done and ahead of main (a squash merge looks the same)",
+        ),
+        (KIND_DIRTY, "dirty trees with no owner"),
+        (KIND_STARTED, "started with no claim"),
+        (KIND_PR, "open PRs with no owner"),
+    ]
+    .iter()
+    .filter_map(|(kind, words)| {
+        let count = last.unfinished_found.get(*kind)?;
+        let whole = last.unfinished_counts.get(*kind).copied().flatten();
+        let more = if whole.is_some() { "" } else { "+" };
+        Some(format!("{count}{more} {words}"))
+    })
+    .collect();
+    if found.is_empty() {
+        return None;
+    }
+    let mut line = format!("Unfinished:   {}", found.join(", "));
+    if last.unfinished_unread_trees > 0 {
+        let unread = last.unfinished_unread_trees;
+        line.push_str(&format!("; {unread} trees left for the next passes"));
+    }
+    line.push_str(" (+ is not all read)\n");
+    Some(line)
+}
+
+/// Said while the wake lane is armed and its floor is over the phase's time.
+fn wake_line() -> Option<String> {
+    let floor = crate::watchdog::tick::WAKE_APPLY_FLOOR_S;
+    let cap = super::tick::phase_cap("watchdog", 0.0).filter(|cap| *cap < floor)?;
+    Some(format!(
+        "Wakes:        never run: a wake or a reroute needs {floor:.0}s, the watchdog phase gets {cap:.0}s\n"
+    ))
 }
 
 /// The full JSON object: `enabled, verdict, detail, fix, loaded, last_tick,
@@ -409,6 +461,12 @@ pub(crate) fn render_text(inp: &Inputs, marks: &Marks, verdict: &Verdict) -> (St
                 "Watchdog:     fresh ({age} old, source {})\n",
                 sweep.source.as_deref().unwrap_or_default()
             ));
+        }
+        let file = crate::state_layout::place(&state_root(&inp.cwd), "watchdog-sweep.json");
+        let last = std::fs::read_to_string(file).unwrap_or_default();
+        out.push_str(&unfinished_line(&last).unwrap_or_default());
+        if crate::watchdog::tick::wake_armed() {
+            out.push_str(&wake_line().unwrap_or_default());
         }
     }
     out.push_str(&format!(

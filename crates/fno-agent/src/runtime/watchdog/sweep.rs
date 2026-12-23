@@ -413,6 +413,13 @@ pub(crate) fn last_unfinished_signature() -> String {
 pub(crate) fn last_unfinished_events_signature() -> String {
     sweep_field("unfinished_events_signature")
 }
+/// The dirty trees with no owner that the last pass knew.
+pub(crate) fn last_seen_dirty() -> Vec<super::unfinished::Finding> {
+    read_sweep(&sweep_path())
+        .get_mut("unfinished_seen_dirty")
+        .and_then(|seen| serde_json::from_value(seen.take()).ok())
+        .unwrap_or_default()
+}
 pub(crate) fn last_recovery_events_signature() -> String {
     sweep_field("recovery_events_signature")
 }
@@ -516,6 +523,11 @@ pub(crate) fn write_sweep_file(source: &str, now_s: f64, write: SweepWrite) {
                     json!(unfinished.get(key).and_then(Value::as_str).unwrap_or("")),
                 );
             }
+            for key in ["found", "unread_trees", "seen_dirty"] {
+                if let Some(value) = unfinished.get(key) {
+                    payload.insert(format!("unfinished_{key}"), value.clone());
+                }
+            }
         }
         None => {
             for key in [
@@ -523,6 +535,9 @@ pub(crate) fn write_sweep_file(source: &str, now_s: f64, write: SweepWrite) {
                 "unfinished_work_complete",
                 "unfinished_signature",
                 "unfinished_events_signature",
+                "unfinished_found",
+                "unfinished_unread_trees",
+                "unfinished_seen_dirty",
             ] {
                 if let Some(value) = previous.get(key) {
                     payload.insert(key.to_string(), value.clone());

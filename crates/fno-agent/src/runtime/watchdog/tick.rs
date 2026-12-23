@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// A budget under the roster probe's measured cost buys a guaranteed timeout.
 const ROSTER_FLOOR_S: f64 = 8.0;
 /// `fno agent resume` waits up to 180s and the landing confirmation polls after.
-const WAKE_APPLY_FLOOR_S: f64 = 200.0;
+pub(crate) const WAKE_APPLY_FLOOR_S: f64 = 200.0;
 /// One Codex recovery scan's cost over a root.
 const RECOVERY_ROOT_FLOOR_S: f64 = 3.0;
 const RECOVERY_RECENCY_S: f64 = 24.0 * 3600.0;
