@@ -448,7 +448,7 @@ The grant names folders, never the state root (`~/.fno`). The root holds `config
 - `PROTECTED_STATE` and `PROTECTED_AGENTS` name what no grant reaches. A named folder that is a symlink into one of them is dropped, with one line on stderr.
 - The agents event store (`~/.fno/agents/events.db`) sits beside protected files, so the Codex lanes grant the store and its side files by name.
 - A thread that still carries the old whole-root grant is cut to the list on its next turn.
-- A bounded worker cannot run `fno config set`, and it cannot spawn a peer. Its lead does both.
+- A bounded worker cannot run `fno config set`. Its lead runs it.
 
 The list stops writes only. A sandboxed worker can still read every file in the state root.
 
