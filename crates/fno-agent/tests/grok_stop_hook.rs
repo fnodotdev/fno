@@ -118,6 +118,7 @@ fn fire(fx: &GrokFixture, payload: &str) -> (i32, String, String) {
         .env("GROK_SESSION_ID", SID)
         .env("CLAUDE_PLUGIN_ROOT", fx.gh_dir.join("root"))
         .env("HOME", &home)
+        .env("FNO_AGENT_HOME", home.join(".fno/agents"))
         .env(
             "PATH",
             format!(
@@ -316,4 +317,63 @@ fn grok_duplicate_store_blocks_unavailable_and_names_the_reading() {
         serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
     assert_eq!(d["decision"], "block", "{d}");
     assert_eq!(code, 0);
+}
+
+/// A spawned worker whose `target start` was refused works on with no
+/// manifest. Quiet recovery still judges it by its registry node, so its wait
+/// on a person must leave the park row, and must never block its stop.
+#[test]
+fn a_worker_with_no_manifest_parks_on_a_person_and_no_visitor_is_blocked() {
+    let fx = fixture("visitor", "");
+    fs::remove_file(fx.events.with_file_name("target-state.md")).unwrap();
+    let state = fx._tmp.path().join("home/.fno");
+    fs::create_dir_all(state.join("agents")).unwrap();
+    let question = serde_json::json!({"ts": "2026-06-05T00:10:00Z",
+        "type": "operator_question", "source": "target", "data": {
+            "question_id": "q-00aa11bb", "session_id": "s-lead",
+            "question": "Approve the page?", "blocks": []}});
+    fs::write(&fx.events, format!("{question}\n")).unwrap();
+    let parked_after = |on: &str| -> Vec<serde_json::Value> {
+        let payload = serde_json::json!({
+            "session_id": SID,
+            "cwd": fx.repo,
+            "hook_event_name": "Stop",
+            "last_assistant_message":
+                format!("I wait.\n\n<watching reason=\"person\" on=\"{on}\">"),
+        });
+        let (code, stdout, stderr) = fire(&fx, &payload.to_string());
+        assert_eq!(code, 0, "{stdout} {stderr}");
+        assert!(stdout.trim().is_empty(), "a visitor never blocks: {stdout}");
+        journal_text(&state.join("events.jsonl"))
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|row| row.pointer("/data/gate") == Some(&"person_park".into()))
+            .collect()
+    };
+    assert!(parked_after("q-00aa11bb").is_empty(), "no registry row");
+
+    // The row still names the checkout the worker was spawned in.
+    let mut registry = fno_agent::state::Registry::default();
+    registry.entries.push(fno_agent::state::RegistryEntry {
+        name: "t-worker".into(),
+        harness: Some("claude".into()),
+        harness_session_id: Some(SID.into()),
+        origin: Some("spawn".into()),
+        node: Some("x-held".into()),
+        cwd: "/elsewhere".into(),
+        ..Default::default()
+    });
+    fno_agent::registry_store::seed_raw(
+        state.join("agents/registry.json"),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    assert!(
+        parked_after("lead").is_empty(),
+        "no live lead ends the wait"
+    );
+    let parks = parked_after("q-00aa11bb");
+    let field = |key: &str| parks.first().and_then(|row| row.pointer(key)).cloned();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(field("/data/session_id"), Some(SID.into()));
+    assert_eq!(field("/data/node"), Some("x-held".into()));
 }
