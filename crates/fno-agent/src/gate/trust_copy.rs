@@ -173,7 +173,7 @@ fn copy(again: bool) -> Result<(), TrustError> {
         );
     }
     for (node, url) in &picked.links {
-        store.pr_link(node, url, &now)?;
+        store.pr_link(node, url, &now, None, None)?;
         println!("link {node} {url}: no second record, check it by hand");
     }
     for envelope in &rulings {

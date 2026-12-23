@@ -10,7 +10,7 @@
 //! keeper's socket, or the drain of queued rulings. Both take their input
 //! from `db/`, so a row recorded there would launder a forged one.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,12 @@ CREATE TABLE IF NOT EXISTS grants (
   PRIMARY KEY (node_id, session_id, recorded_at)) STRICT;
 CREATE TABLE IF NOT EXISTS pr_links (
   node_id TEXT NOT NULL, pr_url TEXT NOT NULL, linked_at TEXT NOT NULL,
+  session_id TEXT, recorded_by TEXT,
   PRIMARY KEY (node_id, pr_url)) STRICT;
+CREATE TABLE IF NOT EXISTS reviews (
+  event_id TEXT PRIMARY KEY, type TEXT NOT NULL, repo TEXT, node_id TEXT,
+  branch TEXT, head_sha TEXT, session_id TEXT, recorded_by TEXT NOT NULL,
+  recorded_at TEXT NOT NULL, envelope TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS rulings (
   decision_id TEXT PRIMARY KEY, subject TEXT NOT NULL,
   authority TEXT NOT NULL, recorded_at TEXT NOT NULL,
@@ -35,6 +40,8 @@ pub enum TrustError {
     /// This process runs inside a sandbox that does not grant the folder.
     #[error("this process may not write {}", .0.display())]
     Bounded(PathBuf),
+    #[error("the envelope names another {0} than its row")]
+    Mismatch(&'static str),
     #[error("{0}")]
     Store(String),
 }
@@ -79,9 +86,10 @@ impl TrustStore {
                 _ => TrustError::Store(format!("{}: {error}", dir.display())),
             });
         }
-        let connection =
+        let mut connection =
             crate::store_conn::open_write(&dir.join("trust.db")).map_err(TrustError::Store)?;
         connection.execute_batch(SCHEMA)?;
+        add_link_columns(&mut connection)?;
         Ok(Self { connection })
     }
 
@@ -109,10 +117,63 @@ impl TrustStore {
         Ok(())
     }
 
-    pub fn pr_link(&self, node: &str, pr_url: &str, at: &str) -> Result<(), TrustError> {
+    /// `recorded_by` is None for a link copied from before this store, which
+    /// has no known recorder.
+    pub fn pr_link(
+        &self,
+        node: &str,
+        pr_url: &str,
+        at: &str,
+        recorded_by: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<(), TrustError> {
         self.connection.execute(
-            "INSERT INTO pr_links VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
-            params![node, pr_url, at],
+            "INSERT INTO pr_links (node_id, pr_url, linked_at, session_id, recorded_by)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
+            params![node, pr_url, at, session, recorded_by],
+        )?;
+        Ok(())
+    }
+
+    /// One review row. A reader matches on the columns and takes the verdict
+    /// from the envelope, so an envelope that names another subject than its
+    /// columns is refused.
+    pub fn review(
+        &self,
+        row: &Review<'_>,
+        recorded_by: &str,
+        envelope: &Value,
+    ) -> Result<(), TrustError> {
+        let named = ReviewEnvelope::read(envelope)?;
+        let pairs = [
+            ("repo", row.repo, &named.data.repo),
+            ("node", row.node_id, &named.data.node_id),
+            ("branch", row.branch, &named.data.branch),
+            ("head", row.head_sha, &named.data.head_sha),
+            ("session", row.session_id, &named.data.attester_session_id),
+        ];
+        for (what, column, named) in pairs {
+            let named = present(named);
+            if named.is_some() && named != column {
+                return Err(TrustError::Mismatch(what));
+            }
+        }
+        self.connection.execute(
+            "INSERT INTO reviews (event_id, type, repo, node_id, branch, head_sha,
+               session_id, recorded_by, recorded_at, envelope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING",
+            params![
+                row.event_id,
+                named.kind.as_str(),
+                row.repo,
+                row.node_id,
+                row.branch,
+                row.head_sha,
+                row.session_id,
+                recorded_by,
+                named.ts,
+                envelope.to_string()
+            ],
         )?;
         Ok(())
     }
@@ -147,6 +208,98 @@ impl TrustStore {
         )?;
         Ok(())
     }
+}
+
+/// The store shipped `pr_links` without these two columns. A row from then
+/// keeps NULL in both.
+fn add_link_columns(connection: &mut Connection) -> Result<(), TrustError> {
+    fn has_columns(connection: &Connection) -> rusqlite::Result<bool> {
+        connection.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('pr_links') WHERE name = 'recorded_by'",
+            [],
+            |row| row.get(0),
+        )
+    }
+    if has_columns(connection)? {
+        return Ok(());
+    }
+    // Two commands can open an old store at once. The second waits here and
+    // then finds the columns.
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !has_columns(&tx)? {
+        tx.execute_batch(
+            "ALTER TABLE pr_links ADD COLUMN session_id TEXT;
+             ALTER TABLE pr_links ADD COLUMN recorded_by TEXT;",
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// What one review row is about, as its writer vouches for it. None where the
+/// row names none.
+#[derive(Debug, Clone, Copy)]
+pub struct Review<'a> {
+    pub event_id: &'a str,
+    pub repo: Option<&'a str>,
+    pub node_id: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub head_sha: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+}
+
+/// The review rows a gate trusts. Any other type is refused.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewKind {
+    ReviewAttestation,
+    ReviewReceipt,
+    FindingResolve,
+}
+
+impl ReviewKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ReviewAttestation => "review_attestation",
+            Self::ReviewReceipt => "review_receipt",
+            Self::FindingResolve => "finding_resolve",
+        }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ReviewEnvelope {
+    ts: String,
+    #[serde(rename = "type")]
+    kind: ReviewKind,
+    data: ReviewSubject,
+}
+
+/// The subject an envelope names. `attester_session_id` is the harness
+/// session, which the `session_id` column holds.
+#[derive(Debug, serde::Deserialize)]
+struct ReviewSubject {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    node_id: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    attester_session_id: Option<String>,
+}
+
+impl ReviewEnvelope {
+    fn read(envelope: &Value) -> Result<Self, TrustError> {
+        serde_json::from_value(envelope.clone())
+            .map_err(|error| TrustError::Store(format!("review: {error}")))
+    }
+}
+
+fn present(value: &Option<String>) -> Option<&str> {
+    value.as_deref().filter(|text| !text.is_empty())
 }
 
 /// The `merge_grant` a session row carries.
@@ -222,9 +375,31 @@ pub fn record_grant(node: &str, harness: &str, session: &str, grant: &Value) {
 /// Record a PR link beside the node row its door just wrote.
 pub fn record_pr_link(node: &str, pr_url: &str) {
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let recorded = TrustStore::open().and_then(|store| store.pr_link(node, pr_url, &at));
+    let session =
+        crate::spawn_context::resolve_attester_identity(&|name: &str| std::env::var(name).ok()).0;
+    let recorded = TrustStore::open()
+        .and_then(|store| store.pr_link(node, pr_url, &at, Some("self"), session.as_deref()));
     if let Err(error) = recorded {
         eprintln!("trust: the PR link on {node} is not recorded as trusted: {error}");
+    }
+}
+
+/// Record a review row beside the one its command just wrote. `repo` and `node`
+/// are what the command knows and the envelope may leave out.
+pub fn record_review(event_id: &str, repo: Option<&str>, node: Option<&str>, envelope: &Value) {
+    let recorded = ReviewEnvelope::read(envelope).and_then(|named| {
+        let row = Review {
+            event_id,
+            repo: repo.or(present(&named.data.repo)),
+            node_id: node.or(present(&named.data.node_id)),
+            branch: present(&named.data.branch),
+            head_sha: present(&named.data.head_sha),
+            session_id: present(&named.data.attester_session_id),
+        };
+        TrustStore::open()?.review(&row, "self", envelope)
+    });
+    if let Err(error) = recorded {
+        eprintln!("trust: the review row is not recorded as trusted: {error}");
     }
 }
 

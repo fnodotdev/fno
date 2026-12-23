@@ -358,6 +358,17 @@ fn run_finding_resolve(parsed: &NoteArgs, graph: &std::path::Path, finding_id: &
                 "review_finding_resolved",
                 json!({ "finding_id": r.finding_id, "status": r.status }),
             );
+            // An already resolved finding too: a worker can write the row in
+            // the graph, and this process vouches for the resolve.
+            crate::trust_store::record_review(
+                &format!("finding_resolve:{}", r.finding_id),
+                None,
+                Some(&r.node_id),
+                &json!({"ts": r.resolved_at, "type": "finding_resolve", "data": {
+                    "finding_id": r.finding_id, "node_id": r.node_id,
+                    "attester_session_id": parsed.self_session,
+                }}),
+            );
             let out = json!({
                 "status": "ok", "routed": "resolve", "finding_id": r.finding_id,
                 "resolve_status": r.status, "resolved_at": r.resolved_at, "version": r.version,
