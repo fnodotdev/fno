@@ -730,10 +730,27 @@ pub(crate) fn current_node_claims(
     Ok(claims)
 }
 
+/// A watch that names no node, on a session holding several live claims.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AmbiguousClaims(pub(crate) Vec<String>);
+
+impl std::fmt::Display for AmbiguousClaims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a watch naming no node cannot pick among live node claims: {}",
+            self.0.join(", ")
+        )
+    }
+}
+
 /// The node a wake for `watch_node` may name: that node while the session
 /// still owns it live, or the session's sole live claim for a watch that
-/// named none. A nameless watch on a session holding several is ambiguous.
-pub(crate) fn claimed_node(owned: &[String], watch_node: &str) -> Result<Option<String>, String> {
+/// named none.
+pub(crate) fn claimed_node(
+    owned: &[String],
+    watch_node: &str,
+) -> Result<Option<String>, AmbiguousClaims> {
     if !watch_node.is_empty() {
         return Ok(owned
             .iter()
@@ -743,10 +760,7 @@ pub(crate) fn claimed_node(owned: &[String], watch_node: &str) -> Result<Option<
     match owned {
         [node] => Ok(Some(node.clone())),
         [] => Ok(None),
-        _ => Err(format!(
-            "a watch naming no node cannot pick among live node claims: {}",
-            owned.join(", ")
-        )),
+        _ => Err(AmbiguousClaims(owned.to_vec())),
     }
 }
 
@@ -843,7 +857,7 @@ pub(crate) fn run_pass_with(
             .or_else(|| claims.get(&watch.run_id))
             .cloned()
             .unwrap_or(Ok(Vec::new()))
-            .and_then(|owned| claimed_node(&owned, &watch.node));
+            .and_then(|owned| claimed_node(&owned, &watch.node).map_err(|e| e.to_string()));
         let node = match claim {
             Ok(Some(node)) => node,
             Ok(None) => continue,

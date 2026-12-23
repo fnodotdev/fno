@@ -616,10 +616,10 @@ fn a_refused_mail_falls_back_to_the_resume() {
     );
     assert_eq!(
         crate::watch_expiry::claimed_node(&legacy_owner.clone().unwrap(), ""),
-        Err(
-            "a watch naming no node cannot pick among live node claims: x-legacy, x-legacy-two"
-                .into()
-        )
+        Err(crate::watch_expiry::AmbiguousClaims(vec![
+            "x-legacy".into(),
+            "x-legacy-two".into()
+        ]))
     );
     assert!(
         registry_error.is_err(),

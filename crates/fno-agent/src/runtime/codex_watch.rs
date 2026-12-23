@@ -221,7 +221,9 @@ pub(crate) fn run_pass_with(
             .or_else(|| claims.get(watch.codex_thread_id.as_deref().unwrap_or("")))
             .cloned()
             .unwrap_or(Ok(Vec::new()))
-            .and_then(|owned| watch_expiry::claimed_node(&owned, &w.node));
+            .and_then(|owned| {
+                watch_expiry::claimed_node(&owned, &w.node).map_err(|e| e.to_string())
+            });
         let Ok(Some(_)) = claim else {
             continue;
         };
