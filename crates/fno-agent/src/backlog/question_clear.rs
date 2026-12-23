@@ -2,7 +2,7 @@
 #[path = "question_clear_tests.rs"]
 mod tests;
 use crate::backlog::api::{self, Store};
-use crate::decision_index::UNPROVEN;
+use crate::decision_index::{from_device, UNPROVEN};
 use crate::decision_trace::{actor_kind_from_authority, Trace};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -165,16 +165,6 @@ pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
     let connection = crate::backlog::open(graph).ok()?;
     let (_, _, data) = crate::backlog::decisions::live_answer(&connection, qid).ok()??;
     Caveat::of(&serde_json::from_str(&data).ok()?)
-}
-
-/// Whether a paired device gave the answer. Its `answer` grant is not a merge
-/// grant, so the answer is the user's own word and still grants no merge,
-/// retracts no ruling and supersedes none.
-fn from_device(claims: &Value) -> bool {
-    claims
-        .pointer("/attested_by")
-        .and_then(Value::as_str)
-        .is_some_and(|by| by.starts_with("device:"))
 }
 
 fn needs_board(row: &Value) -> bool {
@@ -1936,14 +1926,10 @@ pub(crate) fn make_decision(
     let subject = match (&grant_subject, &retraction) {
         (Some(subject), _) => subject.clone(),
         (None, Some((subject, _))) => subject.clone(),
-        // The asker typed the node, so a lane that may not grant never lands
-        // at a grant subject through it.
+        // The asker typed the node and a gate reads its rulings by subject,
+        // so a lane that may not grant lands only at a real node id.
         (None, None) => node
-            .filter(|node| {
-                operator_can_grant(req)
-                    || crate::merge_grant::parse_head_grant_subject(&node.trim().to_lowercase())
-                        .is_none()
-            })
+            .filter(|node| operator_can_grant(req) || crate::backlog::node_ref::names_a_node(node))
             .map(str::to_string)
             .unwrap_or_else(|| format!("question:{qid}")),
     };

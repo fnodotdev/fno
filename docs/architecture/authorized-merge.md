@@ -105,7 +105,7 @@ The store protects a gate that runs outside the sandbox: the daemon, a lead or t
 | Lane | Process that records it | Decision |
 |---|---|---|
 | Question board in the mux or the app | the one the user answers in | trusted |
-| Paired device, `--sink remote` | the gateway, after it checks the device key | trusted, but grants no merge |
+| Paired device, `--sink remote` | the gateway, after it checks the device key | trusted, but opens no merge gate |
 | `fno inbox outstanding clear --answer` with no `--unproven` | the one that runs the command | trusted |
 | Question page edit | the daemon, from a file a worker can write | unproven |
 | Answer row in `questions.jsonl` with no decision | the daemon, from a row a worker can write | unproven |
@@ -117,7 +117,9 @@ Unproven is the default. A request that does not say it is proven records as unp
 
 An unproven answer closes its question and reaches the asker. The mail says that fno cannot prove the user gave the answer. If a gate needs the answer, the asker asks again and the user answers on the board. The decision stores `authority_source: unproven`, and no gate that reads decisions accepts that value. It never lands at a merge-grant subject, never retracts a ruling and never supersedes one.
 
-A paired device proves the user, but its `answer` grant is not a merge grant. Its answer never lands at a merge-grant subject, never retracts a ruling and never supersedes one. If the question asks for a merge or a retraction, the decision stores `needs_board: true`. The mail then tells the asker to ask again on the board.
+A paired device proves the user, but its `answer` grant is not a merge grant. Its answer never lands at a merge-grant subject, lifts no dispatch hold, and never retracts or supersedes a ruling. If the question asks for a merge or a retraction, the decision stores `needs_board: true`. The mail then tells the asker to ask again on the board.
+
+A gate finds a ruling by its subject, and an answer lands at the node its question names. The asker types that node. If that text is not a node id, a device, chat or unproven answer lands at `question:<id>` instead. So text such as `merge-freeze:` or `pr-draft:` opens no gate.
 
 A trusted answer stores `proven: true` and has a row in the trust store. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
 

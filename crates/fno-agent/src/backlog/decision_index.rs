@@ -759,6 +759,15 @@ pub fn is_unproven(row: &Value) -> bool {
     proof_note(row) == Some(UNPROVEN)
 }
 
+/// Whether a paired device gave the answer. Its `answer` grant is not a merge
+/// grant, so the answer is the user's own word and still grants no merge,
+/// lifts no hold, retracts no ruling and supersedes none.
+pub(crate) fn from_device(row: &Value) -> bool {
+    row.pointer("/attested_by")
+        .and_then(Value::as_str)
+        .is_some_and(|by| by.starts_with("device:"))
+}
+
 /// A law row that carries the user's own ruling: an operator row, or a
 /// chat_attested row that stores the user's words (a `quote`, or a
 /// rationale that starts `user in chat:`). Any session can mint a bare

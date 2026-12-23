@@ -100,6 +100,10 @@ fn a_failed_readback_restores_the_original_bytes() {
 // --- the release guard: user-set and question-naming holds ----
 
 fn seed_decision(path: &std::path::Path, id: &str, subject: &str, authority: &str) {
+    seed_attested(path, id, subject, authority, "question-board");
+}
+
+fn seed_attested(path: &std::path::Path, id: &str, subject: &str, authority: &str, by: &str) {
     let line = json!({
         "type": "operator_decision",
         "ts": "2026-10-01T00:00:00Z",
@@ -109,6 +113,7 @@ fn seed_decision(path: &std::path::Path, id: &str, subject: &str, authority: &st
             "decision": "Ruling.",
             "text": "Ruling.",
             "authority_source": authority,
+            "attested_by": by,
         },
     });
     let mut text = std::fs::read_to_string(path).unwrap_or_default();
@@ -200,6 +205,30 @@ fn the_ruling_must_govern_the_hold_foreign_subjects_and_lanes_refuse() {
     let r = release_with_decisions(&broken.graph, "d-any", &decisions);
     assert_eq!(r.pointer("/outcome"), Some(&json!("error")), "{r}");
     assert_eq!(r.pointer("/exit_code"), Some(&json!(3)), "{r}");
+}
+
+/// The merge gate reads the hold, so a phone that may only answer cannot
+/// lift one. The same ruling from the board does.
+#[test]
+fn a_paired_device_ruling_lifts_no_hold() {
+    let fx = fixture(json!({}));
+    let decisions = fx._dir.path().join("decisions.jsonl");
+    let mut set = set_payload(fx.graph.display().to_string());
+    set["set_by"] = json!("user");
+    run("hold-set", &set);
+
+    seed_attested(&decisions, "d-phone", "t-0001", "operator", "device:phone");
+    let r = release_with_decisions(&fx.graph, "d-phone", &decisions);
+    assert_eq!(r["outcome"], "refused", "{r}");
+    assert!(r["detail"]
+        .as_str()
+        .unwrap()
+        .contains("answer on the board"));
+    assert!(matches!(dispatch_hold(&hold_entry(&fx)), HoldState::Held));
+
+    seed_decision(&decisions, "d-board", "t-0001", "operator");
+    let r = release_with_decisions(&fx.graph, "d-board", &decisions);
+    assert_eq!(r["outcome"], "released", "{r}");
 }
 
 // --- the per-child exemption ---

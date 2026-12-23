@@ -282,6 +282,40 @@ fn a_replayed_answer_closes_the_question_and_opens_no_gate() {
     }
 }
 
+/// A gate finds a ruling by its subject, and the asker typed the node.
+#[test]
+fn a_lane_that_may_not_grant_lands_no_answer_at_a_gate_subject() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-node", Some("yes"));
+    let phone = json!({"authority_source": "operator", "attested_by": "device:phone"});
+    let chat = json!({"authority_source": "chat_attested", "quote": "yes"});
+    let board = json!({"authority_source": "operator"});
+    for node in [
+        "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf",
+        "Merge-Freeze:acme/app@pin",
+        "PR-HOLD:acme/app#7",
+        "pr-draft:acme/app#7",
+        "role-grant:lead",
+        "review-coverage-waiver",
+        "outside-contributions",
+        "x-ab12",
+        "t-7",
+    ] {
+        let question = ask("q-node", "Proceed?", None, Some(node));
+        for (claims, may_grant) in [(&phone, false), (&chat, false), (&board, true)] {
+            req.provenance = claims.clone();
+            let row = make_decision(&req, "q-node", &question, "yes").unwrap();
+            let lands = if may_grant || matches!(node, "x-ab12" | "t-7") {
+                node
+            } else {
+                "question:q-node"
+            };
+            assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
+        }
+    }
+}
+
 /// The board records its ruling, then the daemon replays the same answer.
 #[test]
 fn a_replay_of_a_proven_grant_closes_it_and_keeps_the_proof() {
