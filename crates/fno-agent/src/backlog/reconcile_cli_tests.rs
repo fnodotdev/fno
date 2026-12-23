@@ -473,6 +473,44 @@ fn the_sweep_closes_a_merged_node_and_leaves_a_closed_pr_open() {
     assert_eq!(b["status"], "in_review", "the control stays open: {b}");
 }
 
+/// A missing link is written once. The second call names no graph at all, so
+/// it passes only if it asks for no lock.
+#[test]
+fn a_link_is_written_once_and_then_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("graph.json");
+    let row = json!({
+        "id": "x-aaaa001", "slug": "a-node", "title": "a node", "type": "feature",
+        "status": "in_progress", "priority": "p2", "domain": "code",
+        "created_at": "2026-11-20T00:00:00Z",
+    });
+    graph_store::seed_rows(&path, &[row]).expect("seed lands");
+    let claims = ["x-aaaa001".to_string()];
+    let url = "https://github.com/o/r/pull/7";
+    let bind = |graph: &Path| {
+        let mut entries = read_rows(&path).expect("read back");
+        bind_claims(
+            &mut entries,
+            graph,
+            &claims,
+            7,
+            Some(url),
+            Some("o/r"),
+            false,
+        )
+    };
+    assert_eq!(bind(&path), (None, claims.to_vec()));
+    let stored = read_rows(&path).expect("read back");
+    let links: Vec<_> = stored
+        .iter()
+        .flat_map(crate::backlog::merge_evidence::node_pr_refs)
+        .collect();
+    assert_eq!(links, [(7, Some(url.to_string()))]);
+    let nowhere = dir.path().join("no/graph.json");
+    assert_eq!(bind(&nowhere), (None, Vec::new()));
+    assert!(!nowhere.parent().expect("a parent").exists());
+}
+
 /// The kill window the merge door's detach closes: a worker that dies
 /// right after spawning its close leg cannot take the closer with it.
 /// The re-invoked test binary below plays the worker. It enters its own
