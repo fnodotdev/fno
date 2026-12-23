@@ -1573,6 +1573,43 @@ fn save_noted(home: &AgentsHome, sid: &str, sent: &Noted) {
     }
 }
 
+/// The node fields one pass reads.
+const PASS_FIELDS: [&str; 14] = [
+    "deferred_kind",
+    "id",
+    "type",
+    "parent",
+    "project",
+    "cwd",
+    "status",
+    "touched_at",
+    "sessions",
+    "pr_number",
+    "progress_notes",
+    "completed_at",
+    "superseded_by",
+    "deferred_at",
+];
+
+/// The pass fields read from the store, never the shared slot: every wake,
+/// note, task and removal decides on these. `ids` narrows the read to those
+/// nodes; None reads every node.
+fn store_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<Value>> {
+    crate::graph_store::read_rows_where(
+        graph,
+        &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: ids,
+                ..Default::default()
+            },
+            fields: Some(PASS_FIELDS.map(str::to_string).to_vec()),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
 /// The pass body, behind `maybe_tick`'s cadence gate. `runner` and
 /// `busy_for` are injected so tests stage the world; `claims_root` injects
 /// the claims store the pass folds, `None` for the machine default.
@@ -1589,40 +1626,14 @@ fn run_pass(
     claims_root: Option<&Path>,
 ) {
     let graph = crate::gc_sweep::graph_path(home);
-    let store = crate::backlog::api::Store::new(&graph);
-    let Ok(rows) = crate::graph_store::read_rows_where(
-        &store.graph,
-        &crate::backlog::RowQuery {
-            fields: Some(
-                [
-                    "deferred_kind",
-                    "id",
-                    "type",
-                    "parent",
-                    "project",
-                    "cwd",
-                    "status",
-                    "touched_at",
-                    "sessions",
-                    "pr_number",
-                    "progress_notes",
-                    "completed_at",
-                    "superseded_by",
-                    "deferred_at",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            ),
-            with_blockers: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|error| crate::backlog::api::ApiError(error.to_string())) else {
+    // The shared rows pick the candidates and route owner notes. They can be
+    // BACKGROUND_MAX_AGE old, so each act decides on rows read from the store.
+    let Ok(shared) = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::gc_sweep::graph_snapshot::working_rows(&graph)
+    }) else {
         return;
     };
-    let scope = scope_sessions(&rows);
-    let facts = node_facts(&rows);
+    let candidates = scope_sessions(&shared);
     let mut warnings = Vec::new();
     let cwds = manifest_cwds(&crate::paths::space_dir(config_cwd));
     let claims = node_claim_cwds(claims_root);
@@ -1644,7 +1655,7 @@ fn run_pass(
                     Some("registry unreadable; sweep held"),
                     Some(&format!(
                         "scope {} sessions; registry read: {e}",
-                        scope.len()
+                        candidates.len()
                     )),
                     BURN_WATCH_INTERVAL_S,
                 );
@@ -1661,6 +1672,23 @@ fn run_pass(
             live.entry(sid).or_insert(entry);
         }
     }
+    let acting: Vec<String> = candidates
+        .iter()
+        .filter(|(sid, _)| live.contains_key(*sid))
+        .map(|(_, scoped)| scoped.node.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let rows = if acting.is_empty() {
+        Vec::new()
+    } else {
+        match store_rows(&graph, Some(acting)) {
+            Some(rows) => rows,
+            None => return,
+        }
+    };
+    let scope = scope_sessions(&rows);
+    let facts = node_facts(&rows);
     let mut acted = 0u64;
     let mut notes = 0u64;
     let mut skip: Option<String> = None;
@@ -1775,7 +1803,13 @@ fn run_pass(
                 .or(entry.requested_model.as_deref())
                 .unwrap_or("unknown");
             let text = escalation_note_text(node, sid, harness, model, &counters, &tripped);
-            let owner = node_owner(config_cwd, &home.registry_json(), &rows, &mut owners, node);
+            let owner = node_owner(
+                config_cwd,
+                &home.registry_json(),
+                &shared,
+                &mut owners,
+                node,
+            );
             note_owner(
                 home,
                 runner,
@@ -1807,7 +1841,13 @@ fn run_pass(
                 runner,
                 now_epoch,
             ) {
-                let owner = node_owner(config_cwd, &home.registry_json(), &rows, &mut owners, node);
+                let owner = node_owner(
+                    config_cwd,
+                    &home.registry_json(),
+                    &shared,
+                    &mut owners,
+                    node,
+                );
                 note_owner(
                     home,
                     runner,
@@ -1834,6 +1874,7 @@ fn run_pass(
     }
     // A session that left the scope loses its ladder and its filed task,
     // exactly as the pr-nudge ladder drops state beside its rows.
+    let mut leaving: Vec<(String, std::path::PathBuf)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home.burn_watch_dir()) {
         for entry in entries.flatten() {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -1842,27 +1883,44 @@ fn run_pass(
             let Some(sid) = name.strip_suffix(".json") else {
                 continue;
             };
-            if sampled.contains(sid) {
-                continue;
+            if !sampled.contains(sid) {
+                leaving.push((sid.to_string(), entry.path()));
             }
-            if let Ok(Some(state)) =
-                std::fs::read(entry.path()).map(|b| serde_json::from_slice::<BurnState>(&b).ok())
-            {
-                if let (Some(key), Some(task_cwd)) = (state.task_key, state.task_cwd) {
-                    if let Err(e) = crate::fleet_task::close(
-                        &crate::provider_cap::questions_path(home),
-                        SENDER,
-                        &key,
-                        &task_cwd,
-                        "row left the open execute scope",
-                        SENDER,
-                    ) {
-                        eprintln!("burn-watch: task close refused: {e}");
-                    }
+        }
+    }
+    // The candidates came from shared rows, which can miss a session that
+    // joined since: the store decides who left. An unreadable store holds
+    // the sweep, as an unreadable registry does.
+    if !leaving.is_empty() {
+        let now = store_rows(&graph, None).map(|rows| scope_sessions(&rows));
+        leaving.retain(|(sid, _)| {
+            now.as_ref().is_some_and(|now| {
+                !now.get(sid).is_some_and(|scoped| {
+                    live.get(sid).is_some_and(|entry| {
+                        resolve_worker_cwd(&cwds, &claims, sid, &scoped.node, &entry.cwd).is_some()
+                    })
+                })
+            })
+        });
+    }
+    for (_, path) in leaving {
+        if let Ok(Some(state)) =
+            std::fs::read(&path).map(|b| serde_json::from_slice::<BurnState>(&b).ok())
+        {
+            if let (Some(key), Some(task_cwd)) = (state.task_key, state.task_cwd) {
+                if let Err(e) = crate::fleet_task::close(
+                    &crate::provider_cap::questions_path(home),
+                    SENDER,
+                    &key,
+                    &task_cwd,
+                    "row left the open execute scope",
+                    SENDER,
+                ) {
+                    eprintln!("burn-watch: task close refused: {e}");
                 }
             }
-            let _ = std::fs::remove_file(entry.path());
         }
+        let _ = std::fs::remove_file(&path);
     }
     crate::tick_ledger::emit_tick(
         &journal,
@@ -1872,7 +1930,7 @@ fn run_pass(
         skip.as_deref(),
         Some(&format!(
             "scope {} sessions, escalation notes {}",
-            scope.len(),
+            candidates.len(),
             notes
         )),
         BURN_WATCH_INTERVAL_S,

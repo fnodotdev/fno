@@ -1224,3 +1224,94 @@ fn a_resume_after_a_queued_send_carries_the_queued_id() {
         "the send already wrote the row"
     );
 }
+
+#[test]
+fn the_shared_rows_pick_the_workers_the_store_read_acts_on() {
+    use crate::gc_sweep::graph_snapshot;
+    use serde_json::json;
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let claims = dir.path().join("claims");
+    let _claims = crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims.to_str().unwrap());
+    let graph = dir.path().join("graph.db");
+    let session = |sid: &str, phase: &str, ended: Value| {
+        json!({"phase": phase, "harness": "claude", "session_id": sid,
+               "started_at": "2026-12-23T10:00:00Z", "ended_at": ended,
+               "observed_model": {"kind": "observed", "model": "m"}})
+    };
+    let open = |sid: &str| {
+        let mut row = session(sid, "execute", Value::Null);
+        if let Some(row) = row.as_object_mut() {
+            row.remove("ended_at");
+        }
+        row
+    };
+    let epic = json!({"id": "x-e001", "type": "epic", "status": "in_progress",
+                      "project": "fno", "cwd": "/w"});
+    let worker = |status: &str| json!({"id": "x-a001", "parent": "x-e001", "status": status, "sessions": [open("s-1")]});
+    let rest = [
+        // The overlay reads this row blocked behind x-a001: still open.
+        json!({"id": "x-a002", "status": "ready", "blocked_by": ["x-a001"],
+               "sessions": [open("s-2")]}),
+        json!({"id": "x-a003", "status": "done", "sessions": [open("s-3")]}),
+        json!({"id": "x-a004", "status": "ready", "sessions": [
+            session("s-4", "execute", json!("2026-12-23T11:00:00Z")),
+            session("s-5", "execute", Value::Null),
+            open("s-6"),
+        ]}),
+        json!({"id": "x-a005", "status": "ready", "sessions": [
+            {"phase": "review", "harness": "codex", "session_id": "s-7",
+             "started_at": "2026-12-23T10:00:00Z"},
+        ]}),
+    ];
+    let mut seeded = vec![epic.clone(), worker("in_progress")];
+    seeded.extend(rest.iter().cloned());
+    crate::graph_store::seed_rows(&graph, &seeded).unwrap();
+
+    // Today's pass read, and the shared rows the pass now picks from.
+    let today = store_rows(&graph, None).unwrap();
+    let shared = graph_snapshot::advisory(|| graph_snapshot::working_rows(&graph)).unwrap();
+    let candidates = scope_sessions(&shared);
+    let nodes: Vec<String> = candidates
+        .values()
+        .map(|scoped| scoped.node.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let acted_on = scope_sessions(&store_rows(&graph, Some(nodes)).unwrap());
+    assert_eq!(acted_on, scope_sessions(&today));
+    for sid in ["s-1", "s-2", "s-6"] {
+        assert!(acted_on.contains_key(sid), "{sid} is an open worker");
+    }
+    for sid in ["s-3", "s-4", "s-7"] {
+        assert!(!acted_on.contains_key(sid), "{sid} is out of scope");
+    }
+    // Owner notes route from the shared rows: the fields territory reads.
+    let owner_fields = |rows: &[Value]| -> Vec<Vec<Option<Value>>> {
+        rows.iter()
+            .map(|row| {
+                ["id", "type", "parent", "project", "cwd"]
+                    .iter()
+                    .map(|key| row.get(*key).filter(|value| !value.is_null()).cloned())
+                    .collect()
+            })
+            .collect()
+    };
+    assert_eq!(owner_fields(shared.as_slice()), owner_fields(&today));
+
+    // The pass picks from rows up to this old, so it acts on the store read.
+    assert_eq!(
+        graph_snapshot::BACKGROUND_MAX_AGE,
+        std::time::Duration::from_secs(180)
+    );
+    let mut closed = vec![epic, worker("done")];
+    closed.extend(rest.iter().cloned());
+    crate::graph_store::seed_rows(&graph, &closed).unwrap();
+    let held = graph_snapshot::advisory(|| graph_snapshot::working_rows(&graph)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&held, &shared));
+    assert!(scope_sessions(&held).contains_key("s-1"));
+    let fresh = store_rows(&graph, Some(vec!["x-a001".into()])).unwrap();
+    assert!(!scope_sessions(&fresh).contains_key("s-1"));
+}
