@@ -1212,5 +1212,10 @@ fn the_history_reads_give_each_row_whole_but_for_its_reason() {
     let last = |cohort: &str| newest_row(&history, cohort, |_| true);
     assert_eq!(last("gate-capability-"), Some(new.clone()));
     assert_eq!(last("gate-lead-"), None);
-    assert_eq!(history_rows(&history), [old, new, main]);
+    assert_eq!(history_rows(&history, &["gate-"]), [old, new.clone(), main]);
+    // A grade parses the rows of its own cohorts and no other row.
+    assert_eq!(history_rows(&history, &["gate-capability-2"]), [new]);
+    let grades = cohort_rows(&history, &["gate-capability-1", "gate-capability-2"]);
+    let tasks: Vec<&str> = grades.iter().map(|r| r.task_id.as_str()).collect();
+    assert_eq!(tasks, ["a", "b"]);
 }
