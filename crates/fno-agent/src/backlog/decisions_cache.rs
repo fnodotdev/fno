@@ -217,6 +217,39 @@ fn live_at(graph: &Path, jsonl: &Path) -> Result<crate::decision_index::Index, C
     }
 }
 
+/// The store at a few subjects, over the machine's default paths.
+pub(crate) fn at_subjects(
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    at_subjects_in(
+        &crate::graph_get::default_graph_path(),
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+        subjects,
+    )
+}
+
+/// The default reads skip archived rows, and the archive takes retractions
+/// too. A retraction must keep counting, so a store with an archive is read
+/// whole.
+pub(crate) fn at_subjects_in(
+    graph: &Path,
+    jsonl: &Path,
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    let (rows, damaged) = if crate::decision_index::graph_archive(graph).exists() {
+        crate::decision_index::read_store_rows_everything(graph, jsonl)
+            .map_err(|error| CoreError::Read(error.0))?
+    } else {
+        match store_rows_at(graph, jsonl) {
+            StoreRead::Rows(rows, damaged) => (rows.as_ref().clone(), damaged),
+            StoreRead::Unreadable(reason) => return Err(CoreError::Read(reason)),
+        }
+    };
+    let mut found = crate::decision_index::rows_at(rows, damaged, subjects);
+    crate::decision_index::drop_expired(&mut found.live, graph);
+    Ok(found)
+}
+
 /// The machine graph rows for expiry and resolution: the shared snapshot,
 /// one read per graph change, so the merge gate's per-PR law listing stops
 /// re-reading the whole graph on every call.
