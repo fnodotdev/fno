@@ -69,13 +69,14 @@ The standing door (`fno inbox decisions set`) records conflict resolutions only.
 
 ## Which field a reader can trust
 
-A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Seven fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
+A row is quoted far more often than it is read in the list, and a quoted row carries no lane column. So provenance has to survive on the row itself. Eight fields. `decided_by` is the one fact about who ran the command, and `user_sig` is the one fact about which user key stands behind the row.
 
 | Field | Who writes it | What it means |
 |---|---|---|
 | `decided_by` | stamped from the ambient session, always, when one resolves | who recorded the ruling. This is the field to trust. It cannot be typed. |
 | `attested_by` | only a caller with no session identity AND a terminal on stdin | a name a person stood behind, rather than a handle a process stamped |
 | `proven` | the question board and `outstanding clear`, on an answer in the user's name | `true` when the answering process also wrote the trust store. An older answer has no field, and the listing prints `before proof`. See [which answers prove the user](authorized-merge.md#which-answers-prove-the-user). |
+| `needs_board` | the needs door, on a paired device answer | `true` when the question asks for a merge grant or a retraction. The device can give neither, so the user answers again on the board. |
 | `relayed_by` | filled from `--decided-by` when the caller is not the decider | a name the caller supplied for someone else. A claim, not a stamp. |
 | `session_provenance` | every decide door, when the caller resolves as a session | the full session id, the harness, the transcript path, and the user turn the row answers. `fno inbox decisions <subject> --provenance` prints it. |
 | `user_cert` | the decision, retract and restore doors, on a machine with a user certificate | the certificate: a user name and user key bound to this machine's key, signed by that user key |

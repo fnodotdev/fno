@@ -644,6 +644,108 @@ fn trusted_answers(home: &std::path::Path) -> Vec<(String, String)> {
     answers
 }
 
+/// A phone holds `answer`, not the right to merge. The same three answers on
+/// the board grant, retract and supersede.
+#[test]
+fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
+    use crate::question_clear::Caveat;
+    const GRANT: &str = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    for (sink, device) in [("remote", Some("phone")), ("mux", None)] {
+        let env = crate::law_match::scope_tests::DoorEnv::new();
+        let root = crate::paths::DeclaredRoot::declare_held("needs_device_power_");
+        let (dir, _root, mut args) = door_setup_in(root);
+        let cwd = dir.path().join("repo");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let home = crate::paths::AgentsHome::from_env();
+        let index = crate::provider_cap::questions_path(&home);
+        let graph = crate::graph_get::default_graph_path();
+        let store = crate::backlog::api::Store::new(&graph);
+        for (id, subject, text) in [
+            (
+                "d-aaaa1111",
+                "cadence",
+                "Cargo release builds run weekly on the shared linux builder with signed artifacts and pinned toolchains",
+            ),
+            ("d-bbbb2222", "labels", "Every chart names its unit"),
+        ] {
+            let law = serde_json::json!({"ts":"2026-12-01T00:00:00Z","type":"operator_decision","source":"target","data":{"decision_id":id,"subject":subject,"decision":text,"decided_by":"operator","authority_source":"operator"}});
+            crate::backlog::api::decision_record(&store, law).unwrap();
+        }
+        args.sink = Some(sink.into());
+        args.device = device.map(str::to_string);
+        args.option = Some(1);
+        let board = device.is_none();
+        let caveat = (!board).then_some(Caveat::NeedsBoard);
+        // The asker types the node, so a grant subject there grants nothing
+        // to a device either.
+        for (id, extra, text, caveat) in [
+            (
+                "q-near",
+                serde_json::json!({"node": GRANT}),
+                "Cargo release builds run nightly on the shared linux builder with signed artifacts and pinned toolchains",
+                None,
+            ),
+            (
+                "q-merge",
+                serde_json::json!({"subject": GRANT}),
+                "Merge it now",
+                caveat,
+            ),
+            (
+                "q-retract",
+                serde_json::json!({"subject": "law-retract:d-bbbb2222"}),
+                "Retract it",
+                caveat,
+            ),
+        ] {
+            let mut data = serde_json::json!({"question_id":id,"question":"pick one","ask":"pick one","cwd":cwd,"asker":"w1","options":[{"n":1,"text":text},{"n":2,"text":"Hold"}]});
+            data.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let row = serde_json::json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":data});
+            crate::event_store::append_envelope(&index, &row.to_string(), None).unwrap();
+            assert_eq!(run_answer(&home, &cwd, &args, id), 0);
+
+            // The daemon replays the answer row to close the question.
+            let result = crate::question_clear::run_clear(&crate::question_clear::ClearRequest {
+                ids: vec![id.into()],
+                answer: Some(text.into()),
+                cap: crate::question_intake::QUESTION_CAP,
+                provenance: serde_json::json!({"decided_by": "operator", "authority_source": "operator"}),
+                closed_by: None,
+                closed_via_succession: None,
+                ground: None,
+                caller: Some(crate::question_clear::ClearCaller::default()),
+                home: Some(home.clone()),
+                proven: false,
+                journal_path: crate::paths::events_path(&cwd),
+                index_path: index.clone(),
+                decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),
+                graph: graph.clone(),
+                repo_root: cwd.clone(),
+            });
+
+            assert_eq!(result.closed.len(), 1, "{sink} {id}: {:?}", result.lines);
+            let told = result.deliveries.first().expect("the asker is told");
+            assert_eq!(told.caveat, caveat, "{sink} {id}: {:?}", result.lines);
+        }
+
+        let (rows, _) = crate::law_match::all_decision_rows().unwrap();
+        let has = |at: &str, want: &str| {
+            rows.iter()
+                .any(|row| row.pointer(at).and_then(|v| v.as_str()) == Some(want))
+        };
+        assert_eq!(has("/subject", GRANT), board, "{sink}: {rows:?}");
+        assert_eq!(
+            has("/target_decision_id", "d-bbbb2222"),
+            board,
+            "{sink}: {rows:?}"
+        );
+        assert_eq!(has("/supersedes", "d-aaaa1111"), board, "{sink}: {rows:?}");
+        assert_eq!(trusted_answers(env.0.path()).len(), 3, "{sink}");
+    }
+}
+
 /// The board proves the user and the command page does not. A process that
 /// may not write `trust/` cannot answer as the board.
 #[cfg(unix)]

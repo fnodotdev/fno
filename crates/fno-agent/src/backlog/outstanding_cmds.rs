@@ -13,6 +13,7 @@
 
 use crate::graph_store::BoundedLock;
 use crate::org_board::queues::parse_lane;
+use crate::question_clear::Caveat;
 use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -565,7 +566,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             delivery.session_id.as_deref(),
             &delivery.decision_id,
             answer,
-            delivery.unproven,
+            delivery.caveat,
         ),
     }
 }
@@ -665,7 +666,7 @@ fn deliver_answer(
     session_id: Option<&str>,
     decision_id: &str,
     answer: &str,
-    unproven: bool,
+    caveat: Option<Caveat>,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -721,9 +722,9 @@ fn deliver_answer(
         "--steer"
     };
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
-    if unproven {
+    if let Some(caveat) = caveat {
         body.push(' ');
-        body.push_str(crate::question_clear::CONFIRM_ON_BOARD);
+        body.push_str(caveat.note());
     }
     let mut argv = vec![
         crate::mail_cli::send_raw::agents_binary(),
@@ -738,7 +739,7 @@ fn deliver_answer(
         transport.to_string(),
     ];
     // The operator origin tells the asker the user spoke.
-    if !unproven {
+    if caveat != Some(Caveat::Unproven) {
         argv.extend(["--origin".to_string(), "operator".to_string()]);
     }
     let (code, detail) = mail_send_captured(&argv);

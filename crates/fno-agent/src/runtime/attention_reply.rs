@@ -497,11 +497,9 @@ fn run_resume(
 /// dedupe a double delivery and the ladder can confirm the landing.
 fn resume_message(state: &ReplyState) -> String {
     let graph = crate::graph_get::default_graph_path();
-    let note = if crate::question_clear::answer_is_unproven(&graph, &state.item_id) {
-        format!(" {}", crate::question_clear::CONFIRM_ON_BOARD)
-    } else {
-        String::new()
-    };
+    let note = crate::question_clear::answer_caveat(&graph, &state.item_id)
+        .map(|caveat| format!(" {}", caveat.note()))
+        .unwrap_or_default();
     format!(
         "Answer to your question {}: {}. If you already have this answer, ignore this copy.{note}",
         crate::numbers::display(&state.item_id),

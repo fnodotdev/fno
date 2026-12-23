@@ -5372,6 +5372,9 @@ event_types:
         proven:
           type: boolean
           description: "Optional. On an answer that reads as the user's: true when the answering process recorded it in the trust store too, false when it waited for a number first. An answer recorded before this field existed has none, and the listing prints `before proof`."
+        needs_board:
+          type: boolean
+          description: "Optional. True on a paired device's answer to a question that asks for a merge grant or a retraction. The device can give neither, so the asker asks again and the user answers on the board."
         graduation:
           type: object
           description: "Structured local declaration: enforced with an artifact, guidance, or should-be-enforced-but-i-did-not with a follow-up node. Omitted legacy rows remain readable."

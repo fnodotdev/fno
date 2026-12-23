@@ -179,7 +179,12 @@ fn a_replayed_page_edit_closes_the_question_as_unproven() {
 
     assert_eq!(result.closed.len(), 1, "{:?}", result.lines);
     let told = result.deliveries.first().expect("the asker is told");
-    assert!(told.unproven, "{:?}", result.lines);
+    assert_eq!(
+        told.caveat,
+        Some(crate::question_clear::Caveat::Unproven),
+        "{:?}",
+        result.lines
+    );
     let store = crate::backlog::api::Store::new(&graph);
     let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
     assert_eq!(decisions.len(), 1, "{decisions:?}");

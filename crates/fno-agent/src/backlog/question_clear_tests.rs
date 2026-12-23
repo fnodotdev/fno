@@ -269,7 +269,7 @@ fn a_replayed_answer_closes_the_question_and_opens_no_gate() {
         assert_eq!(result.exit_code, 0, "{:?}", result.lines);
         assert_eq!(result.closed.len(), 1);
         let told = result.deliveries.first().expect("the asker is told");
-        assert_eq!(told.unproven, !proven);
+        assert_eq!(told.caveat, (!proven).then_some(Caveat::Unproven));
         let decisions = graph_decisions(&req);
         let user_grant = decisions.iter().any(|row| {
             crate::decision_index::is_user_ruling(row)
@@ -299,7 +299,7 @@ fn a_replay_of_a_proven_grant_closes_it_and_keeps_the_proof() {
 
     assert_eq!(result.exit_code, 0, "{:?}", result.lines);
     assert_eq!(result.closed.len(), 1);
-    assert!(result.deliveries.iter().all(|told| !told.unproven));
+    assert!(result.deliveries.iter().all(|told| told.caveat.is_none()));
     let granted = format!("operator merge grant recorded at {grant}");
     assert!(
         result.lines.iter().any(|line| line.contains(&granted)),
@@ -1481,7 +1481,7 @@ fn a_raw_answer_row_closes_as_unproven_and_rejects_other_text() {
             assert_eq!(result.closed.len(), 1);
             let told = result.deliveries.first().expect("the asker is told");
             assert_eq!(told.asker, "asking-worker");
-            assert!(told.unproven);
+            assert_eq!(told.caveat, Some(Caveat::Unproven));
             assert_eq!(
                 rows(&req.index_path, &["operator_question_closed"]).len(),
                 1

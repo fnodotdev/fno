@@ -131,16 +131,54 @@ pub struct ClearRequest {
     pub repo_root: PathBuf,
 }
 
-/// What an asker does about an unproven answer.
-pub(crate) const CONFIRM_ON_BOARD: &str = "fno cannot prove that the user gave it, so it opens no gate. If a gate needs this answer, ask again and have the user answer on the board.";
+/// Why an answer does less than the user's own answer on the board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Caveat {
+    /// No lane proved that the user gave it.
+    Unproven,
+    /// The user gave it on a paired device, to a question that asks for a
+    /// merge grant or a retraction.
+    NeedsBoard,
+}
 
-/// Whether the live answer to `qid` was recorded without proof.
-pub(crate) fn answer_is_unproven(graph: &Path, qid: &str) -> bool {
-    crate::backlog::open(graph)
-        .ok()
-        .and_then(|connection| crate::backlog::decisions::live_answer(&connection, qid).ok()?)
-        .and_then(|(_, _, data)| serde_json::from_str::<Value>(&data).ok())
-        .is_some_and(|row| crate::decision_index::is_unproven(&row))
+impl Caveat {
+    fn of(row: &Value) -> Option<Self> {
+        if crate::decision_index::is_unproven(row) {
+            Some(Self::Unproven)
+        } else {
+            needs_board(row).then_some(Self::NeedsBoard)
+        }
+    }
+
+    /// What the asker does about it.
+    pub(crate) fn note(self) -> &'static str {
+        match self {
+            Self::Unproven => "fno cannot prove that the user gave this answer, so it opens no gate. If a gate needs this answer, ask again and have the user answer on the board.",
+            Self::NeedsBoard => "The user answered on a paired device, which cannot approve a merge or retract a ruling. Ask again and have the user answer on the board.",
+        }
+    }
+}
+
+/// The caveat on the live answer to `qid`.
+pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
+    let connection = crate::backlog::open(graph).ok()?;
+    let (_, _, data) = crate::backlog::decisions::live_answer(&connection, qid).ok()??;
+    Caveat::of(&serde_json::from_str(&data).ok()?)
+}
+
+/// Whether a paired device gave the answer. Its `answer` grant is not a merge
+/// grant, so the answer is the user's own word and still grants no merge,
+/// retracts no ruling and supersedes none.
+fn from_device(claims: &Value) -> bool {
+    claims
+        .pointer("/attested_by")
+        .and_then(Value::as_str)
+        .is_some_and(|by| by.starts_with("device:"))
+}
+
+fn needs_board(row: &Value) -> bool {
+    row.pointer("/needs_board").and_then(Value::as_bool) == Some(true)
 }
 
 /// The request with the authority it can prove. A replayed answer keeps its
@@ -257,7 +295,8 @@ fn is_own_ask(
 /// `decide --question-id` row makes the user's board answer refuse as "a
 /// different answer". A live operator or chat_attested row keeps today's
 /// refusal, and an agent caller never overrides. A proven answer replaces an
-/// unproven one even in the same words, or the proof would be lost.
+/// unproven one even in the same words, or the proof would be lost. The board
+/// replaces a device answer the same way when the question needs the board.
 fn override_coordination(
     req: &ClearRequest,
     caller: &ClearCaller,
@@ -265,6 +304,9 @@ fn override_coordination(
     text: &str,
 ) -> bool {
     let agent = agent_handle(req, caller).is_some();
+    if needs_board(row) {
+        return operator_can_grant(req) && !agent;
+    }
     if crate::decision_index::authority_of(row) == UNPROVEN {
         let chat = req
             .provenance
@@ -722,7 +764,7 @@ fn withdrawal_notice(
         asker: asker.to_string(),
         session_id: (!session.is_empty()).then(|| session.to_string()),
         decision_id: String::new(),
-        unproven: false,
+        caveat: None,
         body: Some(match withdrawn.duplicate_of.as_deref() {
             Some(twin) => format!(
                 "Your question {} closed with no answer: {}. {twin} stands for both. If you \
@@ -845,8 +887,9 @@ pub struct Delivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub decision_id: String,
-    /// No lane proved the user gave this answer.
-    pub unproven: bool,
+    /// Why this answer does less than one on the board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caveat: Option<Caveat>,
     /// The whole mail, for a close that carries no answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
@@ -1385,13 +1428,11 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 format!("outstanding: closed {shown} ({named} {label})")
             });
-            let unproven = event
-                .pointer("/data")
-                .is_some_and(crate::decision_index::is_unproven);
-            if unproven {
-                answer.lines.push(format!(
-                    "outstanding: the answer to {shown} is recorded as unproven. {CONFIRM_ON_BOARD}"
-                ));
+            let caveat = event.pointer("/data").and_then(Caveat::of);
+            if let Some(caveat) = caveat {
+                answer
+                    .lines
+                    .push(format!("outstanding: {shown}: {}", caveat.note()));
             }
             // The page closes in this step. The arm's later beat finds it
             // already answered; a lost beat no longer leaves it open.
@@ -1418,6 +1459,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 || event.pointer("/data").is_some_and(|row| {
                     crate::decision_index::authority_of(row) == "operator"
                         && crate::decision_index::proof_note(row).is_none()
+                        && !from_device(row)
                 });
             if let Some(subject) = merge_grant_subject(question_event) {
                 if !by_user
@@ -1513,7 +1555,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     decision_id,
-                    unproven,
+                    caveat,
                     body: None,
                 });
             }
@@ -1826,9 +1868,9 @@ impl ClearKnobs {
 
 /// An agent answer near a live ruling names it first, the way every write
 /// door does. The user's own board answer is the ruling: it never refuses,
-/// it warns and supersedes the near ruling instead. An unproven answer does
-/// neither: its question must close, and it may retire no ruling. Returns the
-/// refusal.
+/// it warns and supersedes the near ruling instead. An unproven or a device
+/// answer does neither: its question must close, and it may retire no ruling.
+/// Returns the refusal.
 fn name_near_ruling(
     req: &ClearRequest,
     knobs: &ClearKnobs,
@@ -1836,7 +1878,7 @@ fn name_near_ruling(
     answer: &str,
     decision: &mut Map<String, Value>,
 ) -> Option<String> {
-    if is_replay(req) {
+    if is_replay(req) || from_device(&req.provenance) {
         return None;
     }
     let named = if operator_can_grant(req) {
@@ -1894,7 +1936,14 @@ pub(crate) fn make_decision(
     let subject = match (&grant_subject, &retraction) {
         (Some(subject), _) => subject.clone(),
         (None, Some((subject, _))) => subject.clone(),
+        // The asker typed the node, so a lane that may not grant never lands
+        // at a grant subject through it.
         (None, None) => node
+            .filter(|node| {
+                operator_can_grant(req)
+                    || crate::merge_grant::parse_head_grant_subject(&node.trim().to_lowercase())
+                        .is_none()
+            })
             .map(str::to_string)
             .unwrap_or_else(|| format!("question:{qid}")),
     };
@@ -2015,6 +2064,13 @@ pub(crate) fn make_decision(
         }
     }
     crate::decision_index::stamp_proof(&mut decision);
+    if from_device(&req.provenance)
+        && (merge_grant_subject(question_event).is_some()
+            || retraction_subject(question_event).is_some()
+            || retraction_fallback(question_event).is_some())
+    {
+        decision.insert("needs_board".into(), json!(true));
+    }
     let knobs = ClearKnobs::of(&req.provenance);
     let subject_now = decision
         .get("subject")
@@ -2066,14 +2122,16 @@ pub(crate) fn make_decision(
 /// Operator law only. States 2/3 of the provenance resolver (no harness
 /// identity: the question board, the attention arm, an operator terminal)
 /// and an explicit `--authority operator` are the two shapes allowed to mint
-/// the grant row; a resolved agent authority never is.
+/// the grant row; a resolved agent authority never is, and neither is a
+/// paired device.
 fn operator_can_grant(req: &ClearRequest) -> bool {
-    matches!(
-        req.provenance
-            .get("authority_source")
-            .and_then(Value::as_str),
-        None | Some("") | Some("operator")
-    )
+    !from_device(&req.provenance)
+        && matches!(
+            req.provenance
+                .get("authority_source")
+                .and_then(Value::as_str),
+            None | Some("") | Some("operator")
+        )
 }
 
 /// The closed set of board answers that read as the affirmative grant.

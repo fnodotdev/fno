@@ -1101,7 +1101,7 @@ fn tell_withdrawer(
         asker: session.clone(),
         session_id: Some(session),
         decision_id: String::new(),
-        unproven: false,
+        caveat: None,
         body: Some(format!(
             "{host} did not take your withdrawal of {copy}: {why}. The question stays open."
         )),
