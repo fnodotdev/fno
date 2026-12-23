@@ -1610,6 +1610,7 @@ fn row_query(params: &Value) -> Result<crate::backlog::RowQuery, StoreError> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         with_blockers: true,
+        raw: false,
     })
 }
 
