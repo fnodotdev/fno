@@ -1,4 +1,5 @@
 use super::*;
+use crate::bounded_cmd::OutputBounded;
 use crate::pr_status_facts::GhReply;
 use crate::trust_store::Grant;
 use std::process::Command;
@@ -32,7 +33,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .output_bounded(60)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
