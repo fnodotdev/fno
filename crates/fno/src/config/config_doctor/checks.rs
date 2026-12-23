@@ -264,9 +264,9 @@ fn remedy(harness: &str) -> &'static str {
     match harness.as_harness() {
         Harness::Claude => "add ~/.fno/db to permissions.additionalDirectories in your ~/.claude/settings.json",
         Harness::Codex => "add ~/.fno/db to sandbox_workspace_write.writable_roots in your ~/.codex/config.toml, or run this session on a bypass posture. Never add ~/.fno itself: it holds the config your gates read",
-        Harness::Agy => "grant the state root write access in your agy settings",
+        Harness::Agy => "grant ~/.fno/db write access in your agy settings",
         Harness::Opencode => "opencode's --dir SETS the working directory rather than adding one, so launch this session from a root that contains the state directory",
-        _ => "grant this session write access to the state root",
+        _ => "grant this session write access to ~/.fno/db",
     }
 }
 
