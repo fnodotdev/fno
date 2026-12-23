@@ -992,7 +992,7 @@ fn session_events(
     project_root: &Path,
     session_id: Option<&str>,
     types: &[&str],
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>, crate::event_store::EventStoreError> {
     let Some(session_id) = session_id else {
         return Ok(Vec::new());
     };
@@ -1006,8 +1006,7 @@ fn session_events(
         crate::paths::checkout_journal(project_root),
         crate::paths::project_journal(project_root),
     ] {
-        let text = crate::event_store::journal_text_checked(&journal, &query)
-            .map_err(|e| e.to_string())?;
+        let text = crate::event_store::journal_text_checked(&journal, &query)?;
         for line in text.lines() {
             // A line the store has not ingested comes back whatever its type
             // or session.
