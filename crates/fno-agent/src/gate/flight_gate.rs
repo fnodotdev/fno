@@ -124,7 +124,9 @@ pub(crate) fn acquire_from_the_dead(
         return outcome;
     }
     let (root, events_dir) = (opts.root.as_deref(), opts.events_dir.as_deref());
-    let _ = claims::release(key, &rec.holder, root, events_dir);
+    if claims::release(key, &rec.holder, root, events_dir).is_err() {
+        return outcome;
+    }
     claims::acquire(key, holder, opts)
 }
 
