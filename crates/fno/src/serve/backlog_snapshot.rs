@@ -981,8 +981,17 @@ mod tests {
         let mut legacy_payload = payload.clone();
         for row in &inputs.rows {
             let id = row.id().unwrap();
-            legacy_payload["nodes"][id] =
-                capped_view(backlog_model::node(&inputs, id).unwrap()).unwrap();
+            legacy_payload
+                .as_object_mut()
+                .unwrap()
+                .get_mut("nodes")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    id.to_owned(),
+                    capped_view(backlog_model::node(&inputs, id).unwrap()).unwrap(),
+                );
         }
         assert_eq!(
             page.as_bytes(),

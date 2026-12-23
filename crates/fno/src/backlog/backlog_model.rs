@@ -1407,10 +1407,63 @@ fn node_with_index(inp: &Inputs, id: &str, index: Option<&NodeIndex<'_>>) -> Opt
         None => links(inp, e, edge),
     };
     let card = card_of(inp, e, order, blocked)?;
+    let sessions = node_sessions(inp, e);
+    // PRs: the node's own binding plus any additional PRs.
+    let primary = e.pr_number.map(|number| Pr {
+        number,
+        url: e.pr_url.clone(),
+        merge_status: e.merge_status.clone(),
+    });
+    let additional = e.additional_prs().iter().filter_map(|p| {
+        Some(Pr {
+            number: p.number?,
+            url: p.url.clone(),
+            merge_status: p.merge_status.clone(),
+        })
+    });
+    let mut prs: Vec<Pr> = primary.into_iter().chain(additional).collect();
+    // Newest first, once each: `additional_prs` repeats the primary PR.
+    // The stable sort keeps the primary's row (and its merge status) first.
+    prs.sort_by(|a, b| b.number.cmp(&a.number));
+    prs.dedup_by_key(|p| p.number);
+    let notes = node_notes(e);
+    let decisions = e
+        .decisions
+        .as_ref()
+        .or(e.decision_ids.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    Some(NodeView {
+        unavailable: unavailable(inp),
+        children: reverse(Edge::Parent),
+        contained: reverse(Edge::ContainedIn),
+        blocked_by: forward(Edge::BlockedBy),
+        blocks: reverse(Edge::BlockedBy),
+        related: forward(Edge::Related),
+        parent: forward(Edge::Parent),
+        sessions,
+        prs,
+        notes,
+        decisions,
+        card,
+        details: e.details.clone().map(Value::String),
+        current_state: e.current_state.clone().unwrap_or(Value::Null),
+        plan_path: e.plan_path.clone(),
+        cwd: e.cwd.clone(),
+        difficulty: e.difficulty.clone(),
+        kind: e.kind.clone(),
+        created_at: e.created_at.clone(),
+        completed_at: e.completed_at.clone(),
+        origin: e.source_kind.clone(),
+        origin_evidence: e.origin_evidence.clone(),
+        origin_session: origin_session_of(inp, e),
+    })
+}
+
+fn node_sessions(inp: &Inputs, e: &NodeRow) -> Vec<SessionView> {
     // Sessions joined to the roster: the model carries the answer.
     let node_cwd = e.cwd.as_deref();
-    let sessions = e
-        .sessions()
+    e.sessions()
         .iter()
         .map(|s| {
             let sid = s.session_id.as_deref();
@@ -1438,25 +1491,10 @@ fn node_with_index(inp: &Inputs, id: &str, index: Option<&NodeIndex<'_>>) -> Opt
                 command,
             }
         })
-        .collect();
-    // PRs: the node's own binding plus any additional PRs.
-    let primary = e.pr_number.map(|number| Pr {
-        number,
-        url: e.pr_url.clone(),
-        merge_status: e.merge_status.clone(),
-    });
-    let additional = e.additional_prs().iter().filter_map(|p| {
-        Some(Pr {
-            number: p.number?,
-            url: p.url.clone(),
-            merge_status: p.merge_status.clone(),
-        })
-    });
-    let mut prs: Vec<Pr> = primary.into_iter().chain(additional).collect();
-    // Newest first, once each: `additional_prs` repeats the primary PR.
-    // The stable sort keeps the primary's row (and its merge status) first.
-    prs.sort_by(|a, b| b.number.cmp(&a.number));
-    prs.dedup_by_key(|p| p.number);
+        .collect()
+}
+
+fn node_notes(e: &NodeRow) -> Vec<Note> {
     // Notes: progress_notes newest first, EXCEPT thread rows (kind
     // comment, reply, or one of the note kinds), which read oldest
     // first - a thread reads top to bottom. Non-thread rows keep their
@@ -1506,37 +1544,7 @@ fn node_with_index(inp: &Inputs, id: &str, index: Option<&NodeIndex<'_>>) -> Opt
     });
     let mut notes = threads;
     notes.extend(plain);
-    let decisions = e
-        .decisions
-        .as_ref()
-        .or(e.decision_ids.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    Some(NodeView {
-        unavailable: unavailable(inp),
-        children: reverse(Edge::Parent),
-        contained: reverse(Edge::ContainedIn),
-        blocked_by: forward(Edge::BlockedBy),
-        blocks: reverse(Edge::BlockedBy),
-        related: forward(Edge::Related),
-        parent: forward(Edge::Parent),
-        sessions,
-        prs,
-        notes,
-        decisions,
-        card,
-        details: e.details.clone().map(Value::String),
-        current_state: e.current_state.clone().unwrap_or(Value::Null),
-        plan_path: e.plan_path.clone(),
-        cwd: e.cwd.clone(),
-        difficulty: e.difficulty.clone(),
-        kind: e.kind.clone(),
-        created_at: e.created_at.clone(),
-        completed_at: e.completed_at.clone(),
-        origin: e.source_kind.clone(),
-        origin_evidence: e.origin_evidence.clone(),
-        origin_session: origin_session_of(inp, e),
-    })
+    notes
 }
 
 // ---------------------------------------------------------------------------
