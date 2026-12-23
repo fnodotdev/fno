@@ -350,11 +350,11 @@ fn the_closure_read_expires_the_same_decisions_as_the_full_rows() {
     };
     crate::graph_store::seed_rows(&graph, &rows).unwrap();
     assert_eq!(held(true), held(false));
-    assert_eq!(held(true), ["\"x-0001\"", "\"x-0004\"", "\"x-0006\""]);
+    assert_eq!(held(true), ["\"x-0001\"", "\"x-0004\""]);
 
     *rows.first_mut().expect("a first row") = node("x-0001", json!({"completed_at": at}));
     crate::graph_store::seed_rows(&graph, &rows).unwrap();
-    assert_eq!(held(true), ["\"x-0004\"", "\"x-0006\""]);
+    assert_eq!(held(true), ["\"x-0004\""]);
 }
 
 #[test]

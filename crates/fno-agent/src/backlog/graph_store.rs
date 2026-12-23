@@ -3447,7 +3447,6 @@ pub(crate) fn read_closure_rows(path: &Path, ids: &[String]) -> Result<Vec<Value
             .into_iter()
             .map(|(_, _, row)| row),
     );
-    normalize_legacy_deferred(&mut rows);
     Ok(rows)
 }
 
