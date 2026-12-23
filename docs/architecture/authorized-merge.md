@@ -93,7 +93,7 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
-- An answer counts as the user's only when the lane that recorded it proves the user. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
+- The lane that records an answer decides whether it counts as the user's. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 
 No gate reads the store yet.
@@ -115,7 +115,7 @@ The store protects a gate that runs outside the sandbox: the daemon, a lead or t
 
 Unproven is the default. A request that does not say it is proven records as unproven, whatever authority it names.
 
-An unproven answer closes its question and reaches the asker. The mail says that fno cannot prove the user gave the answer. It tells the asker to ask again for an answer on the board when a gate needs one. The decision stores `authority_source: unproven`, and no gate that reads decisions accepts that value. It never lands at a merge-grant subject, never retracts a ruling and never supersedes one.
+An unproven answer closes its question and reaches the asker. The mail says that fno cannot prove the user gave the answer. If a gate needs the answer, the asker asks again and the user answers on the board. The decision stores `authority_source: unproven`, and no gate that reads decisions accepts that value. It never lands at a merge-grant subject, never retracts a ruling and never supersedes one.
 
 A trusted answer stores `proven: true` and has a row in the trust store. An answer given while the number store is away waits in a queue in `db/`, so it stores `proven: false`.
 
