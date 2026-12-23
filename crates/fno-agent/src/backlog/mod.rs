@@ -23,6 +23,7 @@ pub mod autolink;
 pub mod batch;
 pub(crate) mod binding;
 pub mod birth;
+pub(crate) mod board_rows;
 pub mod calibration;
 pub mod calibration_cli;
 pub mod capture;
@@ -2016,6 +2017,42 @@ pub fn row_ordinals(graph: &Path) -> Result<std::collections::HashMap<String, i6
         .map_err(StoreDbError::from)
 }
 
+/// Load the named rows and hand each one on as it is built. One bulk batch
+/// loads at a time, so a whole-graph read never holds every row's parts beside
+/// the rows it already built. The caller owns the read transaction: without
+/// one, a write between two batches gives a torn graph.
+fn each_stored_row(
+    connection: &Connection,
+    ids: Vec<(String, i64)>,
+    fields: Option<&[String]>,
+    node_claims: &std::collections::HashMap<String, model::NodeClaim>,
+    each: &mut dyn FnMut(i64, String, Value) -> Result<(), StoreDbError>,
+) -> Result<(), StoreDbError> {
+    const LOAD_BATCH: usize = 900;
+    for batch in ids.chunks(LOAD_BATCH) {
+        let load_ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
+        let mut parts = nodes::load_parts_many(connection, &load_ids, fields)?;
+        for (id, ordinal) in batch {
+            let claim = node_claims.get(id).cloned().unwrap_or_default();
+            let mut row = match nodes::load_from_parts(&mut parts, id, Some(claim.clone()), fields)?
+            {
+                Some(node) => Some(node.to_json()),
+                None => nodes::raw_rows_where(connection, Some(std::slice::from_ref(id)))?
+                    .into_iter()
+                    .find(|(raw_id, _, _)| raw_id == id)
+                    .map(|(_, _, row)| row),
+            };
+            if let Some(row) = &mut row {
+                nodes::project_claim_value(row, claim);
+            }
+            let row =
+                row.ok_or_else(|| StoreDbError::Refused(format!("node {id} vanished mid-export")))?;
+            each(*ordinal, id.clone(), row)?;
+        }
+    }
+    Ok(())
+}
+
 fn query_rows(
     connection: &Connection,
     query: &RowQuery,
@@ -2128,29 +2165,16 @@ fn query_rows(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut merged = Vec::new();
-    let load_ids: Vec<String> = ids.iter().map(|(id, _)| id.clone()).collect();
-    let mut parts = nodes::load_parts_many(connection, &load_ids, fields.as_deref())?;
-    for (id, ordinal) in ids {
-        let claim = node_claims.get(&id).cloned().unwrap_or_default();
-        let mut row = match nodes::load_from_parts(
-            &mut parts,
-            &id,
-            Some(claim.clone()),
-            fields.as_deref(),
-        )? {
-            Some(node) => Some(node.to_json()),
-            None => nodes::raw_rows_where(connection, Some(&[id.to_owned()]))?
-                .into_iter()
-                .find(|(raw_id, _, _)| raw_id == &id)
-                .map(|(_, _, row)| row),
-        };
-        if let Some(row) = &mut row {
-            nodes::project_claim_value(row, claim);
-        }
-        let row =
-            row.ok_or_else(|| StoreDbError::Refused(format!("node {id} vanished mid-export")))?;
-        merged.push((ordinal, id, row));
-    }
+    each_stored_row(
+        connection,
+        ids,
+        fields.as_deref(),
+        &node_claims,
+        &mut |ordinal, id, row| {
+            merged.push((ordinal, id, row));
+            Ok(())
+        },
+    )?;
     for (id, ordinal, mut body) in nodes::raw_rows_where(connection, filter.id_in.as_deref())? {
         if !query.include_archived
             && body
