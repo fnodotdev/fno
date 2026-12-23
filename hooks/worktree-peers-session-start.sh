@@ -126,17 +126,21 @@ CACHE_MAX_AGE_S=900
 # still no cache file past this grace period means the last background
 # sweep hung, crashed, or was killed - not that it is still running.
 _SWEEP_GRACE_S=300
-# Where the two files below live. `$SCRIPT_DIR/../.fno` is right for a real
-# session: the cache is per-checkout. It is wrong under a test runner, where
-# executing this hook writes the checkout's own state root, which is live state
-# on a developer machine and a hand-built `<root>/.fno/<file>` path either way.
+# Where the two files below live: the project's own git dir, beside the live
+# peer stamps, because the sweep is per-repo. Never beside this script. An
+# installed plugin runs from the harness's plugin cache, and Codex fingerprints
+# that whole directory: one file written there and it refuses every fno hook
+# with "plugin contents changed". Outside a git repo there is nothing to sweep.
+#
+# A test runner that executes this hook from a developer checkout would write
+# that checkout's git dir, which is live state.
 #
 # `FNO_TEST_HERMETIC=1` declares a sandboxed process root, and the pytest
 # conftest chain stamps it with `HOME` inside the sandbox, so honouring it here
 # redirects every test caller at once. Three test files execute this hook
 # through `session-start.sh`; fixing the hook covers them and the next one.
-# `0` is ambient on purpose and keeps the checkout path.
-_STRANDED_DIR="$SCRIPT_DIR/../.fno"
+# `0` is ambient on purpose and keeps the git-dir path.
+_STRANDED_BASE=""
 if [[ "${FNO_TEST_HERMETIC:-}" == "1" ]]; then
   # Through the emitted stub, never a bare `$HOME/.fno`:
   # scripts/ci/check-no-hardcoded-paths.sh bars that spelling in hooks/, and it
@@ -179,17 +183,12 @@ if [[ "${FNO_TEST_HERMETIC:-}" == "1" ]]; then
     _STRANDED_DIR="${TMPDIR:-/tmp}/fno-stranded-$(id -u)-${_STRANDED_KEY:-nohome}"
     echo "worktree-peers: $_PATHS_STUB is missing under FNO_TEST_HERMETIC=1; using $_STRANDED_DIR rather than the checkout state root" >&2
   fi
-  mkdir -p "$_STRANDED_DIR" 2>/dev/null || true
-fi
-# State-root tidiness: in the ambient branch _STRANDED_DIR IS the state
-# root, so the cache and stamp land under state/. The hermetic branches
-# keep their flat layout; tests pin it.
-if [[ "${FNO_TEST_HERMETIC:-}" == "1" ]]; then
   _STRANDED_BASE="$_STRANDED_DIR"
-else
-  _STRANDED_BASE="$_STRANDED_DIR/state"
+elif command -v fno_git_common_dir >/dev/null 2>&1; then
+  _STRANDED_BASE="$(fno_git_common_dir "${CLAUDE_PROJECT_DIR:-$PWD}")"
+  [[ -n "$_STRANDED_BASE" ]] && _STRANDED_BASE="$_STRANDED_BASE/fno"
 fi
-mkdir -p "$_STRANDED_BASE" 2>/dev/null || true
+[[ -n "$_STRANDED_BASE" ]] && mkdir -p "$_STRANDED_BASE" 2>/dev/null
 _CACHE_FILE="$_STRANDED_BASE/.worktree-stranded-cache.json"
 # A dedicated stamp, not the cache file's own mtime: the window must be
 # claimed (stamp touched) BEFORE the background sweep launches, the same
@@ -220,7 +219,9 @@ _cache_age() {
 }
 
 stranded_lines=()
-if command -v fno >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+if [[ -z "$_STRANDED_BASE" ]]; then
+  : # not a git repo: no worktrees to report
+elif command -v fno >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   if [[ -f "$_CACHE_FILE" ]]; then
     while IFS=$'\t' read -r klass node path; do
       [[ -n "$klass" ]] || continue

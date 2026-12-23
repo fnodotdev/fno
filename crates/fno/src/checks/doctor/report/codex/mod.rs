@@ -124,8 +124,9 @@ fn now_secs() -> u64 {
 }
 
 /// The surface-report view of the hooks inspection (doctor.py:3812-3825):
-/// dual layers plus any foreign hooks in `~/.codex/hooks.json`.
-pub(crate) fn codex_hooks_dual_and_foreign() -> (bool, Value) {
+/// dual layers, any foreign hooks in `~/.codex/hooks.json`, and the
+/// plugin-hook trust verdict.
+pub(crate) fn codex_hooks_surface() -> (bool, Value, Option<Value>) {
     let codex = codex_hooks_report();
     let duplicate = codex.get("duplicate_layers") == Some(&Value::Bool(true));
     let footnote = codex
@@ -137,7 +138,8 @@ pub(crate) fn codex_hooks_dual_and_foreign() -> (bool, Value) {
         .get("foreign_json_hooks")
         .cloned()
         .unwrap_or_else(|| Value::Array(vec![]));
-    (duplicate && footnote, foreign)
+    let trust = codex.pointer("/plugin_hooks").cloned();
+    (duplicate && footnote, foreign, trust)
 }
 
 #[cfg(test)]
