@@ -245,7 +245,6 @@ const BUDGET_PREFIX: &str = "budget:";
 /// spend the day. The cap keeps a broken run from looping.
 const MAIN_MAX_TRIES: u32 = 3;
 const MAIN_RETRY_S: i64 = 3600;
-const ADMISSION_RETRY_S: i64 = 600;
 /// A slot that failed its checkout fails it for every head, so one try an hour.
 const SLOT_RETRY_S: i64 = 3600;
 const MAIN_LOG: &str = "main.log";
@@ -267,9 +266,6 @@ struct HeadRun {
     /// Changed skill, agent, hook or command files no golden `covers:`.
     #[serde(default)]
     uncovered: Vec<String>,
-    /// The run built the head first, so a slow build can read as the cause.
-    #[serde(default)]
-    built: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -302,10 +298,6 @@ struct SeatState {
     /// The cohort whose fallback run was launched. One fallback per cohort.
     #[serde(default)]
     fallback_tried: Option<String>,
-    /// The epoch second a run that admission stopped may relaunch. It
-    /// spends no try, so the cap stays for real failures.
-    #[serde(default)]
-    admission_retry: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -347,9 +339,6 @@ struct State {
     /// checkout, cleared by one that lands.
     #[serde(default)]
     slot_retry: Option<i64>,
-    /// Heads that need their own build while the slot is held.
-    #[serde(default)]
-    slot_waiting: BTreeSet<String>,
     #[serde(default)]
     slot_paged: bool,
 }
@@ -645,6 +634,15 @@ fn repo_relative_task(source: &std::path::Path) -> String {
     tail(if skill_local { 4 } else { 3 })
 }
 
+/// True for a task that only a build can grade: its grader runs cargo, or it
+/// covers `crates/` and so judges the head's own binary. The gate compiles
+/// nothing on this machine, and the deployed binary would answer for the
+/// wrong code. CI builds every such head, so the check belongs in a CI test.
+fn needs_build(task: &crate::evals::bank::TaskSpec) -> bool {
+    task.covers.iter().any(|c| c.starts_with("crates/"))
+        || crate::evals::runner::grades_through_cargo(task)
+}
+
 /// The goldens a head grades. A skill, agent, hook or command change selects
 /// the whole `gate` tier; a crate-only diff selects the tasks whose `covers:`
 /// it touches; a bank edit changes the measurement, not the system under
@@ -668,7 +666,7 @@ fn gate_tasks(
         .collect();
     tasks
         .iter()
-        .filter(|t| !t.is_demoted())
+        .filter(|t| !t.is_demoted() && !needs_build(t))
         .filter(|t| {
             (gated && tier && t.tags.iter().any(|tag| tag == GATE_TAG))
                 || files.iter().any(|f| is_covered(f, &t.covers))
@@ -996,9 +994,14 @@ fn is_covered(file: &str, covers: &[String]) -> bool {
 /// The `covers:` prefixes of main's bank, read once per pass. The map is the
 /// bank's contract at main, so a head that edits it also touches `evals/bank/`.
 fn main_covers(p: &Paths) -> Vec<String> {
-    crate::evals::bank::discover_bank(&ref_bank(p, "main"))
+    bank_covers(&ref_bank(p, "main"))
+}
+
+fn bank_covers(bank: &Path) -> Vec<String> {
+    crate::evals::bank::discover_bank(bank)
         .unwrap_or_default()
         .into_iter()
+        .filter(|t| !needs_build(t))
         .flat_map(|t| t.covers)
         .collect()
 }
@@ -1026,11 +1029,7 @@ pub(crate) fn head_owes_status(repo: &Path, history: &Path, files: &[String]) ->
     } else {
         repo.join("evals").join("bank")
     };
-    let covers = crate::evals::bank::discover_bank(&bank)
-        .unwrap_or_default()
-        .into_iter()
-        .flat_map(|t| t.covers)
-        .collect::<Vec<_>>();
+    let covers = bank_covers(&bank);
     touches_gated_path(&files.iter().map(String::as_str).collect::<Vec<_>>())
         || files.iter().any(|f| is_covered(f, &covers))
 }
@@ -1122,6 +1121,14 @@ fn ref_checkout(
         p.repo,
     );
     (d.slot_run)(&["git", "worktree", "prune"], p.repo);
+    // An add killed before it wrote `HEAD` leaves a folder the remove refuses
+    // and a locked record the prune skips. The folder is the gate's own, so it
+    // goes by hand, and the forced add takes over the record.
+    if dir.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log_ref_failure(p, d, &format!("leftover {slot} folder stays: {e}"));
+        }
+    }
     // Both legs fetch the ref they grade before this point; the guard keeps a
     // sha only GitHub knows from failing the add anyway.
     if !commit_present(p, d, sha) {
@@ -1132,7 +1139,9 @@ fn ref_checkout(
         }
     }
     let added = (d.slot_run)(
-        &["git", "worktree", "add", "--detach", &dir_str, sha],
+        &[
+            "git", "worktree", "add", "--force", "--force", "--detach", &dir_str, sha,
+        ],
         p.repo,
     );
     match &added {
@@ -1182,72 +1191,6 @@ fn run_argv(
     argv
 }
 
-/// Builds the ref's `fno-agent` pair into a target dir that outlives the ref
-/// slot, so a repeat build is incremental, then runs the rest of argv with the
-/// grader pointed at it. `set -e`: a failed build runs nothing and grades nothing.
-const BUILD_SCRIPT: &str = r#"set -e
-root=$1; shift
-cargo build --quiet --manifest-path "$root/crates/fno-agent/Cargo.toml" --bins
-FNO_EVALS_HEAD_BIN="$CARGO_TARGET_DIR/debug" exec "$@""#;
-
-/// `argv` behind a build of the checkout `root`. The build runs inside the
-/// detached run, so the tick still never waits on it.
-/// The cargo doors append a row to the slot's receipt when a signal stops
-/// this build at admission.
-fn with_build(p: &Paths, slot: &str, root: &Path, argv: Vec<String>) -> Vec<String> {
-    let target = p.state_dir.join(format!("target-{slot}"));
-    let receipt = receipt_path(p, slot);
-    let mut wrapped: Vec<String> = vec![
-        "env".into(),
-        format!("CARGO_TARGET_DIR={}", target.display()),
-        format!(
-            "{}={}",
-            crate::test_run::ADMISSION_RECEIPT_ENV,
-            receipt.display()
-        ),
-        "sh".into(),
-        "-c".into(),
-        BUILD_SCRIPT.into(),
-        "gate-build".into(),
-        root.to_string_lossy().into_owned(),
-    ];
-    wrapped.extend(argv);
-    wrapped
-}
-
-fn receipt_path(p: &Paths, slot: &str) -> PathBuf {
-    p.state_dir.join(format!("admission-{slot}.jsonl"))
-}
-
-/// Why this launch's build measured nothing, when a cargo door's receipt
-/// proves a signal stopped it at admission in the slot's own checkout. A
-/// compiler error in the log outranks the receipt, and a missing,
-/// unreadable or foreign receipt is no stop: a bare SIGTERM proves nothing.
-fn build_stopped(p: &Paths, slot: &str, log: &str) -> Option<String> {
-    let root = checkout_of(&ref_bank(p, slot)).and_then(|r| std::fs::canonicalize(r).ok())?;
-    let text = std::fs::read_to_string(receipt_path(p, slot)).ok()?;
-    let row = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<AdmissionReceipt>(l).ok())
-        .find(|r| Path::new(&r.worktree) == root.as_path())?;
-    let log_text = std::fs::read_to_string(p.state_dir.join(log)).unwrap_or_default();
-    if log_text.lines().any(|l| l.starts_with("error[E")) {
-        return None;
-    }
-    Some(format!(
-        "build stopped at cargo admission ({} wait, signal {})",
-        row.wait, row.signal
-    ))
-}
-
-/// One row the cargo doors append to the admission receipt.
-#[derive(Deserialize)]
-struct AdmissionReceipt {
-    worktree: String,
-    wait: String,
-    signal: i32,
-}
-
 /// Tasks whose worker the machine refused at least once and that hold fewer
 /// than [`REPEATS`] grades: their sample is incomplete, not failed.
 fn short_tasks(p: &Paths, cohort: &str, tasks: &[String]) -> Vec<String> {
@@ -1273,11 +1216,6 @@ fn short_cause(short: &[String]) -> Option<String> {
             short.join(", ")
         )
     })
-}
-
-/// The checkout a bank dir sits in: `<root>/evals/bank`.
-fn checkout_of(bank: &Path) -> Option<&Path> {
-    bank.parent()?.parent()
 }
 
 /// TOML writes the budget as a float or an integer; a string read alone missed both.
@@ -1460,12 +1398,6 @@ fn main_seat(
     let cohort = format!("{day}{}", seat.suffix);
     let s = state.seat(seat);
     let mut fallback = false;
-    if s.admission_retry.is_some_and(|at| d.now.timestamp() < at) {
-        return (
-            format!("main {cohort} waits to retry after an admission stop"),
-            false,
-        );
-    }
     if s.main_tried.as_deref() == Some(cohort.as_str()) {
         match s.main_failure.as_ref().filter(|f| f.cohort == cohort) {
             None => return (format!("main {cohort} tried"), true),
@@ -1563,7 +1495,7 @@ fn main_seat(
         let note = format!("main {cohort} held: {cost:.2} USD over the daily budget");
         return (note, false);
     }
-    let mut argv = run_argv(
+    let argv = run_argv(
         p,
         ("--tag", seat.tag),
         MAIN_WORKERS,
@@ -1572,21 +1504,11 @@ fn main_seat(
         &sha,
         arg_bank.as_ref(),
     );
-    // The baseline of a CLI golden must grade main's own build, never the deployed one.
-    if selected.iter().any(|t| !t.covers.is_empty()) {
-        let Some(root) = arg_bank.as_deref().and_then(checkout_of) else {
-            let cause = "no checkout of the ref to build".to_string();
-            return (main_failed(d, state, seat, &cohort, cause), false);
-        };
-        argv = with_build(p, "main", root, argv);
-    }
     if fallback {
         state.seat(seat).fallback_tried = Some(cohort.clone());
     } else {
         state.seat(seat).main_tried = Some(cohort.clone());
     }
-    // Emptied at every launch, build or not, so no receipt outlives its run.
-    let _ = std::fs::remove_file(receipt_path(p, "main"));
     match (d.spawn)(&argv, p.repo, &p.state_dir.join(MAIN_LOG)) {
         Ok(pid) => {
             state.main_run = Some(MainRun {
@@ -1624,22 +1546,6 @@ fn main_failed(d: &Deps, state: &mut State, seat: &Seat, cohort: &str, cause: St
         cause,
     });
     note
-}
-
-/// A main run whose build admission stopped measured nothing about the bank:
-/// the cohort stays due and spends no try or fallback. It relaunches after [`ADMISSION_RETRY_S`], and the brake hold at
-/// launch keeps it parked while the brake holds.
-fn admission_wait(d: &Deps, state: &mut State, seat: &Seat, cohort: &str, cause: String) -> String {
-    let s = state.seat(seat);
-    if let Some(day) = cohort.strip_suffix(FALLBACK_SUFFIX) {
-        if s.fallback_tried.as_deref() == Some(day) {
-            s.fallback_tried = None;
-        }
-    } else if s.main_failure.as_ref().is_none_or(|f| f.cohort != cohort) {
-        s.main_tried = None;
-    }
-    s.admission_retry = Some(d.now.timestamp() + ADMISSION_RETRY_S);
-    format!("main {cohort} {cause}; it retries without spending a try")
 }
 
 /// The last line a run printed, which names why a run that wrote no grade quit.
@@ -1698,11 +1604,6 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         .collect();
     if cohort.ends_with(FALLBACK_SUFFIX) {
         // A fallback lane measures a different seat: it is never a baseline.
-        if graded.is_empty() {
-            if let Some(cause) = build_stopped(p, "main", MAIN_LOG) {
-                return admission_wait(d, state, seat, cohort, cause);
-            }
-        }
         let tail = log_tail(&p.state_dir.join(MAIN_LOG));
         return if !graded.is_empty() {
             format!("main {cohort} graded on the fallback lane; no baseline, no compare")
@@ -1724,14 +1625,8 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
                 .collect::<Vec<_>>()
         })
         .filter(|tasks| !tasks.is_empty());
-    // A build admission stopped spends no try. A run whose workers were
-    // refused is no baseline either, but it spends a try: a spawn failure
-    // that never clears must not relaunch the cohort all day.
-    if graded.is_empty() {
-        if let Some(cause) = build_stopped(p, "main", MAIN_LOG) {
-            return admission_wait(d, state, seat, cohort, cause);
-        }
-    }
+    // A run whose workers were refused is no baseline, and it spends a try: a
+    // spawn failure that never clears must not relaunch the cohort all day.
     if let Some(cause) = short_cause(&short_tasks(p, cohort, expected.as_deref().unwrap_or(&[]))) {
         return main_failed(d, state, seat, cohort, format!("wrote no grade: {cause}"));
     }
@@ -1931,12 +1826,6 @@ fn head_leg(
     note
 }
 
-fn wrote_rows(p: &Paths, cohort: &str) -> bool {
-    history_rows(p.history)
-        .iter()
-        .any(|r| row_cohort(r) == cohort)
-}
-
 /// True when the baseline cohort has grade rows for every selected task. The
 /// compare folds rows to the run's tasks first, so a baseline that predates a
 /// golden the head graded errs the compare against the head.
@@ -2051,27 +1940,9 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
             "failure",
             no_result(
                 &run.sha,
-                &format!(
-                    "{}over the {}-minute limit",
-                    if run.built { "build and run " } else { "" },
-                    HEAD_LIMIT_S / 60
-                ),
+                &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
             ),
         ),
-        // A run that wrote no row quit early: a failed build names itself in
-        // the log, and a build admission stopped measured nothing.
-        (_, false) if run.built && !wrote_rows(p, &run.cohort) => {
-            match build_stopped(p, "head", HEAD_LOG) {
-                Some(cause) => ("pending", format!("{cause}; the gate re-runs it")),
-                None => (
-                    "failure",
-                    no_result(
-                        &run.sha,
-                        &format!("no grade: {}", log_tail(&p.state_dir.join(HEAD_LOG))),
-                    ),
-                ),
-            }
-        }
         (_, false) => {
             // Refused workers are the machine's gap, not the head's: a task
             // short of its grades reads pending, and the requeue re-runs the
@@ -2165,9 +2036,6 @@ fn launch_head(
     today: &str,
 ) -> String {
     let held = state.slot_retry.is_some_and(|at| d.now.timestamp() < at);
-    if held && state.slot_waiting.contains(&pr.sha) {
-        return format!("head {} waits for the head slot", short(&pr.sha));
-    }
     // A sha never changes, so one the repo holds needs no fetch. One a fetch
     // cannot bring is that head's failure, never the slot's.
     let refspec = format!("pull/{}/head", pr.number);
@@ -2180,7 +2048,6 @@ fn launch_head(
     } else {
         let root = ref_checkout(p, d, "head", &pr.sha, Some(&refspec));
         state.slot_retry = root.is_none().then(|| d.now.timestamp() + SLOT_RETRY_S);
-        state.slot_waiting.clear();
         // Saved here: a pass killed at its deadline never reaches the last save.
         save_state(&p.state_dir, state);
         root
@@ -2260,10 +2127,6 @@ fn launch_head(
     };
     let workers = tasks.iter().filter(|t| t.prompt.is_some()).count();
     let cost = (workers * REPEATS) as f64 * lane_attempt_usd(p.repo, &lane);
-    // A covering task grades the head's own build. A `cli/`-only head needs no
-    // build: its covering tasks call `uv run` from the tree.
-    let builds = tasks.iter().any(|t| !t.covers.is_empty())
-        && files.iter().any(|f| f.starts_with("crates/"));
     let tasks: Vec<String> = tasks.into_iter().map(|t| t.id).collect();
     if spent + cost > daily_usd {
         finish(
@@ -2276,7 +2139,7 @@ fn launch_head(
         return format!("head {} over budget", short(&pr.sha));
     }
     let cohort = format!("gate-head-{}", short(&pr.sha));
-    let mut argv = run_argv(
+    let argv = run_argv(
         p,
         ("--task", &tasks.join(",")),
         HEAD_WORKERS,
@@ -2285,19 +2148,6 @@ fn launch_head(
         &pr.sha,
         arg_bank.as_ref(),
     );
-    if builds {
-        let Some(root) = arg_bank.as_deref().and_then(checkout_of) else {
-            // A failed slot is no verdict on the head: it waits for the slot
-            // instead of spending a terminal red on plumbing.
-            state.slot_waiting.insert(pr.sha.clone());
-            save_state(&p.state_dir, state);
-            return format!(
-                "head {} has no checkout to build; it waits for the head slot",
-                short(&pr.sha)
-            );
-        };
-        argv = with_build(p, "head", root, argv);
-    }
     // Every launch posts pending, so a re-queued head (gate-retry, an
     // unavailable requeue) never keeps an older red while it re-runs. It
     // sits after the checkout resolves, so a tick that seats no run posts
@@ -2312,7 +2162,6 @@ fn launch_head(
         "pending",
         &format!("run in flight{skip_note}{cover_note}"),
     );
-    let _ = std::fs::remove_file(receipt_path(p, "head"));
     match (d.spawn)(&argv, p.repo, &p.state_dir.join(HEAD_LOG)) {
         Ok(pid) => {
             state.head_run = Some(HeadRun {
@@ -2324,7 +2173,6 @@ fn launch_head(
                 tasks,
                 skipped: skipped.clone(),
                 uncovered,
-                built: builds,
             });
             save_state(&p.state_dir, state);
             format!("head {} launched", short(&pr.sha))
@@ -2501,7 +2349,7 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
             p.repo,
             SLOT_KEY,
             &format!(
-                "evals gate: git cannot rebuild the head checkout at {}, so a head that needs its own build is not graded. The gate tries again once an hour. The git error is in {REF_LOG} beside that folder.",
+                "evals gate: git cannot rebuild the head checkout at {}, so each head is graded with the bank in the daemon checkout. The gate tries again once an hour. The git error is in {REF_LOG} beside that folder.",
                 p.state_dir.join("ref-head").display()
             ),
         );
@@ -2884,7 +2732,6 @@ fn clear_main(state: &mut State, seat: &Seat) -> Result<String, GateRunError> {
     s.main_failure = None;
     s.main_tried = None;
     s.fallback_tried = None;
-    s.admission_retry = None;
     Ok(note)
 }
 

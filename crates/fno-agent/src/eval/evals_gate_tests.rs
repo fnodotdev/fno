@@ -109,13 +109,6 @@ impl World {
         git(&["init", "-b", "main"]);
         git(&["config", "user.email", "t@t"]);
         git(&["config", "user.name", "t"]);
-        // g1 is in both commits, so the checkout's bank and the head's bank
-        // both carry its covers line.
-        std::fs::write(
-                w.dir.path().join("evals/bank/g1.yaml"),
-                format!("id: g1\ntier: capability\nprompt: p\ngrade:\n  - kind: file-exists\n    path: x\ntags: [{GATE_TAG}]\ncovers: [\"crates/x/\"]\n"),
-            )
-            .unwrap();
         git(&["add", "evals"]);
         git(&["commit", "-m", "x"]);
         let x = String::from_utf8_lossy(&git(&["rev-parse", "HEAD"]).stdout)
@@ -356,14 +349,34 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
         ("cli/x/a.rs\n", Some("--task c1 "), 2),
         ("skills/s\ncli/x/a.rs\n", Some("--task c1,g1 "), 2),
         ("cli/y/a.rs\n", None, 0),
+        // No build runs here: a task that needs one is CI's, whether its
+        // `covers:` names `crates/` or its grader calls cargo.
+        ("crates/x/a.rs\n", None, 0),
+        ("skills/s\ncrates/x/a.rs\n", Some("--task g1 "), 2),
     ];
     for (files, task_arg, posted) in cases {
         let w = World::new(files);
         std::fs::write(
                 w.dir.path().join("evals/bank/c1.yaml"),
-                "id: c1\ntier: regression\ngrade:\n  - kind: file-exists\n    path: x\ncovers: [\"cli/x/\", \"crates/x/\"]\n",
+                "id: c1\ntier: regression\ngrade:\n  - kind: file-exists\n    path: x\ncovers: [\"cli/x/\"]\n",
             )
             .unwrap();
+        for (id, rest) in [
+            (
+                "b1",
+                "  - kind: file-exists\n    path: x\ntags: [gate]\ncovers: [\"crates/x/\"]\n",
+            ),
+            (
+                "b2",
+                "  - kind: exit\n    command: \"cargo test\"\n    expect: 0\ntags: [gate]\n",
+            ),
+        ] {
+            std::fs::write(
+                w.dir.path().join(format!("evals/bank/{id}.yaml")),
+                format!("id: {id}\ntier: regression\ngrade:\n{rest}"),
+            )
+            .unwrap();
+        }
         w.with_baseline();
         // The covering task grades only when the baseline answers it too.
         w.rows("base", "c1", [true, true, true]);
@@ -419,9 +432,9 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     assert!(argv.contains(&format!("--ref {y}")), "{argv}");
     assert_eq!(w.adds.borrow().len(), 1, "one worktree add");
     drop(spawns);
-    // A killed add leaves the slot locked: only a real repo shows the
-    // double-force remove clearing it, so the next head still gets its
-    // checkout.
+    // An add killed before it wrote `HEAD` leaves a bare `.git` file and a
+    // locked record: only a real repo shows that git refuses to remove it and
+    // that the next head still gets its checkout.
     let git = |args: &[&str]| -> String {
         let out = std::process::Command::new("git")
             .args(args)
@@ -436,7 +449,11 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
     let slot = dir_of(&w).join("ref-head");
-    git(&["worktree", "lock", &slot.to_string_lossy()]);
+    let record = w.dir.path().join(".git/worktrees/ref-head");
+    std::fs::rename(record.join("HEAD"), record.join("HEAD.lock")).unwrap();
+    std::fs::remove_file(record.join("index")).unwrap();
+    std::fs::write(record.join("locked"), "initializing").unwrap();
+    std::fs::remove_dir_all(slot.join("evals")).unwrap();
     git(&["commit", "--allow-empty", "-m", "z"]);
     git(&["branch", "-f", "main", "HEAD"]);
     let z = git(&["rev-parse", "main"]);
@@ -445,7 +462,11 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
         s.heads.clear();
     });
     w.tick(true, Utc::now());
-    assert_eq!(w.adds.borrow().len(), 2, "the locked slot was rebuilt");
+    assert_eq!(
+        w.adds.borrow().len(),
+        2,
+        "the half-written slot was rebuilt"
+    );
     assert_eq!(w.spawns.borrow().len(), 2, "the new head launched");
     assert_eq!(
         git(&["-C", &slot.to_string_lossy(), "rev-parse", "HEAD"]),
@@ -482,18 +503,17 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     );
 }
 
-/// A stuck head slot is tried once an hour, not once a head. The head that
-/// needs a build waits for it, the head that needs none still grades, and one
-/// notice names the folder until a checkout lands.
+/// A head slot that fails its checkout is tried once an hour, not once a
+/// head. Heads still grade with the checkout's bank meanwhile, and one notice
+/// names the folder until a checkout lands.
 #[test]
-fn a_stuck_head_slot_is_tried_once_an_hour_and_holds_only_heads_that_build() {
-    let mut w = World::new_git("crates/x/a.rs\n");
-    w.files_b = "skills/t\n".into();
+fn a_failed_head_slot_is_tried_once_an_hour_and_heads_still_grade() {
+    let w = World::new_git("skills/s\n");
     w.with_baseline();
     let slot = dir_of(&w).join("ref-head");
-    std::fs::create_dir_all(&slot).unwrap();
-    std::fs::write(slot.join(".git"), "gitdir: /nonexistent/ref-head\n").unwrap();
     let store = w.dir.path().join("questions.jsonl");
+    // The head is a sha git cannot check out.
+    *w.head_override.borrow_mut() = Some("0123456789abcdef0123456789abcdef01234567".into());
     // Noon, so three hours of passes stay inside the baseline's day.
     let start = Utc::now()
         .date_naive()
@@ -501,26 +521,21 @@ fn a_stuck_head_slot_is_tried_once_an_hour_and_holds_only_heads_that_build() {
         .unwrap()
         .and_utc();
     let mut seen = State::default();
+    // The checkouts tried and the head runs launched so far.
     let mut pass = |after_s: i64| {
         let now = start + chrono::Duration::seconds(after_s);
+        w.state(|s| s.head_run = None);
         w.tick(true, now);
         seen.slot_retry = load_state(&dir_of(&w)).slot_retry;
         w.drive(true, now, |p, _| {
             alarms(&store, p, &mut seen, now.timestamp())
         });
-        w.adds.borrow().len()
-    };
-    let settle_second_head = || {
-        w.state(|s| {
-            s.head_run = None;
-            s.heads.insert(SHA2.into(), DONE.into());
-        })
+        (w.adds.borrow().len(), w.spawns.borrow().len())
     };
 
-    assert_eq!(pass(0), 1, "two due heads share one checkout try");
-    let launched = w.spawns.borrow().last().unwrap().join(" ");
-    assert!(launched.contains(&format!("--ref {SHA2}")), "{launched}");
-    assert_eq!(w.spawns.borrow().len(), 1, "the build head waits");
+    assert_eq!(pass(0), (1, 1), "the head grades without its checkout");
+    let launched = w.spawns.borrow()[0].join(" ");
+    assert!(!launched.contains("--bank"), "{launched}");
     assert_eq!(open_keys(&store), [SLOT_KEY]);
     let notice = crate::fleet_task::open_tasks(&store).unwrap().remove(0);
     assert!(
@@ -528,16 +543,39 @@ fn a_stuck_head_slot_is_tried_once_an_hour_and_holds_only_heads_that_build() {
         "{notice:?}"
     );
 
-    settle_second_head();
-    assert_eq!(pass(SLOT_RETRY_S - 60), 1, "no try inside the hour");
-    assert_eq!(pass(SLOT_RETRY_S + 60), 2, "one try after it");
-    assert_eq!(w.spawns.borrow().len(), 1);
+    assert_eq!(pass(SLOT_RETRY_S - 60), (1, 2), "no try inside the hour");
+    assert_eq!(pass(SLOT_RETRY_S + 60), (2, 3), "one try after it");
     assert_eq!(open_keys(&store), [SLOT_KEY], "still one notice");
 
-    std::fs::remove_dir_all(&slot).unwrap();
-    assert_eq!(pass(2 * SLOT_RETRY_S + 120), 3);
-    assert_eq!(w.spawns.borrow().len(), 2, "the build head launches");
+    *w.head_override.borrow_mut() = None;
+    assert_eq!(pass(2 * SLOT_RETRY_S + 120), (3, 4));
+    let launched = w.spawns.borrow()[3].join(" ");
+    assert!(launched.contains("--bank"), "{launched}");
     assert!(open_keys(&store).is_empty(), "the notice closes");
+}
+
+/// The gate selects by tag and by `covers:`, so no task it can reach in the
+/// live bank may need a compile on the daemon's machine.
+#[test]
+fn no_live_task_the_gate_can_run_needs_a_build() {
+    let bank = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/bank");
+    let tasks = crate::evals::bank::discover_bank(&bank).unwrap();
+    let reached: Vec<_> = tasks
+        .iter()
+        .filter(|t| {
+            !t.covers.is_empty()
+                || t.tags
+                    .iter()
+                    .any(|tag| [GATE_TAG, GOLDEN_TAG, LEAD_TAG].contains(&tag.as_str()))
+        })
+        .collect();
+    assert!(!reached.is_empty(), "the live bank holds gate tasks");
+    let building: Vec<&str> = reached
+        .iter()
+        .filter(|t| needs_build(t))
+        .map(|t| t.id.as_str())
+        .collect();
+    assert!(building.is_empty(), "move to a CI test: {building:?}");
 }
 
 #[test]
@@ -880,7 +918,6 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
             tasks: vec!["g1".into()],
             skipped: Vec::new(),
             uncovered: Vec::new(),
-            built: true,
         });
     });
     let posts = RefCell::new(Vec::<String>::new());
@@ -937,7 +974,6 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         tasks: vec!["g1".into()],
         skipped: Vec::new(),
         uncovered: Vec::new(),
-        built: true,
     });
     settle_head_run(&paths, &deps, &mut stale, slug, &prs);
     assert_eq!(posts.borrow().len(), 1, "the stale grader must not repost");
