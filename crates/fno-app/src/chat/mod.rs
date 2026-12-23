@@ -462,8 +462,8 @@ mod tests {
         // keeps the claude default and the server's NotFound names the truth.
         let key = resolve_key("00000000-0000-4000-8000-000000000000").unwrap();
         assert_eq!(key.harness, "claude");
-        let key = resolve_key("agy:ses_x").unwrap();
+        let key = resolve_key("unknown:ses_x").unwrap();
         assert_eq!(key.harness, "claude");
-        assert_eq!(key.session_id, "agy:ses_x");
+        assert_eq!(key.session_id, "unknown:ses_x");
     }
 }
