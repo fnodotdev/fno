@@ -3262,10 +3262,15 @@ fn install_harness(
     let root = repo_root(source_dir)?;
     let parent = stage_parent();
     let (stage, _) = build_stage_as(&root, &parent, profile)?;
+    let mut refused_trust = None;
     let detail = match harness {
         "claude" => install_claude(&stage, force)?,
         "agy" => install_agy(&stage, force)?,
-        "codex" => crate::codex_converge::run_dev(&stage, force)?,
+        "codex" => {
+            let (detail, refused) = crate::codex_converge::run_dev(&stage, force)?;
+            refused_trust = refused;
+            detail
+        }
         "grok" => install_grok(&stage, force)?,
         "zcode" => install_zcode(&stage, force)?,
         "footnote" => install_footnote(&stage)?,
@@ -3280,6 +3285,9 @@ fn install_harness(
     // env-less mux readers (the lead skill's fallback) resolve through it.
     if profile == Profile::Full || !parent.join(Profile::Full.stage_dir()).exists() {
         prime_plugin_root_pointer(&stage);
+    }
+    if let Some(refused) = refused_trust {
+        return Err(format!("{detail}, but {refused}"));
     }
     Ok(format!("{detail}; local checkout {}", root.display()))
 }

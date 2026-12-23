@@ -1,6 +1,19 @@
 use super::*;
 use std::fs;
 
+/// Codex exports its own cached bundle as `CLAUDE_PLUGIN_ROOT`. A claude
+/// worker that loads it writes into it, and Codex then refuses every hook.
+#[test]
+fn a_root_inside_the_codex_plugin_cache_is_never_a_claude_plugin_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = tmp.path().join("plugins/cache/fno/fno/0.3.0");
+    let stage = tmp.path().join("plugin-stage/fno");
+    fs::create_dir_all(&bundle).unwrap();
+    fs::create_dir_all(&stage).unwrap();
+    assert!(in_codex_plugin_cache(&bundle, tmp.path()));
+    assert!(!in_codex_plugin_cache(&stage, tmp.path()));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_hand_typed_print_run_reads_as_headless() {

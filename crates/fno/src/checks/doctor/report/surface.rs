@@ -16,12 +16,15 @@ pub(crate) fn harness_surface_report() -> Value {
     if codex_gate {
         report["codex_plugin"] = super::codex::codex_plugin_report();
     }
-    let dual = super::codex::codex_hooks_dual_and_foreign();
-    if dual.0 {
+    let (dual, foreign, trust) = super::codex::codex_hooks_surface();
+    if dual {
         report["codex_hooks_dual"] = Value::Bool(true);
     }
-    if dual.1.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-        report["codex_hooks_foreign_json"] = dual.1;
+    if foreign.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+        report["codex_hooks_foreign_json"] = foreign;
+    }
+    if let Some(trust) = trust {
+        report["codex_plugin_hooks"] = trust;
     }
     report["codex_app_server"] = super::codex_app_server_report();
     if which("codex").is_some() {
