@@ -301,6 +301,11 @@ pub(crate) fn transcript_roots() -> Vec<PathBuf> {
     if omp != pi {
         roots.push(omp);
     }
+    roots.push(fno_agent::footnote_harness::transcript::sessions_root());
+    let (_, history, _) = fno_agent::agy_transcript::agy_stores();
+    if let Some(root) = history.parent() {
+        roots.push(root.to_path_buf());
+    }
     roots
 }
 
@@ -345,6 +350,19 @@ pub fn newest_transcript(harness: &str) -> Option<String> {
         // `<ts>_<uuid>`: the trailing UUID_LEN chars carry the id.
         "pi" => newest_in(&[pi_sessions_dir()], pi_family_id),
         "omp" => newest_in(&[omp_sessions_dir()], pi_family_id),
+        "agy" => {
+            let (_, history, _) = fno_agent::agy_transcript::agy_stores();
+            let raw = std::fs::read_to_string(history).ok()?;
+            raw.lines().rev().find_map(|line| {
+                serde_json::from_str::<fno_agent::agy_transcript::HistoryRow>(line)
+                    .ok()
+                    .map(|row| row.conversation_id)
+            })
+        }
+        "footnote" | "fnh" => newest_in(
+            &[fno_agent::footnote_harness::transcript::sessions_root()],
+            |stem| transcript_uuid_shaped(stem).then(|| stem.to_string()),
+        ),
         _ => None,
     }
 }
@@ -390,7 +408,14 @@ pub(crate) fn claude_project_slug(cwd: &Path) -> String {
 /// answer, and the caller falls back with the server's NotFound as the truth.
 pub fn harness_of_session(id: &str) -> Option<&'static str> {
     let found = find_transcripts(&[id]);
-    let path = found.get(id)?;
+    let Some(path) = found.get(id) else {
+        let (_, history, _) = fno_agent::agy_transcript::agy_stores();
+        let raw = std::fs::read_to_string(history).ok()?;
+        return raw
+            .lines()
+            .any(|line| fno_agent::agy_transcript::history_turn(line, id).is_some())
+            .then_some("agy");
+    };
     // pi and omp files share one name shape, so the root that holds the
     // file names the harness.
     if path.starts_with(omp_sessions_dir()) {
@@ -398,6 +423,9 @@ pub fn harness_of_session(id: &str) -> Option<&'static str> {
     }
     if path.starts_with(pi_sessions_dir()) {
         return Some("pi");
+    }
+    if path.starts_with(fno_agent::footnote_harness::transcript::sessions_root()) {
+        return Some("footnote");
     }
     let stem = path.file_stem()?.to_str()?;
     Some(if stem.starts_with("rollout-") {
@@ -1024,7 +1052,7 @@ mod tests {
                 Some(young)
             );
         }
-        assert_eq!(newest_transcript("agy"), None);
+        assert_eq!(newest_transcript("unknown-harness"), None);
         set_test_projects_dir(None);
         let _ = std::fs::remove_dir_all(&dir);
     }

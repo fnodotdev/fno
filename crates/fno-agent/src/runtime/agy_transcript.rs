@@ -16,6 +16,7 @@ use crate::provenance::{
     Turn,
 };
 use rusqlite::OpenFlags;
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -29,7 +30,7 @@ fn stores_root() -> PathBuf {
 }
 
 /// The three store paths: summaries db, typed-input log, conversations dir.
-pub(crate) fn agy_stores() -> (PathBuf, PathBuf, PathBuf) {
+pub fn agy_stores() -> (PathBuf, PathBuf, PathBuf) {
     let root = stores_root();
     (
         root.join("conversation_summaries.db"),
@@ -186,19 +187,27 @@ impl TranscriptSource for AgySource {
 fn render(raw: &str, session_id: &str) -> String {
     let mut out = String::new();
     for line in raw.lines() {
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if row.get("conversationId").and_then(|v| v.as_str()) != Some(session_id) {
-            continue;
+        if let Some((ts, text)) = history_turn(line, session_id) {
+            push_user_row(&mut out, ts, &text);
         }
-        let Some(text) = row.get("display").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let ts = row.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0);
-        push_user_row(&mut out, ts, text);
     }
     out
+}
+
+/// The named fields of agy's typed-input log, shared with chat discovery.
+#[derive(Deserialize)]
+pub struct HistoryRow {
+    #[serde(rename = "conversationId")]
+    pub conversation_id: String,
+    pub display: String,
+    pub timestamp: Option<i64>,
+}
+
+/// One matching history row's epoch milliseconds and text. Conversation
+/// bodies remain opaque protobuf; this is the shared typed-input parser.
+pub fn history_turn(line: &str, session_id: &str) -> Option<(i64, String)> {
+    let row: HistoryRow = serde_json::from_str(line).ok()?;
+    (row.conversation_id == session_id).then(|| (row.timestamp.unwrap_or(0), row.display))
 }
 
 #[cfg(test)]

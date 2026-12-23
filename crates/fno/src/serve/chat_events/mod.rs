@@ -7,10 +7,15 @@
 //! function of the source, so a reconnect re-reads from the start and skips
 //! `seq < from_seq`. No seq is stored anywhere.
 
+mod agy;
 pub mod claude;
 pub mod codex;
+mod footnote;
 pub mod opencode;
 pub mod pi;
+
+#[cfg(test)]
+mod harness_tests;
 
 use crate::harness::{AsHarness, Harness};
 use crate::proto::chat_event::{
@@ -144,7 +149,7 @@ pub(crate) fn pasted_turns(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatReadError {
-    #[error("chat events: harness {0:?} has no reader (claude, codex, opencode, pi and omp do)")]
+    #[error("chat events: harness {0:?} has no reader (claude, codex, opencode, pi, omp, agy and footnote do)")]
     UnsupportedHarness(String),
     #[error("chat events: no {harness} transcript for session {session_id:?}")]
     NotFound { harness: String, session_id: String },
@@ -225,6 +230,42 @@ impl SessionReader {
             session_id: key.session_id.clone(),
         };
         let source = match key.harness.as_str() {
+            "agy" => {
+                if key.subagent.is_some() {
+                    return Err(not_found());
+                }
+                let path =
+                    agy::history(&roots.transcripts, &key.session_id).ok_or_else(not_found)?;
+                Source::Lines {
+                    path,
+                    offset: 0,
+                    mapper: Box::new(agy::AgyMapper::new(&key.session_id)),
+                }
+            }
+            "footnote" | "fnh" => {
+                let found = crate::transcript_tail::find_transcripts_in(
+                    &roots.transcripts,
+                    &[&key.session_id],
+                );
+                let path = found.get(&key.session_id).cloned().ok_or_else(not_found)?;
+                let path = if let Some(child) = &key.subagent {
+                    if !crate::transcript_tail::transcript_uuid_shaped(child) {
+                        return Err(not_found());
+                    }
+                    let child = path.with_extension("").join(format!("{child}.jsonl"));
+                    if !child.is_file() {
+                        return Err(not_found());
+                    }
+                    child
+                } else {
+                    path
+                };
+                Source::Lines {
+                    path,
+                    offset: 0,
+                    mapper: Box::new(footnote::FootnoteMapper::default()),
+                }
+            }
             "claude" | "codex" => {
                 let found = crate::transcript_tail::find_transcripts_in(
                     &roots.transcripts,
