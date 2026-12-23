@@ -83,7 +83,7 @@ The outcome vocabulary is the command's own exit codes: `submitted`, `delivered`
 The query the row exists to answer, given a worker's registry name or session id:
 
 ```bash
-RIPGREP_CONFIG_PATH= rg '"lane":"pane-send"' ~/.fno/agents/events.jsonl | RIPGREP_CONFIG_PATH= rg '<worker-name-or-id>'
+fno doctor event rows --events ~/.fno/agents/events.jsonl --type agent_raw_inject | jq -r '.[]' | RIPGREP_CONFIG_PATH= rg '"lane":"pane-send"' | RIPGREP_CONFIG_PATH= rg '<worker-name-or-id>'
 ```
 
 Each hit names `source` (who dispatched), `payload` (what was sent, first 512 chars) and `ts`. The `RIPGREP_CONFIG_PATH=` prefix matters: rg honors a user config file, and a load-bearing scripted read must not inherit one. To search the recipient's own transcript instead, add `-uu` the same way. A plain `rg` over `~/.claude/projects` can return zero for a string that is present. That convention lives in `AGENTS.md`. This doc points at it rather than restating it.

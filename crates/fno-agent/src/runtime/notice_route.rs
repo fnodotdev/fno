@@ -846,6 +846,26 @@ pub(crate) struct KeyState {
     pub(crate) last_question_ts: i64,
 }
 
+impl FoldState {
+    /// The key has a node from here on, so later passes add to that node.
+    fn filed(&mut self, key: &str, node: &str, now: i64) {
+        let entry = self.keys.entry(key.to_string()).or_default();
+        entry.node = Some(node.to_string());
+        entry.created_at = Some(now);
+        entry.completed_at = None;
+    }
+}
+
+/// The node that already carries `tag`. The graph is asked before a filing,
+/// because the fold's own ledger can miss one: a filing that ran past its
+/// bound, or a ledger file that is gone.
+fn node_tagged(rows: &[Value], tag: &str) -> Option<String> {
+    rows.iter()
+        .find(|row| crate::backlog::tags::row_tags(row).contains(&tag))
+        .and_then(RowFacts::id_of)
+        .map(str::to_string)
+}
+
 /// What the fold decided for one key this pass. The shell layer executes
 /// these; the pure core decides them, and the tests read them.
 #[derive(Debug, PartialEq)]
@@ -1411,6 +1431,19 @@ fn execute_fold(
         match action {
             FoldAction::FileNode { key, first_ts, last_ts, count, hint } => {
                 let tag = failure_tag(&key);
+                let graph = crate::backlog::settings::graph_path();
+                let known = match crate::graph_store::read_rows(&graph) {
+                    Ok(rows) => node_tagged(&rows, &tag),
+                    Err(e) => {
+                        detail.push(format!("fold: {tag} not filed, graph unread: {e}"));
+                        continue;
+                    }
+                };
+                if let Some(node) = known {
+                    state.filed(&key, &node, now);
+                    save_fold_state(state);
+                    continue;
+                }
                 let title = format!("Repeated failure: {}", key.split(':').next().unwrap_or("event"));
                 let details = format!(
                     "Folded by notice_route: {count} rows of {key} in 24h (first {first_ts}, last {last_ts}). Tag {tag}."
@@ -1440,10 +1473,9 @@ fn execute_fold(
                     detail.push(format!("fold: filing refused for {tag}"));
                     continue;
                 };
-                let entry = state.keys.entry(key.clone()).or_default();
-                entry.node = Some(node.clone());
-                entry.created_at = Some(now);
-                entry.completed_at = None;
+                // Saved at once: a daemon that stops mid-pass keeps the filing.
+                state.filed(&key, &node, now);
+                save_fold_state(state);
                 // The failing node's own owner reads it first, when the row
                 // named one.
                 let addressee = hint.as_deref().unwrap_or(&node);

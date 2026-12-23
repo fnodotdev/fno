@@ -631,3 +631,46 @@ fn a_silent_producer_is_not_a_repeated_banner() {
     assert_eq!(banners.len(), 3);
     assert!(banners.iter().all(|row| row.error == "loud"));
 }
+
+/// One failure files one node. The scan an hour later sees the same rows, and
+/// the ledger read back from disk turns them into an encounter. With the
+/// ledger gone, the tag on the graph row still names the node.
+#[test]
+fn a_second_hourly_scan_files_no_duplicate() {
+    let root = crate::paths::DeclaredRoot::declare("notice_fold_twice");
+    let now = now_epoch();
+    let journal = root.path().join("a").join("events.jsonl");
+    for n in 0..3 {
+        let ts = chrono::DateTime::from_timestamp(now - 60 - n, 0).unwrap();
+        let row = serde_json::json!({"ts": ts.to_rfc3339(), "type": "agent_send_failed",
+            "source": "daemon", "data": {"stage": "unknown-name"}});
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+    }
+    let key = fold_key("agent_send_failed", "unknown-name");
+
+    let mut state = load_fold_state();
+    let first = fold_pass(&scan_rows(now), &mut state, now);
+    assert!(
+        matches!(first.as_slice(), [FoldAction::FileNode { key: filed, .. }] if *filed == key),
+        "{first:?}"
+    );
+    state.filed(&key, "x-1", now);
+    save_fold_state(&state);
+
+    let later = now + FOLD_INTERVAL_S as i64;
+    let second = fold_pass(&scan_rows(later), &mut load_fold_state(), later);
+    assert!(
+        matches!(second.as_slice(), [FoldAction::Encounter { node, .. }] if node == "x-1"),
+        "{second:?}"
+    );
+
+    let rows = [
+        serde_json::json!({"id": "x-0", "tags": ["audience:internal"]}),
+        serde_json::json!({"id": "x-1", "tags": [failure_tag(&key)]}),
+    ];
+    assert_eq!(
+        node_tagged(&rows, &failure_tag(&key)).as_deref(),
+        Some("x-1")
+    );
+    assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
+}
