@@ -75,7 +75,7 @@ A single capped row never reaches the provider-cap actor: its lane opens only at
 A resume can outlast the 30 seconds the `watchdog` phase gets. A phase cut kills every process in the tick's group. `resume --route` stops the session before it launches the new one, so a cut in between leaves the session down. The tick therefore starts each restart in its own process group and does not wait. This holds for a reroute, a return and a signed-out session (`crates/fno-agent/src/runtime/watchdog/restart.rs`).
 
 1. The session is written to `recovery/watchdog-restart.json` first. If that write fails, nothing starts. Only one restart is open at a time.
-2. The session is read again just before the start. Each of these stops the start: a new turn, a person's turn in the last 30 minutes, a park, a halt, a node hold, a ruling. A source that cannot be read stops it too.
+2. The session is read again just before the start. A new turn stops the start, and so does a person's turn in the last 30 minutes. A park, a halt, a node hold or a ruling stops it too. So does a source that cannot be read.
 3. The next pass looks for proof. For a reroute or a return, that is the wake message in the transcript. For a signed-out session it is a new process.
 4. A start with no process and no proof is a refusal. So is a start that still runs after 15 minutes. The lead gets one mail with the command that brings the session back. The watchdog does not try that session again for 24 hours.
 

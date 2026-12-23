@@ -483,6 +483,9 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
             json!({"row_id": v.row_id, "verdict": v.verdict, "detail": detail, "outcome": outcome}),
         );
     }
+    if let (Some(id), true) = (named, pairs.is_empty()) {
+        eprintln!("no row for session {id}");
+    }
     if unnamed > 0 {
         eprintln!("{unnamed} quiet session(s) not woken: name one with --session-id UUID");
     }
