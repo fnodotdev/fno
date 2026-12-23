@@ -271,6 +271,24 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
     sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
 }
 
+/// A worker is not stranded while it holds its node. Its registry row can keep
+/// the folder it was launched in, so the join on the worktree's folder misses
+/// it, and its node carries no PR number until one is recorded.
+fn live_when_held(mut row: Row, held: impl Fn(&str) -> bool) -> Row {
+    if row.klass == STRANDED && row.node.as_deref().is_some_and(held) {
+        row.klass = LIVE.to_string();
+        row.facts.insert("live".to_string(), Value::Bool(true));
+    }
+    row
+}
+
+/// A claim that cannot be read counts as held: the sweep never acts on a guess.
+fn node_is_held(node: &str) -> bool {
+    use crate::claims::ClaimState::{Free, Stale};
+    let (state, _) = crate::claims::status(&format!("node:{node}"), None);
+    !matches!(state, Free | Stale)
+}
+
 fn sweep_over(
     worktrees: Vec<(Option<String>, String)>,
     facts: &GitFacts,
@@ -324,7 +342,7 @@ fn sweep_over(
             &age,
             remote,
         );
-        rows.push(row);
+        rows.push(live_when_held(row, node_is_held));
     }
     rows
 }

@@ -38,19 +38,24 @@ fn a_stranded_head_gets_a_local_ref_and_its_origin_gets_nothing() {
     let on_origin = || git(&origin, &["for-each-ref"]);
     let before = on_origin();
 
-    let row = classify(
-        work.to_str().unwrap(),
-        Some("side"),
-        1,
-        true,
-        Some("x-1"),
-        Some(&json!({"status": "ready"})),
-        true,
-        None,
-        true,
-        "now",
-        Some(false),
-    );
+    let judged = |held: bool| {
+        let row = classify(
+            work.to_str().unwrap(),
+            Some("side"),
+            1,
+            true,
+            Some("x-1"),
+            Some(&json!({"status": "in_progress"})),
+            true,
+            None,
+            true,
+            "now",
+            Some(false),
+        );
+        live_when_held(row, |node| node == "x-1" && held)
+    };
+    assert_eq!(judged(true).klass, LIVE);
+    let row = judged(false);
     assert_eq!(row.klass, STRANDED);
     let kept = |want_ref: &str, want_made: bool| {
         let outcome = act_on_stranded(&row);

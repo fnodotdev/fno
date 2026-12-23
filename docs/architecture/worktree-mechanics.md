@@ -204,7 +204,7 @@ Remote mirroring is removed. The old `fno.salvageRemoteMirror` opt-in armed ever
 
 ## The stranded sweep keeps work local
 
-The stranded sweep finds a worktree with commits on no remote, no live session, an open node and no PR. It pushes nothing, to any origin. A push publishes work that nobody has read. The sweep reads `refs/fno/salvage/<worktree>`. If that ref is missing or behind the head, the sweep writes it. If the ref holds other work, the ref stays and the head gets `refs/fno/salvage/<worktree>-<sha8>`. The outcome names the branch and the ref. If the sweep wrote a ref, it also writes a `stranded_sweep` event.
+The stranded sweep finds a worktree with commits on no remote, no live session, no claim on its node, an open node and no PR. It pushes nothing, to any origin. A push publishes work that nobody has read. The sweep reads `refs/fno/salvage/<worktree>`. If that ref is missing or behind the head, the sweep writes it. If the ref holds other work, the ref stays and the head gets `refs/fno/salvage/<worktree>-<sha8>`. The outcome names the branch and the ref. If the sweep wrote a ref, it also writes a `stranded_sweep` event.
 
 This has two costs. There is no off-machine copy of unfinished work that has no PR, so a lost disk loses it. To get a copy, push the branch yourself. The cleanup sweep also keeps such a worktree, because its commits are on no remote.
 
