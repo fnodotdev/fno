@@ -1068,6 +1068,10 @@ fn commit_present(p: &Paths, d: &Deps, sha: &str) -> bool {
     (d.slot_run)(&["git", "cat-file", "-e", &spec], p.repo).is_some_and(|r| r.ok)
 }
 
+fn ref_dir(p: &Paths, slot: &str) -> PathBuf {
+    p.state_dir.join(format!("ref-{slot}"))
+}
+
 /// The checkout of `sha` the gate reads the bank at: a detached worktree
 /// under the state dir, one fixed slot per leg, reused when the slot already
 /// sits at that sha. The repo the daemon runs from can sit behind the ref,
@@ -1088,7 +1092,7 @@ fn ref_checkout(
     sha: &str,
     refspec: Option<&str>,
 ) -> Option<PathBuf> {
-    let dir = p.state_dir.join(format!("ref-{slot}"));
+    let dir = ref_dir(p, slot);
     let bank = dir.join("evals").join("bank");
     let dir_str = dir.to_string_lossy().into_owned();
     let _ = std::fs::create_dir_all(&p.state_dir);
@@ -1309,11 +1313,7 @@ fn compare(
 
 /// The bank the compares read: the ref slot's copy when one exists, else the checkout's.
 fn ref_bank(p: &Paths, slot: &str) -> PathBuf {
-    let bank = p
-        .state_dir
-        .join(format!("ref-{slot}"))
-        .join("evals")
-        .join("bank");
+    let bank = ref_dir(p, slot).join("evals").join("bank");
     if bank.is_dir() {
         bank
     } else {
@@ -2350,7 +2350,7 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
             SLOT_KEY,
             &format!(
                 "evals gate: git cannot rebuild the head checkout at {}, so each head is graded with the bank in the daemon checkout. The gate tries again once an hour. The git error is in {REF_LOG} beside that folder.",
-                p.state_dir.join("ref-head").display()
+                ref_dir(p, "head").display()
             ),
         );
     } else if state.slot_paged {
