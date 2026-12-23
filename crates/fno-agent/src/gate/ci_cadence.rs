@@ -482,9 +482,13 @@ fn check_one(
             ("flake_rerun", fields)
         }
         Verdict::Real => {
-            let Some(cancelled) =
-                crate::pr_status::wait::cancel_in_flight("gh", cwd, pr, &push.sha)
-            else {
+            let Some(cancelled) = crate::pr_status::wait::cancel_in_flight(
+                "gh",
+                cwd,
+                pr,
+                &push.sha,
+                node_repo.as_deref(),
+            ) else {
                 return ("stale_red", fields);
             };
             fields.insert("cancelled".into(), json!(cancelled));

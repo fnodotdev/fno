@@ -313,11 +313,37 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     let _home = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, agents.to_str().unwrap());
     let journal = home.path().join("events.jsonl");
     let query = crate::event_store::EventQuery::of_types(&["ci_wait_cancel", "ci_cancel_intent"]);
+    let foreign = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(foreign.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let lines = cancel_in_flight(
+        "/must-not-spawn-gh",
+        foreign.path(),
+        4254,
+        "abc123",
+        Some("Docs/Repo"),
+    );
+    assert_eq!(lines, Some(Vec::new()));
+    assert!(!journal.exists());
     // Withhold: the only failed row is the aggregate and the pr-hold
     // label is live. No cancel POST, no journal row.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, false, None);
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "the hold-only red wrote no cancel row");
     // The same hold when the runs listing lags the check-runs one: the
@@ -330,7 +356,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
         false,
         Some("lag"),
     );
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
     assert!(lines.is_none(), "{lines:?}");
     // The same hold beside a failing review-coverage status: a gate, not CI.
     let dir = tempfile::tempdir().unwrap();
@@ -341,7 +367,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
         false,
         Some("coverage"),
     );
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "neither shape wrote a cancel row");
     // The body hold: the only failed row names check-pr-node-closure, a
@@ -349,14 +375,14 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // journal row - the rust-ci run still in flight keeps testing.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), "[]", false, false, Some("closure"));
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123");
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
     assert!(lines.is_none(), "{lines:?}");
     assert!(!journal.exists(), "the body-hold red wrote no cancel row");
     // A body hold beside a real failing row is a mixed red: the real row
     // survives the filter, so the head's runs cancel as before.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), "[]", false, true, Some("closure"));
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
         "{lines:?}"
@@ -367,7 +393,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // replaces.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), "[]", false, false, None);
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
         "{lines:?}"
@@ -403,7 +429,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // Admit, label absent: the aggregate red with no label cancels.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), "[]", true, false, None);
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
         "{lines:?}"
@@ -413,7 +439,7 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     // the aggregate red cancels even with the label live.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), r#"[{"name":"pr-hold"}]"#, true, true, None);
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123").unwrap();
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
     assert!(
         lines.iter().all(|l| l.contains("cancelled run 302")),
         "{lines:?}"

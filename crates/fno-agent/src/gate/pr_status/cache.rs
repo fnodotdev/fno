@@ -140,7 +140,12 @@ fn write_row(dir: &Path, key: &str, row: &Value) {
 /// foreign schema: a miss, checked before any write).
 fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
     let mut out = row.get("output").cloned().unwrap_or(Value::Null);
-    if !out.is_object() || out.as_object().unwrap().is_empty() {
+    if row
+        .pointer("/checkout_repo")
+        .and_then(Value::as_str)
+        .is_none()
+        || out.as_object().is_none_or(|out| out.is_empty())
+    {
         return None;
     }
     let exit_raw = row.get("exit");
@@ -152,6 +157,15 @@ fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
         return None;
     }
     let head_unverified = row.get("head_unverified").and_then(Value::as_bool) == Some(true);
+    if stale || head_unverified {
+        let mut stripped = json!({"output": out});
+        without_publisher_gates(&mut stripped);
+        out = stripped
+            .pointer_mut("/output")
+            .map(Value::take)
+            .unwrap_or_default();
+    }
+
     let (code, degraded) = if stale || head_unverified {
         (
             3,
@@ -407,22 +421,28 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }
-    std::process::Command::new(exe)
+    warmer_command(exe, cwd, &slug_key.replace("--", "/"), pr)
+        .process_group(0)
+        .spawn()
+        .is_ok()
+}
+
+fn warmer_command(exe: PathBuf, cwd: &Path, slug: &str, pr: u64) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command
         .args([
             "do",
             "pr",
             "status",
-            &pr.to_string(),
+            &format!("{slug}#{pr}"),
             "--refresh",
             "--no-deadline",
         ])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .is_ok()
+        .stderr(std::process::Stdio::null());
+    command
 }
 
 /// `cached_status_in`: the coalescing chokepoint. Head-keyed rows, one live
@@ -542,9 +562,11 @@ pub(crate) fn cached_status_in(
             // read, so an outage-class refusal on the key-minting read falls
             // through to the loud live read (the same answer the no-row case
             // gives). Without --refresh the degraded row rides the outage out.
-            if let Some(answer) =
-                outage_serve(refresh, newest_row(&dir, &slug_key, &pr.to_string()))
-            {
+            if let Some(answer) = outage_serve(
+                refresh,
+                newest_row(&dir, &slug_key, &pr.to_string())
+                    .filter(|row| checkout_scope_ok(cwd, &slug, row)),
+            ) {
                 return into_answer(answer, probe.calls.load(Ordering::SeqCst));
             }
             return live_through(cwd, pr, None, &slug, &dir, "", None, None);
@@ -554,7 +576,14 @@ pub(crate) fn cached_status_in(
     // ONE hold probe per read: its verdict feeds both the cache-key material
     // and the payload; the verdict resolves in process from the pulls
     // payload this read already holds.
-    let hold_state = if pr_state == "OPEN" {
+    let hold_state = if pr_state == "OPEN"
+        && git_slug(cwd).is_none_or(|local| {
+            crate::backlog::pr_link::same_repo_slug(
+                &local,
+                &slug,
+                &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+            )
+        }) {
         Some(super::seams::hold_verdict(cwd, pr, Some(&pulls)))
     } else {
         None
@@ -597,7 +626,8 @@ pub(crate) fn cached_status_in(
         .filter(|v| v.is_object());
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
-            if now_secs() - num(&row, "ts") < row_ttl(&row, true)
+            if checkout_scope_ok(cwd, &slug, &row)
+                && now_secs() - num(&row, "ts") < row_ttl(&row, true)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -789,6 +819,9 @@ pub(crate) struct CachedFacts {
 pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
     let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
     let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    if !checkout_scope_ok(cwd, &slug, &row) {
+        return None;
+    }
     let out = row.pointer("/output")?;
     let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
     let failed: Vec<String> = out["failures"]
@@ -812,9 +845,13 @@ pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<Ca
 }
 
 pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> {
-    let path = rows_newest_first(dir, slug_key, pr).into_iter().next()?;
-    let row = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&row).ok()
+    rows_newest_first(dir, slug_key, pr)
+        .into_iter()
+        .find_map(|path| {
+            let row: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            row.pointer("/checkout_repo").and_then(Value::as_str)?;
+            Some(row)
+        })
 }
 
 /// A row's head, from the payload it was written from.
@@ -830,6 +867,16 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
         None => true,
         Some(head) => row_head(row) == Some(head),
     }
+}
+
+fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
+    let Some(minted) = row.pointer("/checkout_repo").and_then(Value::as_str) else {
+        return false;
+    };
+    let local = git_slug(cwd).unwrap_or_default();
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    let same = |a: &str, b: &str| crate::backlog::pr_link::same_repo_slug(a, b, &aliases);
+    same(minted, slug) || same(minted, &local)
 }
 
 /// A row answers only when it was minted under the freeze store this
@@ -949,7 +996,7 @@ fn fresh_serve<P: GhProbe>(
     if !serve_head_ok(&row, require_head) {
         return None;
     }
-    if !freeze_store_ok(&row) {
+    if !freeze_store_ok(&row) || !checkout_scope_ok(cwd, slug, &row) {
         return None;
     }
     if !architecture_fresh(cwd, pr, &row) {
@@ -994,6 +1041,7 @@ fn aged_serve(
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
         || !freeze_store_ok(&row)
+        || !checkout_scope_ok(cwd, &slug_key.replace("--", "/"), &row)
     {
         return None;
     }
@@ -1201,6 +1249,7 @@ fn live_through(
             "ts": now_secs(),
             "exit": code,
             "output": out,
+            "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
             "architect": {"repo": repo, "material": material},
         });

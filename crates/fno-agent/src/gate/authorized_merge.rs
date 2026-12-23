@@ -2898,7 +2898,7 @@ impl Probes for RealProbes {
             "gh {}",
             args.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
         ));
-        if let Some(answer) = crate::gate::gh_files_cache::answer(args) {
+        if let Some(answer) = crate::gate::gh_files_cache::answer(cwd, args) {
             return Ok(answer);
         }
         if let [command, view, number, json_flag, fields] = args {
@@ -2911,7 +2911,7 @@ impl Probes for RealProbes {
                 )?;
                 let value = super::merge_reads::labels(&body).map_err(|error| error.to_string())?;
                 let answer = (true, value.to_string());
-                crate::gate::gh_files_cache::remember(args, answer.clone());
+                crate::gate::gh_files_cache::remember(cwd, args, answer.clone());
                 return Ok(answer);
             }
         }
@@ -2921,7 +2921,7 @@ impl Probes for RealProbes {
         // nothing; the reviews read never memoizes.
         if let Some(answer) = super::merge_reads::files(cwd, args) {
             let answer = (true, answer.map_err(|error| error.to_string())?);
-            crate::gate::gh_files_cache::remember(args, answer.clone());
+            crate::gate::gh_files_cache::remember(cwd, args, answer.clone());
             return Ok(answer);
         }
         // The decide path is polled, so its plain-GET reads ride the ETag
@@ -2964,7 +2964,7 @@ impl Probes for RealProbes {
             text.push_str(&String::from_utf8_lossy(&out.stderr));
         }
         let answer = (out.status.success(), text);
-        crate::gate::gh_files_cache::remember(args, answer.clone());
+        crate::gate::gh_files_cache::remember(cwd, args, answer.clone());
         Ok(answer)
     }
     fn merge_queue(

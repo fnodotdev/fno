@@ -5,18 +5,19 @@
 //! paint comment-only probe, the third overlap context, the evals gate),
 //! and the decide+effect double pass repeated the set. The gate pins the
 //! head and refuses on head change, so within one gate process the files
-//! answer for a PR is stable; the memo keys on the full argv, so each
+//! answer for a PR is stable; the memo keys on the checkout and full argv, so each
 //! projection shape answers from the same fetch. The reviews read is
 //! deliberately NOT cached: new reviews can land mid-decide.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 type Answer = Arc<(bool, String)>;
 
-fn memo() -> &'static Mutex<HashMap<Vec<String>, Answer>> {
-    static MEMO: OnceLock<Mutex<HashMap<Vec<String>, Answer>>> = OnceLock::new();
+fn memo() -> &'static Mutex<HashMap<(PathBuf, Vec<String>), Answer>> {
+    static MEMO: OnceLock<Mutex<HashMap<(PathBuf, Vec<String>), Answer>>> = OnceLock::new();
     MEMO.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -75,33 +76,33 @@ impl Drop for Window {
         memo()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|key, _| !(view_key(key) && key.get(2) == Some(&self.0)));
+            .retain(|(_, key), _| !(view_key(key) && key.get(2) == Some(&self.0)));
     }
 }
 
 /// The memoized answer for one files argv, or None when the argv is not a
 /// pulls/<n>/files read (the caller runs gh as today).
-pub(crate) fn answer(args: &[String]) -> Option<(bool, String)> {
+pub(crate) fn answer(cwd: &Path, args: &[String]) -> Option<(bool, String)> {
     if !keyed(args) {
         return None;
     }
     memo()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&args.to_vec())
+        .get(&(cwd.to_path_buf(), args.to_vec()))
         .map(|a| (a.0, a.1.clone()))
 }
 
 /// Store one files answer. A failed read stores nothing, so the next
 /// projection retries the network as today.
-pub(crate) fn remember(args: &[String], value: (bool, String)) {
+pub(crate) fn remember(cwd: &Path, args: &[String], value: (bool, String)) {
     if !keyed(args) || !value.0 {
         return;
     }
     memo()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(args.to_vec(), Arc::new(value));
+        .insert((cwd.to_path_buf(), args.to_vec()), Arc::new(value));
 }
 
 #[cfg(test)]
