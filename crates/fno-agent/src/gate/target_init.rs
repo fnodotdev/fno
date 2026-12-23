@@ -10,10 +10,9 @@
 //! (the orienter is now the one implementation). The
 //! review-capability, dispatch-hold, and containment preflights are NOT
 //! ported: when a node resolves they stay unset-stamped, so the helper's own
-//! `fno do target check-*` gate calls (the one Python implementation) refuse
-//! fail-closed in the same order; a free-text run resolves no node, every
-//! one of those gates is a no-op for it, and `FNO_TARGET_INIT_GATED=1` says
-//! so. The orientation report is ported here (the
+//! `fno do target check-*` gate calls run in the same order. A hold prints
+//! and proceeds. A free-text run resolves no node, every one of those gates
+//! is a no-op for it, and `FNO_TARGET_INIT_GATED=1` says so. The orientation report is ported here (the
 //! `_print_orientation_report` post-step) because the golden scenarios print
 //! it after a stub helper succeeded, where no bash hook could carry it.
 
@@ -291,9 +290,10 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     // dispatch-hold, and containment gates stay PYTHON-owned: when a node
     // resolves, FNO_TARGET_INIT_GATED stays unset so the helper's own gate
     // calls (`fno do target check-review-gate`, `check-dispatch-hold`,
-    // `check-contained`) refuse fail-closed in the same order; a free-text
-    // run resolves no node, every one of those gates is a no-op for it, and
-    // the stamp says so - byte-matching the Python env contract.
+    // `check-contained`) run in the same order. A hold only prints there: it
+    // binds the merge gate. A free-text run resolves no node, every one of
+    // those gates is a no-op for it, and the stamp says so - byte-matching
+    // the Python env contract.
     let dispatch_node = resolve_dispatch_node(
         args.input.as_deref(),
         args.plan_path.as_deref(),
