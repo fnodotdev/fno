@@ -103,3 +103,35 @@ fn asks_rows() {
             ["repeated asks: unmeasured (the opencode transcript carries no end-of-turn assistant rows)"]
         );
 }
+
+#[test]
+fn only_a_sentence_that_waits_on_the_user_is_a_waiting_ask() {
+    // Reports taken from lead replies. Each one used to read as an ask.
+    for report in [
+        "The daemon's CPU use is well down, but still over your goals.",
+        "Your goals are 0.40 and 0.20, so it's close.",
+        "It's much lower than this morning, but not reliably under your goals.",
+        "A sandboxed worker can fake a merge approval, one of your decisions and a finished review.",
+        "If another Mac needs your approval, fno will name the Mac you approved on.",
+        "Nothing here needs you.",
+        "Nothing is overdue and nothing new waits on you.",
+        "None of this waits on you.",
+    ] {
+        assert!(waiting_asks_in(report).is_empty(), "{report}");
+    }
+    for ask in [
+        "I need your yes to merge PR 1612.",
+        "The release is ready for your go.",
+        "PR 1612 needs your go-ahead.",
+        "If you want it tonight, PR 1612 needs your approval.",
+        "Once I have your go, I merge it.",
+        "Nothing merges without your approval.",
+        "Nothing has changed, and I'm still waiting on your choice.",
+        "Both PRs are finished and parked on your decisions.",
+        "All five of your decisions are still open.",
+        "**Your decisions**",
+    ] {
+        assert_eq!(waiting_asks_in(ask).len(), 1, "{ask}");
+    }
+    assert!(asks_in("Your goals are 0.40 and 0.20, so it's close.").is_empty());
+}
