@@ -60,6 +60,8 @@ After a main merge, every open PR with older CI is stale. A stale PR can prove i
 
 `fno do pr status` uses the same preview decision. Its CI verdict remains separate from `ready`: pending or unknown CI never becomes a false green. The warning list is present beside both allowed and blocked outcomes. These process demotions need no setting.
 
+The preview's merge result can rest on commits the repo already holds. A base that the same process fetched in the last two minutes is used again. A head commit that is already local is not fetched. The merge fetches the base and the head every time.
+
 The raw merge hook and operator hold-check use the native dispatch-hold reader. Missing looks, review coverage and registered reviews do not disarm GitHub's queue. The arm itself holds on an unfinished review, so such a PR never enters the queue through fno. An explicit user decline still vetoes and disarms only its named head. An open look question with screens that names the PR in its title holds the merge until the user answers it. The raw hook retains its separate merge-consent and lineage checks. It no longer requires a completed external-review artifact as a permission factor.
 
 ## The review hold
@@ -86,6 +88,20 @@ A worker that ran `--no-merge` cannot merge its own PR. Its lead merges that PR 
 A spawn brief that says who merges makes the worker pass that flag, because the worker must not merge. A `flag-no-merge` stamp on a lead-merged PR is then the common shape, and the stamp is true.
 
 An unattributed manifest names no session. Init writes `harness_session_id: null` for a session it cannot prove. Such a refusal cannot be scoped, so it binds every caller and fails closed. The durable-grant lane merges for a parked worker. It keeps the refusal through its node-keyed fold, which no session scopes. Against an attributed refusal, a caller with no session id reads as no session, and the refusal does not bind it.
+
+## The trust store
+
+Every worker can write `db/`, so a merge grant, a PR link or a user ruling found only there can be forged. The command that makes one of these rows also records it in `~/.fno/trust/trust.db`. No worker is granted that folder. The operating system refuses the write, so a sandboxed worker cannot add a row. <!-- doc-claims-ok: refused writes measured with codex sandbox 0.179.0 -->
+
+- A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
+- The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
+- A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
+- A worker can write a question page and an answer row. A program that replays one closes the question and records no trusted ruling. `fno inbox outstanding clear --unproven` marks the replay.
+- `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
+
+No gate reads the store yet.
+
+The store protects a gate that runs outside the sandbox: the daemon, a lead or the user. It does not stop a worker that has no sandbox. It does not stop a sandboxed worker that runs the merge command itself, because that worker controls its own process.
 
 ## The head-scoped user merge grant
 

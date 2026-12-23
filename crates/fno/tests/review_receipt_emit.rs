@@ -111,6 +111,21 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// The review rows in the trust store: type, head and session.
+    fn trusted(&self) -> Vec<(String, String, String)> {
+        let store = self.root.join("state/trust/trust.db");
+        let conn = rusqlite::Connection::open(store).unwrap();
+        let mut rows = conn
+            .prepare("SELECT type, head_sha, session_id FROM reviews ORDER BY type")
+            .unwrap();
+        let rows = rows
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+}
+
 fn rig() -> Rig {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().canonicalize().unwrap();
@@ -187,6 +202,13 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let second = rig.commit("c.txt", "three\n");
     refused(&rig.emit(&second, "feature/x"), "no receipt for this head");
     assert_eq!(rig.rows(), 1, "a new commit voids the old receipt");
+
+    let row = |kind: &str| (kind.to_string(), first.clone(), "s-test".to_string());
+    assert_eq!(
+        rig.trusted(),
+        [row("review_attestation"), row("review_receipt")],
+        "both rows land in the trust store, and no refused emit does"
+    );
 }
 
 #[test]

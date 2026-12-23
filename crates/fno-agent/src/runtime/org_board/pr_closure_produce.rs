@@ -444,6 +444,7 @@ pub(crate) fn leg_bind(payload: &serde_json::Value) -> (i32, String, String) {
     if bound.outcome == "bound" {
         for id in bound.bound_ids() {
             stamp_ship_on_link(&path, &id);
+            crate::trust_store::record_pr_link(&id, url);
         }
     }
     bind_envelope(&bound, &matched)

@@ -891,6 +891,75 @@ fn canonical_root_of(probe: RepoProbe) -> Option<Option<PathBuf>> {
     }
 }
 
+/// The origin url as the repo's own config file spells it, read with no git
+/// process. `None` sends the caller to its git read, and that covers every
+/// layout where git could answer differently: a moved discovery or config, an
+/// include, an `insteadOf` rewrite, worktree config, a second url, or a value
+/// that needs unquoting. A system config in an unusual place is not seen.
+pub(crate) fn configured_origin_url(cwd: &Path) -> Option<String> {
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("GIT_CONFIG")) {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| home.join(".config"), PathBuf::from);
+    origin_url_from_files(
+        &canonical_root_from_markers(cwd)??,
+        &[
+            home.join(".gitconfig"),
+            xdg.join("git/config"),
+            PathBuf::from("/etc/gitconfig"),
+            PathBuf::from("/usr/local/etc/gitconfig"),
+            PathBuf::from("/opt/homebrew/etc/gitconfig"),
+        ],
+    )
+}
+
+/// `shared` are the config files every repo reads: one that rewrites urls or
+/// includes another file leaves the answer to git.
+fn origin_url_from_files(root: &Path, shared: &[PathBuf]) -> Option<String> {
+    let url = sole_origin_url(&std::fs::read_to_string(root.join(".git/config")).ok()?)?;
+    let plain = |file: &PathBuf| match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let text = text.to_lowercase();
+            !text.contains("insteadof") && !text.contains("[include")
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    shared.iter().all(plain).then_some(url)
+}
+
+fn sole_origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    let mut url: Option<&str> = None;
+    for line in config.lines().map(str::trim) {
+        let lower = line.to_ascii_lowercase();
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+            let odd_origin = !in_origin && lower.starts_with("[remote") && lower.contains("origin");
+            if odd_origin || lower.starts_with("[include") || lower.starts_with("[url") {
+                return None;
+            }
+            continue;
+        }
+        if line.ends_with('\\') || lower.starts_with("worktreeconfig") {
+            return None;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_origin) else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            let value = value.trim();
+            if url.is_some() || value.is_empty() || value.contains(['"', '\\', '#', ';']) {
+                return None;
+            }
+            url = Some(value);
+        }
+    }
+    url.map(str::to_string)
+}
+
 /// The work tree root containing `cwd`, `None` outside any work tree. Markers
 /// first; git only when they cannot settle it.
 pub fn worktree_toplevel(cwd: &Path) -> Option<PathBuf> {

@@ -297,6 +297,42 @@ fn markers_resolve_main_and_linked_worktree_without_spawning_git() {
 }
 
 #[test]
+fn an_origin_url_reads_from_the_config_or_is_left_to_git() {
+    let root = tmp("origin-url");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let shared = root.join("shared");
+    let read = |config: &str| {
+        std::fs::write(root.join(".git/config"), config).unwrap();
+        origin_url_from_files(&root, &[shared.clone()])
+    };
+    let plain = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = git@github.com:o/r.git\n\
+                 \tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"x\"]\n\tremote = origin\n";
+    let url = Some("git@github.com:o/r.git".to_string());
+    assert_eq!(read(plain), url, "no shared config file");
+    std::fs::write(&shared, "[user]\n\tname = n\n").unwrap();
+    assert_eq!(read(plain), url);
+
+    for git_answers in [
+        "[remote \"upstream\"]\n\turl = u\n".to_string(),
+        format!("{plain}[include]\n\tpath = other\n"),
+        format!("{plain}[includeIf \"gitdir:/x\"]\n\tpath = other\n"),
+        format!("{plain}[url \"m:\"]\n\tinsteadOf = git@github.com:\n"),
+        format!("{plain}[extensions]\n\tworktreeConfig = true\n"),
+        format!("{plain}[remote \"origin\"]\n\turl = second\n"),
+        format!("{plain}[remote.origin]\n\turl = second\n"),
+        "[remote \"origin\"]\n\turl = \"quoted\"\n".to_string(),
+        "[remote \"origin\"]\n\turl = u # note\n".to_string(),
+    ] {
+        assert_eq!(read(&git_answers), None, "{git_answers}");
+    }
+    for rewrite in ["[url \"m:\"]\n\tinsteadOf = g\n", "[include]\n\tpath = p\n"] {
+        std::fs::write(&shared, rewrite).unwrap();
+        assert_eq!(read(plain), None, "{rewrite}");
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
 fn canonical_repo_root_memoizes_one_resolve_per_cwd_per_ttl_window() {
     // The fork-storm contract: repeated asks for one cwd resolve once.
     // Negative answers cache the same way, so a non-repo cwd stops

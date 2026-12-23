@@ -12,9 +12,10 @@
 //! - `check-review-gate`: 0 clear, 9 refused (the Python command restamped the
 //!   door's exit 2 to the shell callers' REVIEW_GATE_REFUSED = 9), anything
 //!   else reads as a BROKEN gate and proceeds.
-//! - `check-contained` / `check-dispatch-hold`: the same 0/9/broken shape; an
-//!   unreachable store prints the DID-NOT-RUN line and proceeds (fail-open),
-//!   an unreadable hold world refuses.
+//! - `check-contained`: the same 0/9/broken shape; an unreachable store prints
+//!   the DID-NOT-RUN line and proceeds (fail-open).
+//! - `check-dispatch-hold`: prints a hold and exits 0, because a hold binds the
+//!   merge gate; 9 only when the graph is unreadable.
 //! - `resolve-owned-identity`: a resolver, never a gate - always 0, six
 //!   `KEY=value` lines.
 //! - `resolve-model`: the resolved model on stdout, nothing (exit 0) when the
@@ -579,73 +580,15 @@ fn check_dispatch_hold_run(args: &[String]) -> i32 {
             return 0;
         }
     };
-    // A hold is a footnote-graph-resident concept: under an external tracker
-    // backend the graph is not the delivery record of truth, so there is no
-    // plan hold to enforce here (Python checked after resolution; the exit is
-    // the same 0 either way, and an unreadable store still refuses above).
-    if crate::graph_get::external_backend_selected() {
-        return 0;
-    }
-    let Some(node) = resolve_dispatch_node(input.as_deref(), plan.as_deref(), &entries) else {
-        return 0;
-    };
-    let node_id = node
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or(input.as_deref().unwrap_or("unknown"))
-        .to_string();
-    // The hold verdict is one native op already (authorized-merge
-    // hold-verdict): the Python ladder wrapper was transport over it.
-    let graph = crate::graph_get::default_graph_path();
-    let payload = serde_json::json!({
-        "op": "hold-verdict",
-        "node": node_id,
-        "graph": graph.to_string_lossy(),
-    });
-    let receipt = door_json("authorized-merge", &[], &payload);
-    let Some(receipt) = receipt else {
-        eprintln!(
-            "fno do target: dispatch-hold-invalid:{node_id}: hold verdict read failed; \
-             refusing to assume unheld. Nothing was claimed."
-        );
-        return REVIEW_GATE_REFUSED;
-    };
-    if receipt.get("outcome").and_then(|v| v.as_str()) == Some("absent") {
-        return 0;
-    }
-    let field = |k: &str| {
-        receipt
-            .get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    if receipt.get("outcome").and_then(|v| v.as_str()) != Some("held") {
-        let detail = field("detail");
-        eprintln!(
-            "fno do target: dispatch-hold-invalid:{node_id}: {detail}. The plan cannot prove \
-             that dispatch is unheld; fix or remove the declaration, then retry. \
-             Nothing was claimed."
-        );
-        return REVIEW_GATE_REFUSED;
-    }
-    let owner = field("owner");
-    let reason = field("reason");
-    let set_by = field("set_by");
-    let release_when = field("release_when");
-    let review_on = field("review_on");
-    let exempt = field("exempt");
-    eprintln!(
-        "fno do target: dispatch held by plan {owner}\n  reason: {reason}\n  set_by: {set_by}\n  \
-         release_when: {release_when}\n  review_on: {review_on}\n{}\
-         Remove dispatch_hold only after the release condition is confirmed. Nothing was claimed.",
-        if exempt.is_empty() {
-            String::new()
-        } else {
-            format!("  exempt: {exempt}\n")
-        }
+    let node = resolve_dispatch_node(input.as_deref(), plan.as_deref(), &entries);
+    // A hold binds the merge gate, so init prints it and proceeds. Refusing
+    // here stopped a worker that `start` had already let through.
+    crate::target_start::note_merge_hold(
+        "fno do target init",
+        node.as_ref(),
+        Some(entries.as_slice()),
     );
-    REVIEW_GATE_REFUSED
+    0
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -356,6 +356,19 @@ fn a_refused_mail_falls_back_to_the_resume() {
             ..Default::default()
         },
     );
+    // A lead owns several live node claims at once; its watch still reads.
+    let second = crate::claims::acquire(
+        "node:x-legacy-two",
+        "target-session:s-legacy",
+        crate::claims::AcquireOpts {
+            pid: Some(std::process::id()),
+            identity: Some(("s-legacy".into(), "claude".into())),
+            root: None,
+            events_dir: Some(temp.path().join("claim-events")),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(second, crate::claims::AcquireOutcome::Acquired(_)));
     let legacy_claims =
         crate::watch_expiry::current_node_claims(&home, &["s-legacy"].into()).unwrap();
     let legacy_owner = legacy_claims.get("s-legacy").cloned().unwrap();
@@ -599,7 +612,17 @@ fn a_refused_mail_falls_back_to_the_resume() {
         acquired,
         crate::claims::AcquireOutcome::Acquired(_)
     ));
-    assert_eq!(legacy_owner, Ok(Some("x-legacy".into())));
+    assert_eq!(
+        legacy_owner,
+        vec!["x-legacy".to_string(), "x-legacy-two".to_string()]
+    );
+    assert_eq!(
+        crate::watch_expiry::claimed_node(&legacy_owner, ""),
+        Err(crate::watch_expiry::AmbiguousClaims(vec![
+            "x-legacy".into(),
+            "x-legacy-two".into()
+        ]))
+    );
     assert!(
         registry_error.is_err(),
         "registry read failure must surface"

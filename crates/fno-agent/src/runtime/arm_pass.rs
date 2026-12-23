@@ -266,6 +266,9 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
+        // The idle alarm fires at two hours, and finished sessions hold their
+        // memory until they retire.
+        "pr_idle" | "retirement_sweep" => 120 * MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
         _ => return None,
     };
@@ -576,8 +579,10 @@ mod tests {
             ("attention_arm", 30, 60),
             ("question_stamp", 1, 60),
             ("question_judge", 3_600, 3_600),
+            ("pr_idle", 900, 7_200),
+            ("retirement_sweep", 300, 7_200),
             // Nobody waits on this one, so its share alone sets the gap.
-            ("retirement_sweep", 180, 500_000),
+            ("worktree_sweep", 600, 500_000),
         ] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(interval), 500_000_000_000, 0.001),

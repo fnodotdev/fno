@@ -856,6 +856,12 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
         }
         Err(DecideRefusal::UnattributedAuthority) => return decide_unattributed_refusal(),
     };
+    if let Some(refusal) =
+        crate::trust_store::ruling_refusal(provenance.authority_source.as_deref())
+    {
+        eprintln!("decide: refused. {refusal}. Nothing was recorded.");
+        return 3;
+    }
     // The role lane is a lead's ruling inside its own scope, and gates read
     // it (the visual gate clears on a role row). An agent session must hold
     // a live team that covers the subject; a caller with no identity and no
@@ -1392,6 +1398,7 @@ Do NOT re-run decide; that records it twice.",
         &crate::backlog::api::Store::new(&graph_path),
         envelope.clone(),
     );
+    crate::trust_store::record_ruling(&envelope);
     let (node_id, why) = if let Err(e) = &db_result {
         eprintln!(
             "decide: recorded {}, but the graph store refused the ruling: {}. {GRAPH_RETRY}.",

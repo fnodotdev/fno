@@ -329,13 +329,14 @@ fn startable_now(row: &Value) -> bool {
         .unwrap_or_default()
         .pr_number
         .is_some_and(|v| !v.is_null());
-    matches!(s_str(row, "status"), Some("ready" | "next"))
-        && s_str(row, "type") != Some("epic")
+    s_str(row, "type") != Some("epic")
         && !worked
         && matches!(
             crate::backlog_ready::dispatch_hold(row),
             crate::backlog_ready::HoldState::Absent
         )
+        // Asked last: it can open the plan file.
+        && matches!(crate::graph_store::live_status(row), Some("ready" | "next"))
 }
 
 /// The node and then its ancestors, nearest first. A parent cycle ends the walk.

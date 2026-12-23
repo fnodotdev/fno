@@ -2510,6 +2510,22 @@ impl crate::pr_status_facts::GhProbe for RunGhProbe<'_> {
     }
 }
 
+/// The merge-result probe over real git. The merge passes `Live`; only the
+/// preview lane may pass `Reuse`.
+fn merge_result_with(
+    cwd: &Path,
+    facts: &PrFacts,
+    reads: crate::gate_probes::RefReads,
+) -> ProbeOutcome {
+    let _step = step_timer::step("merge_result");
+    let run = |args: &[&str], dir: &Path| {
+        let mut cmd = Command::new(args[0]);
+        cmd.args(&args[1..]).current_dir(dir);
+        crate::gate_probes::run_probe(cmd)
+    };
+    crate::gate_probes::merge_result(cwd, facts, reads, &run)
+}
+
 impl Probes for RealProbes {
     fn architect_evidence(
         &self,
@@ -2661,13 +2677,7 @@ impl Probes for RealProbes {
     }
 
     fn merge_result(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
-        let _step = step_timer::step("merge_result");
-        let run = |args: &[&str], dir: &Path| {
-            let mut cmd = Command::new(args[0]);
-            cmd.args(&args[1..]).current_dir(dir);
-            crate::gate_probes::run_probe(cmd)
-        };
-        crate::gate_probes::merge_result(cwd, facts, &run)
+        merge_result_with(cwd, facts, crate::gate_probes::RefReads::Live)
     }
 
     fn ci_base(&self, cwd: &Path, facts: &PrFacts, merge_clean: bool) -> ProbeOutcome {

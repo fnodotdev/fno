@@ -1,8 +1,8 @@
 //! The settle arm (US6b+c of the loop-check idle design, every harness): the
 //! fno-agent daemon is the watcher for a parked `<watching>` idle. loop-check
 //! registers the watch (the idle event IS the registration), and this arm
-//! polls the PR cheaply - the coalescing status cache, no model turns - and
-//! wakes the owning session on CI settle through that harness's own lane:
+//! polls the PR cheaply - a fresh cached row, else CI alone, no model turns -
+//! and wakes the owning session on CI settle through that harness's own lane:
 //! codex keeps the `turn/start` socket inject the codex waker introduced,
 //! every other harness rides the mail lane whose durable queue is the
 //! routability floor.
@@ -13,8 +13,8 @@
 //! harness.
 //!
 //! Wake trigger rules:
-//! - blocker "ci": wake when the coalescing status read answers
-//!   settled: true (green or red; the session re-evaluates either way).
+//! - blocker "ci": wake when the CI read answers settled: true (green or red;
+//!   the session re-evaluates either way).
 //! - codex watches: drop the watch when the thread leaves the loaded roster
 //!   (a successful discovery that no longer lists the thread is definitive).
 //!   Other harnesses have no roster read; their lane's durable floor and the
@@ -27,9 +27,9 @@
 //! is the settle arm for every parkable harness.
 
 use crate::harness::{AsHarness, Harness};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -41,10 +41,17 @@ mod salvage_prune;
 mod settle_rows;
 mod stall;
 
-/// Poll cadence. One coalesced status read per ci watch per tick: the cache
-/// serves one live gh read per TTL across the whole fleet, so N watchers on
-/// one PR cost one network read.
+/// Poll cadence, and the reads one ci watch costs per tick: none on a fresh
+/// status row, else one conditional read while a check still runs.
 const INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a running check may answer for its PR before CI is read again in
+/// full. It bounds what the checks of one head cannot show: a push that moved
+/// the head, and a running check the verdict does not count.
+const CI_READ_MAX: Duration = Duration::from_secs(180);
+
+/// The head and time of the last CI read that found a PR unsettled.
+type Unsettled = Mutex<HashMap<(String, u64), (String, Instant)>>;
 
 /// Settle wakes stand down this close to expiry: the timeout wake owns the
 /// boundary, and the grace keeps the two arms' evidence reads from
@@ -141,6 +148,43 @@ pub(crate) struct PollAnswer {
     verdict: String,
 }
 
+/// One poll. `running` asks whether a check still runs at a head, `read` reads
+/// CI in full. A PR with a running check is not settled, so `read` is spared
+/// until the checks finish or [`CI_READ_MAX`] passes. None when `read` got no
+/// answer.
+fn poll_ci(
+    unsettled: &Unsettled,
+    slug: &str,
+    pr: u64,
+    running: impl FnOnce(&str) -> Option<bool>,
+    read: impl FnOnce() -> Option<crate::pr_status::cache::CiRead>,
+) -> Option<PollAnswer> {
+    let key = (slug.to_string(), pr);
+    let held = || unsettled.lock().unwrap_or_else(|e| e.into_inner());
+    let head = held()
+        .get(&key)
+        .filter(|(_, at)| at.elapsed() < CI_READ_MAX)
+        .map(|(head, _)| head.clone());
+    if head.is_some_and(|head| running(&head) == Some(true)) {
+        return Some(PollAnswer {
+            settled: false,
+            verdict: "pending".to_string(),
+        });
+    }
+    let ci = read()?;
+    let mut held = held();
+    held.retain(|_, (_, at)| at.elapsed() < CI_READ_MAX);
+    if ci.settled {
+        held.remove(&key);
+    } else {
+        held.insert(key, (ci.head, Instant::now()));
+    }
+    Some(PollAnswer {
+        settled: ci.settled,
+        verdict: ci.verdict,
+    })
+}
+
 /// One settled delivery: the lane that took it and whether it landed live
 /// (`delivered=false` with a lane that queues durably is still terminal - the
 /// message reaches the session at its next turn).
@@ -176,7 +220,7 @@ pub(crate) fn run_pass_with(
         watch.watch.blocker == "ci" && watch.harness.as_harness() != Harness::Claude
     };
     // One claim read per pass, the expiry arm's eligibility map: session ->
-    // its single live node claim (or the error that says unreadable).
+    // its live node claims.
     let claims = watch_expiry::current_node_claims(
         home,
         &watches
@@ -235,15 +279,10 @@ pub(crate) fn run_pass_with(
         let claim = claims
             .get(&w.session_id)
             .or_else(|| claims.get(watch.codex_thread_id.as_deref().unwrap_or("")))
-            .cloned()
-            .unwrap_or(Ok(None));
-        let node = match claim {
-            Ok(Some(node)) => node,
-            _ => continue,
-        };
-        if !w.node.is_empty() && node != w.node {
+            .map_or(Ok(None), |owned| watch_expiry::claimed_node(owned, &w.node));
+        let Ok(Some(_)) = claim else {
             continue;
-        }
+        };
         let Some(pr) = w.pr else {
             continue;
         };
@@ -350,7 +389,7 @@ fn deliver_settle(watch: &SettleWatch, text: &str) -> Delivered {
     }
 }
 
-/// Production closures: the loaded-roster read, the coalesced status poll,
+/// Production closures: the loaded-roster read, the CI poll,
 /// and the per-harness settle delivery.
 pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
     let settled = run_pass_with(
@@ -364,22 +403,32 @@ pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
                 std::path::Path::new(cwd),
                 pr,
             );
-            let (_code, out, _, _) = crate::pr_status::cache::cached_status_in(
-                cwd,
+            let cwd = std::path::Path::new(cwd);
+            let slug = node_repo
+                .filter(|repo| !repo.is_empty())
+                .or_else(|| crate::pr_status::cache::git_slug(cwd))
+                .ok_or("no repo slug")?;
+            if let Some((_, row, _, _)) =
+                crate::pr_status::cache::fresh_tick(cwd, pr, None, Some(&slug))
+            {
+                return Ok(PollAnswer {
+                    settled: row.get("settled").and_then(Value::as_bool) == Some(true),
+                    verdict: row
+                        .get("verdict")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                });
+            }
+            static UNSETTLED: OnceLock<Unsettled> = OnceLock::new();
+            poll_ci(
+                UNSETTLED.get_or_init(Default::default),
+                &slug,
                 pr,
-                false,
-                None,
-                true,
-                node_repo.as_deref(),
-            );
-            Ok(PollAnswer {
-                settled: out.get("settled").and_then(Value::as_bool) == Some(true),
-                verdict: out
-                    .get("verdict")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
-            })
+                |head| crate::pr_status::cache::checks_running(cwd, &slug, head),
+                || crate::pr_status::cache::ci_read(cwd, &slug, pr, None),
+            )
+            .ok_or_else(|| "GitHub did not answer".to_string())
         },
         &deliver_settle,
         &crate::events::EventEmitter::new(crate::daemon::global_events_path(home), "daemon"),
