@@ -201,22 +201,6 @@ fn marker_write_read_round_trip_is_atomic_and_trimmed() {
 }
 
 #[test]
-fn file_eq_compares_bytes_not_metadata() {
-    let tmp = std::env::temp_dir().join(format!("fno-du-fileeq-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let a = tmp.join("a");
-    let b = tmp.join("b");
-    std::fs::write(&a, b"same bytes").unwrap();
-    std::fs::write(&b, b"same bytes").unwrap();
-    assert!(file_eq(&a, &b));
-    std::fs::write(&b, b"other bytes").unwrap();
-    assert!(!file_eq(&a, &b));
-    assert!(!file_eq(&a, &tmp.join("missing")));
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn component_lines_extract_only_non_fresh_rows() {
     let report: Value = serde_json::json!({
         "converged": false,
@@ -555,30 +539,54 @@ fn the_check_readback_skips_a_corrupt_row_after_the_install() {
 }
 
 #[test]
-fn last_green_is_the_newest_rev_carrying_the_published_crates_rev() {
+fn the_plugin_stages_from_the_build_of_the_binary_left_installed() {
+    let _g = crate::model_catalog::state_env_lock();
     let tmp = tempfile::tempdir().unwrap();
+    let prior = std::env::var_os("FNO_STATE_DIR");
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
     let repo = tmp.path().join("r");
+    let source = repo.join("cli");
     git_ok(
         tmp.path(),
         &["init", "-q", "-b", "main", &repo.to_string_lossy()],
     );
     std::fs::create_dir_all(repo.join("crates")).unwrap();
-    let mut revs = Vec::new();
-    // Crates change, python-only, crates change, python-only.
-    for (n, file) in ["crates/a", "cli", "crates/a", "cli"].iter().enumerate() {
-        std::fs::write(repo.join(file), n.to_string()).unwrap();
+    std::fs::create_dir_all(&source).unwrap();
+    let commit = |file: &str, text: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
         git_ok(&repo, &["add", "-A"]);
-        git_ok(&repo, &["commit", "-q", "-m", &format!("c{n}")]);
-        revs.push(git_ok(&repo, &["rev-parse", "HEAD"]));
+        git_ok(&repo, &["commit", "-q", "-m", text]);
+        git_ok(&repo, &["rev-parse", "HEAD"])
+    };
+    let older_build = commit("crates/a", "older build");
+    let skill_after_it = commit("cli/skill", "for the older build");
+    let newer_build = commit("crates/a", "newer build");
+    let tip = commit("cli/skill", "for the newer build");
+    let trailing = plugin_source(&source, false, &older_build);
+    let level = plugin_source(&source, false, &newer_build);
+    let built_here = plugin_source(&source, true, &older_build);
+    let foreign = plugin_source(&source, false, "0123456789abcdef");
+    match prior {
+        Some(v) => std::env::set_var("FNO_STATE_DIR", v),
+        None => std::env::remove_var("FNO_STATE_DIR"),
     }
-    // CI published only the older crates rev: the python-only rev after it
-    // shares those bins and is the newest that does.
-    assert_eq!(last_green_rev(&repo, &revs[0]).unwrap(), revs[1]);
-    // The tip's own crates rev published: the tip is the last green.
-    assert_eq!(last_green_rev(&repo, &revs[2]).unwrap(), revs[3]);
-    // A published rev off this line is named, never guessed.
-    let err = last_green_rev(&repo, "0123456789abcdef").unwrap_err();
-    assert!(err.contains("0123456789ab"), "{err}");
+
+    // The fallback installed the older build. The skill-only commit after it
+    // runs on the same bins, so the stage takes that commit, not the tip.
+    let trailing = trailing.unwrap();
+    assert_eq!(git_ok(&trailing, &["rev-parse", "HEAD"]), skill_after_it);
+    assert_eq!(
+        std::fs::read_to_string(trailing.join("skill")).unwrap(),
+        "for the older build"
+    );
+    // The developer's checkout never moves.
+    assert_eq!(git_ok(&repo, &["rev-parse", "HEAD"]), tip);
+    // A binary with the source's crates/ rev, or one built from the source,
+    // takes the source itself.
+    assert_eq!(level.unwrap(), source);
+    assert_eq!(built_here.unwrap(), source);
+    // A commit this checkout does not hold has no plugin source.
+    assert!(foreign.is_err());
 }
 
 #[test]
