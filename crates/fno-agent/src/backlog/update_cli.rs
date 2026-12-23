@@ -1267,6 +1267,12 @@ fn write_update(
                         // The link just committed (lock released), so the ship
                         // stamp runs here: the session row takes its own lock,
                         // and stamping inside the mutator would deadlock.
+                        let linked = args.pr_url.is_some() || args.pr_number.is_some();
+                        let url = crate::backlog::question_intake::str_field(&stored, "pr_url");
+                        let url = url.filter(|_| linked || ship_stamp.is_some());
+                        for url in url.into_iter().chain(args.add_pr_url.as_deref()) {
+                            crate::trust_store::record_pr_link(&node_id, url);
+                        }
                         if let Some(target) = ship_stamp {
                             super::pr_link::stamp_ship_on_link(graph, &target);
                         }

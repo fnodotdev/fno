@@ -932,10 +932,14 @@ fn open_session_row(graph: &Path, hold: &SpawnHold, name: &str) {
         &harness,
         &session,
         effort.as_deref(),
-        grant,
+        grant.clone(),
         &started,
     ) {
-        Ok(true) => {}
+        Ok(true) => {
+            if let Some(grant) = &grant {
+                crate::trust_store::record_grant(node, &harness, &session, grant);
+            }
+        }
         Ok(false) => eprintln!(
             "spawn: session row open skipped for {node} (node not in graph); the row was \
              not written. Skipped."

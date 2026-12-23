@@ -87,6 +87,19 @@ A spawn brief that says who merges makes the worker pass that flag, because the 
 
 An unattributed manifest names no session. Init writes `harness_session_id: null` for a session it cannot prove. Such a refusal cannot be scoped, so it binds every caller and fails closed. The durable-grant lane merges for a parked worker. It keeps the refusal through its node-keyed fold, which no session scopes. Against an attributed refusal, a caller with no session id reads as no session, and the refusal does not bind it.
 
+## The trust store
+
+Every worker can write `db/`, so a merge grant, a PR link or a user ruling found only there can be forged. The command that makes one of these rows also records it in `~/.fno/trust/trust.db`. No worker is granted that folder. The operating system refuses the write, so a sandboxed worker cannot add a row. <!-- doc-claims-ok: refused writes measured with codex sandbox 0.179.0 -->
+
+- A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
+- The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
+- A worker can write a question page and an answer row. A program that replays one closes the question and records no trusted ruling. `fno inbox outstanding clear --unproven` marks the replay.
+- `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
+
+No gate reads the store yet.
+
+The store protects a gate that runs outside the sandbox: the daemon, a lead or the user. It does not stop a worker that has no sandbox. It does not stop a sandboxed worker that runs the merge command itself, because that worker controls its own process.
+
 ## The head-scoped user merge grant
 
 The per-run no-merge refusal used to name only out-of-band escapes: merge by hand, or re-dispatch. That door is closed. The sanctioned remedies are decision rows at a subject that names the exact head:

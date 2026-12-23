@@ -117,6 +117,10 @@ pub struct ClearRequest {
     /// process's own home.
     #[serde(skip)]
     pub home: Option<crate::paths::AgentsHome>,
+    /// The caller replays an answer it read from a page or a `db/` row. A
+    /// worker can write both, so the ruling is not recorded as trusted.
+    #[serde(default)]
+    pub unproven: bool,
     pub journal_path: PathBuf,
     pub index_path: PathBuf,
     pub decisions_path: PathBuf,
@@ -1232,6 +1236,16 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             continue;
                         }
                     }
+                    let user = Some(authority)
+                        .filter(|a| !a.is_empty())
+                        .or(Some("operator"));
+                    if let Some(refusal) = crate::trust_store::ruling_refusal(user) {
+                        refused += 1;
+                        answer.lines.push(format!(
+                            "outstanding: refused: {refusal}. This question stays open."
+                        ));
+                        continue;
+                    }
                     let event = match make_decision(req, qid, question_event, &text) {
                         Ok(event) => event,
                         Err(error) => {
@@ -1259,6 +1273,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                             error.0
                         ));
                         break;
+                    }
+                    if !id.is_empty() && !req.unproven {
+                        crate::trust_store::record_ruling(&event);
                     }
                     let line = match serde_json::to_string(&event) {
                         Ok(line) => line,

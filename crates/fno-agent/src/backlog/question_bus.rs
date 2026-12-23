@@ -969,6 +969,7 @@ fn peer_request(
         ground: None,
         caller: Some(crate::question_clear::ClearCaller::default()),
         home: Some(me.home.clone()),
+        unproven: true,
         journal_path: crate::paths::events_path(&cwd),
         index_path: me.index(),
         decisions_path: me.root.join("decisions.jsonl"),

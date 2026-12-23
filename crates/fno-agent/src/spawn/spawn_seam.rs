@@ -616,7 +616,14 @@ const PROTECTED_STATE: &[&str] = &[
 
 /// The same for the agents home. A worker that replaces the socket answers
 /// for the daemon.
-const PROTECTED_AGENTS: &[&str] = &["fleet-stop.json", "remote", "supervisor.sock"];
+const PROTECTED_AGENTS: &[&str] = &[
+    "fleet-stop.json",
+    "machine_key.pk8",
+    "machine_pins.json",
+    "remote",
+    "supervisor.sock",
+    "user_cert.txt",
+];
 
 /// The state roots and agents homes one worker's grants are cut from.
 struct WorkerState {

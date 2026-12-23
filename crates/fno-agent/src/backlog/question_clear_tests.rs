@@ -16,6 +16,7 @@ fn request(tmp: &TempDir, qid: &str, answer: Option<&str>) -> ClearRequest {
         ground: None,
         caller: Some(ClearCaller::default()),
         home: Some(crate::paths::AgentsHome::at(tmp.path().join("fno/agents"))),
+        unproven: false,
         journal_path: tmp.path().join("project/events.jsonl"),
         index_path: tmp.path().join("fno/questions.jsonl"),
         decisions_path: tmp.path().join("fno/decisions.jsonl"),
@@ -238,6 +239,29 @@ fn a_different_answer_refuses_unless_it_overrides_a_coordination_row() {
     let data: Value = serde_json::from_str(&live.2).unwrap();
     assert_eq!(data["decision"], "no");
     assert_eq!(data["authority_source"], "operator");
+}
+
+/// A worker can write the agent row and the answer the daemon replays over it.
+#[test]
+fn a_replayed_answer_closes_the_question_and_records_no_trusted_ruling() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    for (unproven, trusted) in [(true, 0), (false, 1)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-replay", Some("yes"));
+        req.unproven = unproven;
+        seed_question(&req, &ask("q-replay", "which lane?", None, None));
+        recorded_decision(&req, "q-replay", "d-agent0001", "no", "agent");
+
+        let result = run_clear(&req);
+
+        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+        assert_eq!(result.closed.len(), 1);
+        let rulings: i64 = rusqlite::Connection::open(env.0.path().join("trust/trust.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM rulings", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rulings, trusted, "unproven: {unproven}");
+    }
 }
 
 #[test]
