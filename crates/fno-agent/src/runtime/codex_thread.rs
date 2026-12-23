@@ -1271,7 +1271,7 @@ impl CodexThread {
                     let frame: Value = serde_json::from_str(text.trim()).map_err(|_| {
                         ThreadDriverError::Protocol("app-server emitted a non-JSON frame".into())
                     })?;
-                    self.note_settings(&frame);
+                    self.note_limits(&frame);
                     return Ok(frame);
                 }
                 // Ping/pong/binary carry no protocol payload; keep reading
@@ -1325,9 +1325,10 @@ impl CodexThread {
         self.seed_images = images;
     }
 
-    /// Another client can take the profile off the thread. The turns after that
-    /// carry the older policy, which bounds the thread again.
-    fn note_settings(&mut self, frame: &Value) {
+    /// Another client can take the profile off the thread, or have the server
+    /// load it again. The turns after that carry the older policy, which bounds
+    /// the thread as before.
+    fn note_limits(&mut self, frame: &Value) {
         if self.fenced && crate::codex_profile::profile_ended(frame, &self.thread_id) {
             self.fenced = false;
         }
@@ -2370,7 +2371,7 @@ impl ActorCtx {
     /// to the approval desk: its id is the server's own and can equal one fno
     /// is waiting on.
     fn route_frame(&mut self, frame: Value) {
-        self.driver.note_settings(&frame);
+        self.driver.note_limits(&frame);
         if let Some(id) = frame.pointer("/id") {
             if is_server_message(&frame) {
                 self.desk.receive(frame);
@@ -2789,6 +2790,10 @@ impl ActorCtx {
         accept: Option<AcceptTx>,
         frames: &mut mpsc::Receiver<Value>,
     ) {
+        // A notice that is here already counts for this turn.
+        while let Ok(frame) = frames.try_recv() {
+            self.route_frame(frame);
+        }
         let retry = self.retry.take();
         let sent = self.driver.send_turn_start(&body).await;
         let response = match sent {

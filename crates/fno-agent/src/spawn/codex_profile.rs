@@ -192,6 +192,8 @@ struct GitDirs {
     others: Vec<PathBuf>,
     /// The worker's own worktree, when it is in one of `homes`.
     top: Option<PathBuf>,
+    /// The codex config that applies to the worker.
+    config: Vec<PathBuf>,
 }
 
 /// What a caller typed that shapes the sandbox: the folders, and the config
@@ -400,6 +402,25 @@ fn listed_worktrees(shared: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The codex config that applies in `cwd`, links followed. A worker that could
+/// write it would set the limits of its own next load.
+fn codex_config(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let real = crate::paths::resolve_loose;
+    let cwd = real(cwd);
+    let folders = cwd.ancestors().take_while(|dir| dir.starts_with(top));
+    let mut config: Vec<PathBuf> = folders
+        .map(|dir| dir.join(".codex"))
+        .flat_map(|dir| [real(&dir), real(&dir.join("config.toml")), dir])
+        .collect();
+    let home = crate::codex_store::codex_home();
+    config.extend(home.map(|home| real(&home.join("config.toml"))));
+    // A folder that holds the worker itself stays as it is.
+    config.retain(|path| !cwd.starts_with(path));
+    config.sort();
+    config.dedup_by(|path, before| path.starts_with(before));
+    config
+}
+
 fn git_dirs(cwd: &Path) -> Option<GitDirs> {
     let roots = crate::provider::git_write_roots(cwd);
     let real = |dir: &String| std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
@@ -413,6 +434,7 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
         .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
+        config: codex_config(cwd, &top),
         top: is_in_a_home(&top).then_some(top),
         shared,
         own,
@@ -513,6 +535,9 @@ fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Va
     OWN_READ_ONLY
         .iter()
         .for_each(|name| set(&git.own, name, "read"));
+    for path in &git.config {
+        files.insert(path.to_string_lossy().into_owned(), json!("read"));
+    }
     files.insert(
         ":workspace_roots".into(),
         json!({".": "write", ".git": "read"}),
@@ -594,7 +619,8 @@ fn remote_resume_thread(argv: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// Whether a start or resume reply names the profile as the active one.
+/// Whether a start or resume reply names the profile as the active one. The name
+/// is enough: a worker cannot write the config that could define it otherwise.
 pub(crate) fn reply_is_fenced(raw: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct Reply {
@@ -611,15 +637,23 @@ pub(crate) fn reply_is_fenced(raw: &str) -> bool {
         .is_some_and(|profile| profile.is_ours())
 }
 
-/// Whether `frame` says that thread `thread_id` no longer has the profile:
-/// another client changed its settings.
+/// Whether `frame` tells that thread `thread_id` no longer has the profile, or
+/// that the server no longer holds the thread as it was.
 pub(crate) fn profile_ended(frame: &Value, thread_id: &str) -> bool {
     use serde::Deserialize;
-    let is = |at: &str, wanted: &str| frame.pointer(at).and_then(Value::as_str) == Some(wanted);
-    let active = frame.pointer("/params/threadSettings/activePermissionProfile");
-    is("/method", "thread/settings/updated")
-        && is("/params/threadId", thread_id)
-        && !active.is_some_and(|named| Named::deserialize(named).is_ok_and(|named| named.is_ours()))
+    let text = |at: &str| frame.pointer(at).and_then(Value::as_str);
+    if text("/params/threadId") != Some(thread_id) {
+        return false;
+    }
+    match text("/method") {
+        Some("thread/archived" | "thread/closed") => true,
+        Some("thread/settings/updated") => {
+            let active = frame.pointer("/params/threadSettings/activePermissionProfile");
+            let named = active.and_then(|active| Named::deserialize(active).ok());
+            !named.is_some_and(|named| named.is_ours())
+        }
+        _ => false,
+    }
 }
 
 /// A profile as codex names it, in a reply and in a rollout's turn context.

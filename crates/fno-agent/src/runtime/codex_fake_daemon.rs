@@ -85,8 +85,7 @@ pub struct Behavior {
     pub fail_thread_resume: bool,
     /// Cold threads reject turns until resumed; history exceeds the frame cap.
     pub cold_thread: bool,
-    /// Each turn tells that another client took the bounded profile off the
-    /// thread.
+    /// Another client takes the bounded profile off the thread during each turn.
     pub loses_profile: bool,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
@@ -560,12 +559,14 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
                     }
+                    let profile = msg
+                        .pointer("/params/permissions")
+                        .or(msg.pointer("/params/config/default_permissions"));
+                    if let Some(profile) = profile {
+                        result["activePermissionProfile"] = json!({"id": profile});
+                    }
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
-                    }
-                    let profile = msg.pointer("/params/permissions");
-                    if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
-                        reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
                     json!({"id": id, "result": result})
                 }

@@ -8,6 +8,7 @@ fn linked() -> GitDirs {
         homes: vec!["/state/worktrees".into()],
         others: Vec::new(),
         top: None,
+        config: Vec::new(),
     }
 }
 
@@ -181,6 +182,9 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
     let state = format!("state_dir = \"{}\"\n", root.join("state").display());
     let base = root.join("state/db/custom");
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let _home = crate::claims::EnvVarGuard::set("CODEX_HOME", home.to_str().unwrap());
     let configs = [
         String::new(),
         "[worktree]\npolicy = \"external\"\n".into(),
@@ -236,11 +240,19 @@ fn no_place_the_resolver_knows_is_writable_but_the_workers_own_worktree() {
             let below = own.join("src");
             std::fs::create_dir_all(&below).unwrap();
             let is_granted = own.starts_with(root.join("state"));
+            // The person keeps the codex config in this repo and links to it.
+            let link = home.join("config.toml");
+            let _ = std::fs::remove_file(&link);
+            std::fs::write(below.join("codex.toml"), "").unwrap();
+            std::os::unix::fs::symlink(below.join("codex.toml"), &link).unwrap();
             for (granted, is_granted) in [(grants(&below), is_granted), (Vec::new(), false)] {
                 let profile = definition(&below, &granted, OPEN).unwrap().table;
                 let rest = if is_granted { "write" } else { "read" };
                 assert_eq!(access(&profile, &format!("{made}/a.rs")), rest, "{made}");
                 assert_eq!(access(&profile, &format!("{made}/src/a.rs")), "write");
+                for config in [".codex/config.toml", "src/.codex/x", "src/codex.toml"] {
+                    assert_eq!(access(&profile, &format!("{made}/{config}")), "read");
+                }
             }
             // One that is gone costs no entry.
             let is_listed = || listed_worktrees(&repo.join(".git")).contains(&nested);

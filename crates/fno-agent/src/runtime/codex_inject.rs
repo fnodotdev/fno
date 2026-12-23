@@ -2069,6 +2069,10 @@ const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
 /// prune: there is nothing to build its profile from.
 const NO_FOLDER: &str = "thread-folder-missing";
 
+/// Another client loaded the thread first, without its profile. The next try
+/// finds it loaded and sends the older policy.
+const NOT_BOUNDED: &str = "thread-loaded-without-profile";
+
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
 /// `None` for a thread without the profile, which would load under the profile
@@ -2288,10 +2292,7 @@ async fn inject(
         if fenced && is_held {
             let probe = thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None);
             let raw = round_trip(&mut sink, &mut stream, THREAD_RESUME_ID, probe).await;
-            fenced = !raw.is_ok_and(|raw| {
-                crate::codex_thread::parse_resolved_sandbox(&raw).is_some()
-                    && !crate::codex_profile::reply_is_fenced(&raw)
-            });
+            fenced = raw.is_ok_and(|raw| crate::codex_profile::reply_is_fenced(&raw));
         }
         if !cwd.is_empty() {
             let roots = if fenced {
@@ -2365,6 +2366,9 @@ async fn inject(
             )?;
             if confirmed != thread_id {
                 return Err(ReviewStartError::Reason("thread-resume-mismatch"));
+            }
+            if saved.is_some() && !crate::codex_profile::reply_is_fenced(&raw) {
+                return Err(ReviewStartError::Reason(NOT_BOUNDED));
             }
             start_turn(&mut sink, &mut stream, thread_id, text, policy.as_ref()).await
         }

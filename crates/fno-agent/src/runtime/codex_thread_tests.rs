@@ -34,6 +34,15 @@ echo open slash_tmp; echo asked
         .expect("thread starts");
     thread.drive_turn("go").await.expect("turn");
     thread.drive_turn("on").await.expect("second turn");
+    // The same through the actor, which drives a real worker.
+    let other = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let actor = other
+        .expect("another thread")
+        .into_actor(Arc::new(|_| {}), Arc::new(|_| {}));
+    for text in ["go", "on"] {
+        let turn = actor.submit(text.to_string()).await.expect("a turn");
+        turn.await.expect("an answer").expect("a completed turn");
+    }
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
@@ -54,14 +63,11 @@ echo open slash_tmp; echo asked
     assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
     assert!(turn.get("permissions").is_none(), "{turn}");
     let turns = daemon.received().into_iter();
-    let second = turns
-        .filter(|f| f["method"] == "turn/start")
-        .nth(1)
-        .unwrap();
-    assert_eq!(
-        second["params"]["sandboxPolicy"]["type"], "workspaceWrite",
-        "{second}"
-    );
+    let turns = turns.filter(|f| f["method"] == "turn/start");
+    let kinds = turns.map(|turn| turn["params"]["sandboxPolicy"]["type"].clone());
+    let (bare, older) = (Value::Null, json!("workspaceWrite"));
+    let wanted = [bare.clone(), older.clone(), bare, older];
+    assert_eq!(kinds.collect::<Vec<_>>(), wanted);
     assert!(refused.is_err());
     assert!(unanswered.contains("git gave no answer"), "{unanswered}");
     assert!(no_repo.contains("is not in a git repo"), "{no_repo}");
