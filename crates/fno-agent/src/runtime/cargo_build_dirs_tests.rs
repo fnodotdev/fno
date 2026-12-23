@@ -641,6 +641,45 @@ fn fresh_foreign_and_locked_rows_are_kept() {
     drop(lock);
 }
 
+/// The layout of cargo 1.100: `<profile>/build/<package>/<hash>`, and
+/// `.cargo-build-lock` for a build that runs.
+#[test]
+fn the_cargo_1_100_layout_proves_membership_use_and_a_live_build() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup("newlayout", "never-broken");
+    let plant_new = |hash: &str, package: &str| {
+        let dir = plant(&env.fb_base, "00", hash, 0, false);
+        let unit = dir.join("debug/build").join(package).join("beef");
+        std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        std::fs::create_dir_all(unit.join("out")).unwrap();
+        std::fs::write(dir.join("debug/.cargo-build-lock"), b"").unwrap();
+        age_every(&dir, seven_h());
+        dir
+    };
+    let ours = plant_new("aa01", "fakepkg");
+    let foreign = plant_new("aa02", "otherpkg");
+    let locked = plant_new("aa03", "fakepkg");
+    let busy = plant_new("aa04", "fakepkg");
+    std::fs::write(busy.join("debug/build/fakepkg/beef/out/a.o"), b"").unwrap();
+    let lock = std::fs::File::open(locked.join("debug/.cargo-build-lock")).unwrap();
+    unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) };
+
+    let rep = sweep(&env.root, true, SystemTime::now());
+
+    assert!(!ours.exists(), "{:?}", rep.lines);
+    for (dir, lane) in [
+        (foreign, "lane=foreign"),
+        (locked, "lane=build-in-progress"),
+        (busy, "lane=fresh"),
+    ] {
+        assert!(dir.exists(), "{lane}: {:?}", rep.lines);
+        let path = dir.display().to_string();
+        let kept = |l: &String| l.contains(lane) && l.ends_with(&path);
+        assert!(rep.lines.iter().any(kept), "{lane}: {:?}", rep.lines);
+    }
+    drop(lock);
+}
+
 /// AC3-ERR: one tree whose cargo metadata exits non-zero disables the
 /// orphan lane for the run and names the manifest in the summary.
 #[test]

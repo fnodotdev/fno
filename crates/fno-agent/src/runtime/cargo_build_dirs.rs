@@ -6,7 +6,7 @@
 //! resolver only ever saw the base its own env named. This module answers
 //! env-independently: it resolves every workspace manifest both ways and
 //! classifies each tagged hash dir through four lanes (fresh, orphan, age,
-//! cap), guarded by an exclusive `flock` on each profile's `.cargo-lock`
+//! cap), guarded by an exclusive `flock` on each profile's `CARGO_LOCKS`
 //! before any delete. Over the cap the lane reaps owned rows least recently
 //! used first, fresh rows included, down to a short `CAP_MIN_QUIET_SECS`
 //! floor it never crosses; a live cargo holding that lock keeps a row, and
@@ -46,6 +46,10 @@ pub(crate) const CAP_CEILING_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const CAP_FREE_SHARE_PCT: u64 = 50;
 
 const CACHEDIR_TAG: &str = "CACHEDIR.TAG";
+
+/// The files a building cargo locks in a profile dir. cargo 1.100 split the
+/// first one: the build dir holds the second, the target dir the third.
+pub const CARGO_LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
 
 // --- base resolution ---------------------------------------------------------
 
@@ -683,8 +687,9 @@ fn under_any(path: &Path, bases: &[PathBuf]) -> bool {
 // --- rows --------------------------------------------------------------------
 
 /// Newest mtime within two levels of `dir` (the hash dir, each profile child,
-/// each grandchild): mtime tracks birth AND use, so any build activity reads
-/// fresh.
+/// each grandchild), and in cargo 1.100's `<profile>/build/<package>/<hash>/*`:
+/// a rebuild there touches nothing above it. mtime tracks birth AND use, so
+/// any build activity reads fresh.
 fn quiet_of(dir: &Path, now: SystemTime) -> Duration {
     fn newest(dir: &Path, depth: u32, acc: &mut SystemTime) {
         let Ok(meta) = std::fs::symlink_metadata(dir) else {
@@ -706,6 +711,9 @@ fn quiet_of(dir: &Path, now: SystemTime) -> Duration {
     }
     let mut acc = SystemTime::UNIX_EPOCH;
     newest(dir, 2, &mut acc);
+    for profile in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        newest(&profile.path().join("build"), 3, &mut acc);
+    }
     now.duration_since(acc).unwrap_or(Duration::ZERO)
 }
 
@@ -760,6 +768,8 @@ fn inventory(base: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// Does the dir carry a fingerprint of a package this repo's workspaces build?
+/// cargo 1.100 keeps it at `<profile>/build/<package>/<hash>/fingerprint`, an
+/// older one at `<profile>/.fingerprint/<package>-<hash>`.
 fn has_membership(dir: &Path, names: &BTreeSet<String>) -> bool {
     if names.is_empty() {
         return false;
@@ -768,6 +778,12 @@ fn has_membership(dir: &Path, names: &BTreeSet<String>) -> bool {
         return false;
     };
     for profile in profiles.flatten() {
+        let build = profile.path().join("build");
+        let units = |name: &String| std::fs::read_dir(build.join(name)).into_iter().flatten();
+        let printed = |unit: std::fs::DirEntry| unit.path().join("fingerprint").is_dir();
+        if names.iter().any(|name| units(name).flatten().any(printed)) {
+            return true;
+        }
         let Ok(fps) = std::fs::read_dir(profile.path().join(".fingerprint")) else {
             continue;
         };
@@ -788,19 +804,15 @@ fn has_membership(dir: &Path, names: &BTreeSet<String>) -> bool {
 }
 
 /// The live-build test, shared by `guard_remove` and the cap lane's dry-run
-/// probe: `flock(LOCK_EX | LOCK_NB)` on every profile's `.cargo-lock`. Any
+/// probe: `flock(LOCK_EX | LOCK_NB)` on every profile's `CARGO_LOCKS`. Any
 /// held lock returns `Err("build-in-progress")`; otherwise the open lock
 /// files come back, and the locks last while they live.
 fn take_locks(dir: &Path) -> Result<Vec<std::fs::File>, &'static str> {
     let mut locks = Vec::new();
     if let Ok(profiles) = std::fs::read_dir(dir) {
         for profile in profiles.flatten() {
-            if let Ok(file) = std::fs::OpenOptions::new()
-                .read(true)
-                .open(profile.path().join(".cargo-lock"))
-            {
-                locks.push(file);
-            }
+            let open = |name: &str| std::fs::File::open(profile.path().join(name)).ok();
+            locks.extend(CARGO_LOCKS.into_iter().filter_map(open));
         }
     }
     for lock in &locks {
