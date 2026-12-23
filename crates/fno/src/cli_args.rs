@@ -489,9 +489,9 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
-    /// Show a seeded pi or oh-my-pi session in the chat instead of the
+    /// Show a seeded pi, oh-my-pi, agy or footnote session instead of the
     /// claude one
-    #[arg(long, value_parser = ["pi", "omp"])]
+    #[arg(long, value_parser = ["pi", "omp", "agy", "footnote"])]
     pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
     /// the row menu (`row-menu-node` gives the agent a node first), the
@@ -1516,6 +1516,26 @@ mod tests {
                 cmd: MuxCmd::App { op },
             }) => assert!(matches!(op, AppOp::Shot(_))),
             other => panic!("typed app shot expected, got {other:?}"),
+        }
+        for harness in ["agy", "footnote"] {
+            let r = classify(&os(&[
+                "mux",
+                "app",
+                "shot",
+                "--out",
+                "x.png",
+                "--chat-harness",
+                harness,
+            ]));
+            match r {
+                FrontDoor::Mux(MuxParsed {
+                    cmd:
+                        MuxCmd::App {
+                            op: AppOp::Shot(args),
+                        },
+                }) => assert_eq!(args.chat_harness.as_deref(), Some(harness)),
+                other => panic!("typed harness shot expected, got {other:?}"),
+            }
         }
         // The approve command parses with its positional PR and --repo; it
         // is the satisfier of config.review.human = ui.

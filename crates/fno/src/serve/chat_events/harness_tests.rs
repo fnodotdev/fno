@@ -24,7 +24,7 @@ fn agy_history_stream_is_scoped_and_replays_after_append() {
     let dir = tempfile::tempdir().unwrap();
     let history = dir.path().join("history.jsonl");
     let row = |id: &str, text: &str| {
-        serde_json::json!({"conversationId": id, "display": text, "timestamp": 1785000000123})
+        serde_json::json!({"conversationId": id, "display": text, "timestamp": 1785000000123_i64})
             .to_string()
     };
     std::fs::write(

@@ -1,6 +1,6 @@
 # Read a harness session in chat
 
-> Open agy input history or a footnote conversation in the desktop app.
+> Agy shows only the messages you typed. Footnote shows the recorded conversation.
 
 Agy is the Antigravity CLI harness. Footnote is the harness launched by the `footnote` binary. The mux server supplies the app's chat stream.
 

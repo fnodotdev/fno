@@ -41,10 +41,15 @@ impl RowMapper for AgyMapper {
         };
         let mut out = Vec::new();
         if self.next == 0 {
-            out.push(Mapped::new(None, ChatBody::Unknown {
-                name: "agy_history_only".into(),
-                raw: serde_json::Value::String("Typed-input history only. Assistant replies and tool activity are not available in this store.".into()),
-            }));
+            out.push(Mapped::new(
+                None,
+                ChatBody::Unknown {
+                    name: "agy_history_only".into(),
+                    raw: serde_json::Value::String(
+                        "Only your messages are shown. fno cannot read agy's replies yet.".into(),
+                    ),
+                },
+            ));
         }
         out.push(Mapped::new(
             Some(at),
