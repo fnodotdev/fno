@@ -521,7 +521,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
                 .map(String::from)
                 .unwrap_or_else(|| member.name.clone());
             if run_fno(
-                &["agents", "resume", &who],
+                &["agents", "resume", &who, "--from-name", "fno/provider-cap"],
                 None,
                 std::time::Duration::from_secs(180),
             ) {

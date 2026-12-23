@@ -93,7 +93,7 @@ pub(crate) fn acquire_named_session_claim(
 }
 
 /// Default injected text when a live or parked resume has no `--message`.
-const RESUME_WAKE_MESSAGE: &str = "continue";
+pub(crate) const RESUME_WAKE_MESSAGE: &str = "continue";
 
 thread_local! {
     /// The row of the message this thread's resume headed, until its exit.
