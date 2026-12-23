@@ -531,6 +531,10 @@ impl FleetArms {
         {
             crate::fleet_beacon::maybe_tick(&self.fleet_beacon, ctx.home.clone());
         }
+        if warm.admit("fleet_touch") && crate::runtime::arm_pass::admit_on("fleet_touch", &ctx.home)
+        {
+            crate::fleet_beacon::maybe_touch(&self.fleet_beacon, ctx.home.clone());
+        }
         if warm.admit("arm_watch") && crate::runtime::arm_pass::admit_on("arm_watch", &ctx.home) {
             crate::arm_watch::maybe_tick(&self.arm_watch, ctx.home.clone());
         }

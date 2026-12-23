@@ -73,6 +73,54 @@ fn fleet_beacon_each_machine_replaces_only_its_own_rows() {
 }
 
 #[test]
+fn a_small_beat_keeps_the_machine_fresh_and_its_session_facts_attached() {
+    let primary = test_primary::start();
+    let mut a = machine("mac-a", "mbp", 1000);
+    a.display_name = Some("desk".into());
+    let mut w1 = session("mac-a", "w1", "aaaa1111", None);
+    w1.route = Some("zai".into());
+    w1.model = Some("opus".into());
+    w1.last_message = Some("done".into());
+    w1.workspace = Some("fno".into());
+    w1.badge = Some("idle".into());
+    publish(&primary.remote, &a, &[w1.clone()]).unwrap();
+    // Left by an older beat, so it must stay behind.
+    primary
+        .remote
+        .script("INSERT INTO fleet_turn (machine_id, name, last_message, beat_at) VALUES ('mac-a', 'gone', 'old', 900);")
+        .unwrap();
+    for beat_at in [1240, 1480] {
+        a.beat_at = beat_at;
+        touch(&primary.remote, &a).unwrap();
+    }
+
+    let fleet = read(&primary.remote).unwrap();
+    assert_eq!(fleet.seat_error, None);
+    let row = &fleet.machines[0];
+    assert_eq!((row.beat_at, row.sessions_read_at), (1480, Some(1000)));
+    assert_eq!(row.display_name.as_deref(), Some("desk"));
+    assert_eq!(fleet.sessions, vec![w1]);
+    let stale = primary
+        .remote
+        .execute("SELECT beat_at FROM fleet_turn WHERE name = 'gone'", &[])
+        .unwrap();
+    assert_eq!(stale.rows[0][0].integer(), Some(900));
+
+    let map = map_json(
+        &fleet.machines,
+        &fleet.sessions,
+        "mac-a",
+        1500,
+        DEFAULT_FRESH_S,
+    );
+    let row = &map["machines"][0];
+    assert_eq!(row["fresh"], json!(true));
+    assert_eq!(row["sessions_age_s"], json!(500));
+    let line = machine_line(row);
+    assert!(line.contains("online") && line.contains("sessions read 8m ago"));
+}
+
+#[test]
 fn fleet_beacon_stale_machine_reads_offline_and_child_names_cross_machine_parent() {
     let machines = vec![
         machine("mac-a", "mbp", 1000),
