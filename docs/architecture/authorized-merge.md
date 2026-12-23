@@ -96,6 +96,11 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
 - A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
+- A sandboxed codex worker asks the daemon to record its own review, finding resolve and PR link (`crates/fno-agent/src/gate/trust_broker.rs`). Such a row reads `recorded_by = broker`. It rests on rows already in the store, on GitHub's answer and on what the daemon computes. The rest of the request is a claim, and a claim can only make the daemon refuse.
+- The daemon serves the review diff itself and records the receipt. It reads the worker's git objects through its own bare store and checks each one against its name. No config, hook or attribute of the checkout loads. It judges the findings again. A worker's `pass` over a blocking finding is recorded as a fail.
+- A broker row is self-review. The session id in it stays a claim, because codex threads share one process. It proves that the diff was served and does not prove that it was read.
+- The daemon refuses a session that no spawner bound to the node. It has no request for a grant, a ruling, a waiver, a coverage row or a retraction. When it refuses or is down, the command warns and exits 0. The warning names how the lead records the row.
+- The codex hooks repeat a worker's own words and can run outside its sandbox. Their review rows and PR links go through the daemon too.
 - The lane that records an answer decides whether it counts as the user's. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
 - `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 

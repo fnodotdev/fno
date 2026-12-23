@@ -1786,10 +1786,10 @@ fn run_build_admit(args: &[String]) -> i32 {
     }
 }
 
-/// The env var that names a file for interrupted-admission receipts. The
-/// evals gate sets it on its build, so a build a signal stopped at a cargo
-/// door reads as an admission stop, never as a compiler failure.
-pub(crate) const ADMISSION_RECEIPT_ENV: &str = "FNO_ADMISSION_RECEIPT";
+/// The env var that names a file for interrupted-admission receipts, so a
+/// build a signal stopped at a cargo door reads as an admission stop, never as
+/// a compiler failure.
+const ADMISSION_RECEIPT_ENV: &str = "FNO_ADMISSION_RECEIPT";
 
 /// A signal ended a cargo door's wait before admission: the door says so on
 /// stderr and, when [`ADMISSION_RECEIPT_ENV`] names a file, appends one JSON

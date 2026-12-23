@@ -68,7 +68,7 @@ ALLOW_FILES+='|^crates/fno/tests/golden/config_set/unset_retired\.(out|state\.js
 # The rule-9 glue wordlists: English dictionaries (a dwyl protection tier and
 # a google-10000 split tier) whose entries collide as substrings (feverblossom,
 # beaverkill, deverbative). The lists are data, not prose teaching the word.
-ALLOW_FILES+='|^crates/fno-agent/src/backlog/style_(words|protect)\.txt$'
+ALLOW_FILES+='|^crates/fno-agent/(src/backlog/style_(words|protect_split)|tests/fixtures/style_protect)\.txt$'
 
 scan() {
     # stdin: path:line:text rows (git grep -n). stdout: the refused rows.

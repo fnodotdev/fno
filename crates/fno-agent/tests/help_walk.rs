@@ -81,3 +81,21 @@ fn outstanding_leaves_print_their_own_usage() {
         assert!(stdout.contains(needle), "{args:?} printed: {stdout}");
     }
 }
+
+/// The command lines the rules send an agent to still print. Each argv is the
+/// one the `fno` front door hands this binary.
+#[test]
+fn the_commands_the_rules_name_are_still_listed() {
+    let bin = env!("CARGO_BIN_EXE_fno-agent");
+    for (args, line) in [
+        (&["backlog", "--help"][..], "\n  find "),
+        (&["backlog", "--help"][..], "\n  update "),
+        (&["do", "pr", "--help"][..], "status <pr>|main"),
+        (&["do", "pr", "--help"][..], "wait <pr> [--until settled"),
+        (&["target-start"][..], "fno do target start <node"),
+    ] {
+        let out = run(bin, args);
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(text.contains(line), "{args:?} lost {line:?}:\n{text}");
+    }
+}
