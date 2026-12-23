@@ -418,6 +418,62 @@ fn unstamped_row_heals_from_the_users_chat_grant() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// A role event can land in the agents store or in the state root's. Both
+/// count, with no raw file beside either. A `holder_dead` row is stored under
+/// the type's alias and is not the session giving its role up.
+#[test]
+fn role_history_reads_both_stores_and_only_what_the_session_gave_up() {
+    let dir = tmp("role-history");
+    let journals = [dir.join("agents/events.jsonl"), dir.join("events.jsonl")];
+    let commit = |journal: &Path, ts: &str, kind: &str, source: &str, data: Value| {
+        let row = serde_json::json!({"ts": ts, "type": kind, "source": source, "data": data});
+        crate::event_store::append_envelope(journal, &row.to_string(), None).unwrap();
+    };
+    let gave_up = |cause: &str| serde_json::json!({"scope": "fno", "cause": cause, "holder_session": "ses-a"});
+    let [agents, root] = &journals;
+    let vacated = "agent_role_vacated";
+    commit(
+        agents,
+        "2026-12-01T00:00:00Z",
+        vacated,
+        "agents",
+        gave_up("stepped_down"),
+    );
+    commit(
+        root,
+        "2026-12-02T00:00:00Z",
+        vacated,
+        "agents",
+        gave_up("succession"),
+    );
+    commit(
+        agents,
+        "2026-12-03T00:00:00Z",
+        "agent_team_vacated",
+        "daemon",
+        gave_up("holder_dead"),
+    );
+    commit(
+        root,
+        "2026-12-04T00:00:00Z",
+        "agent_promoted",
+        "agents",
+        serde_json::json!({"name": "lead-a"}),
+    );
+    assert!(journals.iter().all(|journal| !journal.exists()));
+
+    assert_eq!(
+        newest_vacate(&journals, "ses-a"),
+        parse_ts("2026-12-02T00:00:00Z")
+    );
+    assert_eq!(newest_vacate(&journals, "ses-b"), None);
+    assert_eq!(
+        newest_promote(&journals, "lead-a"),
+        parse_ts("2026-12-04T00:00:00Z")
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 fn scope_ids() -> std::collections::HashSet<String> {
     ["x-root".to_string(), "x-kid".to_string()]
         .into_iter()

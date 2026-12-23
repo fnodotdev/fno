@@ -27,7 +27,7 @@ The first report lines carry the counts and the `fleet`, `unmarked`, `owned`, an
 Every daemon tick with held rows also writes one journal row you can read without the command. The row carries one entry per held handle, with its reason, detail, age, and escalation flag. Read it with:
 
 ```
-rg '"type":"retire_holds"' ~/.fno/agents/events.jsonl
+fno doctor event rows --events ~/.fno/agents/events.jsonl --type retire_holds | jq -r '.[-1]'
 ```
 
 A tick with zero holds writes no `retire_holds` row, so silence is the zero-reading.
