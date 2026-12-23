@@ -1039,24 +1039,30 @@ pub fn build_argv(
 }
 
 /// The claude session's own plugin root when it names a real plugin, else the
-/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
-/// claude hook reads. Codex also exports `CLAUDE_PLUGIN_ROOT` to its hooks, so
-/// a root inside the Codex plugin cache is refused too.
-pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
-    let codex_home = crate::codex_converge::codex_home();
-    std::env::var_os("CLAUDE_PLUGIN_ROOT")
-        .map(std::path::PathBuf::from)
-        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
-        .filter(|root| !in_codex_plugin_cache(root, &codex_home))
-        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+/// machine pointer, else the install stage. `CODEX_PLUGIN_ROOT` is never read:
+/// its stage drops trees a claude hook reads. Codex exports
+/// `CLAUDE_PLUGIN_ROOT` to its hooks and its session start can prime the
+/// pointer, so either can name Codex's cached bundle, which is refused.
+pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
+    use crate::runtime::whoami;
+    claude_root_from(
+        [
+            std::env::var_os("CLAUDE_PLUGIN_ROOT")
+                .filter(|root| !root.is_empty())
+                .map(PathBuf::from),
+            whoami::plugin_root_from_pointer(),
+            whoami::plugin_root_from_stage(),
+        ],
+        &crate::codex_converge::codex_home(),
+    )
 }
 
-/// Claude writes `.claude-plugin/types` and `tsconfig.json` into the plugin it
-/// loads. Codex fingerprints its cached bundle, so those writes make it refuse
-/// every fno hook.
-fn in_codex_plugin_cache(root: &std::path::Path, codex_home: &std::path::Path) -> bool {
-    let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
+/// The first candidate that is a real plugin outside Codex's plugin cache.
+fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Option<PathBuf> {
+    candidates.into_iter().flatten().find(|root| {
+        root.join(".claude-plugin").join("plugin.json").is_file()
+            && !crate::codex_converge::in_plugin_cache(root, codex_home)
+    })
 }
 
 /// The flags that start a worker with the fno plugin and the project's own

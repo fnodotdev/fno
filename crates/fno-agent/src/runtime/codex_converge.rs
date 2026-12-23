@@ -434,6 +434,15 @@ fn cache_dir(home: &Path, marketplace: &str) -> PathBuf {
     home.join("plugins").join("cache").join(marketplace)
 }
 
+/// Whether `root` lies inside Codex's plugin cache. Claude writes
+/// `.claude-plugin/types` and `tsconfig.json` into the plugin it loads. Codex
+/// fingerprints its cached bundle, so those writes make it refuse every fno
+/// hook.
+pub(crate) fn in_plugin_cache(root: &Path, codex_home: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
+}
+
 fn version_cache(home: &Path, version: &str) -> PathBuf {
     cache_dir(home, MARKETPLACE).join(PLUGIN_DIR).join(version)
 }

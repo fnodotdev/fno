@@ -93,6 +93,19 @@ fn a_red_on_known_flakes_waits_or_reruns_once_and_any_other_red_is_real() {
         decide(SHA, &red(), &mixed, true, &flakes, false),
         Verdict::Real
     );
+    // The ci-required aggregate sums up the rows beside it: it neither
+    // turns a flake real nor hides a real failure.
+    let aggregate = ("ci-required".to_string(), Some(9));
+    let summed = vec![aggregate.clone(), ("stress".to_string(), Some(7))];
+    assert_eq!(
+        decide(SHA, &red(), &summed, false, &flakes, false),
+        Verdict::FlakeRerun(vec![7])
+    );
+    let summed = vec![aggregate, ("cargo-test".to_string(), Some(8))];
+    assert_eq!(
+        decide(SHA, &red(), &summed, true, &flakes, false),
+        Verdict::Real
+    );
 }
 
 #[test]

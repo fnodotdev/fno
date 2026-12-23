@@ -686,20 +686,17 @@ fn bound_counts<'a>(windows: impl IntoIterator<Item = &'a Window>) -> Value {
 /// end). A `merge_landed` (row ts) or `merged_outside_fno` (`merged_at`) in
 /// the interval counts unless its PR is on that freeze's `pin_prs`. An
 /// unreadable store answers `{"unmeasured": reason}`, never an empty list.
-fn freeze_merges(journal: &Path, start: &str, end: &str) -> Value {
+fn freeze_merges(cwd: &Path, start: &str, end: &str) -> Value {
     let (Some(start_ms), Some(end_ms)) = (
         timestamp_epoch(start).map(|s| (s * 1000.0) as i64),
         timestamp_epoch(end).map(|s| (s * 1000.0) as i64),
     ) else {
         return json!({"unmeasured": "the run has no readable span"});
     };
-    if !crate::event_store::store_path(journal).exists() {
-        return json!({"unmeasured": "the project journal has no event store"});
-    }
     // Freezes set before the run can still cover its merges: read every
     // freeze row, then only the merges inside the run.
-    let rows = match crate::event_store::query_events(
-        journal,
+    let rows = match crate::law_match::project_rows_in(
+        cwd,
         &crate::event_store::EventQuery::of_types(&["decision_span"]),
     ) {
         Ok(rows) => rows,
@@ -1106,11 +1103,7 @@ pub fn run(args: &[String]) -> i32 {
         };
         fold.checkins = checkins;
         fold.freeze_merges = match (fold.first_ts.as_deref(), fold.last_ts.as_deref()) {
-            (Some(start), Some(end)) => freeze_merges(
-                &crate::law_match::project_events_journal_in(&cwd),
-                start,
-                end,
-            ),
+            (Some(start), Some(end)) => freeze_merges(&cwd, start, end),
             _ => json!({"unmeasured": "the transcript has no timestamps"}),
         };
         fold.user_corrections = user_corrections(&fold);
@@ -1674,7 +1667,8 @@ pub(crate) fn checkin_journals(home: &AgentsHome) -> Vec<PathBuf> {
     if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
         for entry in &registry.entries {
             let journal = crate::paths::space_dir(Path::new(&entry.cwd)).join("events.jsonl");
-            if journal.exists() && !journals.contains(&journal) {
+            let wrote = journal.exists() || crate::event_store::store_path(&journal).exists();
+            if wrote && !journals.contains(&journal) {
                 journals.push(journal);
             }
         }

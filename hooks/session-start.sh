@@ -4,6 +4,13 @@
 # Injects project vision into session context.
 # Wraps existing Claude Code-specific hooks and re-formats output per platform.
 
+in_codex_plugin_cache() {
+    local cache root
+    cache="$(cd "${CODEX_HOME:-$HOME/.codex}/plugins/cache" 2>/dev/null && pwd -P)" || return 1
+    root="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    [[ "$root" == "$cache"/* ]]
+}
+
 # ── Plugin-root pointer (best-effort, idempotent) ────────────────────
 # Persist the plugin root to ~/.fno/install/plugin-root so `fno do target init`
 # and `fno gate set` can find their plugin scripts when run from a foreign
@@ -27,7 +34,15 @@ prime_plugin_root_pointer() {
     [[ -f "$PLUGIN_ROOT/.git" ]] && return 0
     local home="${FNO_HOME:-$HOME/.fno}"
     local ptr="$home/install/plugin-root"
-    if [[ -f "$ptr" ]] && [[ "$(cat "$ptr" 2>/dev/null)" == "$PLUGIN_ROOT" ]]; then
+    local have
+    have="$(cat "$ptr" 2>/dev/null)" || have=""
+    [[ "$have" == "$PLUGIN_ROOT" ]] && return 0
+    # Claude workers load the copy the pointer names and write into it, and
+    # codex then refuses every fno hook. So codex's cached bundle is recorded
+    # only when the pointer names no live copy outside that cache.
+    if in_codex_plugin_cache "$PLUGIN_ROOT" \
+        && [[ -f "$have/.claude-plugin/plugin.json" ]] \
+        && ! in_codex_plugin_cache "$have"; then
         return 0
     fi
     mkdir -p "$home/install" 2>/dev/null || return 0

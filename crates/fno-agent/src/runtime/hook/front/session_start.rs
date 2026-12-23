@@ -81,7 +81,7 @@ pub(super) fn using_fno(event: &str, join: bool, trigger: &str, raw: &str) -> i3
     // due, and a prime behind that gate would run once per machine instead
     // of every session start.
     if let Some(home) = fno_home() {
-        prime_plugin_root_pointer(&root, &home);
+        prime_plugin_root_pointer(&root, &home, &crate::codex_converge::codex_home());
     }
     let skill = root.join("skills/using-fno/SKILL.md");
     let Ok(body) = std::fs::read_to_string(&skill) else {
@@ -282,14 +282,27 @@ fn render(
 /// session-start.sh's `prime_plugin_root_pointer`: persist the plugin root
 /// to `<fno home>/install/plugin-root`, the only env-less source for
 /// `fno do target init`. A linked worktree (a `.git` FILE) never becomes the
-/// machine-global value; an equal pointer is left alone.
-fn prime_plugin_root_pointer(root: &Path, home: &Path) {
-    if !root.join(".claude-plugin/plugin.json").is_file() || root.join(".git").is_file() {
+/// machine-global value; an equal pointer is left alone. Codex's cached bundle
+/// is recorded only when the pointer names no live copy outside that cache:
+/// claude workers load the copy the pointer names and write into it, and
+/// codex then refuses every fno hook.
+fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
+    let is_plugin = |root: &Path| root.join(".claude-plugin/plugin.json").is_file();
+    let codex_owned = |root: &Path| crate::codex_converge::in_plugin_cache(root, codex_home);
+    if !is_plugin(root) || root.join(".git").is_file() {
         return;
     }
     let ptr = home.join("install/plugin-root");
     let want = root.to_string_lossy();
-    if std::fs::read_to_string(&ptr).is_ok_and(|have| have.trim_end_matches('\n') == want) {
+    let have = std::fs::read_to_string(&ptr).unwrap_or_default();
+    let have = have.trim_end_matches('\n');
+    if have == want {
+        return;
+    }
+    let have = Path::new(have);
+    // An absent pointer reads as an empty path, which would test the cwd.
+    let live = have.is_absolute() && is_plugin(have);
+    if codex_owned(root) && live && !codex_owned(have) {
         return;
     }
     if std::fs::create_dir_all(home.join("install")).is_err() {

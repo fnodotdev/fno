@@ -369,7 +369,8 @@ fn a_refused_mail_falls_back_to_the_resume() {
         },
     );
     assert!(matches!(second, crate::claims::AcquireOutcome::Acquired(_)));
-    let legacy_claims = crate::watch_expiry::current_node_claims(&home).unwrap();
+    let legacy_claims =
+        crate::watch_expiry::current_node_claims(&home, &["s-legacy"].into()).unwrap();
     let legacy_owner = legacy_claims.get("s-legacy").cloned().unwrap();
 
     let global_events = crate::daemon::global_events_path(&home);
@@ -595,7 +596,8 @@ fn a_refused_mail_falls_back_to_the_resume() {
         )
         .unwrap();
 
-    legacy_entry.harness_session_id = Some("s-legacy".into());
+    // The due watch's session, so the pass reaches the claims read.
+    legacy_entry.harness_session_id = Some("s-fresh".into());
     registry.entries = vec![legacy_entry];
     crate::registry_store::seed_raw(
         &home.registry_json(),
@@ -612,10 +614,10 @@ fn a_refused_mail_falls_back_to_the_resume() {
     ));
     assert_eq!(
         legacy_owner,
-        Ok(vec!["x-legacy".to_string(), "x-legacy-two".to_string()])
+        vec!["x-legacy".to_string(), "x-legacy-two".to_string()]
     );
     assert_eq!(
-        crate::watch_expiry::claimed_node(&legacy_owner.clone().unwrap(), ""),
+        crate::watch_expiry::claimed_node(&legacy_owner, ""),
         Err(crate::watch_expiry::AmbiguousClaims(vec![
             "x-legacy".into(),
             "x-legacy-two".into()

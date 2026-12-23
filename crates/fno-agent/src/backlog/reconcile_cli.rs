@@ -1713,7 +1713,17 @@ fn emit_outside_merge_label(record: &MergeDriftRecord) {
     let Some(journal) = crate::merge_provenance::journal_for(record.cwd.as_deref()) else {
         return;
     };
-    if crate::merge_provenance::has_record(&journal, &repo, record.pr_number as u64) {
+    // A merge recorded before the project journal moved is still in the
+    // checkout's store.
+    let checkout = record
+        .cwd
+        .as_deref()
+        .map(|cwd| crate::law_match::checkout_events_journal_in(Path::new(cwd)));
+    if [Some(&journal), checkout.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|j| crate::merge_provenance::has_record(j, &repo, record.pr_number as u64))
+    {
         return;
     }
     crate::merge_provenance::record_outside_merge(

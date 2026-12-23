@@ -1091,9 +1091,10 @@ pub(crate) fn in_flight(ctx: &PushCtx, branch: &str, head: &str) -> Result<Optio
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let red = latest
-        .iter()
-        .any(|row| row.get("bucket").and_then(|v| v.as_str()) == Some("fail"));
+    // The wait's own rule decides the red: a failure its rerun is answering,
+    // or an old ci-required summary of one, arms no cancel.
+    let listing = head_runs(&ctx.gh_bin, &ctx.cwd, head).unwrap_or_default();
+    let red = !crate::pr_status::wait::red_is_stale(&latest, &listing);
     let pending: Vec<&Value> = latest
         .iter()
         .filter(|row| {

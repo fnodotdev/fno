@@ -162,6 +162,57 @@ fn red_is_stale_reads_each_failure_against_its_runs_attempt_start() {
         ),
         "a live failure beside a ghost still cancels"
     );
+    // The ci-required aggregate sums up the rows beside it, so those rows
+    // decide. Its own run never restarts with the job it named.
+    let aggregate = json!({
+        "name": "ci-required",
+        "bucket": "fail",
+        "link": "https://github.com/o/r/actions/runs/9/job/9",
+        "completedAt": "2026-10-22T17:00:00Z",
+    });
+    let rerun = |status: &str, conclusion: Value, updated: &str| {
+        vec![
+            json!({"id": 7, "name": "sandbox-e2e", "status": status, "conclusion": conclusion,
+                "run_attempt": 2, "run_started_at": "2026-10-22T17:01:00Z", "updated_at": updated}),
+            json!({"id": 9, "name": "ci-required", "status": "completed", "conclusion": "failure",
+                "run_attempt": 1, "run_started_at": "2026-10-22T16:00:00Z",
+                "updated_at": "2026-10-22T17:00:05Z"}),
+        ]
+    };
+    let running = rerun("in_progress", Value::Null, "2026-10-22T17:01:05Z");
+    let old = fail(7, "2026-10-22T16:59:00Z");
+    assert!(
+        red_is_stale(&[aggregate.clone(), pending.clone()], &running),
+        "the rerun is running and only the old aggregate is red"
+    );
+    assert!(
+        red_is_stale(&[aggregate.clone(), old], &running),
+        "the rerun has no job row yet: the old failure and its aggregate are both old"
+    );
+    assert!(
+        !red_is_stale(
+            &[
+                aggregate.clone(),
+                fail(7, "2026-10-22T17:03:00Z"),
+                pending.clone()
+            ],
+            &running
+        ),
+        "the rerun failed again: a real red beside the aggregate"
+    );
+    let pass = json!({"bucket": "pass"});
+    let passed = |updated: &str| rerun("completed", json!("success"), updated);
+    assert!(
+        red_is_stale(
+            &[aggregate.clone(), pass.clone()],
+            &passed("2026-10-22T17:09:00Z")
+        ),
+        "the rerun passed after the aggregate failed: the aggregate is out of date"
+    );
+    assert!(
+        !red_is_stale(&[aggregate, pass], &passed("2026-10-22T16:58:00Z")),
+        "the aggregate failed after the rerun passed and nothing runs: final"
+    );
 }
 
 /// The pinned wait: armed on the sha just pushed. A live read at any
@@ -212,7 +263,8 @@ fn a_pinned_wait_exits_six_the_moment_the_head_differs() {
 /// `"lag"` keys the aggregate by its job name and drops its run from the
 /// runs listing (the listing trails the check-runs one); `"coverage"` adds a
 /// failing review-coverage status; `"closure"` names row 201
-/// check-pr-node-closure, a PR-body guard; `"paused"` cancels the rust-ci run.
+/// check-pr-node-closure, a PR-body guard; `"paused"` cancels the rust-ci run;
+/// `"rerun"` adds the failed attempt 1 of the rust-ci job.
 fn hold_gate_stub(
     dir: &std::path::Path,
     labels: &str,
@@ -227,6 +279,12 @@ fn hold_gate_stub(
         )
     } else {
         ("", "")
+    };
+    // Attempt 1 of the rust-ci run, whose attempt 2 is the live row 202.
+    let extra_checks = if quirk == Some("rerun") {
+        r#"{"id":200,"name":"rust-ci","status":"completed","conclusion":"failure","started_at":"2026-11-01T03:00:00Z","completed_at":"2026-11-01T03:04:00Z","html_url":"https://github.com/o/r/actions/runs/302/job/0","check_suite":{"id":12}},"#
+    } else {
+        extra_checks
     };
     let lag = quirk == Some("lag");
     let (row_name, row_path) = if lag || quirk == Some("paused") {
@@ -302,8 +360,9 @@ exit 1
 /// beside it - cancels nothing and journals nothing; None keeps the
 /// wait polling. A body-hold red (the PR-body guard failing alone)
 /// cancels nothing either; beside a real row it cancels as before.
-/// The same red without the label, a real failing row beside the hold,
-/// and a plain red all cancel, and the journal names the cause: the
+/// An aggregate red with no failed row beside it cancels nothing without
+/// the label too. A real failing row beside the hold and a plain red both
+/// cancel, and the journal names the cause: the
 /// failing checks, the head, the PR, and each run's result. The stderr
 /// lines reach one session; the journal is the record the rest of the
 /// fleet reads.
@@ -345,6 +404,16 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
     );
     assert_eq!(lines, Some(Vec::new()));
     assert!(!journal.exists());
+    // Withhold: attempt 1 of a job failed, attempt 2 runs, and ci-required
+    // still reads the red attempt 1 gave it. The rerun answers that red.
+    let dir = tempfile::tempdir().unwrap();
+    let gh = hold_gate_stub(dir.path(), "[]", true, false, Some("rerun"));
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
+    assert!(lines.is_none(), "{lines:?}");
+    assert!(
+        !journal.exists(),
+        "the old aggregate red cancelled the rerun"
+    );
     // Withhold: the only failed row is the aggregate and the pr-hold
     // label is live. No cancel POST, no journal row.
     let dir = tempfile::tempdir().unwrap();
@@ -432,14 +501,12 @@ fn a_cancel_journals_its_cause_and_a_hold_only_red_cancels_nothing() {
         "the row carries the session field: {row}"
     );
 
-    // Admit, label absent: the aggregate red with no label cancels.
+    // Withhold, label absent: no row beside the aggregate failed, so the
+    // aggregate alone cancels no run.
     let dir = tempfile::tempdir().unwrap();
     let gh = hold_gate_stub(dir.path(), "[]", true, false, None);
-    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None).unwrap();
-    assert!(
-        lines.iter().all(|l| l.contains("cancelled run 302")),
-        "{lines:?}"
-    );
+    let lines = cancel_in_flight(gh.to_str().unwrap(), dir.path(), 4254, "abc123", None);
+    assert!(lines.is_none(), "{lines:?}");
 
     // A slot pause: the aggregate alone is red and the CI tier cancelled the
     // run beside it. With the tier off the same red ends the wait.
