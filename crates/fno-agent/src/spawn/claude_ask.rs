@@ -504,6 +504,13 @@ impl ClaudeHome {
         out
     }
 
+    /// Every root's `jobs` dir, `<home>/.claude` first.
+    pub(crate) fn jobs_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.join(".claude").join("jobs")];
+        out.extend(self.extra_roots.iter().map(|r| r.join("jobs")));
+        out
+    }
+
     /// `jobs/<short_id>` under the first root where it is a dir, else under
     /// `<home>/.claude`: a worker on an account writes its job there.
     pub fn jobs_dir_for(&self, short_id: &str) -> PathBuf {

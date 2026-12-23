@@ -22,7 +22,8 @@ pub struct Recovered {
 ///
 /// A file qualifies when its env names the model, its stamp names the
 /// provider, it carries no top-level `sandbox` block (a sandbox names one
-/// spawn's worktree paths) and [`crate::reentry::validate_route_settings`]
+/// spawn's worktree paths), it carries no worker's own identity (the name and
+/// the git author of one session) and [`crate::reentry::validate_route_settings`]
 /// still accepts it. Newest by mtime wins - a content-addressed file is
 /// written once, so its mtime is when that composition first appeared - and
 /// ties break by the greater file name so the pick is deterministic.
@@ -38,7 +39,11 @@ pub fn route_file_for(provider: &str, model: &str) -> Option<PathBuf> {
         if env.get("FNO_ROUTE_PROVIDER").and_then(|p| p.as_str()) != Some(provider) {
             continue;
         }
-        if v.get("sandbox").is_some() {
+        if v.get("sandbox").is_some()
+            || env
+                .keys()
+                .any(|key| crate::route_settings::is_identity_key(key))
+        {
             continue;
         }
         let path_str = path.to_string_lossy().to_string();
@@ -104,8 +109,8 @@ pub fn recover(
     }
 }
 
-/// The session-id match `persist`, `persist_overwrite` and the resume
-/// re-route's readback share: a row answers to any of its three recorded ids.
+/// The session-id match `persist`, `write_fields` and the resume re-route
+/// share: a row answers to any of its three recorded ids.
 pub fn row_matches_session(e: &crate::state::RegistryEntry, session_id: &str) -> bool {
     e.harness_session_id.as_deref() == Some(session_id)
         || e.claude_session_uuid.as_deref() == Some(session_id)
@@ -140,7 +145,7 @@ pub fn persist(
         // provider could carry (spawn stamp, route-settings match, this
         // recovery) derives from the same contract, so the write refines
         // toward the same value or corrects a default; it never demotes a
-        // deliberate re-route (those go through persist_overwrite).
+        // deliberate re-route (those go through write_fields).
         // Written before the fill closure is defined, which holds a borrow
         // on `changed` through its last call.
         if entry.provider.as_deref() != Some(r.provider.as_str()) {
@@ -163,38 +168,55 @@ pub fn persist(
     })
 }
 
-/// Overwrite the recorded route on the row the session id names: the re-route
-/// twin of [`persist`]. Same id match, every route slot written, the account
-/// and the running `model` untouched - the account cannot move (the
-/// transcript lives under its config dir) and the relaunched process verifies
-/// its own model. A row with no recorded account takes `account_if_blank`,
-/// the one the transcript proves; a recorded account is never replaced.
-/// Returns whether the row was found and written.
-pub fn persist_overwrite(
+/// The four row fields a route is made of. A re-route keeps the old ones in
+/// memory, so a failed launch writes back exactly what was there, a blank
+/// field included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteFields {
+    pub provider: Option<String>,
+    pub requested_model: Option<String>,
+    pub route_settings_path: Option<String>,
+    pub launch_account: Option<String>,
+}
+
+impl RouteFields {
+    pub fn of(entry: &crate::state::RegistryEntry) -> Self {
+        Self {
+            provider: entry.provider.clone(),
+            requested_model: entry.requested_model.clone(),
+            route_settings_path: entry.route_settings_path.clone(),
+            launch_account: entry.launch_account.clone(),
+        }
+    }
+
+    pub fn apply(&self, entry: &mut crate::state::RegistryEntry) {
+        entry.provider.clone_from(&self.provider);
+        entry.requested_model.clone_from(&self.requested_model);
+        entry
+            .route_settings_path
+            .clone_from(&self.route_settings_path);
+        entry.launch_account.clone_from(&self.launch_account);
+    }
+}
+
+/// Put `fields` on the row the session id names, in one write: the re-route
+/// twin of [`persist`]. The running `model` is untouched, because the
+/// relaunched process reports its own. Returns whether the row was found.
+pub fn write_fields(
     registry_path: &Path,
     session_id: &str,
-    provider: &str,
-    model: &str,
-    route_settings_path: &str,
-    account_if_blank: Option<&str>,
+    fields: &RouteFields,
 ) -> Result<bool, crate::state::StateError> {
     crate::state::update_registry(registry_path, |reg| {
-        let Some(entry) = reg
+        let row = reg
             .entries
             .iter_mut()
-            .find(|e| row_matches_session(e, session_id))
-        else {
-            return false;
-        };
-        entry.route_settings_path = Some(route_settings_path.to_string());
-        entry.provider = Some(provider.to_string());
-        entry.requested_model = Some(model.to_string());
-        if let Some(account) = account_if_blank {
-            if entry.launch_account.as_deref().is_none_or(str::is_empty) {
-                entry.launch_account = Some(account.to_string());
-            }
+            .find(|e| row_matches_session(e, session_id));
+        let found = row.is_some();
+        if let Some(entry) = row {
+            fields.apply(entry);
         }
-        true
+        found
     })
 }
 
