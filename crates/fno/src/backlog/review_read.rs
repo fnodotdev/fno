@@ -167,10 +167,11 @@ fn remote_base() -> Result<String, ScopeError> {
         info.base_ref
             .filter(|name| !name.is_empty())
             .ok_or(ScopeError::Git("the PR base branch"))?
-    } else if out.status.success()
-        && info.pr.is_none()
+    } else if info.pr.is_none()
         && info.error.as_deref() == Some("no pull request exists for the current branch")
     {
+        // `pr info` exits 4 for every payload with no PR, so the error text
+        // alone tells "no PR yet" from a failed read.
         let remote = git_text(&["ls-remote", "--symref", "origin", "HEAD"])
             .ok_or(ScopeError::Git("the remote default branch"))?;
         remote
