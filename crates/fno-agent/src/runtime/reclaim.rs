@@ -71,7 +71,17 @@ struct Lane {
     paths: Vec<PathBuf>,
     bytes: u64,
     note: String,
+    /// What this lane left for a person, one line each. The run prints them
+    /// again at its end, where a caller that shows no more can find them.
+    waits: Vec<String>,
 }
+
+/// How `fno update` and a plugin install run the full cleanup: every lane but
+/// the uv cache prune, which can hold a first install for its full 120s cap.
+pub const AFTER_INSTALL: [&str; 2] = ["--apply", "--no-uv-prune"];
+
+/// How a line about work that waits for a person starts.
+pub const WAITS: &str = "fno doctor reclaim: waits: ";
 
 impl Lane {
     fn new(name: &'static str, paths: Vec<PathBuf>) -> Self {
@@ -80,6 +90,7 @@ impl Lane {
             paths,
             bytes: 0,
             note: String::new(),
+            waits: Vec::new(),
         }
     }
 }
@@ -601,12 +612,19 @@ fn cargo_build_dirs_lane(
             apply,
             now: SystemTime::now(),
             budget: Some(budget),
-            cut_limit: (!include_cwd_root).then_some(crate::cargo_build_dirs::CAP_CEILING_BYTES),
+            // Always: the daemon, an update and an install all run this lane,
+            // and none of them is a person who read the list. The cut without
+            // a limit is `cargo-build-dirs --apply` alone.
+            cut_limit: Some(crate::cargo_build_dirs::CAP_CEILING_BYTES),
         };
         let rep = crate::cargo_build_dirs::sweep_roots_bounded(roots, &pass);
         lane.bytes += rep.projected_bytes;
         if let Some(summary) = rep.lines.last() {
             notes.push(summary.clone());
+        }
+        if let Some(line) = roots.first().and_then(|root| rep.waits_line(root)) {
+            notes.push(line.clone());
+            lane.waits.push(line);
         }
         if budget.expired() {
             notes.push("skipped: walk budget hit mid-sweep".to_string());
@@ -1581,6 +1599,9 @@ fn run_reclaim_lanes(
             eprintln!("fno doctor reclaim: receipt write failed: {e}");
         }
         println!("receipt: {}", receipt_path(home).display());
+    }
+    for line in all.iter().flat_map(|lane| &lane.waits) {
+        println!("{WAITS}{line}");
     }
     let every = all.iter().collect::<Vec<_>>();
     let top = every
