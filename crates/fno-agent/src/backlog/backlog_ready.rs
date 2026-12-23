@@ -2093,16 +2093,35 @@ pub fn select(entries: &[Value], opts: &ReadyOpts) -> Result<ReadyReply, NoSuchP
     if opts.include_deferred {
         allowed.insert("deferred");
     }
+    let admitted = |e: &Value| {
+        get_str(e, "status")
+            .map(|s| allowed.contains(s))
+            .unwrap_or(false)
+            || is_cold_dispatchable(e)
+    };
+    // A plan can move to ready with no graph write, and the stored word would
+    // hide its node. Such a row rides the cascade as ready. The selection
+    // guard, the last filter, opens the plan and drops the row unless the plan
+    // agrees, so only a row about to be picked costs a read.
+    let unproven: Vec<Value> = entries
+        .iter()
+        .filter(|e| {
+            matches!(get_str(e, "status"), Some("idea" | "design"))
+                && !admitted(e)
+                && crate::graph_store::plan_settles(e)
+        })
+        .map(|e| {
+            let mut row = e.clone();
+            row["status"] = Value::String("ready".into());
+            row
+        })
+        .collect();
+    let unproven_ids: BTreeSet<&str> = unproven.iter().filter_map(entry_id).collect();
     let candidates: Vec<&Value> = entries
         .iter()
         .filter(|e| is_dict(e))
-        .filter(|e| {
-            (get_str(e, "status")
-                .map(|s| allowed.contains(s))
-                .unwrap_or(false)
-                || is_cold_dispatchable(e))
-                && !truthy(e.get("completed_at"))
-        })
+        .filter(|e| admitted(e) && !truthy(e.get("completed_at")))
+        .chain(&unproven)
         .collect();
 
     // The cascade, in its shipped order, with first-filter attribution.
@@ -2139,9 +2158,15 @@ pub fn select(entries: &[Value], opts: &ReadyOpts) -> Result<ReadyReply, NoSuchP
         };
         let mut kept = Vec::new();
         for e in survivors {
+            let unproven = entry_id(e).is_some_and(|id| unproven_ids.contains(id));
+            if unproven && filter == FILTER_SELECTION_GUARD && plan_rung(e) == "unreadable" {
+                continue;
+            }
             match drops_for_filter(filter, e, &ctx, effective_project.as_deref()) {
                 Some(reason) => {
-                    if let Some(id) = entry_id(e) {
+                    // The stored word already kept an unproven row out, so its
+                    // drop is not news.
+                    if let Some(id) = entry_id(e).filter(|_| !unproven) {
                         drops.push(Drop {
                             id: id.to_string(),
                             filter: filter.to_string(),

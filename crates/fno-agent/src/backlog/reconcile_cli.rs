@@ -651,6 +651,11 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
     } else {
         Vec::new()
     };
+    let repaired = if args.dry_run {
+        BTreeSet::new()
+    } else {
+        write_status_drift(graph_path, &reclaimed, &mut stderr_log)
+    };
 
     // The legs' warnings print on stderr in both modes: the SessionStart
     // hook reads --json and discards stderr, so a warning that stayed
@@ -685,6 +690,7 @@ fn once_at(args: &Args, graph_path: &Path) -> i32 {
             claim_reap,
             epics_waiting,
             reclaimed,
+            repaired,
             closed_unmerged,
         },
         full_sweep,
@@ -2268,6 +2274,8 @@ struct LegOutcomes {
     claim_reap: Value,
     epics_waiting: Vec<Value>,
     reclaimed: Vec<(String, String, String)>,
+    /// The `reclaimed` ids whose stored status this run corrected.
+    repaired: BTreeSet<String>,
     closed_unmerged: Vec<Value>,
 }
 
@@ -3125,8 +3133,12 @@ fn human_lines(
             out.push(reparent_receipt_line(reparented, ""));
         }
         for (node_id, before, after) in &outcomes.reclaimed {
+            let landed = match outcomes.repaired.contains(node_id) {
+                true => "written",
+                false => "not written",
+            };
             out.push(format!(
-                "status drift {node_id}: stored {before}, derived {after} (not written)"
+                "status drift {node_id}: stored {before}, derived {after} ({landed})"
             ));
         }
     }
@@ -3221,7 +3233,7 @@ fn reparent_receipt_line(pairs: &[(String, Option<String>)], lead: &str) -> Stri
 /// The persisted-vs-derived status drift (the _status_drift twin): the
 /// full sweep's `reclaimed` roll. A blocked row whose blockers are gone
 /// derives unblocked, and the persisted copy only says blocked - that
-/// gap is what this leg names. Read-only.
+/// gap is what this leg names. [`write_status_drift`] stores the answer.
 fn status_drift(entries: &[Value]) -> Vec<(String, String, String)> {
     let blocked_truthy = |e: &Value| {
         e.get("blocked_by")
@@ -3248,17 +3260,7 @@ fn status_drift(entries: &[Value]) -> Vec<(String, String, String)> {
     // The store keeper supplies each row's plan rung on every write; the
     // reclaim derivation needs the same supply, or a plan-less node keeps
     // its stored status instead of deriving the ladder's idea rung.
-    let rungs: std::collections::BTreeMap<String, String> = entries
-        .iter()
-        .filter_map(|e| {
-            RowFacts::id_of(e).map(|id| {
-                (
-                    id.to_string(),
-                    crate::backlog_ready::plan_rung(e).to_string(),
-                )
-            })
-        })
-        .collect();
+    let rungs = crate::graph_store::plan_rungs(entries, None, None);
     crate::graph_store::recompute_statuses_with_plan_rungs(&mut derived_rows, Some(&rungs));
     let mut out: Vec<(String, String, String)> = Vec::new();
     for e in &derived_rows {
@@ -3276,6 +3278,27 @@ fn status_drift(entries: &[Value]) -> Vec<(String, String, String)> {
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+/// Store the derived status of each drifted node, one small write per node. A
+/// backlog write stores only the rows its own change can move, so a plan edited
+/// by hand waits for this. Answers the ids it corrected.
+fn write_status_drift(
+    graph: &Path,
+    drift: &[(String, String, String)],
+    stderr_log: &mut Vec<String>,
+) -> BTreeSet<String> {
+    let mut repaired = BTreeSet::new();
+    for (node, _, _) in drift {
+        match crate::backlog::write_scope::refresh_status(graph, node) {
+            Ok(true) => {
+                repaired.insert(node.clone());
+            }
+            Ok(false) => {}
+            Err(error) => stderr_log.push(format!("warning: {node} status not stored: {error}")),
+        }
+    }
+    repaired
 }
 
 #[cfg(test)]

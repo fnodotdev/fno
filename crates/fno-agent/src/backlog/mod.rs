@@ -131,6 +131,7 @@ pub mod update_ops;
 pub mod wave_notes;
 pub mod worked;
 pub mod workflows;
+pub(crate) mod write_scope;
 
 // Modules grouped here from the crate root.
 pub mod active_backlog;
@@ -1132,7 +1133,7 @@ pub(crate) fn authoritative_sync_prepared(
     let mut connection = open_holding_lock(graph)?;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let report = write_changed_ids(&transaction, before, after, true, changed)?;
+    let report = write_changed_ids(&transaction, before, after, true, changed, None)?;
     stamp_version(&transaction, version)?;
     confirm_ids_landed_in(
         &transaction,
@@ -1161,6 +1162,7 @@ pub(crate) fn authoritative_sync_rebased(
     changed: &[String],
     snapshot_rows: &std::collections::BTreeMap<String, i64>,
     snapshot_digest: &str,
+    scope: Option<&write_scope::WriteScope>,
 ) -> Result<Option<String>, StoreDbError> {
     use sha2::{Digest, Sha256};
 
@@ -1168,12 +1170,29 @@ pub(crate) fn authoritative_sync_rebased(
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let ids: Vec<&str> = changed.iter().map(String::as_str).collect();
-    let stored = nodes::versions(&transaction, Some(&ids))?;
-    if ids
+    // A scoped writer holds few rows, so every row it planned from must still
+    // stand, and each parent it derived must hold the same children.
+    let held: Vec<&str> = match scope {
+        Some(_) => snapshot_rows.keys().map(String::as_str).collect(),
+        None => ids.clone(),
+    };
+    let stored = nodes::versions(&transaction, Some(&held))?;
+    if held
         .iter()
         .any(|id| stored.get(*id) != snapshot_rows.get(*id))
     {
         return Ok(None);
+    }
+    if let Some(scope) = scope {
+        let parents: Vec<String> = scope.children.keys().cloned().collect();
+        let mut now = nodes::child_ids_many(&transaction, &parents)?;
+        for (parent, seen) in &scope.children {
+            let mut kids = now.remove(parent).unwrap_or_default();
+            kids.retain(|kid| kid != parent);
+            if kids.len() != seen.len() || kids.iter().any(|kid| !seen.contains(kid)) {
+                return Ok(None);
+            }
+        }
     }
     for row in after {
         let Some(id) = RowFacts::id_of(row).filter(|id| ids.contains(id)) else {
@@ -1238,7 +1257,8 @@ pub(crate) fn authoritative_sync_rebased(
             stored_version(&transaction)?
         ))
     );
-    let report = write_changed_ids(&transaction, before, after, true, changed)?;
+    let ordinals = scope.map(|scope| &scope.ordinals);
+    let report = write_changed_ids(&transaction, before, after, true, changed, ordinals)?;
     stamp_version(&transaction, &version)?;
     confirm_ids_landed_in(&transaction, &report.present_ids, &report.deleted_ids, None)?;
     transaction.commit()?;
@@ -1653,7 +1673,7 @@ pub(crate) fn write_changed(
     strict: bool,
 ) -> Result<WriteReport, StoreDbError> {
     let changed = diff_rows(before, after);
-    write_changed_ids(connection, before, after, strict, &changed)
+    write_changed_ids(connection, before, after, strict, &changed, None)
 }
 
 /// Write exactly the rows `changed` names; the caller computed the set with
@@ -1667,6 +1687,7 @@ pub(crate) fn write_changed_ids(
     after: &[Value],
     strict: bool,
     changed: &[String],
+    stored_ordinals: Option<&std::collections::BTreeMap<String, i64>>,
 ) -> Result<WriteReport, StoreDbError> {
     if strict {
         let mut seen_ids = std::collections::BTreeSet::new();
@@ -1700,7 +1721,11 @@ pub(crate) fn write_changed_ids(
     let ordinals: std::collections::BTreeMap<&str, i64> = after
         .iter()
         .enumerate()
-        .filter_map(|(ordinal, row)| RowFacts::id_of(row).map(|id| (id, ordinal as i64)))
+        .filter_map(|(ordinal, row)| {
+            let id = RowFacts::id_of(row)?;
+            let stored = stored_ordinals.and_then(|ordinals| ordinals.get(id).copied());
+            Some((id, stored.unwrap_or(ordinal as i64)))
+        })
         .collect();
     let mut report = WriteReport {
         present_ids: Vec::new(),
@@ -1909,6 +1934,8 @@ pub struct RowQuery {
     pub fields: Option<Vec<String>>,
     pub include_archived: bool,
     pub with_blockers: bool,
+    /// The rows as stored, with no defaults and no projection.
+    pub raw: bool,
 }
 
 impl Default for RowQuery {
@@ -1918,6 +1945,7 @@ impl Default for RowQuery {
             fields: None,
             include_archived: true,
             with_blockers: false,
+            raw: false,
         }
     }
 }
@@ -2135,11 +2163,12 @@ fn query_rows(
         merged.push((ordinal, id, body));
     }
     merged.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let raw_export = keep_malformed.is_none()
-        && filter.is_empty()
-        && query.include_archived
-        && query.fields.is_none()
-        && !query.with_blockers;
+    let raw_export = query.raw
+        || (keep_malformed.is_none()
+            && filter.is_empty()
+            && query.include_archived
+            && query.fields.is_none()
+            && !query.with_blockers);
     if raw_export {
         return Ok(merged.into_iter().map(|(_, _, row)| row).collect());
     }

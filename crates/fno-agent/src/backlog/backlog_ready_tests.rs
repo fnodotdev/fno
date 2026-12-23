@@ -394,3 +394,43 @@ fn unknown_sort_and_missing_values_are_refused() {
         assert!(error.ends_with(DATE_FILTER_USAGE), "{error}");
     }
 }
+
+/// The plan file has the last word on both sides: a stored word it outran
+/// neither hides a ready node nor offers one still in design. A plan that does
+/// not read proves nothing, so its row stays hidden.
+#[test]
+fn the_plan_file_outranks_the_stored_word_when_a_row_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = plan_at(dir.path(), "ready.md", "---\nstatus: ready\n---\n");
+    let design = plan_at(dir.path(), "design.md", "---\nstatus: design\n---\n");
+    let gone = dir.path().join("gone.md").display().to_string();
+    let row = |id: &str, status: &str, plan: &str| {
+        json!({
+            "id": id, "status": status, "plan_path": plan, "difficulty": "medium",
+            "created_at": "2026-12-01T00:00:00Z",
+        })
+    };
+    let entries = vec![
+        row("x-promoted", "design", &ready),
+        row("x-current", "design", &design),
+        row("x-demoted", "ready", &design),
+        row("x-gone", "design", &gone),
+    ];
+    let opts = ReadyOpts {
+        now_ms: parse_iso_str("2026-12-02T00:00:00Z").unwrap(),
+        ..ReadyOpts::default()
+    };
+    let reply = select(&entries, &opts).expect("the selection answers");
+    let picked: Vec<_> = reply
+        .rows
+        .iter()
+        .map(|row| (&row["id"], &row["status"]))
+        .collect();
+    assert_eq!(picked, [(&json!("x-promoted"), &json!("ready"))]);
+    let dropped: Vec<&str> = reply.drops.iter().map(|drop| drop.id.as_str()).collect();
+    assert_eq!(
+        dropped,
+        ["x-demoted"],
+        "a row already hidden is not a new drop"
+    );
+}

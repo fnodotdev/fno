@@ -235,3 +235,79 @@ fn update_refuses_a_placeholder_why_and_still_clears_with_null() {
     assert_eq!(err, None);
     assert_eq!(why_of(&rows), Some(serde_json::Value::Null));
 }
+
+/// Plan and publish one call over the scoped rows, or over the whole graph.
+fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
+    let args = match UpdateArgs::parse(argv) {
+        ParsedUpdate::Args(args) => args,
+        ParsedUpdate::Refusal { message, .. } => panic!("{argv:?}: {message}"),
+    };
+    let pr = DerivedPr {
+        pr_number: None,
+        pr_url: None,
+        add_pr_url: None,
+        clearing_number: false,
+    };
+    let tokens = referred_tokens(&args);
+    let (base_version, snapshot) = if scoped {
+        write_scope::read_scoped(graph, &scope_ask(&args, &tokens))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{argv:?}: the index names every row"))
+    } else {
+        graph_store::read_snapshot(graph).unwrap()
+    };
+    let within = snapshot.scope.as_ref().map(|scope| &scope.derive);
+    let rows = snapshot.rows.clone();
+    let planned = plan_mutation(rows, within, &args, None, false, None, None, &pr)
+        .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
+    let MutationPlan::Applied { working, rungs, .. } = planned;
+    let input = MutateInput {
+        entries: working,
+        canonical_path: None,
+        base_version,
+        plan_rungs: Some(rungs),
+    };
+    let published = if scoped {
+        graph_store::locked_mutate_snapshot(graph, input, snapshot, LOCK_TIMEOUT)
+    } else {
+        graph_store::locked_mutate(graph, input, LOCK_TIMEOUT)
+    };
+    published.unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+}
+
+/// The scoped write reads a few rows and must answer as if it had read them
+/// all: one case for each class of field an update can change.
+#[test]
+fn a_scoped_update_stores_the_same_rows_as_the_whole_graph_recompute() {
+    use write_scope::tests::{stored, World};
+    let world = World::new();
+    let bind = format!("plan_path={}", world.plan("free", "ready"));
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["x-000b", "title=renamed"],
+        vec!["x-000b", "priority=p1", "size=S"],
+        vec!["x-000b", "tags+=area:fleet"],
+        vec!["x-000c", &bind],
+        vec!["x-000a", "plan_path=null"],
+        vec!["x-000a", "pr_number=7"],
+        vec!["x-000a", "parent=x-0003"],
+        vec!["x-000a", "parent=null"],
+        vec!["x-0011", "parent=x-0002"],
+        vec!["x-000c", "blocked_by=x-000b"],
+        vec!["x-000b", "blocked_by-=x-000a"],
+        vec!["x-000a", "related+=x-0010"],
+        vec!["x-0010", "related-=x-000b"],
+        vec!["x-0010", "type=epic"],
+        vec!["x-000c", "caused_by=x-0012"],
+    ];
+    for (n, case) in cases.iter().enumerate() {
+        let argv: Vec<String> = case.iter().map(|token| token.to_string()).collect();
+        let whole = world.graph(&format!("whole-{n}"));
+        let scoped = world.graph(&format!("scoped-{n}"));
+        let before = stored(&scoped);
+        assert_eq!(before, stored(&whole), "{case:?}: both stores start alike");
+        publish_update(&whole, &argv, false);
+        publish_update(&scoped, &argv, true);
+        assert_ne!(stored(&scoped), before, "{case:?}: the write landed");
+        assert_eq!(stored(&scoped), stored(&whole), "{case:?}");
+    }
+}

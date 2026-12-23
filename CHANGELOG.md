@@ -12,6 +12,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. A ready node no longer hides behind a stale stored status when its plan was edited by hand.
+
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
 
 * Folded the fno-homes crate into fno-proto's `homes` module. fno now depends on fno-proto unconditionally (optional = true is gone and the `app` feature no longer gates it). The resolver API is unchanged: `ClassHome`, `class_home`, `class_home_fast` and `default_class_home` now live at `fno_proto::homes`. The crate never published to crates.io, so no downstream can break. The crates.io line restarts at 0.0.1 for fno-proto and fno-mail. The old versions get yanked.
