@@ -163,12 +163,14 @@ pub enum Block {
 /// code, so its argv must be a known read: an allowlist of command prefixes,
 /// never "any fno command", which would let a data-only mod write state on
 /// every redraw.
-pub const FEED_READS: [&[&str]; 8] = [
+pub const FEED_READS: [&[&str]; 10] = [
     &["fno", "backlog", "board"],
     &["fno", "backlog", "list"],
     &["fno", "backlog", "get"],
     &["fno", "backlog", "find"],
     &["fno", "do", "pr", "status"],
+    &["fno", "config", "plugin", "ls"],
+    &["fno", "config", "plugin", "gallery"],
     &["fno", "config", "plugins", "ls"],
     &["fno", "config", "plugins", "gallery"],
     &["fno-agent", "review-summary"],

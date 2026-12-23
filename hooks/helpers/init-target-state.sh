@@ -367,7 +367,7 @@ if [[ -f "$_CONFIG_SH" ]]; then
   # shellcheck source=/dev/null
   source "$_CONFIG_SH"
 fi
-# config.sh sources the `fno config paths` shell-stub, which exports STATE_DIR as the
+# config.sh sources the `fno config doctor --paths` shell-stub, which exports STATE_DIR as the
 # GLOBAL fno home ($HOME/.fno) - a name collision with this
 # script's project-local STATE_DIR. Re-derive ours or every sentinel/manifest
 # path below silently retargets the global dir (caught by
@@ -854,26 +854,47 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
     _FM_OURS=1
   fi
   if [[ -z "$_FM_OURS" ]]; then
-    _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
-    {
-      echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
-      if [[ -n "$_FM_FNO_ID" ]]; then
-        echo "  manifest fno_id: ${_FM_FNO_ID}${_FM_CREATED_AT:+ (created_at ${_FM_CREATED_AT})}"
-        echo "  manifest harness_session_id: ${_FM_HSID:-<null>}"
-      else
-        echo "  manifest fno_id: <unreadable or absent> - an unreadable id is never treated as a match"
+    _FM_ORPHAN=""
+    _FM_NODE_ID=$(sed -n '/^target_claim_key:[[:space:]]*/{s/^target_claim_key:[[:space:]]*node://;s/^target_claim_key:[[:space:]]*//;p;q;}' "$STATE_FILE" | tr -d '"' | xargs 2>/dev/null || true)
+    if [[ -n "$_FM_HSID" && "$_FM_HSID" != null && -n "$_FM_NODE_ID" ]]; then
+      _FM_REGISTRY=$(fno agent internal registry json 2>/dev/null) && _FM_REG_RC=0 || _FM_REG_RC=$?
+      if (( _FM_REG_RC == 0 )); then
+        _FM_REG_STATUS=$(printf '%s' "$_FM_REGISTRY" | jq -r --arg sid "$_FM_HSID" '[.agents[] | select(.harness_session_id == $sid)][0].status // "missing"' 2>/dev/null) || _FM_REG_STATUS=""
+        if [[ "$_FM_REG_STATUS" == exited || "$_FM_REG_STATUS" == missing ]]; then
+          _FM_NODE_CLAIM=$(fno agent claim status "node:$_FM_NODE_ID" --json --no-roster 2>/dev/null) && _FM_CLAIM_RC=0 || _FM_CLAIM_RC=$?
+          _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-}}}}}"
+          _FM_CLAIM_SESSION=$(printf '%s' "$_FM_NODE_CLAIM" | jq -r '.session_id // empty' 2>/dev/null || true)
+          _FM_CLAIM_STATE=$(printf '%s' "$_FM_NODE_CLAIM" | jq -r '.state // empty' 2>/dev/null || true)
+          if (( _FM_CLAIM_RC == 0 )) && [[ -n "$_FM_CUR_HARNESS" && "$_FM_CLAIM_SESSION" == "$_FM_CUR_HARNESS" && "$_FM_CLAIM_STATE" == live ]]; then
+            _FM_ORPHAN=1
+          fi
+        fi
       fi
-      echo "  this run: ${_FM_CUR_ID:-<no run id minted yet>}, harness session ${_FM_CUR_HARNESS}"
-      echo ""
-      echo "The manifest belongs to another target run. Refusing to skip its node"
-      echo "claim silently: a skipped claim leaves the node reading free and invites"
-      echo "a second worker onto the same branch."
-      echo ""
-      echo "If this manifest is stale, archive it and re-run init; the claim is"
-      echo "taken fresh:"
-      echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
-    } >&2
-    exit 1
+    fi
+    if [[ -n "$_FM_ORPHAN" ]] && "${FNO_AGENT_BIN:-fno-agent}" state-cli archive --path "$STATE_FILE" --type target >/dev/null 2>&1; then
+      echo "[init-target-state] archived foreign manifest for stopped session $_FM_HSID; continuing fresh init" >&2
+    else
+      _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
+      {
+        echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
+        if [[ -n "$_FM_FNO_ID" ]]; then
+          echo "  manifest fno_id: ${_FM_FNO_ID}${_FM_CREATED_AT:+ (created_at ${_FM_CREATED_AT})}"
+          echo "  manifest harness_session_id: ${_FM_HSID:-<null>}"
+        else
+          echo "  manifest fno_id: <unreadable or absent> - an unreadable id is never treated as a match"
+        fi
+        echo "  this run: ${_FM_CUR_ID:-<no run id minted yet>}, harness session ${_FM_CUR_HARNESS}"
+        echo ""
+        echo "The manifest belongs to another target run. Refusing to skip its node"
+        echo "claim silently: a skipped claim leaves the node reading free and invites"
+        echo "a second worker onto the same branch."
+        echo ""
+        echo "If this manifest is stale, archive it and re-run init; the claim is"
+        echo "taken fresh:"
+        echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
+      } >&2
+      exit 1
+    fi
   fi
   unset _FM_FNO_ID _FM_CREATED_AT _FM_HSID _FM_CUR_ID _FM_CUR_HARNESS _FM_OURS
 fi

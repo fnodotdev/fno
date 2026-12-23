@@ -555,6 +555,7 @@ pub(crate) fn launch_keeper(spec: &LaunchSpec) -> Result<u32, String> {
     command
         .spawn()
         .map(|child| {
+            crate::runtime::arm_pass::note_launch();
             let pid = child.id();
             crate::orphan_reap::release_child(pid);
             pid

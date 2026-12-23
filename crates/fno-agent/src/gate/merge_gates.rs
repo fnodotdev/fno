@@ -76,7 +76,7 @@ impl ScopedReads {
             .repo
             .as_deref()
             .ok_or("read repository is unresolved")?;
-        let client = std::env::current_exe().map_err(|error| error.to_string())?;
+        let client = crate::agent_binary::resolve();
         let payload =
             serde_json::json!({"op":"status-pr-info", "cwd":cwd, "repo":repo, "pr":pr}).to_string();
         let out = self.program(
@@ -1462,9 +1462,53 @@ fn approval_carries<P: GateReads>(
     if hunks.is_empty() {
         return Carry::Clear;
     }
+    if node.is_some_and(|node| lead_carries(probes, cwd, pr, node, approved, head)) {
+        return Carry::Clear;
+    }
     Carry::Ask(CarryAsk {
         approved: approved.to_string(),
         hunks,
+    })
+}
+
+fn lead_carries<P: GateReads>(
+    probes: &P,
+    cwd: &Path,
+    pr: u64,
+    node: &str,
+    approved: &str,
+    head: &str,
+) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Rulings {
+        decisions: Vec<Ruling>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Ruling {
+        subject: String,
+        authority_source: String,
+        lifecycle: String,
+        decision: String,
+        rationale: String,
+    }
+    let Some(payload) = role_decisions_payload(probes, cwd, node) else {
+        return false;
+    };
+    let Ok(rows) = serde_json::from_value::<Rulings>(payload) else {
+        return false;
+    };
+    let expected = format!("Carry visual approval: PR {pr} from {approved} to {head}");
+    rows.decisions.iter().any(|row| {
+        row.subject == node
+            && row.authority_source == "role"
+            && matches!(row.lifecycle.as_str(), "live" | "unscoped")
+            && row.decision == expected
+            && row.rationale.starts_with("Checked diff: ")
+            && !row
+                .rationale
+                .trim_start_matches("Checked diff: ")
+                .trim()
+                .is_empty()
     })
 }
 

@@ -91,11 +91,20 @@ pub async fn read(
     backlog
 }
 
+/// What the user reads when the door cannot say whether the mail left.
+pub(crate) const UNKNOWN_OUTCOME: &str =
+    "Delivery outcome unknown. Check the recipient before sending again.";
+
 /// A mail door's verdict as the reply the window shows.
 fn mailed(verdict: fno::app_api::mail_door::MailVerdict) -> Reply {
+    use fno::app_api::mail_door::MailVerdict;
     match verdict {
-        fno::app_api::mail_door::MailVerdict::Sent(text) => Reply::Mailed { ok: true, text },
-        fno::app_api::mail_door::MailVerdict::Refused(text) => Reply::Mailed { ok: false, text },
+        MailVerdict::Sent(text) | MailVerdict::Queued(text) => Reply::Mailed { ok: true, text },
+        MailVerdict::Unknown => Reply::Mailed {
+            ok: false,
+            text: UNKNOWN_OUTCOME.into(),
+        },
+        MailVerdict::Refused(text) => Reply::Mailed { ok: false, text },
     }
 }
 

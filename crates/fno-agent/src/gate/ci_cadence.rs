@@ -14,8 +14,10 @@
 //! cancelled and the pushing session is woken with the closure remedy
 //! (`fno do pr closure-trailer`), while the head's code runs keep
 //! testing the code that a body edit would merge. Only a refused wake
-//! is not final, so the later offsets keep trying it. Any other red is
-//! real: the head's in-flight
+//! is not final, so the later offsets keep trying it. A red made only of
+//! the ci-required aggregate, over runs the CI tier cancelled, is a slot
+//! pause: the pushing session is told once, and the later offsets keep
+//! reading. Any other red is real: the head's in-flight
 //! runs are cancelled to free the shared runners, and the pushing session
 //! is woken with the failing checks and the `fno do pr logs` line that
 //! prints the log. A green,
@@ -241,6 +243,18 @@ pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[
     )
 }
 
+/// The slot-pause variant of `wake_text`: `note` is `ci_tier::slot_pause`'s
+/// line, so the wake and `fno do pr wait` say the same thing.
+pub(crate) fn slot_pause_wake_text(
+    pr: u64,
+    sha: &str,
+    offset_s: i64,
+    failing: &[&str],
+    note: &str,
+) -> String {
+    format!("{} {note}", wake_frame(pr, sha, offset_s, failing))
+}
+
 pub(crate) fn millis_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -307,6 +321,11 @@ pub(crate) fn flake_checks(path: &Path, cwd: &Path) -> HashSet<String> {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|row| row.pointer("/data/repo").and_then(Value::as_str) == Some(repo.as_str()))
+        .filter(|row| {
+            row.pointer("/data/failure_evidence")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
         .filter_map(|row| {
             row.pointer("/data/check")
                 .and_then(Value::as_str)
@@ -477,9 +496,39 @@ fn check_one(
             ("flake_rerun", fields)
         }
         Verdict::Real => {
-            let Some(cancelled) =
-                crate::pr_status::wait::cancel_in_flight("gh", cwd, pr, &push.sha)
-            else {
+            // Only the aggregate is red. When the tier paused the runs under
+            // it, there is no failure to fix. The outcome is not final: a
+            // later offset still reads the reruns.
+            let aggregate_only = names.iter().all(|n| *n == crate::pr_status::AGGREGATE_JOB);
+            let pause = aggregate_only
+                .then(|| crate::ci_tier::slot_pause(cwd, pr, &push.sha))
+                .flatten();
+            if let Some(note) = pause {
+                let told = checks.iter().any(|c| {
+                    c.sha == push.sha && c.branch == push.branch && c.outcome == "slot_pause"
+                });
+                let Some(sid) = push.session_id.as_deref().filter(|_| !told) else {
+                    return ("slot_pause", fields);
+                };
+                let text = slot_pause_wake_text(pr, &push.sha, offset_s, &names, &note);
+                let (delivered, via) =
+                    crate::burn_watch::wake_with_text(sid, false, &text, "ci-cadence", runner);
+                fields.insert("session_id".into(), json!(sid));
+                fields.insert("delivered".into(), json!(delivered));
+                fields.insert("via".into(), json!(via));
+                return if delivered || via == "durable" {
+                    ("slot_pause", fields)
+                } else {
+                    ("wake_failed", fields)
+                };
+            }
+            let Some(cancelled) = crate::pr_status::wait::cancel_in_flight(
+                "gh",
+                cwd,
+                pr,
+                &push.sha,
+                node_repo.as_deref(),
+            ) else {
                 return ("stale_red", fields);
             };
             fields.insert("cancelled".into(), json!(cancelled));
@@ -544,7 +593,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "ci_cadence", INTERVAL);
         if let Err(error) = run_pass(&home) {
             eprintln!("ci-cadence: {error}");
         }

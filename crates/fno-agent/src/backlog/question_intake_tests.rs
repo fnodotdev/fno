@@ -860,6 +860,13 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "{:?}",
         answer.lines
     );
+
+    // A worker waits on a permission ask, whatever PR its command or its own
+    // name carries.
+    r.question = pin("asks to run bash on \"gh pr view PR 3377\". Allow it once?");
+    r.subject = Some("pr-3377-fix permission ask per_1".to_string());
+    let answer = run_intake(&r, &tmp_home("ask-resolved-pr-live"));
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
 }
 
 #[test]
@@ -894,4 +901,81 @@ fn demo_host_overrides_the_real_host_in_a_question_origin() {
         "studio-a"
     );
     assert_eq!(demo_or_real_host(None, "studio-a".into()), "studio-a");
+}
+
+/// An in-process asker's generated file passes the same door a person's does:
+/// its options and sections parse, so it files instead of reading as a pin.
+#[test]
+fn a_generated_question_file_is_admitted() {
+    let home = tmp_home("generated");
+    let root = tmp_root("generated");
+    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: "Allow the command once or deny it?",
+        options: &[("allow_once", "the command runs"), ("deny", "it does not")],
+        blocked_because: "the session holds",
+        rationale: "a person allows it",
+        downside: "the session waits",
+        recommend: 1,
+        recommend_why: "the narrowest grant",
+        not_thought_through: "a longer grant",
+        tried: "nothing",
+        evidence: "the door filed it",
+        reversible: "no",
+        meanwhile: "other work moves",
+    });
+    let mut r = req(&text, &root);
+    r.node = Some("x-1".into());
+    r.ask = Some("the user answers it".into());
+    r.index_path = Some(root.join("questions.jsonl"));
+    let answer = run_intake(&r, &home);
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+    assert!(answer.qid.is_some());
+}
+
+#[test]
+fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let home = tmp_home("visual-taste");
+    let root = tmp_root("visual-taste");
+    for (title, visual) in [
+        (
+            "Does the new Mods page look right to you, so PR 1585 can merge?",
+            true,
+        ),
+        ("How does the new page look in PR 1585?", true),
+        ("Should PR 1585 call it Mods or Extensions?", false),
+        ("Does this wording sound right?", false),
+        ("What name fits the new page in PR 1585?", false),
+        ("Does this wording look right in PR 1585?", false),
+        ("Should I look up a new name for PR 1585?", false),
+    ] {
+        let question = QUESTION_FILE
+            .replace("recommend: 1", "recommend: 1\nclass: taste")
+            .replace("Is a net-zero Python repair legal with no grant?", title)
+            + "\n## Evidence\n/tmp/mods.html\n";
+        let mut r = req(&question, &root);
+        r.node = Some("x-aaaa".to_string());
+        r.subject = Some(title.to_string());
+        let answer = run_intake(&r, &home);
+        if visual {
+            assert_eq!(
+                answer.refusal.as_deref(),
+                Some("screens"),
+                "{:?}",
+                answer.lines
+            );
+            assert_eq!(
+                answer.lines,
+                ["outstanding: refused: attach screenshots with --image <path>."]
+            );
+            let image = root.join("mods.png");
+            std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+            r.images = vec![image];
+            r.screens_dir = Some(root.join("screens"));
+            let admitted = run_intake(&r, &home);
+            assert_eq!(admitted.exit_code, 0, "{:?}", admitted.lines);
+        } else {
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+        }
+    }
 }

@@ -38,7 +38,7 @@ mod harness_command;
 mod layout_spec;
 
 pub(crate) mod selector;
-use selector::{registry_rows_or, resolve_row_or_location, resolve_row_or_print};
+use selector::{resolve_row_or_location, resolve_row_or_print};
 
 mod pane_prepare;
 mod pane_shot;
@@ -638,16 +638,6 @@ fn plain_unrecoverable(msg: String) -> KillOutcome {
     }
 }
 
-/// POSIX single-quote a path for the copy-pasteable recovery command below:
-/// wraps it in `'...'`, escaping any embedded `'` as `'\''`. A session name
-/// only refuses `/` and NUL (`proto::socket_path`), so a name (and the mux
-/// dir it sits under) can legally carry spaces or shell metacharacters that
-/// would otherwise split the command or run unintended syntax when copied
-/// into a shell.
-fn shell_quote(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
-}
-
 /// The refusal: what failed, why, and the exact commands to run next. A
 /// failure here leaves no working mux, so it must carry the chain the
 /// operator was trying to run - the recorded incident is a dead `&&` chain
@@ -659,7 +649,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
     // that actually recovers - the remedy must work in the state it names.
     let rm = proto::session_files(sock)
         .iter()
-        .map(|p| shell_quote(p))
+        .map(|p| fno_agent::client_commands::shlex_quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ");
     KillOutcome {
@@ -667,7 +657,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
         note: format!(
             "fno: {context}\nfno: {reason}\n     next: kill -9 $(lsof -t -U {}) 2>/dev/null; \
              rm -f {rm}\n     then: fno doctor update && fno agent restart && fno",
-            shell_quote(sock),
+            fno_agent::client_commands::shlex_quote(&sock.to_string_lossy()),
         ),
     }
 }
@@ -1816,8 +1806,10 @@ pub enum SendSource {
 pub enum FocusTarget {
     Pane(u64),
     Selector(String),
-    /// `--fzf` with no positional: open the filter list over pane-hosted rows.
-    Pick,
+    /// `--fzf [<node-token>]`: the filter list over pane-hosted rows, seeded by the node tier.
+    Pick {
+        seed: Option<String>,
+    },
 }
 
 /// A pane reference: `<pane-id>` or `<session>:<pane-id>`.
@@ -2044,14 +2036,12 @@ pub fn pane(op: crate::cli_args::PaneOp, env_session: Option<&str>) -> i32 {
         match target {
             FocusTarget::Pane(_) => {} // the legacy integer path, below
             FocusTarget::Selector(sel) => {
-                return focus_by_selector(
-                    "fno mux pane",
-                    sel,
-                    parsed.session.as_deref(),
-                    parsed.json,
-                );
+                let session = parsed.session.as_deref();
+                return focus_by_selector("fno mux pane", sel, session, parsed.json);
             }
-            FocusTarget::Pick => return view_picker("fno mux pane", parsed.json, false),
+            FocusTarget::Pick { seed } => {
+                return view_picker("fno mux pane", seed.as_deref(), parsed.json, false)
+            }
         }
     }
     let session = resolve_session(parsed.session.as_deref(), env_session);
@@ -2868,16 +2858,16 @@ fn run_focus_picker(rows: Vec<PaneRow>) -> Option<(String, u64)> {
     result
 }
 
-/// The `--fzf` door shared by `view` and `pane focus`: refuse a
-/// non-TTY stdin (a picker on a pipe would hang), refuse an empty roster,
-/// then run the picker. Esc is a clean exit 0 that focused nothing.
-fn view_picker(command: &str, json: bool, url: bool) -> i32 {
+/// The `--fzf` door shared by `view` and `pane focus`: refuse a non-TTY
+/// stdin (a picker on a pipe would hang), refuse an empty roster (all rows, or
+/// the node-token seed), then run the picker. Esc is a clean exit 0.
+fn view_picker(command: &str, seed: Option<&str>, json: bool, url: bool) -> i32 {
     use crossterm::tty::IsTty;
     if !std::io::stdin().is_tty() {
         eprintln!("{command}: --fzf needs an interactive terminal (stdin is not a TTY)");
         return EXIT_USAGE;
     }
-    let (rows, now) = match registry_rows_or(command) {
+    let (rows, now) = match selector::picker_roster(command, seed) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -3074,7 +3064,7 @@ pub fn view(args: &[OsString], env_session: Option<&str>) -> i32 {
             eprintln!("{command}: --fzf takes no selector");
             return EXIT_USAGE;
         }
-        return view_picker(command, json, url);
+        return view_picker(command, None, json, url);
     }
     let Some(selector) = selector else {
         eprintln!(
@@ -3289,7 +3279,7 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             FocusTarget::Selector(s) => {
                 unreachable!("selector {s:?} must be resolved in pane() first")
             }
-            FocusTarget::Pick => unreachable!("--fzf must be run in pane() first"),
+            FocusTarget::Pick { .. } => unreachable!("--fzf must be run in pane() first"),
         },
         PaneCmd::Read { pane, lines, block } => (
             ControlCommand::PaneRead { pane, lines, block },
@@ -4925,6 +4915,15 @@ mod tests {
 
     #[test]
     fn kill_server_refusal_rows() {
+        let sock = Path::new("/tmp/a '$(echo unsafe).sock");
+        let note = refusal("context", "reason", sock).note;
+        let rm = note.split("rm -f ").nth(1).unwrap().lines().next().unwrap();
+        let expected: Vec<String> = proto::session_files(sock)
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(shlex::split(rm), Some(expected));
+
         // No env manipulation (unit tests share the process): a name no real
         // session uses resolves to a socket that does not exist -> exit 1.
         // The full live/stale matrix runs e2e against FNO_MUX_DIR-scoped

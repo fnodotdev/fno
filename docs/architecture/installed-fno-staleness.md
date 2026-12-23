@@ -4,6 +4,7 @@ The `fno` on a developer's PATH is a snapshot, not a live repo view. The install
 
 The concrete failure involved a new capture group. The `deferrals_captured` gate depended on an event from that group. Older installed CLIs lacked the subcommand. The documented invocation then failed with `No such command`. No event landed, so the documented path was unable to satisfy the gate.
 
+<!-- docs-drift-ok -->
 That group was reachable as both `fno backlog capture` and `fno backlog inbox` at the time. The duplicate `inbox` spelling has since been removed, and the surviving spelling is `capture`. The staleness failure is unchanged by that: it is about a deployed binary predating a command, not about which name the command has.
 
 ## `fno doctor` (detection)
@@ -37,9 +38,9 @@ The whole decision is now native, in `crates/fno-agent/src/runtime/source_pin.rs
 
 `fno doctor` prints the deployed build commit beside the source checkout, so the lag this gate prevents is visible without probing binaries by hand.
 
-The hidden `fno doctor plugin-file <active-skill-path>` diagnostic compares the active `skills/<name>/SKILL.md` bytes with the matching source file. When both files are readable, it reports `PLUGIN_FILE_FRESH`, `PLUGIN_FILE_STALE`, or `PLUGIN_FILE_UNKNOWN` with SHA-256 values. It exits 0, 3, or 4 respectively. A proven stale Claude cache names `claude plugin update fno@fno`, session restart, and the fact that `fno doctor update` does not refresh the Claude plugin registry.
+The hidden `fno doctor plugin-file <active-skill-path>` diagnostic compares the active `skills/<name>/SKILL.md` bytes with the matching source file. When both files are readable, it reports `PLUGIN_FILE_FRESH`, `PLUGIN_FILE_STALE`, or `PLUGIN_FILE_UNKNOWN` with SHA-256 values. It exits 0, 3, or 4 respectively. When the active skill is stale, review warns with both digests and continues. A proven stale Claude cache names `claude plugin update fno@fno`, session restart, and the fact that `fno doctor update` does not refresh the Claude plugin registry.
 
-Review instructions run this diagnostic before argument routing. A stale active skill stops the review before any lane marker or attestation can be produced. When comparison is unknown, the diagnostic warns and continues. This keeps a green CLI and a green emitter from hiding stale instructions that route the review elsewhere.
+Review instructions run this diagnostic before argument routing. A stale or unknown result warns and allows the review to continue. The warning records the active and source digests for a stale result.
 
 For the Rust side, `doctor` reports which `fno-agent` binary `auto` mode resolves (`~/.fno/install/bin` or `~/.cargo/bin`). It proves Rust staleness from the binary's embedded `crates_rev` compared with the source `crates/` tip. A missing binary, unknown revision, or unknown source tip degrades to `unknown`, never false `fresh`. Proven Rust staleness sets the overall status to `stale` and exits 1.
 

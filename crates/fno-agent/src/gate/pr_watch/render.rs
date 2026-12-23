@@ -210,6 +210,9 @@ pub(crate) fn build_json(verdict: &Verdict, marks: &Marks, inp: &Inputs) -> Stri
         ),
         ("bounce_pending", Jv::B(verdict.bounce_pending)),
     ];
+    if let Some(tail) = &verdict.fleet_tail {
+        fields.push(("fleet_tail", Jv::S(tail.clone())));
+    }
     if let Some(scan) = &marks.merge_scan {
         fields.push(("merge_scan", merge_scan_jv(scan)));
     }
@@ -339,6 +342,9 @@ pub(crate) fn render_text(inp: &Inputs, marks: &Marks, verdict: &Verdict) -> (St
     ));
     if let Some(fix) = &verdict.fix {
         out.push_str(&format!("Fix:          {fix}\n"));
+    }
+    if let Some(tail) = &verdict.fleet_tail {
+        out.push_str(&format!("Fleet tail:    {tail}\n"));
     }
     out.push_str(&heal_line(inp));
     out.push('\n');

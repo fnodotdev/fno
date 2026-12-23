@@ -80,7 +80,11 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         let why = match verdict {
-            MailVerdict::Sent(receipt) => return self.say(receipt, cx),
+            MailVerdict::Sent(receipt) | MailVerdict::Queued(receipt) => {
+                return self.say(receipt, cx)
+            }
+            // The mail may have left, so the text is not handed back.
+            MailVerdict::Unknown => return self.say(super::hq::UNKNOWN_OUTCOME.into(), cx),
             MailVerdict::Refused(why) => why,
         };
         let sender = reply.sender.clone();

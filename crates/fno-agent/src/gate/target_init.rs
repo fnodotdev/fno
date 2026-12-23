@@ -307,7 +307,7 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     if let Some(node) = &dispatch_node {
         if let Some(msg) = crate::backlog::audience::scoping_refusal(node, "target start") {
             return Err(refuse(&format!(
-                "fno do target init: {msg} Nothing was claimed."
+                "fno do target init: Nothing was claimed. {msg}"
             )));
         }
     }
@@ -1125,9 +1125,7 @@ fn bind_node_plan_path(node: &serde_json::Value, plan_path: &str) {
         }
         return;
     }
-    let Ok(self_exe) = std::env::current_exe() else {
-        return;
-    };
+    let self_exe = crate::agent_binary::resolve();
     let result = Command::new(self_exe)
         .args([
             "backlog",

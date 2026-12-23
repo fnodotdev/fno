@@ -98,7 +98,17 @@ fn one_open_node_binds_once_and_respects_a_held_node() {
     };
     minted("55554444-3333-4222-8111-000000000001", true).unwrap();
     minted("66664444-3333-4222-8111-000000000002", false).unwrap();
+    let judge_sid = "55554444-3333-4222-8111-000000000001";
+    let out = bind_first_turn(&payload(judge_sid, "SESSION EVIDENCE: x-aaaa"));
+    assert!(matches!(out, BindOutcome::Silent));
     let after = crate::state::load_registry(&registry_path).unwrap();
+    let judge = after
+        .entries
+        .iter()
+        .find(|e| e.harness_session_id.as_deref() == Some(judge_sid))
+        .unwrap();
+    assert_eq!(judge.node, None);
+    assert_eq!(judge.node_basis, None);
     let substrate = |sid: &str| {
         after
             .entries

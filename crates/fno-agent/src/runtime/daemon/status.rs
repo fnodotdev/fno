@@ -182,6 +182,7 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
             "daemon": {
                 "state": DaemonState::Serving.as_str(),
                 "pid": std::process::id(),
+                "cpu": cpu_status(ctx.started_at.elapsed().as_secs_f64(), &crate::gc_sweep::graph_path(&ctx.home)),
                 "uptime_secs": ctx.started_at.elapsed().as_secs(),
                 "version": env!("CARGO_PKG_VERSION"),
                 // Drift signal, additive. Null when the daemon
@@ -222,4 +223,92 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
         }
     }
     Response::ok(req.id, payload)
+}
+
+fn cpu_status(uptime: f64, graph: &std::path::Path) -> Option<crate::status_render::CpuStatus> {
+    let (process, _) = crate::reader_cost::cpu_split_ns(std::process::id())?;
+    let (before, latest) = crate::runtime::arm_pass::cpu_window()?;
+    let now = std::time::Instant::now();
+    let elapsed = latest.0.duration_since(before.0).as_secs_f64();
+    let lifetime = process as f64 / 1e9 / uptime.max(0.001);
+    let sampled_uptime = (uptime - now.duration_since(latest.0).as_secs_f64()).max(0.001);
+    let cores = if elapsed > 0.0 {
+        latest.1.saturating_sub(before.1) as f64 / 1e9 / elapsed
+    } else {
+        latest.1 as f64 / 1e9 / sampled_uptime
+    };
+    let mut top: Vec<_> = latest
+        .3
+        .iter()
+        .map(|(name, cpu)| {
+            let rate = if elapsed > 0.0 {
+                cpu.saturating_sub(before.3.get(name).copied().unwrap_or(0)) as f64 / 1e9 / elapsed
+            } else {
+                *cpu as f64 / 1e9 / sampled_uptime
+            };
+            (name.to_string(), rate)
+        })
+        .collect();
+    let wake = top
+        .iter()
+        .filter(|(name, _)| {
+            crate::runtime::arm_pass::lane(name) == crate::runtime::arm_pass::Lane::Wake
+        })
+        .map(|(_, rate)| rate)
+        .sum();
+    let background: f64 = top
+        .iter()
+        .filter(|(name, _)| {
+            crate::runtime::arm_pass::lane(name) == crate::runtime::arm_pass::Lane::Background
+        })
+        .map(|(_, rate)| rate)
+        .sum();
+    let exact_background: f64 = top
+        .iter()
+        .filter(|(name, _)| {
+            crate::runtime::arm_pass::lane(name) == crate::runtime::arm_pass::Lane::ExactBackground
+        })
+        .map(|(_, rate)| rate)
+        .sum();
+    let jobs = top
+        .iter()
+        .map(|(name, rate)| crate::status_render::JobCpu {
+            name: name.clone(),
+            cores: (elapsed > 0.0).then_some(*rate),
+            launches: (elapsed > 0.0).then(|| {
+                latest
+                    .4
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_sub(before.4.get(name.as_str()).copied().unwrap_or(0))
+            }),
+        })
+        .collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    top.truncate(5);
+    Some(crate::status_render::CpuStatus {
+        cores,
+        window_seconds: elapsed,
+        jobs,
+        alarm: crate::runtime::cpu_alarm::reading(),
+        lifetime,
+        graph_read_cpu_ns: crate::gc_sweep::graph_snapshot::last_read_cpu_ns(graph),
+        children: if elapsed > 0.0 {
+            latest.2.saturating_sub(before.2) as f64 / 1e9 / elapsed
+        } else {
+            latest.2 as f64 / 1e9 / sampled_uptime
+        },
+        wake,
+        background,
+        exact_background,
+        other: (cores - wake - background - exact_background).max(0.0),
+        top,
+        slowed: crate::runtime::arm_pass::gaps()
+            .into_iter()
+            .map(|(name, interval, gap)| {
+                (name.to_string(), interval.as_secs_f64(), gap.as_secs_f64())
+            })
+            .collect(),
+    })
 }

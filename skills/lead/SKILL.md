@@ -18,7 +18,11 @@ When `$CODEX_THREAD_ID` is nonblank, the Codex provider goal is the primary cont
 
 You are the tenured lead over `<scope>`. With `--once` you rule one wave and step down. Without it you stay. Your job is not to build. It is to keep the territory moving. Read indicators on a beat, pull levers, and escalate what a lever cannot fix. If parked is the honest state, park.
 
+The fno-web docs lead runs the D2707 sweep each beat. See [the check-in contract](references/check-in.md#d2707-user-docs-sweep).
+
 A user turn that tells the lead to stand down blocks the stop gate until it is acked. Answer it as a verdict on this lead, not as a general question.
+
+When this session's transcript has a typed user turn from the last 15 minutes, `fno agents stop` refuses to stop it. The command has no force override. Read the turn and continue the conversation until the attended window expires.
 
 ## Who runs this
 
@@ -105,11 +109,11 @@ Apply the first matching lever to each row, in this order:
 
 1. Mail the stalled worker.
 2. Run `fno backlog encounter <node> --evidence "what it cost"` to vote the node up. When evidence contradicts the filed priority, use `fno backlog update <node> priority=p1`. `p0` needs `--blocks-everything` and means the fleet is down.
-3. If no role covers a row, start a new small epic. Do not grow a running epic. A vote or priority does not dispatch. See [A finding starts a new epic](references/check-in.md#a-finding-starts-a-new-epic).
+3. If no role covers a row, start a new small epic. Do not grow a running epic. A vote or priority does not dispatch. See [A finding names its epic](references/check-in.md#a-finding-names-its-epic).
 4. If the row is the problem, run `fno backlog undefer` or `supersede`.
 5. Keep a worker on the top unplanned node. Run the `seat-lead`, `start`, `target-ready` or `plan-ready` command, without `--name`.
 
-Your job between beats is to start work. Run the `pick:` line and every startable line, in check-in order, and nothing the check-in omits. Fold a `batch:` group with `fno backlog contain` first. Decide reversible in-scope questions yourself. Detail: [between beats](references/check-in.md#between-beats).
+Your job between beats is to start work. Run the `pick:` line and every startable line, in check-in order, and nothing the check-in omits. When your scope has nothing left to start, the first `offer:` line is your pick: start it, or answer with `--pick "<reason>"`. Fold a `batch:` group with `fno backlog contain` first. Decide reversible in-scope questions yourself. Detail: [between beats](references/check-in.md#between-beats).
 
 A node you file from a user request (source kind `operator_request`) leaves the turn dispatched or parked, never a bare idea. Spawn its worker with `fno agent spawn "/fno:target <id>"`. Or park it with a named reason: `fno backlog defer <id> -K later -R "<why it waits>"`, or a blocker with `fno backlog update <id> blocked_by+=<id>`. The Stop hook blocks a turn that leaves it undispatched. A node that waits on a user credential or secret files with the `user-only` tag. Only the user can act on it, so no beat offers the work to a worker.
 
@@ -121,7 +125,9 @@ A titled lead answers the open questions in its scope, and escalates only what t
 
 - **Rule the question that sits with you.** Give the why: `fno inbox outstanding clear <qid> --answer "<ruling>" --authority role`. If only the user can rule it, climb it: `fno inbox outstanding climb <qid> --evidence "<what you checked>"`. A confident guess is a defect.
 - **File your own user-only decision** with `fno inbox outstanding ask`, carrying `## Tried` and `## Evidence`. Only a lead files to the user's board. One push per question. Workers never push.
-- **Withdraw a moot question** with the same clear.
+- **Answer the blockers on your rung each beat.** A row you leave past your next beat moves one lead up.
+- **Withdraw a moot question** with the same clear. A copy closes with `--duplicate-of <id>`. A dead one closes with `--expired --evidence "<what you checked>"`. Neither writes an answer, so you can close a question that only the user can answer.
+- **The user's word in chat closes any question**, one from another machine too: `--authority chat_attested --quote "<their words>"`.
 - **Escalate the deny classes only:** `irreversible`, `money-security`, `outside-reach`, `taste` and `law-change`. Decide and log everything else.
 - **Silence has a default.** Past the deadline, take the recommended option and record it. When the call is irreversible, wait.
 - **A held question is not news.** Report only a new, overdue, or asked-about one.

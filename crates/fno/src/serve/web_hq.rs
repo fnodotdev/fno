@@ -519,6 +519,7 @@ fn active_plans(backlog: &Inputs, fleet: Option<&Fleet>, obsidian: &ObsidianCfg)
             "status": row.status.as_ref().map(Status::as_str),
             "holder": holder,
             "waves": row.waves_declared,
+            "current_wave": row.current_wave,
         });
         if let (Some((key, link)), Some(obj)) = (
             plan_link_json(row.plan_path.as_deref(), obsidian),
@@ -815,7 +816,7 @@ mod tests {
             json!({"id": "x-2", "_number": "x-12", "status": "ready", "title": "second",
                 "plan_path": "/v/p2.md"}),
             json!({"id": "x-1", "status": "in_progress", "title": "first",
-                "plan_path": "/v/p1.md", "waves_declared": 3}),
+                "plan_path": "/v/p1.md", "waves_declared": 3, "current_wave": 2}),
             json!({"id": "x-3", "status": "done", "plan_path": "/v/p3.md"}),
             json!({"id": "x-4", "status": "superseded", "plan_path": "/v/p4.md"}),
             json!({"id": "x-5", "status": "ready", "title": "no plan"}),
@@ -832,9 +833,9 @@ mod tests {
             active_plans(&backlog, None, &ObsidianCfg::default()),
             vec![
                 json!({"id": "x-1", "number": null, "title": "first", "status": "in_progress",
-                    "holder": "abcd", "waves": 3, "plan_file": "file:///v/p1.md"}),
+                    "holder": "abcd", "waves": 3, "current_wave": 2, "plan_file": "file:///v/p1.md"}),
                 json!({"id": "x-2", "number": "x-12", "title": "second", "status": "ready",
-                    "holder": null, "waves": null, "plan_file": "file:///v/p2.md"}),
+                    "holder": null, "waves": null, "current_wave": null, "plan_file": "file:///v/p2.md"}),
             ]
         );
     }

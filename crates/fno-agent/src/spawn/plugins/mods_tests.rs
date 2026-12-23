@@ -510,7 +510,7 @@ fn the_gallery_merges_topics_and_a_failed_gh_read_is_an_error() {
     assert_eq!(first.name, "a/one");
     assert_eq!(
         first.install,
-        "fno config plugins install https://github.com/a/one.git"
+        "fno config plugin install https://github.com/a/one.git"
     );
     let bad = stub("gh-bad", "echo 'HTTP 403: rate limited' >&2; exit 1");
     let err = super::gallery::read(&bad).unwrap_err().to_string();

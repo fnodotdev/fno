@@ -45,7 +45,7 @@ const ESCALATE_DEFAULT_DIFF_LINES: u64 = 2500;
 const ESCALATE_DEFAULT_HOURS: i64 = 24;
 const ESCALATE_DEFAULT_SLOT_WAIT_MIN: i64 = 60;
 const FIRST_EDIT_DEFAULT_MIN: i64 = 20;
-const SENDER: &str = "fno/burn-watch";
+pub(crate) const SENDER: &str = "fno/burn-watch";
 const SENDER_LINE: &str = "Automatic notice from the fno daemon burn-watch arm, not a person. Your operator's hold outranks it.";
 
 /// The bounded subprocess budget for a status read or an ask.
@@ -1829,7 +1829,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "burn_watch", interval);
         let cwd = std::env::current_dir().unwrap_or_default();
         if crate::agents_config::config_lookup(&cwd, &["burn_watch", "enabled"])
             .and_then(|v| v.as_bool())

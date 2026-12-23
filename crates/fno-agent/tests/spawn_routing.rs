@@ -967,13 +967,14 @@ fn client_spawn_substrate_headless_pi_returns_the_assistant_reply() {
     );
 }
 
-/// A `claude -p` one-shot mints no registry row: its child carries the
-/// no-row marker under its own name, unless `--mux` (the show-row env) opted
-/// in. The opt-in never rides on to the child.
+/// A `claude -p` one-shot keeps a registry row from its start to its exit, so
+/// the fleet counts the worker. The row is one-shot (headless substrate) and
+/// off the sideline unless `--mux` (the show-row env) opted in. The child never
+/// carries the no-row marker, and the opt-in never rides on to it.
 #[test]
-fn client_spawn_headless_claude_child_is_rowless_unless_shown() {
+fn client_spawn_headless_claude_child_keeps_a_row_and_watch_follows_the_opt_in() {
     use std::os::unix::fs::PermissionsExt;
-    let fake_path = tmpdir("headless-claude-rowless");
+    let fake_path = tmpdir("headless-claude-row");
     let fake = fake_path.join("claude");
     std::fs::write(
         &fake,
@@ -981,17 +982,28 @@ fn client_spawn_headless_claude_child_is_rowless_unless_shown() {
     )
     .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let Some((code, stdout, stderr)) = run_headless_spawn("claude", &fake_path, &[], &[]) else {
-        return;
-    };
-    assert_eq!(code, Some(0), "stderr: {stderr}");
-    assert_eq!(stdout.trim(), "no_row=reach show=");
     let shown = [(fno_agent::claude_ask::SHOW_ROW_ENV, "1")];
-    let Some((code, stdout, stderr)) = run_headless_spawn("claude", &fake_path, &[], &shown) else {
-        return;
-    };
-    assert_eq!(code, Some(0), "stderr: {stderr}");
-    assert_eq!(stdout.trim(), "no_row= show=");
+    for (env, watched) in [(&[][..], false), (&shown[..], true)] {
+        let root = tmpdir("headless-claude-row-home");
+        let root_str = root.to_string_lossy().into_owned();
+        let mut env = env.to_vec();
+        env.push(("FNO_AGENT_HOME", root_str.as_str()));
+        let Some((code, stdout, stderr)) = run_headless_spawn("claude", &fake_path, &[], &env)
+        else {
+            return;
+        };
+        assert_eq!(code, Some(0), "stderr: {stderr}");
+        assert_eq!(stdout.trim(), "no_row= show=");
+        let reg = fno_agent::state::load_registry(&AgentsHome::at(root).registry_json()).unwrap();
+        let row = reg
+            .entries
+            .iter()
+            .find(|e| e.name == "reach")
+            .expect("the headless run keeps its registry row");
+        assert!(row.is_headless_once());
+        assert_eq!(row.status, fno_agent::AgentStatus::Exited);
+        assert_eq!(row.watch, watched);
+    }
 }
 
 /// `--once --harness footnote -- -m <model>` reaches footnote's own turn loop.

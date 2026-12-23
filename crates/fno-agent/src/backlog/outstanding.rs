@@ -574,7 +574,7 @@ pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
     roots.insert(crate::paths::resolve_loose(&src.root));
     let mut dirs: Vec<String> = Vec::new();
     if src.backend == "graph" {
-        if src.graph.exists() {
+        if crate::backlog::database_path(&src.graph).exists() {
             dirs = crate::graph_store::read_node_dirs(&src.graph).unwrap_or_default();
         }
     } else if let Ok(dir) = std::fs::read_dir(&src.sidecar_dir) {
@@ -1184,6 +1184,10 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
     lines.push("  Answer with: fno inbox outstanding clear <id> --answer \"...\"".to_string());
     lines.push(
         "  An agent relaying the user's chat answer adds: --authority chat_attested --quote \"<their words>\""
+            .to_string(),
+    );
+    lines.push(
+        "  A lead withdraws a stale row with: --duplicate-of <id>, or --expired --evidence \"<what you checked>\""
             .to_string(),
     );
     if body_trimmed {

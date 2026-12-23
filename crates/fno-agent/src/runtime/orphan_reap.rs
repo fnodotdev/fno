@@ -252,7 +252,7 @@ pub fn maybe_sweep(last_sweep: &mut Instant, in_flight: &Arc<AtomicBool>, events
     *last_sweep = Instant::now();
     let flag = Arc::clone(in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "orphan_reap", ORPHAN_SWEEP_SECS);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let min_elapsed = min_elapsed_secs(&cwd);
         let home = crate::paths::AgentsHome::from_env();

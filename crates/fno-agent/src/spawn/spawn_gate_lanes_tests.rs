@@ -458,6 +458,14 @@ fn provider_count_parks_a_worker_waiting_on_ci_watch() {
         reading.reserved.is_empty(),
         "the parked row's own claim is deduped, not counted and not named"
     );
+    // The worker's own watcher ends and starts a turn. No receipt and no stop
+    // row says so, and the seat is in use all the same.
+    let turn = serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(),
+        "type": "inside_leg_report", "source": "daemon",
+        "data": {"session_id": a, "seq": 1, "state": "working"}});
+    std::fs::write(dir.join("agents").join("events.jsonl"), format!("{turn}\n")).unwrap();
+    let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
+    assert!(reading.parked.is_empty(), "{:?}", reading.parked);
     std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1131,4 +1139,39 @@ fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
         None => std::env::remove_var("FNO_CONFIG"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pane_liveness_reads_the_listing_and_an_unread_mux_never_reads_dead() {
+    let listing = |ids: &[u64]| -> Option<Vec<fno_proto::PaneInfo>> {
+        Some(
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "pane_id": id, "squad_id": 1, "tab_id": 1, "cwd": "/w",
+                        "child_pid": null, "title": null
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(pane_alive_in(listing(&[3, 7]), 7), Ok(true));
+    assert_eq!(pane_alive_in(listing(&[3]), 7), Ok(false));
+    assert_eq!(
+        pane_alive_in(listing(&[]), 7),
+        Err(()),
+        "an empty listing proves nothing"
+    );
+    assert_eq!(pane_alive_in(None, 7), Err(()));
+
+    // With FNO_MUX_DIR unset the in-process client answers nothing, so the
+    // probe stays undecidable and the caller keeps the row.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let _mux = crate::claims::EnvVarGuard::unset("FNO_MUX_DIR");
+    assert_eq!(mux_pane_alive("main", 7), Err(()));
 }

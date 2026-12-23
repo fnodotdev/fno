@@ -118,6 +118,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_CURSOR_AGENT_MODEL` | rs | unclear: crates/fno-agent/src/spawn/cursor_agent.rs:304 |
 | `FNO_CUSTOMERS_DIR` | rs | Overrides the persona store folder root that `customer:<persona>` scopes read; the per-project subfolder and `<slug>.md` naming stay fixed (crates/fno-agent/src/paths.rs::persona_customers_dir). Tests set it; the store stays machine-private (docs/state-root-inventory.md names no top-level row by the closed-folder-set rule). |
 | `FNO_DAEMON_NANO_REEXEC` | rs | Internal. The daemon sets it on its own re-exec with the nano zone off. The second image removes it and never re-execs. |
+| `FNO_DAEMON_ROOT_OUTSIDE_REPO_CHILD` | rs | Test seam: presence re-invokes the daemon-root test binary from a temporary cwd outside a repo, so it can assert `FNO_REPO_ROOT` wins over its own cwd. Production code never sets it. |
 | `FNO_DATA_HOME` | rs | The data class home pin: the install recorder's binary-homes record and the fno-agent ladders resolve env first, else config `paths.data_dir`, else `~/.local/share/fno`. |
 | `FNO_DEMO_EPOCH` | rs | Freezes the render clock to these epoch seconds for a demo shoot, so a seeded board's ages read the same on every shoot; a value that does not parse falls through to the real clock. Set only by the demo scripts. |
 | `FNO_DEMO_HOST` | rs | The host name painted text shows instead of the real machine's, so a demo shot never carries the live host; liveness checks keep the real host. Set only by the demo scripts. |
@@ -313,6 +314,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_TEST_HERMETIC` | rs | unclear: crates/fno/src/events/event_hermetic.rs:62 |
 | `FNO_TEST_JOURNAL` | rs | Test seam: the global events journal the worktree overlap record and report ops read and write, so the parity goldens never touch the real state root. |
 | `FNO_TEST_LAUNCHD_SUFFIX` | rs | Test seam: pins the HOME-derived launchd label suffix the derivation returns (`launchd_labels.rs` and its `setup_services.rs` twin), so the parity goldens and receipts stay machine-independent. Production code never sets it. |
+| `FNO_TEST_LEAD_DEADLINE_CHILD` | rs | Test-only child marker for the lead deadline regression. `complete` checks cancellation after a completed read. `stuck` checks timeout termination and unknown output. Production code never reads it. |
 | `FNO_TEST_LEG_DETACHED` | rs | Test seam: the kill-window test's worker child reads it to pick the detached (1) or attached (0) close leg; the detach arm must survive the worker's group kill, the withhold arm must not. |
 | `FNO_TEST_LEG_MARKERS` | rs | Test seam: directory the kill-window test's leg stub writes its started, release, leg-pid and done markers into. |
 | `FNO_TEST_LEG_STUB` | rs | Test seam: path of the stub script the kill-window test's worker child spawns as the close leg through `FNO_BIN`. |
@@ -351,6 +353,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_WORKTREE_POLICY` | rs | Overrides the resolved worktree policy from env, above every config layer; the dispatcher sets it to never for a spawn into an undeclared repo. |
 | `GEMINI_SANDBOX` | rs | unclear: crates/fno-agent/src/spawn/gemini_ask.rs:103 |
 | `GEMINI_SESSION_ID` | rs | Gemini's provider session id, used by exact-session loop readiness. |
+| `GH_HOST` | rs | gh's host for a literal API path. The merge gate's curl transport answers a `gh api` read only when it is unset or `github.com`; any other host keeps the gh spawn. |
 | `GH_TOKEN` | rs | A token env in the process: gh_login reads None so nothing keys a shared row on a token that may be some other account entirely. |
 | `GITHUB_ACTIONS` | rs | Folds the smoke step headers into ::group:: in CI: crates/fno-agent/src/gate/test_smoke.rs |
 | `GITHUB_EVENT_BEFORE` | rs | The hook-tombstones deletion range on a push to main: crates/fno/src/checks/repo_lint.rs. |

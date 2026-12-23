@@ -72,6 +72,9 @@ mod awaiting_merge;
 mod coverage_receipt;
 mod held_refusal;
 mod holds;
+mod person_park;
+pub(crate) use person_park::PARK_LEASE_MS;
+pub(crate) mod lead_deadline;
 mod lead_decide;
 mod range_tiling;
 mod session_binding;
@@ -234,14 +237,15 @@ use watch_lease::{CODEX_UNROUTABLE_REFUSAL, EMIT_FAILED_REFUSAL};
 
 /// The fno binary every loop-check surface shells, resolved through the same
 /// env seam the hint and fidelity probes use (`FNO_LOOPCHECK_FNO_BIN`,
-/// default `fno`). One resolver so a stubbed test and a live gate cannot
+/// default the sibling front door). One resolver so a stubbed test and a live gate cannot
 /// disagree about which binary answered. Under `cfg!(test)` an unset var
 /// answers a path that cannot exec (`scrape::declared_fno`): a lib unit
 /// test gets only the porcelain it declared.
 pub(crate) fn loopcheck_fno_bin() -> String {
-    crate::scrape::declared_fno(
-        std::env::var_os("FNO_LOOPCHECK_FNO_BIN").map(|v| v.to_string_lossy().into_owned()),
-    )
+    std::env::var_os("FNO_LOOPCHECK_FNO_BIN")
+        .unwrap_or_else(crate::scrape::fno_bin)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `$HOME/.fno/events.jsonl`, the global-log fallback every direct-dispatch
@@ -560,7 +564,28 @@ pub(crate) fn decide_with_payload(
         .session_id
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
-    let emit = |event_type: &str, data: serde_json::Value| {
+    // The harness session every row names: the payload's own id first, else
+    // the one init recorded in the manifest.
+    let harness_session = parsed
+        .harness_session
+        .as_deref()
+        .or(manifest.harness_session_id.as_deref())
+        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
+        .map(str::to_string);
+    // A stop row names its session by the run id, while the daemon's readers
+    // join on the harness session id, so the row carries both.
+    let emit = |event_type: &str, mut data: serde_json::Value| {
+        if let (true, Some(sid)) = (
+            matches!(
+                event_type,
+                "loop_check" | "termination" | "loop_check_question_gate"
+            ),
+            harness_session.as_deref(),
+        ) {
+            if let Some(fields) = data.as_object_mut() {
+                fields.insert("harness_session_id".into(), serde_json::json!(sid));
+            }
+        }
         emit_to_both(&project_events, &global_events, event_type, data);
     };
 
@@ -574,14 +599,6 @@ pub(crate) fn decide_with_payload(
             .and_then(|k| k.strip_prefix("node:").map(|s| s.to_string()))
     });
     let harness = scan_manifest_field(&manifest_content, "harness");
-    // The harness session the friction row names: the payload's own id
-    // first, else the one init recorded in the manifest.
-    let harness_session = parsed
-        .harness_session
-        .as_deref()
-        .or(manifest.harness_session_id.as_deref())
-        .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("null"))
-        .map(str::to_string);
     // The receipt's clear half: a loop-check fire means the loop was
     // entered again. Clear before deciding; a terminal-allowing fire
     // re-writes the receipt in finalize moments later. Same population as
@@ -775,19 +792,49 @@ pub(crate) fn decide_with_payload(
     // Both folds live in `holds` beside the scans they drive; the journal
     // union, the emit rows, and the order (unrecorded first, then held) are
     // theirs.
+    let git_bin = &parsed.git_bin;
+    let head_sha = git_head_sha(git_bin, &cwd);
+    let question_journals = holds::question_journals(&project_events, &global_events, &cwd);
+    let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
+    let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+    let can_wake = || {
+        can_idle
+            && watch_lease::codex_watch_target(
+                author_harness.as_deref(),
+                &manifest_content,
+                &session_id,
+            )
+            .map_or(true, |thread| {
+                crate::codex_inject::thread_loaded(&thread) == Ok(true)
+            })
+    };
+    let park_fire = person_park::Fire {
+        cwd: &cwd,
+        session_id: &session_id,
+        node_id: node_id.as_deref().unwrap_or(""),
+        manifest: &manifest_content,
+        head_sha: &head_sha,
+        journals: &question_journals,
+        can_wake: &can_wake,
+    };
     if session_id != "unknown" {
-        match holds::question_gates(
-            &project_events,
-            &global_events,
-            &cwd,
-            &session_id,
-            node_id.as_deref().unwrap_or(""),
-            &|id| holds::node_is_done(&cwd, id),
-            &emit,
-        ) {
+        person_park::settle_repeats(&intent, &park_fire, &mut crate::burn_watch::run_command);
+        let stop = person_park::person_gate(&intent, &park_fire, &emit).unwrap_or_else(|| {
+            holds::question_gates(
+                &project_events,
+                &global_events,
+                &park_fire,
+                &|id| holds::node_is_done(&cwd, id),
+                &emit,
+            )
+        });
+        match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
                 return (0, allow_output("block", None, &reason, 0, None));
+            }
+            holds::QuestionGateStop::Park { message } => {
+                return (0, allow_output("allow", None, &message, 0, None));
             }
             holds::QuestionGateStop::Terminate { reason, message } => {
                 return (0, allow_output("allow", Some(reason), &message, 0, None));
@@ -808,8 +855,15 @@ pub(crate) fn decide_with_payload(
     // kind, after the same finding, local-work and probe holds. Batched and
     // plan units keep their own folds. A failed store read or an open node
     // keeps the REST read (fail-open).
+    let mut deferred_local_hold = false;
     if !manifest.batched && !manifest.planned {
-        if let Some(node_terminal) = node_done_terminal(&cwd, node_id.as_deref()) {
+        if let Some(node_terminal) = node_done_terminal(
+            &cwd,
+            node_id.as_deref(),
+            harness_session.as_deref(),
+            &parsed.gh_bin,
+            &repo_slug,
+        ) {
             // The shortcut must not outrank the terminal gates that ride the
             // full done() read: an open operator finding holds every success
             // terminal, unshipped local work is not delivered work, and a red
@@ -837,9 +891,18 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let unshipped_or_dirty = unshipped_or_dirty(remoteless, &local_output);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let unshipped_or_dirty = if deferred {
+                local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
+                    || (!remoteless
+                        && local_output(&["rev-list", "HEAD", "--not", "--remotes"])
+                            .is_none_or(|s| !s.is_empty()))
+            } else {
+                unshipped_or_dirty(remoteless, &local_output)
+            };
+            deferred_local_hold = deferred && unshipped_or_dirty;
             let mut shortcut_holds = !held_by_findings && !unshipped_or_dirty;
-            if shortcut_holds {
+            if shortcut_holds && !deferred {
                 shortcut_holds = !matches!(
                     evaluate_done_probes(
                         manifest.plan_path.as_deref(),
@@ -887,6 +950,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
+                    DoneNodeTerminal::Deferred => (
+                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                        TerminationReason::DoneAdvisory,
+                        "DoneAdvisory",
+                    ),
                     DoneNodeTerminal::NoPr => (
                         format!(
                             "node {} done with no PR record; closed node accepted as advisory without the REST read",
@@ -947,6 +1015,7 @@ pub(crate) fn decide_with_payload(
     let gh_available = !matches!(gh_probe.as_ref(), Some(GhProbeOutcome::Absent));
 
     if !gh_available
+        && !deferred_local_hold
         && matches!(
             generic,
             crate::delivery_completion::DeliveryCompletion::Inactive
@@ -1040,8 +1109,6 @@ pub(crate) fn decide_with_payload(
 
     // ── Step 4: backstop history (the intent is read above, beside the
     // question gates) ────────────────────────────────────────────────────────
-    let git_bin = &parsed.git_bin;
-    let head_sha = git_head_sha(git_bin, &cwd);
     let gh_bin = &parsed.gh_bin;
     // The fleet's ONE GitHub request budget ledger: the stand-down below and
     // the failed-read refusal recording both key off it.
@@ -1053,17 +1120,28 @@ pub(crate) fn decide_with_payload(
     // Fire history is JOURNAL truth: fires, the trailing shared fingerprint,
     // and its pr_state/ci come from one local read; no PR read routes. A
     // generic-delivery fire OBSERVED its world, so its streak counts against
-    // the observed revision; every other fire reads the journal's newest fp.
+    // the observed revision; pre-PR fires also observe local edits.
     let backstop_n: u64 = if manifest.attended { 5 } else { 3 };
     let min_fire_gap = min_fire_gap_secs();
     let generic_observed = generic.is_active();
-    let no_pr_fp =
-        || generic.delivery_fingerprint(make_fingerprint(&head_sha, "none", "none", "none"));
-    let observed_fp = no_pr_fp();
     let fires = read_session_fires(&project_events, &session_id);
+    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let observe_tree = !generic_observed && last_pr_state == "none";
+    let tree = observe_tree
+        .then(|| fire_history::working_tree_digest(git_bin, &cwd))
+        .flatten();
+    let no_pr_fp = || {
+        let mut fp = make_fingerprint(&head_sha, "none", "none", "none");
+        if let Some(tree) = &tree {
+            fp.push('|');
+            fp.push_str(tree);
+        }
+        generic.delivery_fingerprint(fp)
+    };
+    let observed_fp = no_pr_fp();
     let (prior_fires, journal_streak, last_recorded_fp, streak_window) = read_prior_fires(
         fires.as_ref(),
-        if generic_observed {
+        if generic_observed || observe_tree {
             Some(&observed_fp)
         } else {
             None
@@ -1079,15 +1157,15 @@ pub(crate) fn decide_with_payload(
     // observations of idleness. One fire per wake: after this fire lands in
     // the journal the newest wake is older than the newest fire and the
     // grace is spent.
-    let journal_streak = if woke_since_last_fire(&project_events, &session_id) {
-        0
-    } else {
-        journal_streak
-    };
-    let (last_pr_state, last_ci) = read_last_row_fields(fires.as_ref());
+    let journal_streak =
+        if (observe_tree && tree.is_none()) || woke_since_last_fire(&project_events, &session_id) {
+            0
+        } else {
+            journal_streak
+        };
     // A fire that does not run done() inherits the last recorded fingerprint,
-    // so its row stays comparable with its neighbors; only done() can move it.
-    let fingerprint = if generic_observed {
+    // so its row stays comparable with its neighbors; pre-PR edits also move it.
+    let fingerprint = if generic_observed || observe_tree {
         observed_fp
     } else {
         last_recorded_fp.clone().unwrap_or_else(no_pr_fp)
@@ -1154,10 +1232,24 @@ pub(crate) fn decide_with_payload(
         ref timeout,
         ref pr,
         ref task_id,
+        ..
     } = intent
     {
-        let is_loop_run_child = std::env::var("FNO_DRIVER_LIB").is_ok();
-        let can_idle = harness_can_idle(author_harness.as_deref(), is_loop_run_child);
+        let (blocker, pr_number) = watch_target(reason, pr.as_deref());
+        let wait_key = person_park::repeat_key(blocker, pr_number, &park_fire);
+        let repeated = wait_key
+            .as_deref()
+            .filter(|_| node_id.is_some())
+            .and_then(|key| Some((key, fire_history::repeated_wait(fires.as_ref(), key)?)));
+        let raised = repeated.and_then(|(_, held_since)| {
+            person_park::raise_repeat(
+                blocker,
+                pr_number,
+                &held_since,
+                &park_fire,
+                &mut crate::burn_watch::run_command,
+            )
+        });
         // US6a: a codex session parks only when its thread is inject-routable
         // (the daemon's waker must be able to reach it); the thread id rides
         // the idle event so the daemon's consumer never re-resolves it. A
@@ -1199,7 +1291,6 @@ pub(crate) fn decide_with_payload(
         let claimless_local =
             watch_lease::local_watch_without_claim(claim.is_some(), reason, task_id.as_deref());
         if can_idle && (renewed || claimless_local) && routable == Ok(true) {
-            let (blocker, pr_number) = watch_target(reason, pr.as_deref());
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1215,6 +1306,7 @@ pub(crate) fn decide_with_payload(
                 "reason": reason,
                 "lease_ms": window_ms,
                 "harness": author_harness,
+                "harness_session_id": harness_session,
                 "cwd": &cwd,
                 "codex_thread_id": codex_thread,
             });
@@ -1239,6 +1331,7 @@ pub(crate) fn decide_with_payload(
                         "decision": "allow",
                         "intent": "watching",
                         "intent_source": intent_source,
+                        "wait_key": wait_key,
                         "pr_state": last_pr_state,
                         "ci": last_ci,
                         "reviewed": false,
@@ -1246,10 +1339,13 @@ pub(crate) fn decide_with_payload(
                         "dur_ms": fire_started.elapsed().as_millis() as u64
                     }),
                 );
+                let raised = raised.map(|note| format!(". {note}")).unwrap_or_default();
                 return terminal(
                     "allow",
                     None,
-                    "watching: idling until the watcher fires; this fire read no PR state",
+                    &format!(
+                        "watching: idling until the watcher fires; this fire read no PR state{raised}"
+                    ),
                 );
             }
             watching_codex_refusal = Some((EMIT_FAILED_REFUSAL, "emit_failed"));
@@ -1321,6 +1417,27 @@ pub(crate) fn decide_with_payload(
         }
         emit("loop_check", row);
     };
+
+    if deferred_local_hold {
+        let message = "node deferred; commit and push this work, open no PR";
+        if backstop_tripped {
+            term_row("NoProgress", message);
+            fire_row(
+                "allow",
+                "backstop",
+                false,
+                serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+            );
+            return terminal("allow", Some(TerminationReason::NoProgress), message);
+        }
+        fire_row(
+            "block",
+            "none",
+            false,
+            serde_json::json!({"pr_state":"none", "ci":"none", "reviewed":false}),
+        );
+        return terminal("block", None, message);
+    }
 
     // Run done() on active generic delivery, intent, backstop, or mute-probe; malformed findings cannot block.
     if generic.is_active()
@@ -1684,12 +1801,16 @@ pub(crate) fn decide_with_payload(
                 // here first, and the journal streak counted against the last
                 // recorded fingerprint needs no recount when the result
                 // matches it.
-                let done_fp = make_fingerprint(
-                    &head_sha,
-                    pr_info.state.as_str(),
-                    &pr_info.ci_conclusion.render(),
-                    &pr_info.latest_review_ts,
-                );
+                let done_fp = if observe_tree && pr_info.state == PrState::None {
+                    no_pr_fp()
+                } else {
+                    make_fingerprint(
+                        &head_sha,
+                        pr_info.state.as_str(),
+                        &pr_info.ci_conclusion.render(),
+                        &pr_info.latest_review_ts,
+                    )
+                };
                 let (fingerprint, consecutive_after, streak_window) = if done_fp != fingerprint {
                     (done_fp, 1, 0)
                 } else {
@@ -2235,6 +2356,38 @@ pub(crate) fn decide_with_payload(
                         .missing_bots
                         .iter()
                         .any(|b| b == SAME_MODEL_PEER_SENTINEL);
+                let push_wait = pr_open
+                    && !head_shipped
+                    && crate::pr_status::cache::git_slug(&cwd).is_some_and(|slug| {
+                        crate::ci_tier::session_push_wait(
+                            &global_events,
+                            &cwd,
+                            &slug,
+                            harness_session.as_deref().unwrap_or(&session_id),
+                            pr_info.number.unsigned_abs(),
+                            &head_sha,
+                            now.timestamp_millis(),
+                        )
+                    });
+                if push_wait
+                    && watch_lease::park_ci_tier(
+                        &manifest_content,
+                        &session_id,
+                        harness_session.as_deref(),
+                        author_harness.as_deref(),
+                        &cwd,
+                        &project_events,
+                        &global_events,
+                        now.timestamp_millis(),
+                    )
+                {
+                    fire_row("allow", "watching", false, serde_json::json!({}));
+                    return terminal(
+                        "allow",
+                        None,
+                        "CI tier is full; the keeper will wake this session when its slot opens.",
+                    );
+                }
 
                 // ── The undispatched-node hold ──────────────────────────────
                 // A run whose every dispatch is refused on a cap (lead share,
@@ -2335,6 +2488,7 @@ pub(crate) fn decide_with_payload(
                     && (!pr_open || !ci_ok || !pr_info.reviewed || probe_block.is_some())
                     && !sole_blocker_is_awaiting
                     && !sole_blocker_is_observed_wait
+                    && !push_wait
                 {
                     // Backstop tripped + done() false -> NoProgress. AC13:
                     // when a nudged bot never answered, the operator's question is

@@ -24,10 +24,11 @@ pub(crate) const NOT_LANDED_EXIT: i32 = 14;
 /// The live-lane failure reasons: the recipient WAS live and reachable but
 /// the inject did not confirm. The durable preamble must not say "is not
 /// live" for these - the receipt names the real cause instead.
-const LIVE_LANE_REASONS: [&str; 6] = [
+const LIVE_LANE_REASONS: [&str; 7] = [
     "not-confirmed",
     "attach-failed",
     "io-error",
+    "permission-denied",
     "mux-send-failed",
     "unsafe-text",
     "no-confirm-source",

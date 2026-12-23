@@ -173,6 +173,14 @@ fn run_bounded_attempt(
     auth: crate::bounded_spawn::AppAuth,
     env: &[(&str, &str)],
 ) -> (BoundedRun, bool) {
+    let step = if args.contains(&"push") {
+        "push"
+    } else {
+        args.first()
+            .copied()
+            .unwrap_or_else(|| fno_bin.to_str().unwrap_or("command"))
+    };
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
     if timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND {
         return (BoundedRun::Refused, false);
     }
@@ -181,23 +189,26 @@ fn run_bounded_attempt(
             Ok(pair) => pair,
             Err(kind) => return (BoundedRun::SpawnFailed(kind), false),
         };
+    if args.contains(&"push") {
+        crate::pr_push::mark_push_started();
+    }
     let pgid = child.id() as i32;
 
     let mut stdout_pipe = child.stdout.take();
-    let stdout_drain = std::thread::spawn(move || {
+    let stdout_drain = std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
             let _ = p.read_to_end(&mut buf);
         }
         buf
-    });
+    }));
     let mut stderr_pipe = child.stderr.take();
     // The tail travels over a channel, not a bare join, so the timeout arm
     // can collect it under a short bound: a kill usually ends the writer,
     // but a straggler holding the pipe write end must cost the tail, never
     // a hang on the stop path.
     let (stderr_tx, stderr_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let _stderr_drain = std::thread::spawn(move || {
+    let _stderr_drain = std::thread::spawn(crate::runtime::arm_pass::inherit_work(move || {
         // Retain only the LAST `BOUNDED_STDERR_TAIL_CAP` bytes while still
         // draining to EOF: an unbounded write must not buy an unbounded
         // allocation, but stopping the read early would block a child that
@@ -223,7 +234,7 @@ fn run_bounded_attempt(
             }
         }
         let _ = stderr_tx.send(tail);
-    });
+    }));
 
     enum Outcome {
         Done(std::process::ExitStatus),
@@ -231,6 +242,7 @@ fn run_bounded_attempt(
         WaitFailed,
     }
 
+    let timeout = crate::bounded_cmd::push_deadline_limit(timeout, step);
     let start = std::time::Instant::now();
     let outcome = loop {
         match child.try_wait() {
@@ -560,6 +572,19 @@ pub(crate) fn bounded_read_env(
     timeout: std::time::Duration,
     env: &[(&str, &str)],
 ) -> Result<BoundedOutput, GhReadError> {
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
+    if crate::bounded_cmd::push_deadline_active()
+        && timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND
+    {
+        return Err(GhReadError::timed_out(
+            read_name,
+            timeout,
+            "push deadline expired".into(),
+        ));
+    }
     // The fleet request budget admits before the spawn: a refusal leaves no
     // child and carries the ledger's refusal line. gh and the loop-check
     // adapters that wrap it are GitHub traffic; fno and git reads are not,
@@ -568,6 +593,10 @@ pub(crate) fn bounded_read_env(
     if let Some(line) = crate::gh_budget::admit_spawn_app(bin, args, cwd) {
         return Err(GhReadError::budget_refused_with_detail(read_name, line));
     }
+    let timeout = crate::bounded_cmd::push_deadline_limit(
+        timeout,
+        args.first().copied().unwrap_or(read_name),
+    );
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
     }

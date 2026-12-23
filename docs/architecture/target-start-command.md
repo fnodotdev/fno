@@ -21,7 +21,7 @@ It does not reimplement worktree mechanics; it sequences pieces that already exi
 ## Idempotency
 
 - Run from **inside a valid (linked) worktree** → it prints `already isolated at <path>; nothing created` and never nests a worktree inside a worktree. Then it binds the session to this tree instead of returning empty-handed. A foreign live claim parks. The caller's own claim reports `node=already-claimed`. A dead predecessor's claim is re-acquired. A tree with no manifest falls through to init against the existing tree. That is how a session that lost its manifest gets its claim back with one command. Nothing is created in any branch.
-- When the worktree **already has a manifest**, a re-run from canonical skips init (the manifest is write-once). It reports `node=already-claimed holder=<holder> state=<state>`, read from the live claim lockfile. It never double-claims. This path does NO network work. Its base field reads `behind=unmeasured:idempotent-path-does-no-network`. An idempotent re-run that was pure-local must not pay a fetch. Naming what it did not measure costs less than measuring it.
+- When the worktree **already has a manifest**, a re-run from canonical skips init (the manifest is write-once). It reports `node=already-claimed holder=<holder> state=<state>`, read from the live claim lockfile. When the claim names this session, a locked rebind replaces the predecessor’s session identity and owner fields in place. The same rebind follows a successor claim re-acquire. A changed predecessor or claim skips the write with a named receipt. It never double-claims. This path does NO network work. Its base field reads `behind=unmeasured:idempotent-path-does-no-network`. An idempotent re-run that was pure-local must not pay a fetch. Naming what it did not measure costs less than measuring it.
 
 ## Binding a node that already has a PR
 
@@ -36,7 +36,7 @@ The allowance no longer re-runs the parent. It forks a child with the given scop
 
 ## Gate-safety
 
-`start` is native now. The command runs in `crates/fno-agent/src/gate/target_start.rs` behind the `target-start` hidden door. The front door (`crates/fno/src/main.rs`) claims the literal `do target start` prefix and execs the door. It adds no new repo-root bash shell-out. It execs `fno worktree ensure` for the tree. It calls the sibling binary's own `target-init` door for init. It reaches `setup-worktree.sh` only through a bounded runner that mirrors the exempt `worktree.py` one. The `shellout-drift` guard stays green.
+`start` is native now. The command runs in `crates/fno-agent/src/gate/target_start.rs` behind the `target-start` hidden door. The front door (`crates/fno/src/main.rs`) claims the literal `do target start` prefix and execs the door. It adds no new repo-root bash shell-out. It execs `fno agent workspace worktree ensure` for the tree. It calls the sibling binary's own `target-init` door for init. It reaches `setup-worktree.sh` only through a bounded runner that mirrors the exempt `worktree.py` one. The `shellout-drift` guard stays green.
 
 ## The `--steps` flag
 

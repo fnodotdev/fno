@@ -926,6 +926,8 @@ pub fn run_sweep(
                 if let Some(old) = &caused_by {
                     argv.extend(["--caused-by", old]);
                 }
+                let facts = crate::backlog::create_cli::machine_filing_args(&details);
+                argv.extend(facts.iter().map(String::as_str));
                 argv.push("-J");
                 match fno(&argv).map(|stdout| receipt_node(&stdout)) {
                     Ok(Some(id)) => {

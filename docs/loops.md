@@ -10,7 +10,7 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `watchdog` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno agent loops table` |
 | `pr_watch_merge` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
 | `pr_watch_sweep` | `launchd:sh.fno.pr-watcher` | 600 | always | `control_plane_tick` | `fno do pr watch status` |
-| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno config active-backlog` |
+| `active_backlog` | `daemon` | 300 | `active_backlog.enabled` | `control_plane_tick` | `fno backlog active` |
 | `auto_continue` | `session` | 1800 | always | `control_plane_tick` | `fno agent loops table` |
 | `notify_watch` | `launchd:sh.fno.pr-watcher` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `stop_hook` | `hook:target-stop-hook` | 0 | always | `control_plane_tick` | `fno agent loops table` |
@@ -18,20 +18,25 @@ The control plane runs every scheduled loop below. One row names its scheduler, 
 | `orphan_reap` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `retire` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `machine_watch` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
+| `claude_restart_watch` | `daemon` | 120 | always | `control_plane_tick` | `fno agent loops table` |
 | `arm_watch` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `lead_settle` | `daemon` | 300 | always | `control_plane_tick` | `fno agent hq --nodes` |
 | `provider_cap` | `daemon` | 120 | always | `control_plane_tick` | `fno agent loops table` |
 | `slot_cutover` | `daemon` | 120 | `slot_cutover.enabled` | `control_plane_tick` | `fno agent loops table` |
 | `slot_login_health` | `daemon` | 120 | always | `control_plane_tick` | `fno agent loops table` |
+| `merged_not_live` | `daemon` | 600 | always | `control_plane_tick` | `fno agent loops table` |
 | `merge_close` | `daemon` | 900 | always | `control_plane_tick` | `fno agent loops table` |
 | `board_render` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
+| `remote_control_watch` | `daemon` | 60 | always | `control_plane_tick` | `fno agent loops table` |
 | `team_ledger` | `daemon` | 300 | always | `control_plane_tick` | `fno agent loops table` |
 | `lead_eval` | `daemon` | 600 | always | `control_plane_tick` | `fno agent loops table` |
 | `question_judge` | `daemon` | 3600 | `questions.judge.enabled` | `control_plane_tick` | `fno inbox outstanding judge --report` |
 | `attention` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
 | `heal` | `launchd:sh.fno.pr-watcher` | 600 | `auto_heal.enabled` | `pr_heal_tick` | `fno do pr watch status` |
 | `otlp_export` | `daemon` | 300 | `telemetry.otlp.enabled` | `control_plane_tick` | `fno agent feed --otlp` |
-| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno-agent evals events` |
+| `eval_events` | `daemon` | 300 | `telemetry.eval_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events` |
+| `usage_events` | `daemon` | 300 | `telemetry.usage_events.enabled` | `control_plane_tick` | `fno agent internal evals evals events --usage` |
+| `usage_report` | `daemon` | 3600 | `telemetry.usage_report.enabled` | `control_plane_tick` | `fno doctor telemetry status` |
 | `evals` | `daemon` | 60 | always | `control_plane_tick` | `fno agent loops table` |
 | `pane_loop` | `daemon` | 30 | always | `control_plane_tick` | `fno agent loops table` |
 
@@ -63,7 +68,7 @@ Start: launchd:sh.fno.pr-watcher fires, every 600s. End: a `control_plane_tick` 
 
 ### active_backlog
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno config active-backlog`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno backlog active`. If the row reads `unarmed`, arm it with `fno config set active_backlog.enabled true`.
 
 ### auto_continue
 
@@ -93,6 +98,10 @@ Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in th
 
 Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
 
+### claude_restart_watch
+
+Start: daemon fires, every 120s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
+
 ### arm_watch
 
 Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
@@ -113,6 +122,10 @@ Start: daemon fires, every 120s. End: a `control_plane_tick` receipt lands in th
 
 Start: daemon fires, every 120s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
 
+### merged_not_live
+
+Start: daemon fires, every 600s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
+
 ### merge_close
 
 Start: daemon fires, every 900s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
@@ -120,6 +133,10 @@ Start: daemon fires, every 900s. End: a `control_plane_tick` receipt lands in th
 ### board_render
 
 Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
+
+### remote_control_watch
+
+Start: daemon fires, every 60s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent loops table`. If the row reads red, its `cause=` suffix names the next read.
 
 ### team_ledger
 
@@ -147,7 +164,15 @@ Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in th
 
 ### eval_events
 
-Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno-agent evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events`. If the row reads `unarmed`, arm it with `fno config set telemetry.eval_events.enabled true`.
+
+### usage_events
+
+Start: daemon fires, every 300s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno agent internal evals evals events --usage`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_events.enabled true`.
+
+### usage_report
+
+Start: daemon fires, every 3600s. End: a `control_plane_tick` receipt lands in the journal. If it looks wrong, run `fno doctor telemetry status`. If the row reads `unarmed`, arm it with `fno config set telemetry.usage_report.enabled true`.
 
 ### evals
 

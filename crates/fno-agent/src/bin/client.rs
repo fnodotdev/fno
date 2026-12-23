@@ -311,8 +311,7 @@ fn run_transport_doors(args: &[String]) {
         fno_agent::usage_events::exit_cli(fno_agent::terminal_vocab::run_terminals(&args[1..]));
     }
     // `remote`: the tailnet door's family (serve, pair, devices, revoke,
-    // status). People reach it as `fno agent workspace remote`; `serve`
-    // builds its own runtime.
+    // status), which its launchd agent runs; `serve` builds its own runtime.
     if args.first().map(String::as_str) == Some("remote") {
         fno_agent::usage_events::exit_cli(fno_agent::remote::run(
             args.get(1..).unwrap_or_default(),
@@ -464,11 +463,21 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
             .get(1)
             .is_some_and(|a| STATUS_LEAVES_WITH_HELP.contains(&a.as_str())))
         || (command == "compaction" && args.get(1).is_some_and(|a| a == "outstanding"));
-    if !status_leaf && is_help_request(&args[1..]) {
+    let nested_overlay_op = command == "spawn-overlay"
+        && args.get(1).is_some_and(|op| {
+            fno_agent::spawn::spawn_overlay::NESTED_OPS
+                .iter()
+                .any(|(name, _)| op.as_str() == *name)
+        });
+    if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
         // A command with a full help body owns its --help; the one-line table
         // entry stays for the top-level list.
         if let Some(body) = command_help(command) {
-            println!("{body}");
+            if body.starts_with("fno agent ") {
+                println!("Usage: fno-agent {command} [args]\n\n{body}");
+            } else {
+                println!("{body}");
+            }
             return Some(0);
         }
         if let Some(usage) = command_usage(command) {
@@ -568,6 +577,17 @@ fn daemon_spawn_model(
     )
 }
 
+/// The client half of an ask: the lanes that never reach the daemon, then the
+/// caller check on a thread approval answer. `None` forwards to the daemon.
+fn settle_ask_client_side(home: &AgentsHome, params: &mut Value, agent_name: &str) -> Option<i32> {
+    if let Some(code) = run_client_ask(home, params, agent_name) {
+        return Some(code);
+    }
+    let refusal = fno_agent::codex_ask::gate_thread_answer(params)?;
+    eprintln!("{refusal}");
+    Some(2)
+}
+
 /// The daemon-bound path: build the request, run the client-side ask and
 /// spawn lanes, then forward what is left to the daemon and render it.
 async fn run_daemon_command(
@@ -606,7 +626,7 @@ async fn run_daemon_command(
     // `ask` runs client-side for every harness: each lane takes the rows it
     // owns, and only a codex thread target reaches the daemon.
     if method == "agent.ask" {
-        if let Some(code) = run_client_ask(&home, &params, &agent_name) {
+        if let Some(code) = settle_ask_client_side(&home, &mut params, &agent_name) {
             return code;
         }
     }
@@ -2341,36 +2361,13 @@ fn launch_claude_thread(
             receipt_model_of(call, "claude").stamp_line(&outcome.stdout)
         );
     }
-    // Flush the receipt BEFORE the bounded QoS roster poll so
-    // line-parsing consumers never wait on the demotion.
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    // The roster row exists once dispatch returned: release the gate
-    // NOW so the ~10s demotion poll never serializes other spawns
-    // behind the spawn-gate mutex (codex P2).
+    // The roster row exists once dispatch returned, so other spawns can go.
     if let Some(g) = gate_guard.as_mut() {
         g.release();
     }
-    if outcome.exit_code == 0 {
-        demote_claude_thread(&outcome.stdout);
-    }
     Some(outcome.exit_code)
-}
-
-/// The bg worker is claude's child (its exec can't be wrapped); demote it
-/// post-hoc via the roster pid. short_id from the JSON receipt line (parsed,
-/// not string-split - gemini HIGH).
-fn demote_claude_thread(receipt: &str) {
-    let parsed: Option<serde_json::Value> = serde_json::from_str(receipt.trim()).ok();
-    if let Some(sid) = parsed
-        .as_ref()
-        .and_then(|v| v.get("short_id"))
-        .and_then(|s| s.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        let config_cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        fno_agent::spawn_gate::qos_demote_bg_worker(&config_cwd, sid);
-    }
 }
 
 /// opencode bg: the serve-HTTP worker lane. A shared
@@ -2700,7 +2697,17 @@ fn print_live_status(home: &AgentsHome, mut result: Value, json_out: bool) -> i3
         &fno_agent::tick_ledger::DaemonFacts::Up { uptime_s, drifted },
         &trace,
     );
+    let daemon_pid = result
+        .pointer("/daemon/pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok());
     if let Some(obj) = result.as_object_mut() {
+        if json_out {
+            obj.insert(
+                "background_band".into(),
+                fno_agent::priority_band::status_value(home, daemon_pid),
+            );
+        }
         obj.insert(
             "arms".into(),
             serde_json::to_value(&arms).unwrap_or(Value::Null),
@@ -2736,12 +2743,7 @@ fn print_live_status(home: &AgentsHome, mut result: Value, json_out: bool) -> i3
     // Drift warning, stderr-only so --json/automation
     // consumers of stdout are never contaminated. We already hold the
     // status payload, so classify from it without a second RPC.
-    let pid = result
-        .get("daemon")
-        .and_then(|d| d.get("pid"))
-        .and_then(Value::as_u64)
-        .map(|p| p as u32);
-    if let Some(w) = drift_warning(&drift, pid) {
+    if let Some(w) = drift_warning(&drift, daemon_pid) {
         eprintln!("{w}");
     }
     0
@@ -2756,7 +2758,7 @@ fn print_degraded_status(
 ) {
     let (mut arms, trace) = fno_agent::status_render::arms_readout(home);
     fno_agent::arm_repair::explain(&mut arms, &facts, &trace);
-    let payload = fno_agent::status_render::degraded_status_payload(&arms);
+    let payload = fno_agent::status_render::degraded_status_payload(home, &arms);
     if json_out {
         println!(
             "{}",
@@ -3445,6 +3447,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--from-name",
     "--to-project",
     "--answer",
+    "--approval",
     "--timeout",
     "--model",
     "--mode",
@@ -3953,6 +3956,10 @@ fn parse_harness_arg_flag(
         // A footnote thread's pending permission ask: allow_once | deny.
         "--answer" => {
             params.insert("answer".into(), str_arg(it, "--answer")?);
+        }
+        // Which pending ask `--answer` is for: the token its command printed.
+        "--approval" if command == "ask" => {
+            params.insert("approval".into(), str_arg(it, "--approval")?);
         }
         // The one dangling retired short: -p is tombstoned above and -P
         // rides the vendor tombstone, so -r would otherwise fall to the

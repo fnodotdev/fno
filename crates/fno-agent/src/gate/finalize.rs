@@ -378,6 +378,30 @@ fn prior_finalize_ship(project_events: &Path, session_id: &str) -> Option<bool> 
     seen
 }
 
+const AWAITS_RULING: &str = "DoneAwaitingRuling";
+
+/// Whether every finalize this session completed only recorded a wait on a
+/// ruling.
+fn awaited_rulings_only(project_events: &Path, session_id: &str) -> bool {
+    let rows = crate::event_store::query_events(
+        project_events,
+        &crate::event_store::EventQuery {
+            types: vec!["session_finalized".to_string()],
+            session_id: Some(session_id.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| serde_json::from_str::<Value>(&row.line).ok())
+        .filter(|row| row.pointer("/data/session_id").and_then(Value::as_str) == Some(session_id))
+        .all(|row| {
+            row.pointer("/data/termination_reason")
+                .and_then(Value::as_str)
+                == Some(AWAITS_RULING)
+        })
+}
+
 /// The newest claim-releasing termination this session already finalized,
 /// if any. The post-terminal stop allow reads it: once a completed finalize
 /// carries a reason that releases the claim (DonePRGreen / DoneAdvisory /
@@ -509,6 +533,16 @@ pub fn run_finalize(args: &[String]) -> i32 {
         // its do stamp - the same "correct wiring, missing coverage" failure this
         // backstop exists to fix. Ledger, stamps and handoff are idempotent;
         // the run_summary emit and push are deduped by run and reason.
+        // A wait on a ruling is no end of the run: the session worked on after
+        // it. Its real end still saves the work, files the help and asks the
+        // open question. The ledger row is the one thing already written.
+        Some(false)
+            if !ship
+                && reason != AWAITS_RULING
+                && awaited_rulings_only(&project_events, &session_id) =>
+        {
+            skip_ledger = true;
+        }
         Some(false) if !ship && !predicates.do_stamp_terminal => {
             eprintln!(
                 "finalize: session {session_id} ledger already recorded (non-ship); early-return"
@@ -801,7 +835,11 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // so the marker waits for the merge. An unreadable read keeps the
     // session (kept beats stranded). Read only for the sessions that could
     // ever be marked: a spawn worker not driven by the loop library.
-    let open_pr = if agent_self && !driver_lib {
+    let open_pr = if reason == AWAITS_RULING {
+        // The session is parked on a person and wakes on the answer, so its
+        // process is not a finished worker's.
+        Some("parked on a person".to_string())
+    } else if agent_self && !driver_lib {
         crate::terminal_stop::open_pr_label(
             &crate::paths::AgentsHome::from_env(),
             m.graph_node_id.as_deref(),
@@ -881,20 +919,6 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // deliberately not returned into `failed`.
     if !delivery_ship {
         stamp_node_pr(&cwd, m.graph_node_id.as_deref());
-        // ── round-review backstop ─────────────────────────────────────
-        // A create flow that died between `gh pr create` and its
-        // publish-review step still owes the PR its pre-PR review.
-        // Idempotent by marker inside publish_round; log-only, never fatal.
-        // Reads the caller-pinned journal: events_path() migrates the
-        // checkout journal on read, and a backstop must not re-home the
-        // session's rows mid-finalize.
-        let round = round_review_backstop(&cwd, &project_events);
-        if round.status != "skipped" {
-            eprintln!(
-                "finalize: review round: {} ({})",
-                round.status, round.reason
-            );
-        }
     }
 
     // ── guarded do-provenance backstop ────────────────────────────
@@ -2681,7 +2705,9 @@ fn extract_operator_question(text: &str) -> Option<String> {
 
 /// Has this session already filed an open question? Read via the same `fno
 /// inbox outstanding --json` an operator would run, so dedup can never drift
-/// from what is actually on record (never re-derived state).
+/// from what is actually on record (never re-derived state). A `blocker:` row
+/// or a permission ask is the machine's own raise about this session and
+/// carries none of its words, so it never stands in for the session's question.
 fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
     let out = match Command::new(crate::scrape::fno_bin())
         .current_dir(cwd)
@@ -2697,8 +2723,14 @@ fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
     v.get("questions")
         .and_then(|q| q.as_array())
         .is_some_and(|qs| {
-            qs.iter()
-                .any(|q| q.get("session_id").and_then(|s| s.as_str()) == Some(session_id))
+            qs.iter().any(|q| {
+                let text = |path: &str| q.pointer(path).and_then(Value::as_str);
+                text("/session_id") == Some(session_id)
+                    && !text("/subject").is_some_and(|s| {
+                        s.starts_with(crate::question_ladder::BLOCKER_SUBJECT)
+                            || s.contains(crate::thread_permission::SUBJECT_MARK)
+                    })
+            })
         })
 }
 
@@ -2917,19 +2949,6 @@ fn last_assistant_text(transcript: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// The round-review read for finalize: the caller-pinned journal only.
-/// `events_path` would migrate the checkout journal on read and re-home
-/// the session's rows mid-finalize; a finalize backstop scans for an
-/// unposted round without mutating path state as a side effect.
-fn round_review_backstop(cwd: &Path, journal: &Path) -> crate::publish_review::RoundAnswer {
-    let payload = serde_json::json!({ "cwd": cwd.to_string_lossy() });
-    crate::publish_review::publish_round(
-        &payload,
-        &crate::publish_review::GhReal,
-        &[journal.to_path_buf()],
-    )
 }
 
 // ── unit tests (process-free) ────────────────────────────────────────────────

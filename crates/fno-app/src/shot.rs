@@ -95,8 +95,7 @@ pub fn run(opts: ShotOptions) -> i32 {
         // below never becomes key (focus: false), so the user's key
         // window is untouched through the whole run.
         // SAFETY: plain read on this process's own NSApplication.
-        let app: *mut AnyObject =
-            unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         // SAFETY: plain setter on this process's own NSApplication; the
         // value 1 is NSApplicationActivationPolicyAccessory, so the
         // process never activates and no Dock icon appears.
@@ -104,6 +103,7 @@ pub fn run(opts: ShotOptions) -> i32 {
         let out = out.clone();
         let family = family.clone();
         let open = cx.open_window(shot_window_options(), move |window, cx| {
+            configure_shot_window(cx);
             crate::window::root_for_shot(
                 &session,
                 mode,
@@ -126,87 +126,77 @@ pub fn run(opts: ShotOptions) -> i32 {
                 cx,
             )
         });
-        let Ok(handle) = open else {
-            eprintln!("fno-app --shot: the window did not open");
-            quit_shot(cx, 1);
-            return;
-        };
-        // The fade lands in the same run-loop turn as the open, before
-        // the window server's first composite: alpha one percent, mouse
-        // events pass through, floating level. The user's screen shows
-        // no frame of the birth. The tile color-precision lock does not
-        // need a full-alpha birth: the lock re-arms on any full-alpha
-        // present (measured: a window faded at open captures 244k
-        // distinct colors after the capture phase's raise, identical to
-        // an always-full-alpha control), so the birth composite's alpha
-        // is irrelevant. What the capture needs is a composited window
-        // at visible occlusion, which the floating level keeps true
-        // under covering windows. Off-screen birth is not an option:
-        // an off-screen window never composites (gpui's display link
-        // gates on the occlusion visible bit) and the capture tool
-        // cannot image it at all (both measured).
-        // SAFETY: NSApp enumeration over this process's own windows only.
-        let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
-            eprintln!("fno-app --shot: the shot window did not open");
-            quit_shot(cx, 1);
-            return;
-        };
-        // SAFETY: setter on the window this process owns; the floating
-        // level keeps occlusion visible under covering windows.
-        let _: () = unsafe { msg_send![w, setLevel: 3isize] };
-        // SAFETY: setter on the window this process owns; mouse events
-        // pass through, so nothing the user clicks reaches the window.
-        let _: () = unsafe { msg_send![w, setIgnoresMouseEvents: true] };
-        // SAFETY: setter on the window this process owns; sharing stays
-        // read-only, the spelling the capture service accepts.
-        let _: () = unsafe { msg_send![w, setSharingType: 1usize] };
-        // SAFETY: setter on the window this process owns; one-percent
-        // alpha composites the window without showing it.
-        let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
-        // The read-back shows what the window itself claims, so a
-        // reverted setter never hides behind the server-side read.
-        // SAFETY: plain read of the window's own level claim.
-        let level_after: isize = unsafe { msg_send![w, level] };
-        // SAFETY: plain read of the window's own alpha claim.
-        let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
-        eprintln!(
-            "fno-app --shot: window birth at one percent: level={level_after} alpha={alpha_after} occlusion={occl}"
-        );
         cx.spawn(async move |cx| {
-            // The board feeds land after the first paint. Poll the
-            // board's settled flag, refresh once the feeds land, then
-            // capture. The display link keeps running (the window stays
-            // composited at visible occlusion), so the refresh presents
-            // for real. The optional tap posts after the settle so the
-            // fold it opens presents before the capture.
-            if !settle_then_tap(cx, &handle, w, tap, ui, keys.as_deref()).await {
-                eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
-                remove_pin_dir(&pin_dir());
-                cx.update(|app| app.quit());
-                std::process::exit(1);
-            }
-            // Hold mode: leave the near-invisible composited window up
-            // for a foreign capturer, skip the raise and the capture.
-            // A foreign capture during hold reads one-percent precision
-            // (the raise is skipped): enough for layout, never for a
-            // color proof. Diagnostics only; the shot door never sets it.
-            let code = if hold {
-                eprintln!("fno-app --shot: hold mode: the capture is skipped");
-                std::thread::sleep(std::time::Duration::from_secs(8));
-                0
-            } else {
-                // This instant is the shot's only visible window, a few
-                // frames longer than the capture tool's runtime.
-                capture_raised(cx, &handle, w, &out).await
-            };
-            if code != 0 {
-                eprintln!("fno-app --shot: the capture failed");
-            }
-            cx.update(|app| quit_shot(app, code));
+            finish_shot(cx, open, hold, tap, ui, keys.as_deref(), &out).await;
         })
         .detach();
     });
     0
+}
+
+async fn finish_shot(
+    cx: &mut gpui::AsyncApp,
+    open: gpui::Task<gpui::Result<gpui::WindowHandle<crate::window::Root>>>,
+    hold: bool,
+    tap: Option<(f64, f64)>,
+    ui: Option<crate::UiShot>,
+    keys: Option<&str>,
+    out: &std::path::Path,
+) {
+    let handle = match open.await {
+        Ok(handle) => handle,
+        Err(error) => {
+            eprintln!("fno-app --shot: the window did not open: {error}");
+            cx.update(|cx| quit_shot(cx, 1));
+            return;
+        }
+    };
+    let w = cx.update(|cx| {
+        // SAFETY: NSApp enumeration over this process's own windows only.
+        let Some((_, _, occl, w)) = (unsafe { shot_window_id() }) else {
+            eprintln!("fno-app --shot: the shot window did not open");
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        };
+        // SAFETY: plain read of the window's own alpha claim.
+        let alpha_after: f64 = unsafe { msg_send![w, alphaValue] };
+        eprintln!("fno-app --shot: window birth alpha={alpha_after} occlusion={occl}");
+        if (alpha_after - 0.01).abs() > 0.001 {
+            eprintln!(
+                "fno-app --shot: window alpha read back as {alpha_after}, expected about 0.01"
+            );
+            remove_pin_dir(&pin_dir());
+            cx.quit();
+            std::process::exit(1);
+        }
+        w
+    });
+    // The board feeds land after the first paint. Poll the board's settled flag,
+    // refresh once the feeds land, then capture. The display link keeps running
+    // at visible occlusion so the refresh presents for real. The optional tap
+    // posts after the settle so the fold it opens presents before the capture.
+    if !settle_then_tap(cx, &handle, w, tap, ui, keys).await {
+        eprintln!("fno-app --shot: the board feeds never settled; no frame captured");
+        remove_pin_dir(&pin_dir());
+        cx.update(|app| app.quit());
+        std::process::exit(1);
+    }
+    // Hold mode leaves the near-invisible composited window up for a foreign
+    // capturer, skips the raise and capture, and reads one-percent precision.
+    let code = if hold {
+        eprintln!("fno-app --shot: hold mode: the capture is skipped");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        0
+    } else {
+        // This is the shot's only visible window, a few frames longer than the
+        // capture tool's runtime.
+        capture_raised(cx, &handle, w, out).await
+    };
+    if code != 0 {
+        eprintln!("fno-app --shot: the capture failed");
+    }
+    cx.update(|app| quit_shot(app, code));
 }
 
 /// End the shot with `code`: the pin dir goes first. A quit ends the
@@ -218,6 +208,34 @@ fn quit_shot(cx: &mut App, code: i32) {
     if code != 0 {
         std::process::exit(code);
     }
+}
+
+/// Hide the shot before its first draw so no full-alpha frame reaches the screen.
+fn configure_shot_window(cx: &mut App) {
+    // SAFETY: NSApp enumeration over this process's own windows only.
+    let Some((_, _, _, w)) = (unsafe { shot_window_id() }) else {
+        eprintln!("fno-app --shot: the shot window is missing during root creation");
+        remove_pin_dir(&pin_dir());
+        cx.quit();
+        std::process::exit(1);
+    };
+    // The tile's precision lock re-arms on a full-alpha present. Measured:
+    // fading at birth and raising for capture yields the same 244k colors as
+    // an always-full-alpha control.
+    // Off-screen windows never composite because GPUI gates its display link
+    // on visible occlusion, and the capture tool cannot image them.
+    // SAFETY: setter on the window this process owns; the floating
+    // level keeps occlusion visible under covering windows.
+    let _: () = unsafe { msg_send![w, setLevel: 3isize] };
+    // SAFETY: setter on the window this process owns; mouse events
+    // pass through, so nothing the user clicks reaches the window.
+    let _: () = unsafe { msg_send![w, setIgnoresMouseEvents: true] };
+    // SAFETY: setter on the window this process owns; sharing stays
+    // read-only, the spelling the capture service accepts.
+    let _: () = unsafe { msg_send![w, setSharingType: 1usize] };
+    // SAFETY: setter on the window this process owns; one-percent
+    // alpha composites the window without showing it.
+    let _: () = unsafe { msg_send![w, setAlphaValue: 0.01f64] };
 }
 
 /// The shot window: a fixed, undecorated 1280x800 tile at (60, 60).
@@ -966,10 +984,8 @@ unsafe fn tap_window_point(w: *mut AnyObject, tx: f64, ty: f64) {
 /// The app's one window and its backing scale, found through
 /// NSApplication's own list: the process is single-window, so the first
 /// entry with a positive window number is the shot. This read only
-/// enumerates; the visibility setters (floating level, mouse-events
-/// pass-through, read-only sharing, one-percent alpha) live in run(),
-/// applied in the same run-loop turn as the open so the birth never
-/// shows.
+/// enumerates; the visibility setters run in the root-view closure
+/// before the window's first draw.
 unsafe fn shot_window_id() -> Option<(u32, f64, usize, *mut AnyObject)> {
     let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
     let windows: *mut AnyObject = msg_send![app, windows];

@@ -72,7 +72,16 @@ fn group_key_of(view: &View, a: &AgentRow) -> String {
 fn keyed_label(view: &View, a: &AgentRow) -> String {
     match view.agent_group {
         AgentGroup::Team => team_lead_name(view, a).unwrap_or_else(|| "~ unteamed".into()),
-        AgentGroup::Cwd => a.cwd_base.clone().unwrap_or_else(|| "(no cwd)".into()),
+        // A linked worktree's folder name is per-session noise: the repo it
+        // belongs to is the band, so worktree sessions share their project's.
+        AgentGroup::Cwd => a
+            .project_root
+            .as_deref()
+            .and_then(|root| root.trim_end_matches('/').rsplit('/').next())
+            .filter(|base| !base.is_empty())
+            .map(str::to_string)
+            .or_else(|| a.cwd_base.clone())
+            .unwrap_or_else(|| "(no cwd)".into()),
         _ => a.harness.clone().unwrap_or_else(|| "(no harness)".into()),
     }
 }

@@ -42,9 +42,9 @@ ceremony you need:
 
 | Goal | Command |
 |------|---------|
-| Capture an idea, minimal ceremony | `fno backlog idea "title" --audience internal --why "the goal" --done-means "what done reads as" --difficulty medium --details "why"` |
-| Add a fuller node (type/size/blockers/parent) | `fno backlog add "title" --audience internal --why "the goal" --done-means "what done reads as" --difficulty medium --priority p2 --details "..."` |
-| Create one auto-scoped to the current git repo (carries source provenance) | `fno backlog new "title" --audience internal --why "the goal" --done-means "what done reads as" --difficulty medium` |
+| Capture an idea, minimal ceremony | `fno backlog idea "title" --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --difficulty medium --details "why"` |
+| Add a fuller node (type/size/blockers/parent) | `fno backlog add "title" --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --difficulty medium --priority p2 --details "..."` |
+| Create one auto-scoped to the current git repo (carries source provenance) | `fno backlog new "title" --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --difficulty medium` |
 | Pull an existing plan file in as a node | `fno backlog intake path/to/plan.md` |
 
 Differences:
@@ -64,6 +64,8 @@ Every node-birth path states its difficulty. `add`, `idea`, `new`, `intake`, `de
 `fno backlog intake` is the one creation command that reads a plan file. The plan's file table is load-bearing downstream: parallel lane fill collision-checks dispatches against it. Intake therefore refuses a plan whose `## Files to Modify` parses empty (exit 2) unless you pass `--allow-no-surface`. Such a node cannot be collision-checked and dispatches fail-open. A multi-path intake refuses the whole batch before any write. The plan-less creation commands above are unaffected.
 
 ### Filing refuses a duplicate
+
+An agent filing a feature or bug names its epic with `--parent <epic-id>` or explains why it stands alone with `--no-epic "<reason>"` (at least eight characters). These flags cannot be combined. With neither answer and no automatic link, filing refuses before minting an id. It lists up to three candidate epics and offers a new small epic. A person or a graph with no live epic can still file without either flag. An epic's finish line stays small. When the finding expands it, create a new epic.
 
 `fno backlog idea` checks the new title and details against every live node and every node done in the last 30 days. A match at the refusal floor (score 0.45) mints no id. The refusal prints the top three matches with their status and score, then two ways out.
 
@@ -138,7 +140,7 @@ A repeat `fno backlog note` on a node with no encounter from the same session en
 ```bash
 fno backlog encounter <id> --evidence "cost two wrong diagnoses before I found the real seam."
 fno backlog encounter <id> --operator --evidence "the operator hit the same seam."
-fno backlog idea "title" --audience internal --why "the goal" --done-means "what done reads as" --evidence "hit this while doing something else."
+fno backlog idea "title" --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --evidence "hit this while doing something else."
 
 Every filing door names who it serves (`--audience internal`, `customers` or
 `customer:<persona>`, no default) and the goal behind the ask (`--why`,
@@ -154,7 +156,7 @@ stores `audience?`, one question goes to the lead with the node linked, and
 `fno backlog next` holds it until a scope lands. Never guess the audience.
 `fno backlog update <id> audience=<new>` refuses a change with no `why=` on the
 same call and appends the move to the node's `audience_history`.
-fno backlog add "title" --audience internal --why "the goal" --done-means "what done reads as" --evidence "hit this while doing something else."
+fno backlog add "title" --audience internal --why "the goal" --done-means "what done reads as" --parent <epic-id> --evidence "hit this while doing something else."
 fno backlog demand                 # the divergence table
 fno backlog demand --json          # the same rows, for a groom pass or a lead
 ```
@@ -185,7 +187,10 @@ Pass `--quiet` to note without mailing. Delivery is the default on purpose. A fo
 
 ### Blocking findings hold the gate
 
-`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero. The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
+`fno backlog note <id> "<finding>" --blocking` records the body as a review finding instead of a progress note. An open finding denies the session's terminal-allow until someone runs `fno backlog note --resolve <finding-id>`. With no live reader the finding still writes: the receipt says it gates the next worker. `fno backlog notes findings [<id>] [--open]` reads them back: one count line first, then one line per finding, and a store read error exits 1 instead of printing zero.
+
+<!-- docs-drift-ok -->
+The retired `fno backlog annotate` spellings refuse with one line naming these replacements.
 
 ## Moving cards
 
@@ -363,7 +368,7 @@ Origin is where the decision to think about this was made; affinity is asserted 
 The two paths fail in opposite directions on purpose. Ambient capture that resolves nothing files the node anyway with a null origin, because provenance must never block a filing. An explicit `--source-node` that does not resolve **refuses the command** and writes nothing, because silently dropping an assertion would leave a node looking organically filed.
 
 ```bash
-fno backlog idea "follow-up" --audience customers --why "the goal" --done-means "what done reads as" --source-node <id>    # or a slug, or bare hex
+fno backlog idea "follow-up" --audience customers --why "the goal" --done-means "what done reads as" --parent <epic-id> --source-node <id>    # or a slug, or bare hex
 fno backlog update <id> source_node_id=null           # clear it
 ```
 
@@ -371,11 +376,11 @@ fno backlog update <id> source_node_id=null           # clear it
 
 ```bash
 fno backlog update x-aaaa related=x-bbbb,x-cccc   # sets both directions
-fno backlog idea "co-delivered work" --audience customers --why "the goal" --done-means "what done reads as" --related <id>
+fno backlog idea "co-delivered work" --audience customers --why "the goal" --done-means "what done reads as" --parent <epic-id> --related <id>
 fno backlog update x-aaaa related=null            # clears both sides
 ```
 
-Not to be confused with `fno backlog relatedness`, which builds a *computed* similarity sidecar from token overlap and shared domain/epic. That sidecar is regenerable and rebuilt from scratch on every `relatedness build`; `related` is an assertion and lives on the node so it survives.
+`fno backlog link relatedness` builds a similarity sidecar from token overlap and shared domain or epic. Each `relatedness build` rebuilds it. By contrast, `related` is an assertion stored on the node.
 
 ### Reading the edges back
 
@@ -386,7 +391,7 @@ fno backlog provenance <id> --spawned    # invert the origin edge: what did this
 
 `--spawned` walks transitively with traversal-derived depth. A cycle truncates the walk and says so, keeping the descendants it already found.
 
-`fno backlog epic status <epic>` reports **scope growth**: follow-ups the epic accumulated after decomposition (reachable by `source_node_id`, not already children by `parent`). The figure is withheld when origin-capture coverage across the epic's window sits below 50%, since at low capture a small number is indistinguishable from a missed one. Coverage counts only origins that still resolve to a live node, because an origin naming a deleted node joins nothing and would otherwise inflate coverage while contributing no growth; any such danglers are reported separately. Realized node and PR counts print either way, so a withheld figure explains itself.
+`fno backlog link epic status <epic>` reports each child's status, worker, PR, and dispatch receipt. It flags a done child whose PR has no confirmed merge. Add `--verify-merges` to check flagged rows against GitHub.
 
 ### Request origin: who asked for this
 
@@ -507,7 +512,7 @@ fno config set backlog.render_targets '[{"path": "~/notes/fno/backlog.html", "sc
 
 `fno config set` writes the global config by default. Keep these rows there. The renderer reads the global config only and warns about a project-local list.
 
-Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno setup` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
+Set `backlog.render_path` in the global config to get one board per project with no rows to maintain. The daemon expands `{project}` for every project in `work.workspaces` that carries nodes, and renders `~/.fno/render/{project}/backlog.html`. Keep the boards out of a synced vault: each render rewrites the whole page, and Obsidian Sync keeps every version. A workspace project with no nodes yet renders no board. Its page appears with the first node. A `render_targets` row scoped to a project overrides the template row for that project. When the Obsidian vault is on, `fno config setup run` offers the key. A malformed shape warns at render time and the config-set door refuses it at write time. The refused shapes: not a string, no `{project}`, a relative or glob path, an unknown template.
 
 ```bash
 fno config set backlog.render_path '~/.fno/render/{project}/backlog.html'
@@ -583,7 +588,9 @@ An open do row wedges its node `in_progress`. The in-progress status hides the r
    Best-effort: one failing leg is named in the receipt and does not cost you the other three.
    A leg is `ok` only on exit 0; exit 4 is recorded as `partial` (in this CLI it always means a degraded result, such as PR queries `reconcile` could not resolve, never "nothing to do").
    If any leg comes back other than `ok` the receipt status is `degraded` and the command exits non-zero, and the worker names the leg in its report - a scheduler log nobody reads is not a signal.
-2. One Sonnet worker for the judgment calls, working from a fixed allowlist of reversible levers, finishing by mailing a one-screen report that leads with the mechanical outcomes.
+2. One worker makes judgment calls from a fixed list of reversible actions. The one-screen report starts with the mechanical outcomes.
+
+If exactly one live lead holds the `fno` scope, the worker mails that lead the report. Otherwise, the worker prints the report in its final message. If lookup or delivery fails, the final message includes the report and the error.
 
 The maintain pass carries a repo-rename sweep. An open node's PR url recorded under the repo's former name rewrites in place, primary or additional. The alias comes from config `[repo_aliases]` or GitHub's own redirect answer, cached in gh-facts. Closed rows keep their history.
 

@@ -479,8 +479,9 @@ pub fn claim_server_priority() {
     std::env::remove_var("CLAUDE_CODE_SESSION_ATTENDED");
     #[cfg(target_os = "macos")]
     unsafe {
-        // PRIO_DARWIN_PROCESS 0,0 clears an inherited background policy on
-        // the calling process; permitted without root for self.
+        // PRIO_DARWIN_PROCESS 0,0 clears a background policy that a parent
+        // set on itself. One set from outside stays until the daemon's
+        // machine tick lifts it.
         libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, 0);
     }
 }
@@ -875,11 +876,8 @@ pub fn output_with_timeout(
     let mut child = std_spawn(command)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let out = keep_capped(stdout, "stdout");
-        let err = keep_capped(stderr, "stderr");
-        (out, err)
-    });
+    let stdout_reader = std::thread::spawn(move || keep_capped(stdout, "stdout"));
+    let stderr_reader = std::thread::spawn(move || keep_capped(stderr, "stderr"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     let mut pause = std::time::Duration::from_millis(1);
     let mut timed_out = false;
@@ -898,9 +896,12 @@ pub fn output_with_timeout(
             Err(e) => return Err(e),
         }
     };
-    let (stdout, stderr) = reader
+    let stdout = stdout_reader
         .join()
-        .map_err(|_| io::Error::new(io::ErrorKind::Other, "bounded output reader panicked"))?;
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "stdout reader panicked"))?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| io::Error::new(io::ErrorKind::Other, "stderr reader panicked"))?;
     Ok(BoundedOutput {
         output: std::process::Output {
             status,
@@ -1816,6 +1817,15 @@ mod tests {
             String::from_utf8_lossy(&bounded.output.stdout).trim(),
             "bounded-ok"
         );
+        let mut noisy = std::process::Command::new("sh");
+        noisy.args(["-c", "head -c 131072 /dev/zero >&2"]);
+        let bounded = output_with_timeout(&mut noisy, 10).expect("noisy child spawns");
+        assert!(
+            !bounded.timed_out,
+            "stderr must drain while stdout stays open"
+        );
+        assert!(bounded.output.status.success());
+        assert_eq!(bounded.output.stderr.len(), 131072);
     }
 
     #[test]

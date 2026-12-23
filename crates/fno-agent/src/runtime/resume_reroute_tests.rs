@@ -142,6 +142,20 @@ fn reroute_restamps_the_row_and_reentry_carries_the_new_route() {
 
 #[test]
 fn a_listed_job_is_cleared_so_the_new_route_continues_the_same_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+    let mut job = crate::claude_roster::ClaudeAgentRow::new("436aaa74", Some("blocked"));
+    job.session_id = Some(session.into());
+    let home = crate::claude_ask::ClaudeHome::at(dir.path())
+        .with_listing(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![job]));
+    let (short, listing) = home.resolve_job(session, "9dd72851", None);
+    assert_eq!(short, "436aaa74");
+    assert_eq!(job_clearing(&listing, false), (true, true));
+    assert!(home.resolve_job(session, &short, None).1.is_running());
+    let (short, listing) = home.resolve_job("different-session", "9dd72851", None);
+    assert_eq!(short, "9dd72851");
+    assert_eq!(job_clearing(&listing, false), (false, false));
+
     // A listed claude job answers a flagged bg-resume with a COPY in any
     // state, so the re-route removes it; a job still running (a 429
     // stall reads blocked) stops first. An unlisted session stops only

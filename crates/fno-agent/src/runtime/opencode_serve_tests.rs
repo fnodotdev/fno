@@ -528,20 +528,20 @@ fn an_agent_caller_is_refused_on_allow_and_a_human_falls_through() {
     let dir = tempfile::tempdir().unwrap();
     let h = home(dir.path());
     let agent = crate::spawn_gate_admission::AnswerCaller::agent("w-fix");
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &agent);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("only the user"), "{}", out.stderr);
     // The admit arms: a human caller and a deny answer pass the gate and
     // fail later on the registry read (empty home), never on the gate.
     let human = crate::spawn_gate_admission::AnswerCaller::human();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &human);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &human);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
     assert!(out.stderr.contains("has no registry row"), "{}", out.stderr);
     // An unproven caller reads the same as an agent: no positive proof,
     // no grant.
     let unproven = crate::spawn_gate_admission::AnswerCaller::unproven();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &unproven);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &unproven);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
-    let out = answer_registered_session_with_caller(&h, "oc", "deny", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "deny", None, &agent);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
 }

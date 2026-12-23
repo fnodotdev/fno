@@ -25,6 +25,8 @@ pub(crate) struct Receipt {
     pub head: String,
     pub branch: String,
     pub base: String,
+    #[serde(default)]
+    pub base_branch: String,
     pub files: Vec<String>,
     pub diff_sha256: String,
 }
@@ -35,6 +37,7 @@ pub(crate) struct Scope {
     pub head: String,
     pub branch: String,
     pub base: String,
+    pub base_branch: String,
 }
 
 /// The head and branch an emit names in its own data.
@@ -125,8 +128,8 @@ fn has_receipt(head: &str) -> bool {
 }
 
 /// The newest attested head that also has a receipt and is an ancestor of
-/// `head`: where a later round's scope starts.
-fn prior_base(branch: &str, head: &str) -> Result<Option<String>, ScopeError> {
+/// `head` and a descendant of the merge base: where a later round starts.
+fn prior_base(branch: &str, head: &str, merge_base: &str) -> Result<Option<String>, ScopeError> {
     let mut journals = crate::config_cli::history::event_journals();
     for journal in &journals {
         crate::event_cli::hermetic::check(journal)
@@ -138,21 +141,78 @@ fn prior_base(branch: &str, head: &str) -> Result<Option<String>, ScopeError> {
         .map_err(|lines| ScopeError::Journal(lines.join("; ")))?;
     let Some(prior) = found else { return Ok(None) };
     let carried = has_receipt(&prior.sha)
-        && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some();
+        && git_bytes(&["merge-base", "--is-ancestor", &prior.sha, head]).is_some()
+        && git_bytes(&["merge-base", "--is-ancestor", merge_base, &prior.sha]).is_some();
     Ok(carried.then_some(prior.sha))
 }
 
-pub(crate) fn scope() -> Result<Scope, ScopeError> {
+#[derive(Deserialize)]
+struct PrBase {
+    pr: Option<u64>,
+    base_ref: Option<String>,
+    error: Option<String>,
+}
+
+fn remote_base() -> Result<String, ScopeError> {
+    if git_text(&["remote", "get-url", "origin"]).is_none() {
+        return Ok("origin/main".into());
+    }
+    let mut command = Command::new(crate::digest_overlay::fno_agent_bin());
+    command.args(["do", "pr", "info"]);
+    let out = crate::config_doctor::bounded_output(&mut command, None, Duration::from_secs(120))
+        .map_err(|_| ScopeError::Git("the PR base (PR info did not answer)"))?;
+    let info: PrBase = serde_json::from_slice(&out.stdout)
+        .map_err(|_| ScopeError::Git("the PR base (invalid PR info)"))?;
+    let name = if out.status.success() && info.pr.is_some() {
+        info.base_ref
+            .filter(|name| !name.is_empty())
+            .ok_or(ScopeError::Git("the PR base branch"))?
+    } else if info.pr.is_none()
+        && info.error.as_deref() == Some("no pull request exists for the current branch")
+    {
+        let remote = git_text(&["ls-remote", "--symref", "origin", "HEAD"])
+            .ok_or(ScopeError::Git("the remote default branch"))?;
+        remote
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("ref: refs/heads/")
+                    .and_then(|rest| rest.strip_suffix("\tHEAD"))
+            })
+            .map(str::to_string)
+            .ok_or(ScopeError::Git("the remote default branch"))?
+    } else {
+        return Err(ScopeError::Git("the PR base (GitHub did not answer)"));
+    };
+    git_bytes(&["check-ref-format", &format!("refs/heads/{name}")])
+        .ok_or(ScopeError::Git("a valid base branch name"))?;
+    git_bytes(&[
+        "fetch",
+        "--no-tags",
+        "origin",
+        &format!("+refs/heads/{name}:refs/remotes/origin/{name}"),
+    ])
+    .ok_or(ScopeError::Git("the fetched base branch"))?;
+    Ok(format!("origin/{name}"))
+}
+
+fn scope_from_branch(base_branch: String) -> Result<Scope, ScopeError> {
     let head = git_text(&["rev-parse", "HEAD"]).ok_or(ScopeError::Git("HEAD"))?;
     let branch = git_text(&["rev-parse", "--abbrev-ref", "HEAD"])
         .filter(|b| b != "HEAD")
         .ok_or(ScopeError::Git("the branch (a detached HEAD has none)"))?;
-    let default = git_text(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .unwrap_or_else(|| "origin/main".to_string());
     let merge_base =
-        git_text(&["merge-base", &head, &default]).ok_or(ScopeError::Git("the merge base"))?;
-    let base = prior_base(&branch, &head)?.unwrap_or(merge_base);
-    Ok(Scope { head, branch, base })
+        git_text(&["merge-base", &head, &base_branch]).ok_or(ScopeError::Git("the merge base"))?;
+    let base = prior_base(&branch, &head, &merge_base)?.unwrap_or(merge_base);
+    Ok(Scope {
+        head,
+        branch,
+        base,
+        base_branch,
+    })
+}
+
+pub(crate) fn scope() -> Result<Scope, ScopeError> {
+    scope_from_branch(remote_base()?)
 }
 
 pub(crate) fn serve(scope: &Scope) -> Option<Served> {
@@ -193,16 +253,25 @@ pub(crate) fn check(
 
 /// The emit's check: refusal text, or none when the receipt holds.
 pub(crate) fn emit_refusal(session: &str, claim: &Claim<'_>) -> Option<String> {
-    let scope = match scope() {
+    let Some(head) = git_text(&["rev-parse", "HEAD"]) else {
+        return Some("git gave no answer for HEAD. Run fno do review read".into());
+    };
+    let receipt = receipts_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join(receipt_file(&head, session))).ok())
+        .and_then(|text| serde_json::from_str::<Receipt>(&text).ok());
+    let Some(recorded) = receipt.as_ref() else {
+        return Some("this session has no receipt for this head. Run fno do review read".into());
+    };
+    if recorded.base_branch.is_empty() {
+        return Some("the receipt has no base branch. Run fno do review read".into());
+    }
+    let scope = match scope_from_branch(recorded.base_branch.clone()) {
         Ok(scope) => scope,
         Err(error) => {
             return Some(format!("a clean code-review pass needs a receipt from `fno do review read`, and {error}. Run it again once git and the journals answer."));
         }
     };
     let fresh = serve(&scope).map(|served| served.sha);
-    let receipt = receipts_dir()
-        .and_then(|dir| std::fs::read_to_string(dir.join(receipt_file(&scope.head, session))).ok())
-        .and_then(|text| serde_json::from_str::<Receipt>(&text).ok());
     check(receipt.as_ref(), session, &scope, fresh.as_deref(), claim)
 }
 
@@ -239,7 +308,7 @@ const HELP: &str = "Usage: fno do review read
   Print the whole diff this review round must read, then record a receipt for
   this session and head. The scope comes from git and the attestation
   journals: a later round starts at the newest attested head that has a
-  receipt, else at the merge base. The command takes no flags.
+  receipt within the PR range, else at the merge base. The command takes no flags.
 
   A clean code-review attestation needs this receipt. The receipt proves the
   diff was served to this session. It does not prove it was read.
@@ -286,6 +355,7 @@ pub fn run(args: &[OsString]) -> i32 {
         head: scope.head,
         branch: scope.branch,
         base: scope.base,
+        base_branch: scope.base_branch,
         files: served.files,
         diff_sha256: served.sha,
     };
@@ -294,11 +364,12 @@ pub fn run(args: &[OsString]) -> i32 {
         return 3;
     }
     eprintln!(
-        "receipt: head {} base {} files {} sha256 {}",
+        "receipt: head {} base {} files {} sha256 {} branch {}",
         receipt.head,
         receipt.base,
         receipt.files.len(),
-        receipt.diff_sha256
+        receipt.diff_sha256,
+        receipt.base_branch
     );
     0
 }
@@ -312,6 +383,7 @@ mod tests {
             head: "h2".into(),
             branch: "feature/x".into(),
             base: "b".into(),
+            base_branch: "origin/main".into(),
         }
     }
 
@@ -321,6 +393,7 @@ mod tests {
             head: "h2".into(),
             branch: "feature/x".into(),
             base: "b".into(),
+            base_branch: "origin/main".into(),
             files: vec!["a.rs".into()],
             diff_sha256: "sha".into(),
         }

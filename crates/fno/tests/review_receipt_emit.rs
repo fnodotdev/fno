@@ -7,7 +7,12 @@ use std::process::{Command, Output, Stdio};
 
 const STUB: &str = "#!/bin/sh
 if [ \"$1\" = \"attest\" ]; then
-  printf '%s' '{\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
+  printf '%s' '{\"harness\":\"claude\",\"attester_session_id\":\"s-test\",\"attester_witness\":\"process\",\"observed_model\":{\"kind\":\"unobserved\"}}'
+  exit 0
+fi
+if [ \"$1\" = \"do\" ]; then
+  cat \"$(dirname \"$0\")/pr-info\" || exit $?
+  grep -q '\"error\"' \"$(dirname \"$0\")/pr-info\" && exit 4
   exit 0
 fi
 exit 1
@@ -70,7 +75,7 @@ impl Rig {
 
     fn emit(&self, head: &str, branch: &str) -> Output {
         let data = format!(
-            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"s-test"}}"#
+            r#"{{"reviewer":"code-review","verdict":"pass","head_sha":"{head}","branch":"{branch}","session_id":"target-run","harness":"codex"}}"#
         );
         let journal = self.journal.to_string_lossy().to_string();
         self.fno(&[
@@ -156,6 +161,23 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let ok = rig.emit(&first, "feature/x");
     assert!(ok.status.success(), "emit failed: {}", stderr(&ok));
     assert_eq!(rig.rows(), 1);
+    let store = fno::event_store::store_path(&rig.journal);
+    let conn = rusqlite::Connection::open(store).unwrap();
+    let payload: String = conn
+        .query_row("SELECT line FROM events LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    #[derive(serde::Deserialize)]
+    struct ReviewIdentity {
+        harness: String,
+        session_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct ReviewRow {
+        data: ReviewIdentity,
+    }
+    let payload: ReviewRow = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload.data.harness, "claude");
+    assert_eq!(payload.data.session_id, "target-run");
 
     let stale = "0".repeat(40);
     refused(&rig.emit(&stale, "feature/x"), "head_sha");
@@ -165,4 +187,87 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let second = rig.commit("c.txt", "three\n");
     refused(&rig.emit(&second, "feature/x"), "no receipt for this head");
     assert_eq!(rig.rows(), 1, "a new commit voids the old receipt");
+}
+
+#[test]
+fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
+    let rig = rig();
+    let first = rig.commit("b.txt", "two\n");
+    assert!(rig.fno(&["do", "review", "read"]).status.success());
+    let emitted = rig.emit(&first, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("main-change.txt", "upstream\n");
+    rig.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let base = rig.git(&["rev-parse", "HEAD"]);
+    rig.commit("c.txt", "three\n");
+    let read = rig.fno(&["do", "review", "read"]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    assert!(stderr(&read).contains(&format!("base {base} files 1")));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("upstream"));
+    let head = rig.git(&["rev-parse", "HEAD"]);
+    let emitted = rig.emit(&head, "feature/x");
+    assert!(emitted.status.success(), "{}", stderr(&emitted));
+    rig.commit("d.txt", "four\n");
+    let delta = rig.fno(&["do", "review", "read"]);
+    assert!(delta.status.success(), "{}", stderr(&delta));
+    assert!(stderr(&delta).contains(&format!("base {head} files 1")));
+}
+
+#[test]
+fn a_stale_origin_head_never_sets_the_review_base() {
+    let rig = rig();
+    let old = rig.git(&["rev-parse", "HEAD"]);
+    rig.git(&["checkout", "main"]);
+    rig.commit("a.txt", "base advanced\n");
+    let base = rig.git(&["rev-parse", "HEAD"]);
+    rig.git(&["checkout", "feature/x"]);
+    rig.git(&["merge", "--ff-only", "main"]);
+    let head = rig.commit("b.txt", "feature only\n");
+    let remote = rig.root.join("remote.git");
+    rig.git(&["init", "--bare", remote.to_str().unwrap()]);
+    rig.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    rig.git(&["push", "origin", "main", "main:release"]);
+    rig.git(&[
+        "--git-dir",
+        remote.to_str().unwrap(),
+        "symbolic-ref",
+        "HEAD",
+        "refs/heads/main",
+    ]);
+    rig.git(&["update-ref", "refs/remotes/origin/stale", &old]);
+    rig.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/stale",
+    ]);
+    let info = rig.root.join("pr-info");
+    for (payload, branch) in [
+        (
+            r#"{"pr":null,"error":"no pull request exists for the current branch"}"#,
+            "origin/main",
+        ),
+        (r#"{"pr":42,"base_ref":"release"}"#, "origin/release"),
+    ] {
+        std::fs::write(&info, payload).unwrap();
+        let read = rig.fno(&["do", "review", "read"]);
+        assert!(read.status.success(), "{}", stderr(&read));
+        let diff = String::from_utf8_lossy(&read.stdout);
+        assert!(diff.contains("+feature only"), "{diff}");
+        assert!(!diff.contains("base advanced"), "{diff}");
+        assert!(
+            stderr(&read).contains(&format!("base {base} files 1"))
+                && stderr(&read).contains(&format!("branch {branch}")),
+            "{}",
+            stderr(&read)
+        );
+        std::fs::remove_file(&info).unwrap();
+        assert!(
+            rig.emit(&head, "feature/x").status.success(),
+            "emit must be offline"
+        );
+    }
+    std::fs::write(&info, r#"{"pr":null,"error":"API unavailable"}"#).unwrap();
+    let refused = rig.fno(&["do", "review", "read"]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("GitHub did not answer"));
 }

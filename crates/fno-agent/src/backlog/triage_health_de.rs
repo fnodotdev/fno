@@ -60,8 +60,6 @@ pub(crate) struct NodeTail {
     pub(crate) ownership_defect: Option<Value>,
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) orphan_ok: Option<Value>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) parent: Option<String>,
     #[serde(rename = "type", default, deserialize_with = "opt_string")]
     pub(crate) type_: Option<String>,
 }

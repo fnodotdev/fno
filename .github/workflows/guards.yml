@@ -247,6 +247,13 @@ jobs:
           bash scripts/tests/check-generated-manifest-selftest.sh
           bash scripts/ci/check-generated-manifest.sh
 
+      # A Codex worker's sandbox makes .codex read-only, so a worker that edits
+      # agents/*.md cannot refresh the copy itself. The pytest twin runs only
+      # when the selector picks the full Python gate; this runs on every PR.
+      - name: Codex agent copies match agents/*.md
+        if: ${{ !cancelled() }}
+        run: uv run --no-project --with pyyaml python scripts/sync-codex-agents.py --check
+
       # scripts/regen-generated-copies.py is the no-build regen path the
       # write-gate refusal names. Its selftest watches the two contracts the
       # plain-copy walk must keep: the spliced notify_dispatch twin is
@@ -273,6 +280,16 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: crates/fno
         run: cargo build --bin fno
+
+      - name: Command surface and caller ratchet
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: crates/fno/target/debug/fno doctor lint command-ratchet
+
+      - name: Retired spec command references
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/ci/check-no-stale-spec-refs.sh
 
       - name: State-roots ratchet (declared root)
         if: ${{ !cancelled() }}

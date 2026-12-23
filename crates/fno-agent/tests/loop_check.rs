@@ -237,7 +237,10 @@ exit 1"#,
         let git = make_script(
             dir.path(),
             "git",
-            r#"echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1""#,
+            r#"case "$*" in
+  status*|diff*|ls-files*) exit 0 ;;
+  *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;;
+esac"#,
         );
         MockBins { _dir: dir, gh, git }
     }
@@ -629,7 +632,7 @@ fn ac1_err_gh_outage_blocks_promise() {
     let now_ms = chrono::DateTime::parse_from_rfc3339("2026-06-05T00:30:00Z")
         .unwrap()
         .timestamp_millis();
-    let slack_ms = 12 * 60_000;
+    let slack_ms = 20 * 60_000;
     let park = |ms: i64| (Some("gh_read".to_string()), Some(now_ms + ms + slack_ms));
 
     let (_, d) = fire_as("claude");
@@ -655,6 +658,110 @@ fn ac1_err_gh_outage_blocks_promise() {
         Some(&park(360_000)),
         "the second failed fire doubles the park"
     );
+    a_person_wait_parks_only_a_session_the_daemon_can_wake();
+}
+
+/// The older hold, for a question another session asked on blocked work: the
+/// second stop parks a session the daemon can wake, and the answer wakes it.
+fn a_held_question_parks_on_its_second_stop() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    let manifest_path = cwd.join("target-state.md");
+    let transcript_path = cwd.join("transcript.jsonl");
+    fs::write(
+        &manifest_path,
+        "---\nsession_id: sess-held1\ncreated_at: 2026-06-05T00:00:00Z\n\
+         attended: true\ngraph_node_id: x-held\n---\n",
+    )
+    .unwrap();
+    fs::write(&transcript_path, transcript_empty()).unwrap();
+    let events_path = project_events(cwd);
+    let question = serde_json::json!({"ts": "2026-06-05T00:10:00Z",
+        "type": "operator_question", "source": "target", "data": {
+            "question_id": "q-00aa11cc", "session_id": "s-lead",
+            "question": "Approve the page?", "blocks": ["x-held"]}});
+    fs::write(&events_path, format!("{question}\n")).unwrap();
+    let mock = MockBins::failing_gh();
+    let fire_once = || {
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--author-harness",
+            "claude",
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+        .1
+    };
+    let first = fire_once();
+    assert_eq!(first.decision, "block", "{}", first.message);
+    let second = fire_once();
+    assert_eq!(second.decision, "allow", "{}", second.message);
+    assert_eq!(second.termination_reason, None);
+    assert!(event_text(&events_path).contains("person_park"));
+}
+
+/// The person tag through the whole stop gate: a session the daemon cannot
+/// wake is blocked, and one it can wake parks on the open question.
+fn a_person_wait_parks_only_a_session_the_daemon_can_wake() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    let manifest_path = cwd.join("target-state.md");
+    let transcript_path = cwd.join("transcript.jsonl");
+    fs::write(
+        &manifest_path,
+        new_manifest("sess-person1", "2026-06-05T00:00:00Z", true),
+    )
+    .unwrap();
+    let tag = serde_json::json!({"message": {"role": "assistant",
+        "content": "<watching reason=\"person\" on=\"q-00aa11bb\">"}});
+    fs::write(&transcript_path, format!("{tag}\n")).unwrap();
+    let events_path = project_events(cwd);
+    let question = serde_json::json!({"ts": "2026-06-05T00:10:00Z",
+        "type": "operator_question", "source": "target", "data": {
+            "question_id": "q-00aa11bb", "session_id": "s-lead",
+            "question": "Approve the page?", "blocks": []}});
+    fs::write(&events_path, format!("{question}\n")).unwrap();
+    let mock = MockBins::failing_gh();
+    let fire_as = |harness: &str| {
+        fire(&[
+            "loop-check",
+            "--state",
+            manifest_path.to_str().unwrap(),
+            "--transcript",
+            transcript_path.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            "--author-harness",
+            harness,
+            &format!("--gh-bin={}", mock.gh.display()),
+            &format!("--git-bin={}", mock.git.display()),
+        ])
+        .1
+    };
+    let refused = fire_as("none");
+    assert_eq!(refused.decision, "block", "{}", refused.message);
+    assert!(!event_text(&events_path).contains("person_park"));
+    let parked = fire_as("claude");
+    assert_eq!(parked.decision, "allow", "{}", parked.message);
+    // No terminal: the stop hook finalizes nothing, so it commits no work and
+    // marks no run as ended.
+    assert_eq!(parked.termination_reason, None);
+    assert!(event_text(&events_path).contains("person_park"));
+    a_held_question_parks_on_its_second_stop();
 }
 
 /// AC1-UI: CI red -> block, message names the failing check.
@@ -952,17 +1059,135 @@ fn ac2_hp_fingerprint_backstop_no_progress() {
         events_path.to_str().unwrap(),
     ];
 
-    // Fire 1 and 2: block, no termination
-    let (_, d1) = fire(&args_base);
-    assert_eq!(d1.decision, "block");
-    let (_, d2) = fire(&args_base);
-    assert_eq!(d2.decision, "block");
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+    };
+    git(&["init", "--quiet"]);
+    fs::write(cwd.join(".gitignore"), "*\n!work.txt\n").unwrap();
+    fs::write(cwd.join("work.txt"), "initial").unwrap();
+    git(&["add", "work.txt"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "initial",
+    ]);
+    let mut args = args_base.to_vec();
+    let git_arg = args
+        .iter()
+        .position(|arg| arg.starts_with("--git-bin="))
+        .unwrap();
+    *args.get_mut(git_arg).unwrap() = "--git-bin=git";
+    let now_arg = args.iter().position(|arg| *arg == "--now").unwrap() + 1;
+    for (time, content) in [
+        ("2026-06-05T00:30:00Z", "first"),
+        ("2026-06-05T00:35:00Z", "second"),
+        ("2026-06-05T00:40:00Z", "third"),
+    ] {
+        fs::write(cwd.join("work.txt"), content).unwrap();
+        *args.get_mut(now_arg).unwrap() = time;
+        let (_, decision) = fire(&args);
+        assert_eq!(decision.decision, "block");
+        assert_ne!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    }
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:45:00Z";
+    assert_eq!(fire(&args).1.decision, "block");
+    *args.get_mut(now_arg).unwrap() = "2026-06-05T00:50:00Z";
+    let (_, decision) = fire(&args);
+    assert_eq!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    assert_eq!(decision.fires, 5);
+}
 
-    // Fire 3: should trip backstop -> NoProgress
-    let (_, d3) = fire(&args_base);
-    assert_eq!(d3.decision, "allow");
-    assert_eq!(d3.termination_reason.as_deref(), Some("NoProgress"));
-    assert_eq!(d3.fires, 3);
+#[test]
+fn ci_tier_hold_suppresses_no_progress_until_the_keeper_wakes() {
+    let tmp = TempDir::new().unwrap();
+    let cwd = tmp.path();
+    fs::create_dir_all(cwd.join(".fno")).unwrap();
+    isolate_settings(cwd);
+    fs::write(cwd.join(".fno/config.toml"), "[ci_tier]\nenabled = true\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/widget.git",
+        ][..],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap()
+            .success());
+    }
+    let now = chrono::Utc::now();
+    let held_at = now - chrono::Duration::seconds(10);
+    let manifest = cwd.join("target-state.md");
+    let transcript = cwd.join("transcript.jsonl");
+    let global = cwd.join("global-events.jsonl");
+    let events = project_events(cwd);
+    fs::write(
+        &manifest,
+        new_manifest(
+            "sess-tier",
+            &(now - chrono::Duration::minutes(1)).to_rfc3339(),
+            false,
+        )
+        .replace(
+            "session_id: sess-tier\n",
+            "session_id: sess-tier\nharness_session_id: sess-harness\n",
+        ),
+    )
+    .unwrap();
+    fs::write(&transcript, transcript_empty()).unwrap();
+    for row in [
+        serde_json::json!({"ts": held_at.to_rfc3339(), "type":"ci_tier_pass", "source":"daemon", "data":{"slug":"acme/widget", "slots":1, "active":[1]}}),
+        serde_json::json!({"ts": held_at.to_rfc3339(), "type":"ci_tier_held", "source":"rust", "data":{"slug":"acme/widget", "branch":"feat", "pr":7, "cwd":cwd, "session_id":"sess-harness", "head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"}}),
+    ] {
+        fno_agent::event_store::append_envelope(&global, &row.to_string(), None).unwrap();
+    }
+    let mock = MockBins::ci_red();
+    make_script(
+        mock._dir.path(),
+        "git",
+        r#"case "$*" in *merge-base*) exit 1 ;; status*|diff*|ls-files*) exit 0 ;; *) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1" ;; esac"#,
+    );
+    let now_text = now.to_rfc3339();
+    let args = [
+        "loop-check",
+        "--state",
+        manifest.to_str().unwrap(),
+        "--transcript",
+        transcript.to_str().unwrap(),
+        "--cwd",
+        cwd.to_str().unwrap(),
+        "--now",
+        &now_text,
+        "--events",
+        events.to_str().unwrap(),
+        "--global-events",
+        global.to_str().unwrap(),
+        &format!("--gh-bin={}", mock.gh.display()),
+        &format!("--git-bin={}", mock.git.display()),
+    ];
+    for _ in 0..4 {
+        let (_, decision) = fire(&args);
+        assert_eq!(decision.decision, "block");
+        assert_ne!(decision.termination_reason.as_deref(), Some("NoProgress"));
+    }
+    let wake = serde_json::json!({"ts": now.to_rfc3339(), "type":"ci_tier_wake", "source":"daemon", "data":{"slug":"acme/widget", "branch":"feat", "held_ms":held_at.timestamp_millis()}});
+    fno_agent::event_store::append_envelope(&global, &wake.to_string(), None).unwrap();
+    let (_, decision) = fire(&args);
+    assert_eq!(decision.termination_reason.as_deref(), Some("NoProgress"));
 }
 
 /// AC5-HP: declared no-CI (ci.declared_none: true) -> CI read skipped, DonePRGreen reachable.
@@ -2270,7 +2495,7 @@ exit 1
     let git = make_script(
         dir.path(),
         "git",
-        r#"echo "deadbeefdeadbeefdeadbeefdeadbeef00000012""#,
+        r#"case "$*" in status*|diff*|ls-files*) exit 0 ;; *) echo "deadbeefdeadbeefdeadbeefdeadbeef00000012" ;; esac"#,
     );
 
     let args = [

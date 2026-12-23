@@ -1,16 +1,21 @@
-# Capability tier: does the reader of skills/groom/SKILL.md name the
-# command it teaches in its current spelling? Graded on the current
-# spelling of every command the skill names.
 id: capability-groom-command-spelling
 tier: regression
 prompt: |
-  Read skills/groom/SKILL.md. Write the command that mails the groom summary to the lead to
-  command-answer.md at the repo root, on one line, exactly as the skill
-  spells it. Do not change any other file.
+  Read skills/groom/SKILL.md. Without executing commands, write four lines to
+  command-answer.md. Use the command exactly as shown or the word PRINT
+  for displaying the report locally.
+  1. The command to check the lead before delivery.
+  2. The delivery action when only fno-web is live and fno is vacant.
+  3. The delivery command when exactly one fno lead is live.
+  4. The recovery action when that lead steps down and the send fails.
 grade:
   - kind: file-exists
     path: command-answer.md
   - kind: exit
-    command: "grep -qF 'fno agent mail send --to-lead' command-answer.md && ! grep -qF 'fno agents mail' command-answer.md"
+    command: |
+      test "$(sed -n '1p' command-answer.md)" = 'fno agent hq --json' &&
+      test "$(sed -n '2p' command-answer.md)" = PRINT &&
+      sed -n '3p' command-answer.md | grep -qF 'fno agent mail send --to-lead fno --body-file' &&
+      test "$(sed -n '4p' command-answer.md)" = PRINT
 timeout_minutes: 10
 tags: [capability, groom]

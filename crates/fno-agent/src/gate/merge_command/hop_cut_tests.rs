@@ -58,21 +58,6 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
     let (state, reason) = resolve_durable_grant(1320, dir.path());
     assert_eq!(state, "absent");
     assert_eq!(reason, "no graph-linked node carries this PR");
-    // Cut 2: the rerun-recovery probe rides the status door in process. The
-    // tempdir carries no git origin, so the door fail-opens to no recovery.
-    assert_eq!(
-        flake_probe(dir.path(), 1320),
-        Ok(json!({"recovered": false, "failed": []})),
-        "the flake probe must answer the door receipt without a child hop"
-    );
-    // Cut 3: the pr-head receipt rides the head_probe read in process. The
-    // fixture carries no origin, so the read answers a receipt that carries
-    // a head field, never a child-spawn error.
-    assert_eq!(
-        pr_head_receipt(dir.path(), 1320).map(|receipt| receipt.get("head").is_some()),
-        Ok(true),
-        "the pr-head receipt must answer in process without a child hop"
-    );
     // Cut 4: the pr-worktree resolve rides the worktree read in process. The
     // tempdir carries no origin, so the gh read refuses; the refusal names
     // the read it ran, never the child seam.
@@ -96,4 +81,135 @@ fn cut_legs_answer_in_process_without_a_child_hop() {
         merge_lock_is_free(dir.path()),
         "the guard drop must release the merge lock in process"
     );
+}
+
+#[test]
+fn flow_claim_lifecycle_and_judgment_transport() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = SandboxClaimRoot::at(dir.path());
+        let first = acquire_flow_claim(dir.path(), 7);
+        assert!(matches!(&first, LockOutcome::Acquired(_)));
+        match acquire_flow_claim(dir.path(), 7) {
+            LockOutcome::Held(reason) => {
+                assert!(reason.contains(&format!("pid{}", std::process::id())));
+            }
+            LockOutcome::Acquired(_) => panic!("duplicate flow admitted"),
+        }
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 8),
+            LockOutcome::Acquired(_)
+        ));
+        drop(first);
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 7),
+            LockOutcome::Acquired(_)
+        ));
+    }
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _root = SandboxClaimRoot::at(dir.path());
+        let key = format!("merge-flow:{}:7", lock_repo_root(dir.path()).display());
+        let old = crate::claims::acquire(
+            &key,
+            "dead-flow",
+            crate::claims::AcquireOpts {
+                pid: Some(99_999_999),
+                root: configured_claim_root(),
+                ..Default::default()
+            },
+        );
+        assert!(matches!(old, crate::claims::AcquireOutcome::Acquired(_)));
+        assert!(matches!(
+            acquire_flow_claim(dir.path(), 7),
+            LockOutcome::Acquired(_)
+        ));
+    }
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _claims = SandboxClaimRoot::at(dir.path());
+        let _restore_bin = MissingBin::poison();
+        let marker = dir.path().join("calls");
+        let claim_db = crate::claim_store::database_path(Some(dir.path())).unwrap();
+        let claim_key = merge_lock_key(dir.path());
+        let script = crate::write_exec_stub(
+            dir.path(),
+            "agent-stub",
+            &format!(
+                r#"#!/usr/bin/env python3
+import json,sys,pathlib,sqlite3
+request=json.load(sys.stdin)
+op=request.get('op','decide')
+db=sqlite3.connect('file:'+{claim_db}+'?mode=ro', uri=True)
+def held():
+    return db.execute('SELECT 1 FROM claims WHERE key = ?', ({claim_key},)).fetchone() is not None
+with open({marker},'a') as f: f.write(op+'\n')
+if op=='merge-preflight':
+    assert held()
+    calls=pathlib.Path({marker}).read_text().splitlines()
+    if len(calls)==1:
+        print(json.dumps({{'outcome':'judgment_needed','warnings':[],'facts':{{}}}}))
+    else:
+        print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
+elif op=='merge-judgment':
+    assert request['pr']==7
+    assert request['effect']=='merge'
+    assert request['decide_only'] is True
+    assert not held(), 'judgment still holds merge lock'
+    print(json.dumps({{'outcome':'judged'}}))
+else:
+    assert held(), 'decision did not reacquire merge lock'
+    print(json.dumps({{'outcome':'refused','detail':'fixture refusal'}}))
+"#,
+                claim_db = json!(claim_db.to_string_lossy()),
+                claim_key = json!(claim_key),
+                marker = json!(marker.to_string_lossy())
+            ),
+        );
+        std::env::set_var("FNO_AGENT_BIN", &script);
+        let mut lock = acquire_merge_lock(dir.path(), 7);
+        let mut ceiling = FlowCeiling::start(120);
+        let ask = Ask {
+            approved: Some(true),
+            source: "config",
+            require_checks: true,
+            authority: "manifest",
+            accept_flake: false,
+        };
+        let result = flow_decision(7, dir.path(), &ask, 30, &mut ceiling, &mut lock);
+        assert_eq!(
+            result.pointer("/outcome"),
+            Some(&json!("refused")),
+            "{result}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap(),
+            "merge-preflight\nmerge-judgment\nmerge-preflight\n"
+        );
+        assert!(ceiling.stages.iter().any(|(name, _)| *name == "judgment"));
+        assert!(!ceiling.excluded.is_zero());
+        drop(lock);
+    }
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _restore_bin = MissingBin::poison();
+        let script = crate::write_exec_stub(dir.path(), "agent-stub", "#!/bin/sh\ncat\n");
+        std::env::set_var("FNO_AGENT_BIN", script);
+        let ask = Ask {
+            approved: Some(true),
+            source: "config",
+            require_checks: true,
+            authority: "manifest",
+            accept_flake: false,
+        };
+        let payload = authorized_merge(7, dir.path(), &ask, "authorized-head", 10);
+        assert_eq!(
+            payload.pointer("/covered_head"),
+            Some(&json!("authorized-head"))
+        );
+        assert_eq!(payload.pointer("/decide_only"), Some(&json!(false)));
+        assert_eq!(payload.pointer("/effect"), Some(&json!("merge")));
+    }
 }

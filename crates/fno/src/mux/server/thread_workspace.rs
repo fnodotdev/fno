@@ -7,8 +7,10 @@
 //! whose origin owns the row's raw cwd, the one whose origin owns the cwd's
 //! canonical repo root (so a linked worktree outside the origin still
 //! lands), and the one named workspace whose name is the project id or the
-//! root's folder name. A thread's cwd is its own property and decides
-//! membership only on the last three rungs, so a thread spawned into another
+//! root's folder name. A raw-cwd owner that also owns the root is an
+//! ancestor such as home or `/`, so the project steps outrank it. A thread's
+//! cwd is its own property and decides membership only on the last three
+//! rungs, so a thread spawned into another
 //! repo still shows under the workspace it was spawned from. No rung reads
 //! focus, a portal seat or an Open Here viewer, so a tap never moves a row.
 
@@ -30,8 +32,25 @@ impl Core {
         self.pinned_squad(a)
             .or_else(|| self.member_squad_for_agent(a))
             .or_else(|| self.spawner_workspace(a, depth))
-            .or_else(|| self.session.find_by_cwd(&a.cwd))
-            .or_else(|| self.project_squad(a))
+            .or_else(|| self.cwd_squad(a))
+    }
+
+    /// The cwd rungs. A raw-cwd owner whose folder also owns the project root
+    /// is an ancestor of the checkout (home, `/`, the repo itself), so the
+    /// project rung answers first: otherwise a linked worktree outside the
+    /// repo lands alone under the catch-all instead of its project.
+    fn cwd_squad(&self, a: &RegistryAgent) -> Option<u64> {
+        let raw = self.session.find_by_cwd(&a.cwd);
+        let Some(project) = self.project_by_cwd.get(&a.cwd) else {
+            return raw;
+        };
+        let inside_checkout = raw
+            .and_then(|sid| self.session.squad(sid))
+            .is_some_and(|s| !s.owns_path(&project.root));
+        if inside_checkout {
+            return raw;
+        }
+        self.project_squad(a).or(raw)
     }
 
     /// The pin rung: the workspace the operator moved this session into. The
@@ -432,6 +451,14 @@ mod tests {
         core.project_by_cwd
             .insert("/work/trees/x".into(), project("/code/footnote", None));
         assert_eq!(core.thread_workspace(&core.agents[0].clone()), Some(1));
+        // An ancestor of both (a home or `/` workspace) owns the raw cwd and
+        // the root: the project still wins, so the row never sits alone there.
+        squad_at(&mut core, 2, "/", 6);
+        assert_eq!(core.thread_workspace(&core.agents[0].clone()), Some(1));
+        // A folder that owns the worktree but not the root is a deliberate
+        // claim on that checkout, and it keeps the row.
+        squad_at(&mut core, 3, "/work/trees", 7);
+        assert_eq!(core.thread_workspace(&core.agents[0].clone()), Some(3));
     }
 
     #[test]

@@ -11,6 +11,7 @@
 //! Wave 6. The handlers here are deliberately the minimum that makes the daemon
 //! a working supervisor end-to-end.
 
+use super::daemon_read_rpc::rpc as read_rpc;
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
@@ -1513,7 +1514,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
                         let verdict = Arc::clone(&idle_probe_verdict);
                         let probe_activity = last_activity;
                         tokio::task::spawn_blocking(move || {
-                            let _gate = SweepGate(flag);
+                            let _gate = crate::runtime::arm_pass::Gate::new(flag, "idle_probe", std::time::Duration::from_secs(30));
                             let no_worker = crate::quiet_retire::no_live_worker(&home);
                             // mtime AFTER the reads: a registry write that
                             // raced the probe is caught by the change.
@@ -1596,7 +1597,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 
 /// Daemon-wide context passed to handlers.
 pub(super) struct Ctx {
-    home: AgentsHome,
+    pub(super) home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,
     started_at: Instant,
@@ -1634,6 +1635,7 @@ type CodexThreadHandle = Arc<crate::codex_thread::CodexThreadActor>;
 
 use crate::codex_thread::InterruptOutcome;
 
+mod codex_thread_ask;
 mod codex_thread_lane;
 mod codex_thread_resume;
 mod connection;
@@ -1653,23 +1655,6 @@ use thread_row_status::{
 
 fn emit_state(emitter: &EventEmitter, state: DaemonState) {
     let _ = emitter.emit("daemon_state", &json!({"state": state.as_str()}));
-}
-
-/// Clears a one-in-flight sweep gate on drop.
-///
-/// Every sweep below sets its gate, then runs off-loop and clears the gate as
-/// the closure's last statement. A PANICKING sweep never reaches that
-/// statement: the panic is captured by a `JoinHandle` the spawner immediately
-/// drops, so the gate stays latched and that sweep is silently disabled for the
-/// daemon's whole life. `gc_sweep` and the scrape sweep both shell out and
-/// parse the output, so this is not hypothetical. A guard clears the gate on
-/// the unwind path too.
-pub(crate) struct SweepGate(pub(crate) Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for SweepGate {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// Run a synchronous (flock + CPU, no socket I/O) handler on the blocking pool
@@ -1814,9 +1799,8 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
             run_blocking(ctx, req, sandbox_host::handle_sandbox_plan).await
         }
         Some("truth") => run_blocking(ctx, req, crate::truth_probe::truth_rpc).await,
-        // Probe readings and the rule set, each built once per TTL or store
-        // change and served over the socket, never once per client or call.
-        Some("gate-probe") => run_blocking(ctx, req, crate::spawn_gate_probe::gate_probe_rpc).await,
+        // Cached read requests are served by the daemon rather than per-call children.
+        Some("gate-probe" | "lanes" | "needs") => run_blocking(ctx, req, read_rpc).await,
         Some("rule-set") => run_blocking(ctx, req, crate::rules_source::rule_set_rpc).await,
         Some("reconcile") => run_blocking(ctx, req, handle_reconcile).await,
         // Label rename: the registry transaction under the flock, off-loop.
@@ -2842,60 +2826,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
                 );
             }
         } else {
-            let handle = match ensure_codex_thread_handle(ctx, &entry).await {
-                Ok(handle) => handle,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            // Submit + bounded wait: while a turn is driving this STEERS into
-            // it instead of queueing behind a whole 600s turn, and a turn
-            // longer than the bound answers `in_flight` (reply: null) with the
-            // turn id - the old shape held a lock past the client's 120s
-            // RESPONSE_DEADLINE and the ask failed silently while the daemon
-            // kept driving. The reply is never lost: it persists in the
-            // rollout and surfaces via `agent_ask_done` when the turn ends.
-            let submitted = match handle.submit(message).await {
-                Ok(reply_rx) => reply_rx,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            let turn = match tokio::time::timeout(crate::codex_thread::ask_wait(), submitted).await
-            {
-                Ok(Ok(Ok(receipt))) => receipt,
-                Ok(Ok(Err(error))) => {
-                    return Response::err(req.id, ErrorCode::Internal, error);
-                }
-                Ok(Err(_)) => {
-                    return Response::err(
-                        req.id,
-                        ErrorCode::Internal,
-                        "codex thread actor is gone",
-                    );
-                }
-                Err(_) => {
-                    return Response::ok(
-                        req.id,
-                        json!({
-                            "reply": null,
-                            "backend": "codex-thread",
-                            "turn_id": handle.current_turn_id(),
-                            "status": "in_flight",
-                            "harness_session_id": entry.harness_session_id,
-                        }),
-                    );
-                }
-            };
-            // The registry bump + agent_ask_done event fire from the actor's
-            // on-done hook now, not here: an in_flight ask returns before the
-            // turn ends, so this path only formats the answer.
-            return Response::ok(
-                req.id,
-                json!({
-                    "reply": turn.text,
-                    "backend": "codex-thread",
-                    "turn_id": turn.turn_id,
-                    "status": turn.status,
-                    "harness_session_id": entry.harness_session_id,
-                }),
-            );
+            return codex_thread_ask::ask_codex_thread(ctx, req, &entry, message).await;
         }
     }
 

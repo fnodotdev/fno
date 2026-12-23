@@ -1644,7 +1644,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let gate = Arc::clone(&arm.in_flight);
     let cache = Arc::clone(&arm.checkins);
     tokio::task::spawn_blocking(move || {
-        let _sweep = crate::daemon::SweepGate(gate);
+        let _sweep = crate::runtime::arm_pass::Gate::new(gate, "lead_eval", interval);
         let outcome = run_arm(&home, &cache);
         let journal = crate::loop_runtime::Journal::new_raw(
             home.events_jsonl(),

@@ -153,7 +153,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let last_fold_gate = Arc::clone(&arm.last_fold);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "notice_route", interval);
         let outcome = match run_pass(&home, &cwd) {
             Ok(o) => o,
             Err(e) => crate::lead_wake::Outcome {
@@ -1376,10 +1376,15 @@ fn execute_fold(
                     // prompt: --separate always mints its own node.
                     "--separate",
                     "-J", "--details", &details,
-                ]);
+                ]).args(crate::backlog::create_cli::machine_filing_args(&details));
                 let new_node = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
                     .ok()
-                    .filter(|o| o.status.success())
+                    .filter(|o| {
+                        if !o.status.success() {
+                            eprintln!("notice filing refused: {}", String::from_utf8_lossy(&o.stderr));
+                        }
+                        o.status.success()
+                    })
                     .and_then(|o| receipt_id(&String::from_utf8_lossy(&o.stdout)));
                 let entry = state.keys.entry(key.clone()).or_default();
                 entry.node = new_node.clone();

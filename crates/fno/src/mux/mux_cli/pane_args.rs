@@ -643,11 +643,13 @@ pub fn parse_pane_args(
             name: name.filter(|n| !n.trim().is_empty()),
         },
         crate::cli_args::PaneOp::Focus(_) => {
-            if fzf && !positionals.is_empty() {
-                return Err("--fzf takes no pane id or selector".into());
+            if fzf && positionals.len() > 1 {
+                return Err("--fzf takes at most one node token".into());
             }
             let (target, session) = if fzf {
-                (FocusTarget::Pick, None)
+                let seed = positionals.first().map(|t| t.trim().to_string());
+                let seed = seed.filter(|t| !t.is_empty());
+                (FocusTarget::Pick { seed }, None)
             } else {
                 parse_focus_target(positionals.first())?
             };
@@ -776,8 +778,28 @@ mod tests {
             "run" => PaneOp::Run(t()),
             "send" => PaneOp::Send(t()),
             "read" => PaneOp::Read(t()),
+            "focus" => PaneOp::Focus(t()),
             _ => panic!("no test op mapping for {word}"),
         }
+    }
+
+    /// `--fzf` carries at most one node token as the picker seed; bare
+    /// `--fzf` keeps the unseeded roster.
+    #[test]
+    fn focus_fzf_takes_one_node_token_as_the_seed() {
+        let pick = |a: &[&str]| parse_pane_args(&op_of("focus"), &os(a)).map(|p| p.cmd);
+        let seeded = |seed: Option<&str>| PaneCmd::Focus {
+            target: FocusTarget::Pick {
+                seed: seed.map(str::to_string),
+            },
+        };
+        assert_eq!(pick(&["--fzf", "df9e"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["df9e", "--fzf"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["--fzf"]), Ok(seeded(None)));
+        assert_eq!(
+            pick(&["--fzf", "df9e", "a632"]),
+            Err("--fzf takes at most one node token".to_string())
+        );
     }
 
     /// Moved from mux_cli.rs: this file owns the run grammar, the test

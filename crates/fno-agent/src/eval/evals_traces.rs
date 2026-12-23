@@ -458,7 +458,10 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent evals candidates --traces");
         return 2;
     }
-    match daily(&crate::evals_candidates::state_root()) {
+    match daily(
+        &crate::evals_candidates::state_root(),
+        &crate::evals::canonical_repo_root(),
+    ) {
         Ok(receipt) => {
             println!("{receipt}");
             0
@@ -601,11 +604,10 @@ pub(crate) fn stamp_daily(stamp: &Path) {
     }
 }
 
-fn daily(state: &Path) -> Result<Value, String> {
+fn daily(state: &Path, repo: &Path) -> Result<Value, String> {
     let source = crate::state_layout::place(state, "corrections.log");
     let seeded = import_seed(state, &source)?;
     crate::evals_profile::local(state, None)?;
-    let repo = crate::evals::canonical_repo_root();
     let journal = state.join("events.jsonl");
     let local = pass(state, &journal, &repo, &[])?;
     let prs = crate::pr_list::rows(&["--state".into(), "closed".into()], &repo)?;
@@ -621,8 +623,8 @@ pub struct Arm {
 }
 
 /// The wait before a failed daily pass retries: five minutes, doubling per
-/// consecutive failure to a six-hour cap. A pass that cannot succeed (no repo
-/// from the daemon's cwd, a missing file) re-read every transcript every five
+/// consecutive failure to a six-hour cap. A pass that cannot succeed (no
+/// configured repo root, a missing file) re-reads every transcript every five
 /// minutes, all day.
 fn retry_delay(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((300u64 << failures.min(7)).min(6 * 3600))
@@ -649,9 +651,17 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let next = std::sync::Arc::clone(&arm.next);
     let failures = std::sync::Arc::clone(&arm.failures);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "evals_traces",
+            std::time::Duration::from_secs(86400),
+        );
         if let Some(state) = home.root().parent() {
-            match daily(state) {
+            let result = match crate::evals::daemon_repo_root() {
+                Ok(repo) => daily(state, &repo),
+                Err(error) => Err(error.to_owned()),
+            };
+            match result {
                 Ok(_) => {
                     failures.store(0, Ordering::SeqCst);
                     stamp_daily(&stamp);

@@ -346,28 +346,13 @@ pub fn ensure_codex_daemon() -> Result<crate::harness_daemon::EnsureResult, Stri
 /// Positive Codex app-server health: the control socket must complete the
 /// initialize handshake. Socket existence alone is deliberately insufficient.
 pub fn probe_codex_app_server(socket_path: &Path) -> bool {
-    if tokio::runtime::Handle::try_current().is_ok() {
-        let socket_path = socket_path.to_path_buf();
-        return std::thread::spawn(move || probe_codex_app_server_fresh(&socket_path))
-            .join()
-            .unwrap_or(false);
-    }
-    probe_codex_app_server_fresh(socket_path)
-}
-
-fn probe_codex_app_server_fresh(socket_path: &Path) -> bool {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(_) => return false,
-    };
-    runtime.block_on(async {
-        codex_initialize_handshake_with_timeout(socket_path, HANDSHAKE_TIMEOUT)
+    let socket_path = socket_path.to_path_buf();
+    crate::runtime::sync_future::run(async move {
+        codex_initialize_handshake_with_timeout(&socket_path, HANDSHAKE_TIMEOUT)
             .await
             .is_ok()
     })
+    .unwrap_or(false)
 }
 
 async fn codex_initialize_handshake_with_timeout(
@@ -707,10 +692,11 @@ pub fn parse_review_start_response(raw: &str) -> Result<(String, String), Review
 
 /// A unix connect refusal is the dead-daemon marker: the socket file survives
 /// the process that created it, so a missing file and a refused connect both
-/// mean no daemon is listening. Any other io error (permission, wedged) stays
+/// mean no daemon is listening. Permission denial is distinct; other failures stay
 /// an `io-error`.
 fn connect_refused_reason(error: &std::io::Error) -> &'static str {
     match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission-denied",
         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => "no-daemon",
         _ => "io-error",
     }
@@ -2239,8 +2225,20 @@ async fn discover(sock: &Path) -> Result<Vec<LoadedThread>, &'static str> {
     Ok(threads)
 }
 
-/// Read Text frames until one whose `id` equals `want`, returning its raw text.
-/// Skips notifications (no `id`) and frames for other ids; ignores non-Text
+/// A frame the server started: a notification, or a request that awaits OUR
+/// response. Server request ids are small integers of the server's own, so an
+/// `id` alone never says whose request a frame belongs to.
+pub(crate) fn is_server_message(frame: &serde_json::Value) -> bool {
+    frame.pointer("/method").is_some()
+}
+
+/// The response to fno's own request `id`.
+pub(crate) fn is_response_to(frame: &serde_json::Value, id: &serde_json::Value) -> bool {
+    !is_server_message(frame) && frame.pointer("/id") == Some(id)
+}
+
+/// Read Text frames until the response whose `id` equals `want`, returning its raw text.
+/// Skips server messages and frames for other ids; ignores non-Text
 /// frames. Bounded by [`MAX_FRAMES`]; a read error / closed stream is `"io-error"`.
 pub(crate) async fn read_until_id<S>(
     stream: &mut S,
@@ -2253,7 +2251,7 @@ where
         match stream.next().await {
             Some(Ok(Message::Text(t))) => {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
-                    if v.get("id") == Some(want) {
+                    if is_response_to(&v, want) {
                         return Ok(t.to_string());
                     }
                 }

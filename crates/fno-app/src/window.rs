@@ -48,6 +48,9 @@ use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
+#[cfg(test)]
+mod key_tests;
+
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
 /// What fills the main area.
@@ -59,7 +62,7 @@ pub enum MainView {
     Terminal,
     /// The command center board.
     Orchestration,
-    /// The mods and layouts from `fno config plugins ls`.
+    /// The mods and layouts from `fno config plugin ls`.
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
@@ -560,8 +563,6 @@ impl Root {
     /// The shot path's constructor: `prewarmed` hands a link already
     /// connected and drained to the world's first layout, so the one
     /// frame gpui paints synchronously at open carries the world's data.
-    // One struct literal; shorter means regrouping Root's fields.
-    #[allow(clippy::too_many_lines)]
     fn new_with_link(
         session: String,
         main: MainView,
@@ -577,13 +578,48 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::write_pid_file(&session);
+        let mut root = Self::unstarted(
+            session.clone(),
+            main,
+            pinned,
+            folds,
+            group_by,
+            left_w,
+            board_next_w,
+            board_feed_w,
+            metrics,
+            window,
+            cx,
+        );
+        let sent_size = root.sent_size;
+        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
+        root
+    }
+
+    /// The root built but not started: no session, link, poll or plugin
+    /// yet. The window's key tests drive this one.
+    // One struct literal; shorter means regrouping Root's fields.
+    #[allow(clippy::too_many_lines)]
+    fn unstarted(
+        session: String,
+        main: MainView,
+        pinned: Option<SessionKey>,
+        folds: HashSet<String>,
+        group_by: GroupBy,
+        left_w: Option<f32>,
+        board_next_w: Option<f32>,
+        board_feed_w: Option<f32>,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // A drag from an earlier run resumes where it left off; the
         // constants stand in when the state file carries no widths.
         let left_w = left_w.unwrap_or(pane_seam::default_width(pane_seam::SeamKind::LeftPane));
         let board_next_w = board_next_w.unwrap_or(orchestration::NEXT_W);
         let board_feed_w = board_feed_w.unwrap_or(orchestration::QUESTIONS_W);
         let prelude = window_prelude(left_w, &metrics, window);
-        let mut root = Root {
+        Root {
             main,
             link: None,
             layout: Layout::default(),
@@ -627,7 +663,7 @@ impl Root {
             hosts: None,
             light: prelude.light,
             theme_cwd: prelude.theme_cwd,
-            session: session.clone(),
+            session,
             ext: mods::Page::default(),
             adv: px(ui::BODY * 0.6),
             width: px(1360.0),
@@ -678,16 +714,7 @@ impl Root {
             // app; the activation observer only reports changes, so the
             // first read happens here.
             window_active: window.is_window_active(),
-        };
-        Self::start(
-            &mut root,
-            &session,
-            prelude.sent_size,
-            prewarmed,
-            window,
-            cx,
-        );
-        root
+        }
     }
 
     /// The theme folder, its palette, and the startup notice. The key layer
@@ -4818,13 +4845,18 @@ pub fn run(
                 })
             },
         );
-        if let Err(e) = opened {
-            eprintln!("fno-app: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                eprintln!("fno-app: cannot open a window: {e}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+            cx.update(|cx| {
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }
 

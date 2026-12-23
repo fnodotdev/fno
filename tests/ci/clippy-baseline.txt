@@ -1092,7 +1092,7 @@ crates/fno-agent/src/backlog/needs.rs	clippy::indexing_slicing	while bytes[i] !=
 crates/fno-agent/src/backlog/needs.rs	clippy::indexing_slicing	} else if word_start && bytes[i..].len() >= 2 && bytes[i..i + 2].eq_ignore_ascii_case(b"pr")
 crates/fno-agent/src/backlog/needs.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	fn run_answer(home: &AgentsHome, cwd: &Path, args: &NeedsArgs, item_id: &str) -> i32 {
-crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	fn run_items(home: &AgentsHome, cwd: &Path) -> i32 {
+crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	pub(crate) fn items_payload(home: &AgentsHome, cwd: &Path) -> (Value, i32) {
 crates/fno-agent/src/backlog/needs.rs	clippy::too_many_lines	pub fn fold(events_raw: &str, runs: &[Value], since: u64, fires_floor: u64) -> Vec<NeedItem> {
 crates/fno-agent/src/backlog/next.rs	clippy::indexing_slicing	let arg = args[index].as_str();
 crates/fno-agent/src/backlog/next.rs	clippy::indexing_slicing	let target_id = entries[idx]
@@ -9661,7 +9661,7 @@ crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::indexing_slicing	let load_arm 
 crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::let_underscore_must_use	let _ = child.kill();
 crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::let_underscore_must_use	let _ = child.wait();
 crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::let_underscore_must_use	let _ = stream.read_to_end(&mut buf);
-crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::too_many_lines	pub(crate) fn read_lanes() -> LaneReading {
+crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::too_many_lines	pub(crate) fn read_lanes_at(cwd: &Path) -> LaneReading {
 crates/fno-agent/src/spawn/fleet_lanes.rs	clippy::undocumented_unsafe_blocks	unsafe {
 crates/fno-agent/src/spawn/gemini_ask.rs	clippy::indexing_slicing	cmd.args(&argv[1..]);
 crates/fno-agent/src/spawn/gemini_ask.rs	clippy::indexing_slicing	let mut cmd = Command::new(&argv[0]);

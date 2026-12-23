@@ -816,12 +816,12 @@ fn config_set_split(
 }
 
 /// The most the whole auto-wire child may run. Each subprocess it spawns is
-/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), and the
-/// fullest PATH shape makes 15 such calls, so 40 minutes covers the worst
-/// legal run; a longer one is a wedge that outlived its own bound, and the
+/// bounded at 120s (SUBPROCESS_TIMEOUT_SECS in setup_autowire), the codex one
+/// at 600s, and the fullest PATH shape makes 17 calls, so 45 minutes covers
+/// the worst legal run; a longer one is a wedge that outlived its own bound, and the
 /// parent stops the child's whole group and keeps the finished lines
 /// (one real pair ran 2h53m this way).
-const AUTO_WIRE_TIMEOUT_SECS: u64 = 2400;
+const AUTO_WIRE_TIMEOUT_SECS: u64 = 2700;
 /// A local config write through the sibling binary; generous for a file
 /// edit, so a stuck sibling still cannot park the step.
 const CONFIG_SET_TIMEOUT_SECS: u64 = 60;
@@ -2762,7 +2762,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    let mut tailscale = crate::setup_attention_remote::CmdTailscale;
+    let mut tailnet = crate::remote::tailnet::CliTailnet;
     // The report's `done` lines travel as JSON to an agent host, and redaction is by key name, so only a person at the prompt gets a link that carries the token.
     let bridge_token = if prompting {
         crate::web_core::live_bridge(crate::proto::DEFAULT_SESSION)
@@ -2777,7 +2777,7 @@ fn step_attention_remote(exe: &Path, prompting: bool, rep: &mut Report) {
         &mut crate::setup_messaging::TermAsk::new(),
         &set_sinks,
         &set_invites,
-        &mut tailscale,
+        &mut tailnet,
         &home,
         bridge_token.as_deref(),
     );

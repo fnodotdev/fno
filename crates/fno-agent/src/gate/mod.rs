@@ -34,6 +34,7 @@ pub mod flight_gate;
 pub mod gate_probes;
 pub mod gh_budget;
 pub mod gh_cache;
+pub mod gh_curl;
 pub mod gh_etag;
 pub mod gh_files_cache;
 pub mod gh_incident;
@@ -133,3 +134,5 @@ pub mod test_smoke_registry;
 pub mod verify_advise;
 pub mod verify_evidence;
 pub(crate) mod wake_context;
+
+mod merge_reads;

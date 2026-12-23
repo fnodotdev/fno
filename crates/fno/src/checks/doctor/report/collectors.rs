@@ -45,15 +45,7 @@ impl Report {
         let deployed_config_keys = deployed_config_keys();
         let source_config_keys = source_config_keys(src.as_deref());
         let components = component_convergence(src.as_deref(), &rust, &probes);
-        let component_statuses: Vec<(String, String)> = components
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c.get("component")?.as_str()?.to_string(),
-                    c.get("status")?.as_str()?.to_string(),
-                ))
-            })
-            .collect();
+        let component_statuses = component_statuses(&components);
 
         let mut head = verdict(
             source_resolved,
@@ -80,6 +72,7 @@ impl Report {
                 map.insert(k, v);
             }
             map.insert("daemon_drift".into(), daemon_drift_warning());
+            map.insert("index_lock".into(), index_lock_warning());
             map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
@@ -90,7 +83,12 @@ impl Report {
             );
             map.insert("orphan_files".into(), Value::Array(orphan_report()));
             map.insert("pr_watch".into(), pr_watch_liveness());
-            map.insert("control_plane_arms".into(), control_plane_arms_report());
+            let status = agent_status();
+            map.insert(
+                "control_plane_arms".into(),
+                control_plane_arms_report(&status),
+            );
+            map.insert("background_band".into(), background_band_report(&status));
             map.insert("web_bridge".into(), web_bridge_report());
             map.insert("fd_limit".into(), fd_limit_report());
             map.insert("dead_letter".into(), dead_letter_report());
@@ -315,6 +313,25 @@ fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
 // Advisory collectors
 // ---------------------------------------------------------------------------
 
+fn component_statuses(components: &[Value]) -> Vec<(String, String)> {
+    components
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("component")?.as_str()?.to_string(),
+                c.get("status")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn index_lock_warning() -> Value {
+    fno_agent::runtime::index_lock::lock_path(&canonical_repo_root())
+        .filter(|p| p.symlink_metadata().is_ok())
+        .map(|p| json!(p))
+        .unwrap_or(Value::Null)
+}
+
 fn daemon_drift_warning() -> Value {
     let Some(binary) = resolve_installed_binary() else {
         return Value::Null;
@@ -479,21 +496,47 @@ fn pr_watch_liveness() -> Value {
     })
 }
 
-fn control_plane_arms_report() -> Value {
+/// The one `status --json` read that the arms and the band sections share, or
+/// the reason it has no answer.
+enum AgentStatus {
+    Read(Value),
+    Unknown(String),
+}
+
+fn agent_status() -> AgentStatus {
     let Some(binary) = resolve_binary() else {
-        return json!({"red": [], "unknown_reason": "fno-agent binary not found"});
+        return AgentStatus::Unknown("fno-agent binary not found".into());
     };
     let out = match bounded_output(Command::new(&binary).args(["status", "--json"]), 15) {
         Ok(o) => o,
-        Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
+        Err(e) => return AgentStatus::Unknown(format!("read failed: {e}")),
     };
-    let payload: Value = if out.stdout.is_empty() {
-        Value::Null
-    } else {
-        match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
-            Ok(v) => v,
-            Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
-        }
+    if out.stdout.is_empty() {
+        return AgentStatus::Read(Value::Null);
+    }
+    match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
+        Ok(v) => AgentStatus::Read(v),
+        Err(e) => AgentStatus::Unknown(format!("read failed: {e}")),
+    }
+}
+
+/// The fleet processes in the macOS background band, as fno-agent names them.
+/// An older fno-agent carries no such field.
+fn background_band_report(status: &AgentStatus) -> Value {
+    let reason: &str = match status {
+        AgentStatus::Read(payload) => match payload.pointer("/background_band") {
+            Some(band) if band.is_object() => return band.clone(),
+            _ => "status payload carries no background_band",
+        },
+        AgentStatus::Unknown(reason) => reason,
+    };
+    json!({"rows": [], "unreadable": 0, "unknown_reason": reason})
+}
+
+fn control_plane_arms_report(status: &AgentStatus) -> Value {
+    let payload = match status {
+        AgentStatus::Read(payload) => payload,
+        AgentStatus::Unknown(reason) => return json!({"red": [], "unknown_reason": reason}),
     };
     let dead_sinks: Vec<Value> = payload
         .get("stuck_work")
@@ -699,12 +742,8 @@ fn canonical_repo_root() -> PathBuf {
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(gitdir) = crate::git_paths::common_dir(&cwd) {
-        if let Some(parent) = gitdir.parent() {
-            if !parent.as_os_str().is_empty() {
-                return parent.to_path_buf();
-            }
-        }
+    if let Some(root) = fno_agent::runtime::index_lock::canonical_root(&cwd) {
+        return root;
     }
     cwd
 }

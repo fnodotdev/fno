@@ -27,9 +27,7 @@ use std::time::Duration;
 /// The one lift door a hold refusal teaches. One string, three refusal
 /// sites: when the payload shape changes, every refusal changes with it.
 pub fn release_hint(node_id: &str) -> String {
-    format!(
-        "printf '{{\"op\":\"hold-release\",\"node\":\"{node_id}\",\"evidence\":\"<proof>\"}}' | fno-agent authorized-merge"
-    )
+    format!("fno do pr hold-release {node_id} --evidence <decision-id>")
 }
 
 /// Run one hold op from an `authorized-merge` payload. Always answers with a

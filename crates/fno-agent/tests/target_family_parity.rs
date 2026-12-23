@@ -140,6 +140,8 @@ fn seed_node(env: &[(String, String)], root: &Path, title: &str) -> String {
             "--difficulty".to_string(),
             "high".to_string(),
             "--separate".to_string(),
+            "--no-epic".to_string(),
+            "This isolated node seeds a target lifecycle replay".to_string(),
         ],
     );
     assert!(

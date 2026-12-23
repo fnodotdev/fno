@@ -342,3 +342,76 @@ fn spawn_rate_drops_the_table_readers_own_children() {
     assert_eq!(code, 0);
     assert_eq!(reading.new_processes, 0);
 }
+
+/// A row nobody can judge is neither a root nor dropped, and it does not
+/// cost the reading the rows beside it.
+#[test]
+fn an_unjudged_row_is_named_and_the_judged_rows_still_root() {
+    let me = std::process::id();
+    let my_start = crate::process_probe::process_start_time(me).expect("own start time");
+    let parent = std::os::unix::process::parent_id();
+    let row_of = |name: &str, status: &str, pid: u32, start: Option<u64>| {
+        Row::from_value(&json!({
+            "name": name, "harness": "claude", "status": status,
+            "pid": pid, "pid_start_time": start,
+        }))
+        .expect("a row with a status")
+    };
+    let rows = vec![
+        row_of("leftover", "exited", parent, None),
+        row_of("judged-live", "live", me, Some(my_start)),
+        row_of("judged-reused", "exited", me, Some(my_start + 1)),
+    ];
+    let snapshot = BTreeSet::from([me, parent]);
+    let got = live_root_pids(&rows, None, &snapshot, 0.0, &BTreeMap::new());
+    assert_eq!(got.pids, BTreeSet::from([me]));
+    assert_eq!(got.gap, None);
+    let named: Vec<(&str, u32)> = got
+        .unjudged
+        .iter()
+        .map(|r| (r.name.as_str(), r.pid))
+        .collect();
+    assert_eq!(named, vec![("leftover", parent)]);
+}
+
+/// The unjudged pid's own tree bounds what the row can hide, so a busy
+/// machine never turns one leftover row into an undecidable share.
+#[test]
+fn an_unjudged_row_widens_the_share_by_its_own_tree_only() {
+    let table = vec![
+        row(
+            100,
+            1,
+            3600,
+            20.0,
+            "fno agent internal runtime worker --run",
+        ),
+        row(200, 1, 3600, 30.0, "claude --bg"),
+        row(201, 200, 3600, 10.0, "node tool.js"),
+        row(300, 1, 3600, 900.0, "/Applications/Editor"),
+    ];
+    let none = BTreeSet::new();
+    let mut fp = parse_footprint(&table, &none, &none, &none, 30);
+    let unjudged = vec![UnjudgedRow {
+        name: "leftover".into(),
+        pid: 200,
+        reason: "no pid start token",
+    }];
+    fp.unjudged_cpu_cores = unjudged_cores(&table, &none, &none, &unjudged, fp.fleet_cpu_cores);
+    fp.unjudged_rows = unjudged;
+    assert!((fp.fleet_cpu_cores - 0.2).abs() < 1e-9, "never counted in");
+    assert!((fp.unjudged_cpu_cores - 0.4).abs() < 1e-9);
+    let a = cpu_admission(&fp, 10.0, 0.5);
+    assert_eq!(a.verdict, "admit", "{}", a.reason);
+    assert_eq!(a.bound, "upper");
+    assert!((a.share_low - 0.02).abs() < 1e-9);
+    assert!((a.share_high - 0.06).abs() < 1e-9);
+    let gap = a.gap.expect("the row is named");
+    assert!(
+        gap.contains("leftover (pid=200, no pid start token)"),
+        "{gap}"
+    );
+    // A gap with no pid to bound it still opens to the whole machine.
+    fp.attribution_gap = Some("1 pidless row(s) with no identity route".into());
+    assert_eq!(cpu_admission(&fp, 10.0, 0.5).verdict, "undecidable");
+}

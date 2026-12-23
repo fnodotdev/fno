@@ -291,6 +291,27 @@ fn composer_replays_the_goldens() {
         let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
+
+    {
+        for (name, expected) in [
+            ("green_settled", "green"),
+            ("pending_mixed", "pending"),
+            ("red_detailed_capped", "red"),
+        ] {
+            let probe = FakeGh::from_fixture(name);
+            let (_, payload) =
+                merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).unwrap();
+            assert_eq!(
+                payload.pointer("/verdict"),
+                Some(&json!(expected)),
+                "{name}"
+            );
+            assert!(payload.get("ready").is_none());
+            assert!(payload.get("merge_decision").is_none());
+        }
+        let probe = FakeGh::refusing(r#"{"resources":{}}"#);
+        assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
+    }
 }
 
 /// The ci-required aggregate is GitHub's own AND of the required set, so a
@@ -779,4 +800,73 @@ fn a_hold_only_red_reports_code_green_and_the_hold() {
     );
     let (_, payload, _) = compose(json!([code_ok, aggregate]), json!([]));
     assert_eq!(payload.pointer("/ci_hold"), None, "no hold, no hold fact");
+}
+
+#[test]
+fn rerun_recovery_reads_each_earlier_attempt_by_number() {
+    struct AttemptGh(std::sync::Mutex<Vec<String>>);
+    impl GhProbe for AttemptGh {
+        fn run_gh(&self, _cwd: &Path, args: &[String]) -> GhReply {
+            let path = args.get(1).cloned().unwrap_or_default();
+            self.0.lock().unwrap().push(path.clone());
+            let body = if path.ends_with("/runs/7/attempts/1") {
+                json!({"run_attempt": 1, "conclusion": "failure"})
+            } else if path.ends_with("/runs/7/attempts/1/jobs?per_page=100") {
+                json!({"jobs": [{"name": "cargo test", "conclusion": "failure"}]})
+            } else {
+                return Ok((false, String::new(), "gh: Not Found (HTTP 404)".into()));
+            };
+            Ok((true, body.to_string(), String::new()))
+        }
+    }
+    let gh = AttemptGh(std::sync::Mutex::new(Vec::new()));
+    let runs = [json!({"id": 7, "conclusion": "success", "run_attempt": 2})];
+    let fact = seams::rerun_recovery(&gh, Path::new("."), "o/r", "abc", Some(&runs[..]), None);
+    assert_eq!(fact, json!({"recovered": true, "failed": ["cargo test"]}));
+    assert_eq!(
+        *gh.0.lock().unwrap(),
+        [
+            "repos/o/r/actions/runs/7/attempts/1",
+            "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
+        ]
+    );
+}
+
+#[test]
+fn a_foreign_checkout_read_carries_no_local_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let probe = FakeGh::from_fixture("green_settled");
+    let (_, payload, _) = status_payload(&probe, dir.path(), 42, None, "Owner/Repo", None, None);
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("green")));
+    assert_eq!(payload.pointer("/ready"), Some(&json!(false)));
+    assert_eq!(
+        payload.pointer("/ready_blockers"),
+        Some(&json!(["foreign_checkout"]))
+    );
+    assert!(payload
+        .pointer("/merge_authority")
+        .is_none_or(Value::is_null));
+    assert!(payload
+        .pointer("/merge_execution")
+        .is_none_or(Value::is_null));
+    assert_eq!(
+        payload.pointer("/review_coverage/coverage"),
+        Some(&json!("not_asked"))
+    );
 }

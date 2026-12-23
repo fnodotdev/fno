@@ -471,6 +471,12 @@ The same read reported both branches as 32 commits behind `main`. That is the no
 
 *Graduates to:* a receipt from the graph commands naming the elapsed time, so a caller can tell a slow write from a lost one.
 
+## A pr-wait watcher can cancel an in-flight failed-job rerun
+
+**Answer.** Rerun failed jobs with no `fno do pr wait` watcher armed. While GitHub reruns jobs, the head can still look red. The watcher can treat a stale failed aggregator row as final and cancel that rerun. After the matrix settles, rerun the aggregator. Arm the watcher again only after its row is live and pending.
+
+*Graduates to:* the watcher refusing to cancel a rerun while its aggregator row is stale.
+
 ## A claude supervisor born outside the GUI session breaks DNS, gh and ps for every session it hosts
 
 **Answer.** A claude supervisor born outside the user's Aqua GUI session hosts sessions that inherit its broken bootstrap. Every hosted session loses the same services at the same moment. `getaddrinfo` cannot resolve `github.com`. `scutil --dns` prints nothing. `pgrep` says `Cannot get process list`. The Tailscale CLI says `Failed to load preferences`. When its last client disconnects, the claude daemon exits. The supervisor serving the fleet is the one the most recent client birthed. A client typed in an ssh login, a bad pane keeper, or an fno launchd job births the supervisor there. When the job is replaced, a supervisor born inside an fno launchd job dies to DNS and keychain. fno refuses to birth a supervisor from those contexts and exits 13 with the cure. A SessionStart hook names the state from inside a hosted session. A bare `claude` typed in a non-GUI pane never reaches fno, so it births the bad supervisor anyway.
@@ -494,3 +500,7 @@ Closed gaps, newest first. Each line names the PR that closed it, so a reader ca
 - [architecture/coordination.md](architecture/coordination.md) for claims and the work-claim primitive
 - [architecture/fleet-watchdog.md](architecture/fleet-watchdog.md) for automated wake, reroute and reap
 - [../skills/lead/references/org-operations.md](../skills/lead/references/org-operations.md) for the org primitives
+
+## Why does Git report that index.lock already exists?
+
+A killed Git process can leave an empty index lock that blocks later writes. Run `fno doctor` to see the lock path. The daemon checks registered canonical checkouts every ten minutes. When the file is empty, at least ten minutes old, and `lsof` finds no holder, the daemon removes it. Missing, failed, or timed-out process inspection keeps the lock. The daemon repeats the ownership check and compares file identity, size, and timestamps immediately before removal. Changed files stay in place. Removal and retention of stale empty locks emit `index_lock_sweep` events with the path and outcome. Separate Git directories are supported. Linked worktree locks are outside this sweep.

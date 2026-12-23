@@ -44,6 +44,7 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
 #[path = "birth_guard_tests.rs"]
@@ -157,6 +158,10 @@ pub use gate::{
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
+/// How a permission question spells a command. Public for the mux page's test,
+/// which proves the page shows every character of it.
+#[doc(hidden)]
+pub use runtime::thread_permission::quoted as permission_quoted;
 pub use runtime::{
     acp_stdio, agent_ref, agents_seam, agents_top, agy_hooks, agy_transcript, arm_repair,
     arm_watch, attach, attention, attention_arm, attention_chat, attention_file, attention_http,
@@ -186,9 +191,9 @@ pub use runtime::{
     opencode_serve, opencode_transcript, opencode_turn, operator_notice, operator_turns,
     operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap, orphans, osc,
     pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch, pane_stop, peek,
-    pending_session_row, pi_transcript, process_owner, process_probe, project, provenance,
-    question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt, reclaim,
-    recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
+    pending_session_row, pi_transcript, priority_band, process_owner, process_probe, project,
+    provenance, question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt,
+    reclaim, recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
     registry_json, registry_read, registry_store, remote_control_watch, removals, rename, reserve,
     restart_run, resume_args, resume_gate, resume_pin, resume_receipt, resume_wake, rev_front,
     revival_check, revive_proof, rm_receipt, rm_tombstone, roles, roster_reap, run_import,
@@ -206,10 +211,11 @@ pub use runtime::{
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
-    claude_restart_watch, fnod, fnod_tags, footprint_cache, keeper_revival, lead_checkin_batch,
-    lead_checkin_beat_budget, lead_checkin_pick, ledger_register, ledger_workers,
-    opencode_permission, prompt_wait, reap_evidence, resume_reroute, resume_route, retired_lead,
-    served_liveness, session_receipt, shot_save, thread_dialog, thread_permission,
+    claude_restart_watch, codex_approval, fnod, fnod_tags, footprint_cache, keeper_revival,
+    lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick, ledger_register,
+    ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence, resume_reroute,
+    resume_route, retired_lead, served_liveness, session_receipt, shot_save, thread_dialog,
+    thread_permission,
 };
 use runtime::{
     agent_lock, boot_revival, codex_thread_entry, repo_identity, state_layout_class,
@@ -1381,6 +1387,7 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // Emitted even when the counts are zero,
     // so a quiet repo cannot be mistaken for a sweep that never ran.
     "worktree_sweep",
+    "index_lock_sweep",
     // Stale-question reconcile (daemon-emitted): `fno agent stale-escalate`
     // ran on its 6h floor and reconciled the lane's fleet tasks (the former
     // [watchdog-stale:*] operator question) to the measured fleet through

@@ -140,7 +140,12 @@ fn write_row(dir: &Path, key: &str, row: &Value) {
 /// foreign schema: a miss, checked before any write).
 fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
     let mut out = row.get("output").cloned().unwrap_or(Value::Null);
-    if !out.is_object() || out.as_object().unwrap().is_empty() {
+    if row
+        .pointer("/checkout_repo")
+        .and_then(Value::as_str)
+        .is_none()
+        || out.as_object().is_none_or(|out| out.is_empty())
+    {
         return None;
     }
     let exit_raw = row.get("exit");
@@ -152,6 +157,15 @@ fn serve(row: &Value, stale: bool) -> Option<(i32, String, String)> {
         return None;
     }
     let head_unverified = row.get("head_unverified").and_then(Value::as_bool) == Some(true);
+    if stale || head_unverified {
+        let mut stripped = json!({"output": out});
+        without_publisher_gates(&mut stripped);
+        out = stripped
+            .pointer_mut("/output")
+            .map(Value::take)
+            .unwrap_or_default();
+    }
+
     let (code, degraded) = if stale || head_unverified {
         (
             3,
@@ -225,7 +239,6 @@ pub(crate) fn run_door(op: &str, payload: &Value) -> (i32, String, String) {
         "status-wait" => super::wait::run_wait(payload),
         "status-logs" => super::logs::run_logs_door(payload),
         "status-ci" => super::status_ci(payload),
-        "status-rerun" => status_rerun(payload),
         _ => (2, String::new(), format!("unknown status door op {op}\n")),
     }
 }
@@ -355,7 +368,11 @@ fn bounded_status(
     let (tx, rx) = std::sync::mpsc::channel();
     let owned_cwd = cwd_str.to_string();
     let repo = session_repo.clone();
+    let inherited = crate::runtime::arm_pass::Pass::capture();
     std::thread::spawn(move || {
+        let _pass = inherited
+            .clone()
+            .map(crate::runtime::arm_pass::Pass::inherit);
         let answer = cached_status_in(&owned_cwd, pr, refresh, None, false, repo.as_deref());
         // The receiver is gone once the deadline passed; nobody reads this.
         tx.send(answer).ok();
@@ -400,28 +417,32 @@ fn start_warmer(dir: &Path, slug_key: &str, cwd: &Path, pr: u64) -> bool {
     if fresh {
         return false;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     if std::fs::write(&marker, b"").is_err() {
         return false;
     }
-    std::process::Command::new(exe)
+    warmer_command(exe, cwd, &slug_key.replace("--", "/"), pr)
+        .process_group(0)
+        .spawn()
+        .is_ok()
+}
+
+fn warmer_command(exe: PathBuf, cwd: &Path, slug: &str, pr: u64) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command
         .args([
             "do",
             "pr",
             "status",
-            &pr.to_string(),
+            &format!("{slug}#{pr}"),
             "--refresh",
             "--no-deadline",
         ])
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn()
-        .is_ok()
+        .stderr(std::process::Stdio::null());
+    command
 }
 
 /// `cached_status_in`: the coalescing chokepoint. Head-keyed rows, one live
@@ -541,9 +562,11 @@ pub(crate) fn cached_status_in(
             // read, so an outage-class refusal on the key-minting read falls
             // through to the loud live read (the same answer the no-row case
             // gives). Without --refresh the degraded row rides the outage out.
-            if let Some(answer) =
-                outage_serve(refresh, newest_row(&dir, &slug_key, &pr.to_string()))
-            {
+            if let Some(answer) = outage_serve(
+                refresh,
+                newest_row(&dir, &slug_key, &pr.to_string())
+                    .filter(|row| checkout_scope_ok(cwd, &slug, row)),
+            ) {
                 return into_answer(answer, probe.calls.load(Ordering::SeqCst));
             }
             return live_through(cwd, pr, None, &slug, &dir, "", None, None);
@@ -553,7 +576,14 @@ pub(crate) fn cached_status_in(
     // ONE hold probe per read: its verdict feeds both the cache-key material
     // and the payload; the verdict resolves in process from the pulls
     // payload this read already holds.
-    let hold_state = if pr_state == "OPEN" {
+    let hold_state = if pr_state == "OPEN"
+        && git_slug(cwd).is_none_or(|local| {
+            crate::backlog::pr_link::same_repo_slug(
+                &local,
+                &slug,
+                &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+            )
+        }) {
         Some(super::seams::hold_verdict(cwd, pr, Some(&pulls)))
     } else {
         None
@@ -584,7 +614,11 @@ pub(crate) fn cached_status_in(
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
     let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
-        Ok(lock) => lock,
+        Ok(MissLock::Acquired(lock)) => Some(lock),
+        Ok(MissLock::RefreshUnlocked) => None,
+        Ok(MissLock::Unavailable) => {
+            return live_through(cwd, pr, None, &slug, &dir, "", Some(&pulls), hold_state);
+        }
         Err(answer) => return into_answer(answer, probe.calls.load(Ordering::SeqCst)),
     };
     let prior = read_row(&dir, &key)
@@ -592,7 +626,8 @@ pub(crate) fn cached_status_in(
         .filter(|v| v.is_object());
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
-            if now_secs() - num(&row, "ts") < row_ttl(&row, true)
+            if checkout_scope_ok(cwd, &slug, &row)
+                && now_secs() - num(&row, "ts") < row_ttl(&row, true)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -617,6 +652,13 @@ pub(crate) fn cached_status_in(
 /// retry bound. `tries` is None for the real bound. A busy lock under
 /// `refresh` yields no lock rather than a wait row: the flag bought one live
 /// read, so the caller runs its own.
+#[derive(Debug)]
+enum MissLock {
+    Acquired(crate::gh_budget::FileLock),
+    RefreshUnlocked,
+    Unavailable,
+}
+
 fn miss_lock(
     dir: &Path,
     key: &str,
@@ -624,15 +666,16 @@ fn miss_lock(
     pr: u64,
     refresh: bool,
     tries: Option<u32>,
-) -> Result<Option<crate::gh_budget::FileLock>, (i32, String, String)> {
+) -> Result<MissLock, (i32, String, String)> {
     let path = dir.join(format!("{key}.lock"));
     let locked = match tries {
         Some(n) => crate::gh_budget::FileLock::try_acquire_with(&path, n, 0),
         None => crate::gh_budget::FileLock::try_acquire(&path),
     };
     match locked {
-        Ok(lock) => Ok(Some(lock)),
-        Err(_) if refresh => Ok(None),
+        Ok(lock) => Ok(MissLock::Acquired(lock)),
+        Err(why) if why.starts_with("cannot open ") => Ok(MissLock::Unavailable),
+        Err(_) if refresh => Ok(MissLock::RefreshUnlocked),
         Err(why) => Err(contended_serve(dir, key, slug_key, pr, &why)),
     }
 }
@@ -753,52 +796,6 @@ fn fresh_probe() -> CountingProbe<crate::pr_status_facts::RealGhProbe> {
     }
 }
 
-/// The `status-rerun` door op: the rerun-recovery fact for a PR head,
-/// fail-open (`{"recovered": false, "failed": []}` on any read error). The
-/// merge gate asks with the covered head it already holds; no sha asks the
-/// light head read.
-fn status_rerun(payload: &Value) -> (i32, String, String) {
-    let cwd_str = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
-    let pr = payload.get("pr").and_then(Value::as_u64).unwrap_or(0);
-    let cwd = Path::new(cwd_str);
-    let no_recovery = || json!({"recovered": false, "failed": []}).to_string();
-    let Some(slug) = git_slug(cwd) else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    let probe = fresh_probe();
-    let sha = payload
-        .get("sha")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            read_head(&probe, cwd, &slug, pr).ok().and_then(|info| {
-                info.get("head_sha")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-        });
-    let Some(sha) = sha else {
-        return (0, format!("{}\n", no_recovery()), String::new());
-    };
-    // Same convention as status_read: absent or zero reads unbounded. The
-    // merge gate always sends its gh-read budget; the reader caller omits
-    // it, so the reader keeps today's unbounded fan-out.
-    let deadline = match payload.get("deadline_s").and_then(Value::as_u64) {
-        Some(0) | None => None,
-        Some(secs) => Some(std::time::Instant::now() + std::time::Duration::from_secs(secs)),
-    };
-    let fact = super::seams::rerun_recovery(&probe, cwd, &slug, &sha, None, deadline);
-    if fact.is_null() {
-        return (
-            1,
-            String::new(),
-            "rerun probe exceeded its gh read bound\n".to_string(),
-        );
-    }
-    (0, format!("{fact}\n"), String::new())
-}
-
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let url = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -810,10 +807,51 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     crate::merge_gates::repo_slug_from_origin(&url)
 }
 
+/// What the newest stored answer says about a PR, with no network read.
+pub(crate) struct CachedFacts {
+    pub head: String,
+    /// A red this PR can fix: a red made only of outside holds is not one.
+    pub red: bool,
+    /// The facts two stops are compared on.
+    pub world: String,
+}
+
+pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
+    let slug = repo.map(str::to_string).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    if !checkout_scope_ok(cwd, &slug, &row) {
+        return None;
+    }
+    let out = row.pointer("/output")?;
+    let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
+    let failed: Vec<String> = out["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
+        .collect();
+    let head = out["head"].as_str().unwrap_or_default().to_string();
+    Some(CachedFacts {
+        red: out["verdict"].as_str() == Some("red")
+            && !crate::outside_holds::all_outside_holds(&failed),
+        world: format!(
+            "{head}|{}|{}|{}",
+            fact("/pr_state"),
+            fact("/verdict"),
+            fact("/review_coverage/reviewed_count")
+        ),
+        head,
+    })
+}
+
 pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> {
-    let path = rows_newest_first(dir, slug_key, pr).into_iter().next()?;
-    let row = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&row).ok()
+    rows_newest_first(dir, slug_key, pr)
+        .into_iter()
+        .find_map(|path| {
+            let row: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            row.pointer("/checkout_repo").and_then(Value::as_str)?;
+            Some(row)
+        })
 }
 
 /// A row's head, from the payload it was written from.
@@ -829,6 +867,16 @@ fn serve_head_ok(row: &Value, require_head: Option<&str>) -> bool {
         None => true,
         Some(head) => row_head(row) == Some(head),
     }
+}
+
+fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
+    let Some(minted) = row.pointer("/checkout_repo").and_then(Value::as_str) else {
+        return false;
+    };
+    let local = git_slug(cwd).unwrap_or_default();
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    let same = |a: &str, b: &str| crate::backlog::pr_link::same_repo_slug(a, b, &aliases);
+    same(minted, slug) || same(minted, &local)
 }
 
 /// A row answers only when it was minted under the freeze store this
@@ -948,7 +996,7 @@ fn fresh_serve<P: GhProbe>(
     if !serve_head_ok(&row, require_head) {
         return None;
     }
-    if !freeze_store_ok(&row) {
+    if !freeze_store_ok(&row) || !checkout_scope_ok(cwd, slug, &row) {
         return None;
     }
     if !architecture_fresh(cwd, pr, &row) {
@@ -993,6 +1041,7 @@ fn aged_serve(
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
         || !freeze_store_ok(&row)
+        || !checkout_scope_ok(cwd, &slug_key.replace("--", "/"), &row)
     {
         return None;
     }
@@ -1200,6 +1249,7 @@ fn live_through(
             "ts": now_secs(),
             "exit": code,
             "output": out,
+            "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
             "architect": {"repo": repo, "material": material},
         });

@@ -40,7 +40,7 @@ use crate::wizard::{
     self, Answer, Conf, Found, Hidden, Next, Pick, Preset, Probe, Probes, Prompter, State, Ticks,
 };
 
-const USAGE: &str = "fno do wizard [--preset aggressive|balanced|user-reviewed] [--join <profile>] [--json]
+const USAGE: &str = "Usage: fno do wizard [--preset aggressive|balanced|user-reviewed] [--join <profile>] [--json]
 Interactive onboarding: asks, probes one harness until one works, then applies through the same lanes as fno config setup run. Needs a terminal on stdin; an unattended machine uses fno config setup run --dry-run --json.";
 
 /// Below this many options a filter input is noise; a list that long earns

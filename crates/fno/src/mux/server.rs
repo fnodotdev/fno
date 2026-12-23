@@ -69,7 +69,7 @@ use crate::vt::{self, frame_text, Modes};
 
 pub(crate) mod agent_actions;
 pub(crate) mod agent_launch;
-mod agent_rows_apply;
+pub(crate) mod agent_rows_apply;
 mod agent_rows_join;
 mod attach_argv;
 mod block_nav;
@@ -78,6 +78,8 @@ mod client_input;
 mod client_read;
 mod client_writer;
 mod composer_guard;
+mod dead_panes;
+use dead_panes::error as dead_pane;
 mod drift_retire;
 mod first_attach;
 mod first_message;
@@ -8091,65 +8093,6 @@ impl Core {
         }
     }
 
-    /// Answer a blocked prompt without focusing the pane. The freshness
-    /// contract: re-read the pane's live bottom-N region, re-hash, and inject the
-    /// daemon-pinned `keystroke` ONLY when the hash matches the `fingerprint` the
-    /// operator read - so a picked answer can never land on a pane that advanced
-    /// since the scrape (fail closed to focus). A foreign live writer-claim
-    /// bounces (never inject under a relay's in-flight write). The re-read + send
-    /// is atomic on the serial core loop: no other input interleaves for this
-    /// pane between the hash check and the send (no in-server TOCTOU).
-    ///
-    /// Deliberately NOT the `rerun_allowed` idle-guard: that guard refuses a
-    /// `blocked` pane, which is exactly the pane we answer. The fingerprint match
-    /// IS the proof the pane is still at the prompt the human saw. The bytes sent
-    /// are only ever the daemon-pinned `keystroke` (Locked 2), never fabricated.
-    fn pane_answer(
-        &mut self,
-        client_id: u64,
-        pane: u64,
-        fingerprint: [u8; 32],
-        region_lines: u16,
-        keystroke: &[u8],
-    ) {
-        let Some(entry) = self.panes.get(&pane) else {
-            self.notice(client_id, "pane closed - answer not sent");
-            return;
-        };
-        // Re-read the SAME region the daemon fingerprinted: full grid text ->
-        // bottom_non_empty_lines(region_lines). The daemon's `mux pane read
-        // --json` returns this same frame_text, so the hashes agree iff the grid
-        // is unchanged. Empty keystroke or an unhostable region can never produce
-        // a match against a real prompt, so both fail closed here.
-        let live = frame_text(&entry.vt.frame());
-        let region = bottom_non_empty_lines(&live, region_lines as usize);
-        if keystroke.is_empty() || *blake3::hash(region.as_bytes()).as_bytes() != fingerprint {
-            self.notice(client_id, "prompt changed - focus to answer");
-            return;
-        }
-        // Writer-claim interlock (same as rerun/Input): a live relay holder
-        // bounces; a dead holder releases here so the answer resumes (AC3-FR).
-        // Single map lookup via Entry; the notice is deferred past the borrow.
-        let mut driven_by_relay = false;
-        if let std::collections::hash_map::Entry::Occupied(e) = self.claims.entry(pane) {
-            if pid_alive(*e.get()) {
-                driven_by_relay = true;
-            } else {
-                e.remove();
-            }
-        }
-        if driven_by_relay {
-            self.notice(client_id, "driven by relay - focus to answer");
-            return;
-        }
-        if let Some(entry) = self.panes.get(&pane) {
-            let _ = entry.pty.write_input(keystroke);
-        }
-        // W4 touch telemetry: one submitted answer = one steering action (a
-        // bounced answer returned above and never emits).
-        self.touch(pane, "answer", false);
-    }
-
     /// The `mux_pane_counters` event payload for the current live pane set:
     /// every pane's monotonic totals plus its provenance (the join keys the
     /// spawn gate prices a pane against a bg session with). `None` when no
@@ -10941,14 +10884,6 @@ fn cwd_basename(cwd: &str) -> Option<String> {
             .unwrap_or(cwd)
             .to_string(),
     )
-}
-
-/// The canonical `Err` for a pane id no live pane owns (read/send/wait/kill).
-fn dead_pane(pane: u64) -> ServerMsg {
-    ServerMsg::Err {
-        code: err_code::DEAD_PANE,
-        msg: format!("no such pane: {pane}"),
-    }
 }
 
 /// The prefix+y copy source precedence (epic Locked 6 / cv-4ac072b6): the active

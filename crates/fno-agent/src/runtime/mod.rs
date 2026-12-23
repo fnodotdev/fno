@@ -13,6 +13,7 @@ pub mod agy_transcript;
 #[cfg(test)]
 #[path = "agy_transcript_tests.rs"]
 pub(crate) mod agy_transcript_tests;
+pub(crate) mod arm_pass;
 pub mod arm_repair;
 pub mod arm_watch;
 pub mod attach;
@@ -35,6 +36,7 @@ pub(crate) mod cargo_orphans;
 pub mod chats;
 pub mod claim_cli;
 pub mod claim_commands;
+pub(crate) mod claim_idle;
 pub mod claim_lanes_cli;
 pub mod claim_queue;
 pub mod claim_store;
@@ -53,6 +55,7 @@ pub mod claude_stream_entry;
 pub mod claude_supervisor;
 pub mod claude_transcript_paths;
 pub mod claude_vault;
+pub(crate) mod codex_approval;
 pub mod codex_converge;
 /// Test support: a fake shared codex app-server daemon. Public because the
 /// in-crate daemon tests and the integration tests both need one fake, and
@@ -69,11 +72,13 @@ pub mod consult;
 pub mod context_run;
 pub mod context_window;
 pub mod convert;
+pub(crate) mod cpu_alarm;
 pub mod cutover;
 pub mod daemon;
 pub mod daemon_debug;
 pub mod daemon_memory;
 pub mod daemon_predecessor;
+mod daemon_read_rpc;
 pub mod discovered_sessions;
 pub mod disk_floor;
 pub mod disk_report;
@@ -219,6 +224,7 @@ pub mod pane_loop;
 pub mod pane_rebind;
 pub mod pane_relaunch;
 pub mod pane_stop;
+pub(crate) mod park_sweep;
 pub mod peek;
 pub mod pending_session_row;
 pub mod pi_transcript;
@@ -226,6 +232,7 @@ pub mod pi_transcript;
 #[path = "pi_transcript_tests.rs"]
 pub(crate) mod pi_transcript_tests;
 pub mod pid;
+pub mod priority_band;
 pub mod process_owner;
 pub mod process_probe;
 pub mod project;
@@ -311,6 +318,7 @@ pub mod subscribe;
 pub mod succession_txn;
 pub mod supervisor;
 pub mod sync_canonical;
+pub(crate) mod sync_future;
 pub mod synthetic_tail;
 pub mod system_sender;
 pub mod task_context;
@@ -351,3 +359,5 @@ pub mod worker_wake;
 pub mod worktree;
 pub mod worktree_reapable;
 pub mod write_queue;
+
+pub mod index_lock;

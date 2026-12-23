@@ -1111,7 +1111,7 @@ fn file_no_diff_node(
          dimension again is chasing a local maximum. Needs a design look, not another wording \
          tweak - the failure is likely architectural. See observer run {run_id}'s failure ranking."
     );
-    let argv: Vec<String> = [
+    let mut argv: Vec<String> = [
         "fno",
         "backlog",
         "idea",
@@ -1129,6 +1129,7 @@ fn file_no_diff_node(
     .iter()
     .map(|s| s.to_string())
     .collect();
+    argv.extend(crate::backlog::create_cli::machine_filing_args(reason));
     let out = Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(repo_root)

@@ -561,10 +561,7 @@ pub fn read_store_live_with(graph: &Path, jsonl: &Path, rows: &[Value]) -> Optio
 /// `read_store_live` over the machine's default paths, resolved the way
 /// every other client-side command resolves them.
 pub fn default_store_live() -> Result<Index, String> {
-    read_store_live(
-        &crate::graph_get::default_graph_path(),
-        &default_state_path("decisions.jsonl"),
-    )
+    super::decisions_cache::live().map_err(|error| error.to_string())
 }
 
 /// `default_store_live` for the rows of one subject. The subject filter runs
@@ -964,7 +961,11 @@ fn expiry_node_id(row: &Value, seq_prefix: Option<&str>) -> Option<String> {
 /// graph keeps every row: the fail-open posture of every reader.
 pub fn drop_expired(index: &mut Index, graph: &Path) {
     drop_expired_via(index, |ids| {
-        if !graph.exists() {
+        if crate::gc_sweep::graph_snapshot::background() {
+            let rows = crate::gc_sweep::graph_snapshot::working_rows(graph).ok()?;
+            return Some(closed_ids(&rows).collect());
+        }
+        if !crate::backlog::database_path(graph).exists() {
             return None;
         }
         let mut closed = std::collections::HashSet::new();

@@ -43,7 +43,7 @@ pub(crate) const PROTECTED_ROLE_NOTE: [(&str, &str); 2] = [
 pub(crate) const PROTECTED_ROLE_HINT: [(&str, &str); 2] = [
     (
         "implement",
-        "delivery spawns route via the 'build' lane (fno config route set build <provider/model>)",
+        "delivery spawns route via the 'build' lane (fno config accounts route set build <provider/model>)",
     ),
     (
         "review-verdict",

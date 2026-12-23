@@ -37,9 +37,10 @@ Each is reversible or additive, which is what makes an unattended daily pass saf
 | `fno backlog supersede <new-id> --replaces <old-id> --cause "..." --surface <path> --reason "..." --covers "..."` | A node genuinely replaced by another (dedup families, retitles). `--cause`, `--surface` and `--reason` are required. `--covers` says how the new node covers the old one's done condition. A new node that covers only part of it needs the rest filed first and named with `--leftover <id>` |
 | `fno backlog defer <id>... --reason "..."` | Work that should stop being selected, with the why recorded |
 | `fno backlog undefer <id>...` | A deferred node whose blocker is demonstrably gone |
+| `fno backlog update <id> parent=<epic>` | Group a node with no epic from the `rollup candidate` lines of `fno backlog maintain` when the titles agree on the goal |
 | `fno backlog update <id> priority=<p0..p3>` | A priority the evidence contradicts. Say the evidence in the same breath |
 | `fno backlog encounter <id> --evidence "..."` | A node that cost this pass time. One vote per voter, and it is what the drain reads |
-| `fno backlog idea "..." --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>"` | File genuinely NEW follow-up work you noticed |
+| `fno backlog idea "..." --audience <who it serves> --why "<the goal>" --done-means "<what done reads as>" --parent <epic-id>` | File genuinely NEW follow-up work you noticed |
 | `fno backlog intake <plan-path>` | Promote a demonstrably blueprint-complete plan into a tracked node |
 | `fno backlog update <id> blocked_by=<ids>` | Encode the order a track must run in (see Auto-convene) |
 
@@ -86,13 +87,15 @@ Do this at most once per run, and only for a track where the ready depth is real
 
 ## The report
 
-Finish by mailing one screen - if it does not fit on a screen, you are reporting too much.
+Keep the report to one screen. Run `fno agent hq --json` and check `roles` for the exact scope `fno`. If the registry is unreadable or the scope has zero or multiple live holders, print the report as your final message and skip mail.
+
+If exactly one holder has `status` set to `live` for that scope, send the report once.
 
 ```bash
-FNO_MAIL_SUBJECT="groom <YYYY-MM-DD>" fno agent mail send --to-lead fno --body-file <report>
+fno agent mail send --to-lead fno --body-file <report> --subject "groom <YYYY-MM-DD>"
 ```
 
-When no lead holds the `fno` scope the send refuses with exit 2. Print the report as your final message then.
+If the lookup or send fails, print the report as your final message and include the error. A lead can step down between the lookup and the send.
 
 The report carries, in this order:
 

@@ -61,7 +61,8 @@ const NOISE_TYPES: &[&str] = &["guard_decision", "control_plane_tick", "gh_probe
 /// The `data` keys a label comes from, first present wins.
 const LABEL_KEYS: &[&str] = &["reason", "outcome", "verdict", "termination_reason"];
 
-const USAGE: &str = "evals-macro --events <journal.jsonl> [--events ...] [--since 30d] \
+const USAGE: &str =
+    "Usage: fno agent audit evals-macro --events <journal.jsonl> [--events ...] [--since 30d] \
 [--topic TYPE:LABEL] [--window 20] [--all] [--json] | \
 evals-macro --escalation [--since-days <n>] [--json]";
 

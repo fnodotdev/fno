@@ -680,7 +680,7 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         let out = shell
             .run(
                 "fno",
-                &strings(&["config", "paths", "handoff", "--scope", scope]),
+                &strings(&["config", "doctor", "--paths", "handoff", "--scope", scope]),
             )
             .ok()?;
         let path = out.stdout.trim();

@@ -199,18 +199,30 @@ fn store_rows_at(graph: &Path, jsonl: &Path) -> StoreRead {
     }
 }
 
+pub(crate) fn live() -> Result<crate::decision_index::Index, CoreError> {
+    live_at(
+        &crate::graph_get::default_graph_path(),
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+    )
+}
+
+fn live_at(graph: &Path, jsonl: &Path) -> Result<crate::decision_index::Index, CoreError> {
+    match store_rows_at(graph, jsonl) {
+        StoreRead::Rows(rows, damaged) => {
+            let mut index = crate::decision_index::derive_rows(rows.as_ref().clone(), damaged);
+            crate::decision_index::drop_expired(&mut index, graph);
+            Ok(index)
+        }
+        StoreRead::Unreadable(reason) => Err(CoreError::Read(reason)),
+    }
+}
+
 /// The machine graph rows for expiry and resolution: the shared snapshot,
 /// one read per graph change, so the merge gate's per-PR law listing stops
 /// re-reading the whole graph on every call.
 pub(crate) fn cached_graph_entries() -> Result<Arc<Vec<Value>>, CoreError> {
-    static GRAPH: crate::gc_sweep::graph_snapshot::Snapshot<Arc<Vec<Value>>> =
-        crate::gc_sweep::graph_snapshot::Snapshot::new();
-    let graph = crate::graph_get::default_graph_path();
-    GRAPH.get_or_read(crate::gc_sweep::graph_snapshot::token(&graph, &[]), || {
-        super::decisions_cli::read_graph_entries()
-            .map(Arc::new)
-            .map_err(CoreError::Read)
-    })
+    crate::gc_sweep::graph_snapshot::working_rows(&crate::graph_get::default_graph_path())
+        .map_err(|error| CoreError::Read(error.0))
 }
 
 /// The graph entries a subject query reads: its own row, or the whole graph
@@ -239,10 +251,7 @@ impl Soft {
 fn entries_for(subject: Option<&str>, lane: Option<&str>) -> Option<Soft> {
     let subject = subject?;
     let subject = subject.trim();
-    if !crate::backlog::node_ref::is_wellformed_node_id(subject)
-        && subject.contains(':')
-        && lane.is_some_and(|lane| lane != "coord")
-    {
+    if !crate::backlog::node_ref::is_wellformed_node_id(subject) && subject.contains(':') {
         return None;
     }
     match super::decisions_cli::soft_scope(subject, lane) {
@@ -276,6 +285,9 @@ pub(crate) enum Answer {
 /// not a cacheable decisions query (the caller spawns the CLI).
 pub(crate) fn payload(args: &[String]) -> Option<Answer> {
     let query = parse_query(args)?;
+    if crate::gc_sweep::graph_snapshot::background() {
+        return Some(render(&query));
+    }
     let graph = crate::graph_get::default_graph_path();
     let jsonl = crate::decision_index::default_state_path("decisions.jsonl");
     // A render reads the graph too, so its version rides the key here.
@@ -357,12 +369,13 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
     // The law listing (no subject) needs the graph when any row reads it:
     // the cached read answers with no store clone and one graph read per
     // store version, instead of one per render.
-    let cached_read =
-        if soft.is_none() && super::decisions_cli::any_row_reads_graph(rows, query.lane) {
-            Some(cached_graph_entries())
-        } else {
-            None
-        };
+    let cached_read = if soft.is_none()
+        && super::decisions_cli::any_row_reads_graph(rows, query.subject, query.lane)
+    {
+        Some(cached_graph_entries())
+    } else {
+        None
+    };
     let (graph_rows, unread) = match cached_read {
         Some(Ok(rows)) => (Some(rows), None),
         Some(Err(e)) => (None, Some(e.to_string())),

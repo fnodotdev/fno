@@ -40,7 +40,7 @@ pub fn maybe_tick(arm: &Arm) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "build_marks", INTERVAL);
         if let Err(error) = run_pass() {
             eprintln!("build-marks: {error}");
         }

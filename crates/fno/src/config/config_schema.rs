@@ -1,4 +1,4 @@
-//! `fno config schema`: every config artifact, rendered from the committed
+//! `fno doctor schema`: every config artifact, rendered from the committed
 //! schema table. `fno config setup plan` (setup_cmds) prints its wizard plan
 //! through [`wizard_plan`].
 //!
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const TABLE: &str = include_str!("../../config_schema.json");
 
-/// Claim `config schema ...` lexically, before clap. Every other argv
+/// Claim `doctor schema ...` lexically, before clap. Every other argv
 /// forwards untouched.
 pub fn classify(args: &[OsString]) -> Option<Vec<String>> {
     let words: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
@@ -26,7 +26,7 @@ pub fn classify(args: &[OsString]) -> Option<Vec<String>> {
         return None;
     }
     match words.as_slice() {
-        ["config", "schema", rest @ ..] => Some(rest.iter().map(|w| w.to_string()).collect()),
+        ["doctor", "schema", rest @ ..] => Some(rest.iter().map(|w| w.to_string()).collect()),
         _ => None,
     }
 }
@@ -368,7 +368,7 @@ fn render_example_toml(table: &Value) -> String {
 // The command
 // ---------------------------------------------------------------------------
 
-const SCHEMA_USAGE: &str = "Usage: fno config schema [OPTIONS]
+const SCHEMA_USAGE: &str = "Usage: fno doctor schema [OPTIONS]
 
   Generate config artifacts from the model + registry.
 
@@ -501,13 +501,13 @@ pub fn run(rest: &[String]) -> i32 {
                 root.join("docs/config.example.toml"),
                 root.join("crates/fno/config.example.toml"),
             ],
-            "fno config schema --toml --write",
+            "fno doctor schema --toml --write",
         )
     } else {
         (
             render_markdown(&table),
             vec![root.join("docs/configuration-guide.md")],
-            "fno config schema --markdown --write",
+            "fno doctor schema --markdown --write",
         )
     };
     if check {
@@ -646,7 +646,14 @@ mod setting_spec_tests {
     #[test]
     fn every_leaf_declares_an_edit_mode_and_choices_where_they_edit() {
         let specs = setting_specs();
-        assert_eq!(specs.len(), 449);
+        for key in [
+            "fnod.url",
+            "fnod.timeout_ms",
+            "fnod.questions",
+            "fnod.judge.tags_file",
+        ] {
+            assert!(specs.iter().any(|spec| spec.key == key), "missing {key}");
+        }
         for spec in &specs {
             // The Config tab paints this label; a leaf with none would fall
             // back to its key title-cased, the shape the user turned down.

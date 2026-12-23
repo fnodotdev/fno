@@ -1,12 +1,12 @@
-//! The `fno config plugins` feeds both hosts read: the mux settings tab and
+//! The `fno config plugin` feeds both hosts read: the mux settings tab and
 //! the desktop app's Mods view. One parser, one door to the `fno`
 //! front door, one pane launcher, so the two hosts show one list and the
 //! consent prompt stays the CLI's.
 
 use serde::Deserialize;
 
-pub const LS: [&str; 4] = ["config", "plugins", "ls", "--json"];
-pub const GALLERY: [&str; 4] = ["config", "plugins", "gallery", "--json"];
+pub const LS: [&str; 4] = ["config", "plugin", "ls", "--json"];
+pub const GALLERY: [&str; 4] = ["config", "plugin", "gallery", "--json"];
 
 /// One mod or layout row of `ls --json`, with its pack's install commit.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -74,7 +74,7 @@ struct GalleryRead {
     repos: Vec<Published>,
 }
 
-/// A failed `fno config plugins` read, as the one line a page paints.
+/// A failed `fno config plugin` read, as the one line a page paints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFailed(pub String);
 
@@ -103,7 +103,7 @@ pub fn shell_words(argv: &[String]) -> String {
 }
 
 /// The one door to the plugins owner: every read and pane runs the fno front
-/// door, which hands `config plugins` to fno-agent.
+/// door, which hands `config plugin` to fno-agent.
 fn fno_door() -> std::path::PathBuf {
     door_for(crate::server::fno_bin())
 }
@@ -122,12 +122,12 @@ fn door_for(exe: std::path::PathBuf) -> std::path::PathBuf {
     exe
 }
 
-/// The argv of `fno config plugins <args>` through the one door, for a host
+/// The argv of `fno config plugin <args>` through the one door, for a host
 /// that execs it as a pane's own command.
 pub fn door_argv(args: &[&str]) -> Vec<String> {
     let mut argv = vec![fno_door().to_string_lossy().into_owned()];
     argv.extend(
-        ["config", "plugins"]
+        ["config", "plugin"]
             .iter()
             .chain(args)
             .map(|a| a.to_string()),
@@ -136,11 +136,36 @@ pub fn door_argv(args: &[&str]) -> Vec<String> {
 }
 
 pub fn fno_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_inner(fno_door(), args, None)
+}
+
+/// Run a read-only `fno config plugin` command with a wall-clock limit.
+pub fn fno_read_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_inner(fno_door(), args, Some(15))
+}
+
+fn fno_json_inner(
+    door: std::path::PathBuf,
+    args: &[&str],
+    timeout_secs: Option<u64>,
+) -> Result<Vec<u8>, ReadFailed> {
     let shown = format!("fno {}", args.join(" "));
-    let mut cmd = crate::process_admission::std_command(fno_door());
+    let mut cmd = crate::process_admission::std_command(door);
     cmd.args(args).stdin(std::process::Stdio::null());
-    let out = crate::process_admission::std_output(&mut cmd)
-        .map_err(|e| ReadFailed(format!("{shown} did not start: {e}")))?;
+    let result = match timeout_secs {
+        Some(secs) => crate::process_admission::output_bounded(&mut cmd, secs),
+        None => crate::process_admission::std_output(&mut cmd),
+    };
+    let out = result.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut {
+            ReadFailed(format!(
+                "{shown} gave no answer in {}s",
+                timeout_secs.unwrap_or(15)
+            ))
+        } else {
+            ReadFailed(format!("{shown} did not start: {e}"))
+        }
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -177,7 +202,7 @@ pub fn parse_installed(
 
 /// Read and parse `gallery --json`.
 pub fn read_gallery() -> Result<Vec<Published>, ReadFailed> {
-    fno_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
+    fno_read_json(&GALLERY).and_then(|bytes| parse_gallery(&bytes))
 }
 
 pub fn parse_gallery(bytes: &[u8]) -> Result<Vec<Published>, ReadFailed> {
@@ -186,10 +211,10 @@ pub fn parse_gallery(bytes: &[u8]) -> Result<Vec<Published>, ReadFailed> {
         .map_err(|e| ReadFailed(format!("fno {} printed no gallery: {e}", GALLERY.join(" "))))
 }
 
-/// Turn `pack/id` on or off through `config plugins enable|disable`.
+/// Turn `pack/id` on or off through `config plugin enable|disable`.
 pub fn switch(target: &str, on: bool) -> Result<(), ReadFailed> {
     let command = if on { "enable" } else { "disable" };
-    fno_json(&["config", "plugins", command, target]).map(|_| ())
+    fno_json(&["config", "plugin", command, target]).map(|_| ())
 }
 
 /// Fill a declared view's live blocks by running each read through the
@@ -206,7 +231,7 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
             return None;
         }
         let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-        serde_json::from_slice(&fno_json(&rest).ok()?).ok()
+        serde_json::from_slice(&fno_read_json(&rest).ok()?).ok()
     });
     for argv in failed {
         view.blocks.push(fno_proto::pack::Block::Text {
@@ -215,20 +240,20 @@ pub fn fill_live(view: &mut fno_proto::pack::View) {
     }
 }
 
-/// Uninstall `pack` through `config plugins remove`: its URL install's tree
+/// Uninstall `pack` through `config plugin remove`: its URL install's tree
 /// and its record go. A built-in or active pack refuses with the reason.
 pub fn remove(pack: &str) -> Result<(), ReadFailed> {
-    fno_json(&["config", "plugins", "remove", pack]).map(|_| ())
+    fno_json(&["config", "plugin", "remove", pack]).map(|_| ())
 }
 
-/// The `mux pane run` argv that shows `fno config plugins <args>` in a pane
+/// The `mux pane run` argv that shows `fno config plugin <args>` in a pane
 /// split to the right of `anchor`, through `sh`, which keeps the pane open on
 /// the result until Enter. The argv rides as positional parameters, so no
 /// word of it is shell-parsed. A split needs an anchor: neither host is a
 /// pane, so FNO_PANE is unset and the focused pane rides as `--at`. `server`
 /// names the mux server the pane opens on.
 pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str>) -> Vec<String> {
-    let script = r#"fno="$1"; shift; "$fno" config plugins "$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
+    let script = r#"fno="$1"; shift; "$fno" config plugin "$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
     let mut argv: Vec<String> = ["mux", "pane", "run"].map(String::from).into();
     if let Some(server) = server {
         argv.extend(["--server".to_string(), server.to_string()]);
@@ -241,7 +266,7 @@ pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str
     argv
 }
 
-/// Run `fno config plugins <args>` in a new pane beside `anchor` and wait for
+/// Run `fno config plugin <args>` in a new pane beside `anchor` and wait for
 /// `pane run` to answer, so the caller reports the real result. Blocks: run it
 /// off the UI loop.
 pub fn run_in_pane(
@@ -280,9 +305,32 @@ mod tests {
         let err = parse_installed(Ok(b"Traceback: boom".to_vec())).unwrap_err();
         assert!(
             err.0
-                .starts_with("fno config plugins ls --json printed no listing:"),
+                .starts_with("fno config plugin ls --json printed no listing:"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn empty_pack_listing_parses_as_no_installed_components() {
+        assert_eq!(
+            parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(),
+            []
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_read_reports_a_child_that_never_answers() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("fno-plugin-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let child = dir.join("fno");
+        std::fs::write(&child, "#!/bin/sh\nsleep 5\n").unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = fno_json_inner(child, &LS, Some(1)).unwrap_err();
+        assert_eq!(error.0, "fno config plugin ls --json gave no answer in 1s");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

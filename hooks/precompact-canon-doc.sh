@@ -148,7 +148,7 @@ fi
 # ---------------------------------------------------------------------------
 # Resolve the canon doc path. A manual /compact <path> carries a path the
 # session deliberately chose - enrich THAT file rather than minting a sibling.
-# Otherwise fall back to fno config paths handoff: --scope for a teamed
+# Otherwise fall back to fno config doctor --paths handoff: --scope for a teamed
 # session (the newest doc for that team, else today's scope-keyed name), the
 # session-keyed form otherwise. Only treat custom_instructions as a path when
 # it plainly is one (ends in .md); prose instructions fall through.
@@ -160,16 +160,18 @@ _ci="${_ci#"${_ci%%[![:space:]]*}"}"  # trim leading whitespace
 # Only treat custom_instructions as a doc path when it plainly IS one: a
 # path-anchored .md route the session deliberately chose, or an existing file.
 # Bare prose that happens to end in .md ("remember to update README.md") must
-# fall through to fno config paths handoff, not become a junk filename in the cwd.
+# fall through to fno config doctor --paths handoff, not become a junk filename in the cwd.
 case "$_ci" in
   /*.md|./*.md|../*.md) DOC_PATH="$_ci" ;;
   *.md) [[ -f "$_ci" ]] && DOC_PATH="$_ci" ;;
 esac
 if [[ -z "$DOC_PATH" && -n "$TEAM_SCOPE" ]]; then
-  DOC_PATH="$(fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
+# retired-ok: fallback supports the preceding binary release
+  DOC_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
 fi
 if [[ -z "$DOC_PATH" ]]; then
-  DOC_PATH="$(fno config paths handoff --session-id "$SID" 2>/dev/null || true)"
+# retired-ok: fallback supports the preceding binary release
+  DOC_PATH="$(fno config doctor --paths handoff --session-id "$SID" 2>/dev/null || fno config paths handoff --session-id "$SID" 2>/dev/null || true)"
 fi
 # No resolvable doc path -> a bare discard list with no pointer is worth little.
 [[ -n "$DOC_PATH" ]] || exit 0
@@ -332,7 +334,7 @@ _session_block_raw() {
   # label has no block.
   awk -v label="$1" '
     /^## / { heading = $0; next }
-    /<!-- fno:session -->/ { grab = (index(heading, label) > 0); next }
+    /<!-- fno:session -->/ { grab = (index(heading, label) > 0); heading = ""; next }
     grab && /<!-- \/fno:session -->/ { grab=0; next }
     grab { print }
   ' "$DOC_PATH" 2>/dev/null

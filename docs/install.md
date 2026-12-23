@@ -126,7 +126,7 @@ fno config doctor                                    # what resolved, and any su
 
 ### The settings to touch first
 
-These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno config schema --markdown` for the complete reference:
+These are real keys in `config.toml`. Run `fno config get <key>` to read any of them, or `fno doctor schema --markdown` for the complete reference:
 
 | Key | What it does | Default |
 |-----|--------------|---------|

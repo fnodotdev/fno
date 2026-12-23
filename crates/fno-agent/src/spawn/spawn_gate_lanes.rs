@@ -13,8 +13,7 @@ use crate::harness::Harness;
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -33,10 +32,6 @@ const UNKNOWN_RESET_HOLD_S: i64 = 5 * 3600;
 /// the lane cap by 2 for the 5-hour window that follows the recorded one,
 /// so the refilled pool is not drained flat again the moment it unlocks.
 const QUOTA_PENALTY_WINDOW_S: f64 = 5.0 * 3600.0;
-
-/// Pane-probe wall-clock budget: the shared mux subprocess bound
-/// (mux_spawn._MUX_SUBPROCESS_TIMEOUT_S).
-const PANE_PROBE_BUDGET: Duration = Duration::from_secs(30);
 
 /// The coerced per-provider lane caps. The legacy `max_lanes` spelling is
 /// lifted to `provider_limits` by the config loader and is not read here;
@@ -241,92 +236,25 @@ fn built_in_subagents(provider: &str) -> Option<i64> {
 }
 
 // ---------------------------------------------------------------------------
-// Pane liveness: one seam crossing, through the pane owner's own command
+// Pane liveness: one control round trip to the pane owner's server
 // ---------------------------------------------------------------------------
 
 /// Exact pane liveness for a registry row's mux ref: `Ok(true/false)` decided,
-/// `Err(())` when the mux could not answer (the caller refuses — unreadable is
-/// not absent). Shells `fno mux pane wait` the way `mux_spawn._mux_pane_alive`
-/// does: exit 12 = the pane exited, 0/11 = alive; anything else is ambiguous,
-/// and the authoritative pane listing decides. An EMPTY listing is
-/// undecidable, never "gone": only a listing naming at least one OTHER pane
-/// proves the server answered with real content.
+/// `Err(())` when the mux could not answer (the caller refuses: unreadable is
+/// not absent). One in-process `PaneLs` round trip, no `fno` launch: the
+/// server keeps a pane in its listing until the pane is reaped, which is the
+/// same fact `pane wait --timeout 0` answered. An EMPTY listing is
+/// undecidable, never "gone": only a listing naming at least one pane proves
+/// the server answered with real content. An unset `FNO_MUX_DIR` or a server
+/// that does not answer is undecidable too.
 pub(crate) fn mux_pane_alive(session: &str, pane_id: u64) -> Result<bool, ()> {
-    let code = match pane_probe_code(session, pane_id) {
-        Some(code) => code,
-        None => return Err(()),
-    };
-    match code {
-        12 => return Ok(false),
-        0 | 11 => return Ok(true),
-        _ => {}
-    }
-    // Ambiguous exit: ask the listing. A listing that cannot be read or names
-    // no pane at all is undecidable (None), never a death.
-    let out = match run_with_budget(
-        Command::new(crate::scrape::fno_bin())
-            .args(["mux", "pane", "ls", "--server", session, "--json"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    ) {
-        Some(out) => out,
-        None => return Err(()),
-    };
-    if !out.status.success() {
-        return Err(());
-    }
-    let rows: Value = match serde_json::from_slice(&out.stdout) {
-        Ok(rows) => rows,
-        Err(_) => return Err(()),
-    };
-    let rows = match rows.as_array() {
-        Some(rows) if !rows.is_empty() => rows,
-        _ => return Err(()),
-    };
-    Ok(!rows
-        .iter()
-        .any(|r| r.get("pane_id").and_then(Value::as_u64) == Some(pane_id)))
+    pane_alive_in(crate::runtime::mux_client::pane_ls(Some(session)), pane_id)
 }
 
-/// Run `fno mux pane wait` under the probe budget. `None` = the probe never
-/// answered (spawn failure or deadline miss), which is undecidable.
-fn pane_probe_code(session: &str, pane_id: u64) -> Option<i32> {
-    let pane_id = pane_id.to_string();
-    let mut cmd = Command::new(crate::scrape::fno_bin());
-    cmd.args([
-        "mux",
-        "pane",
-        "wait",
-        "--server",
-        session,
-        &pane_id,
-        "--timeout",
-        "0",
-    ])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    run_with_budget(&mut cmd).map(|out| out.status.code().unwrap_or(-1))
-}
-
-/// Spawn a child, bound its whole run to `PANE_PROBE_BUDGET`, and reap it.
-fn run_with_budget(cmd: &mut Command) -> Option<std::process::Output> {
-    let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + PANE_PROBE_BUDGET;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return child.wait_with_output().ok(),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+fn pane_alive_in(panes: Option<Vec<fno_proto::PaneInfo>>, pane_id: u64) -> Result<bool, ()> {
+    match panes {
+        Some(panes) if !panes.is_empty() => Ok(panes.iter().any(|p| p.pane_id == pane_id)),
+        _ => Err(()),
     }
 }
 
@@ -583,7 +511,8 @@ pub(crate) fn provider_live_count(
 
 /// Registry rows currently parked on a `<watching>` wait: row identity ->
 /// blocker. A worker that has pushed and waits on CI, a review, or the merge
-/// slot holds no working seat - the settle and expiry arms own its resume.
+/// slot holds no working seat - the settle and expiry arms own its resume. Its
+/// first turn after the park takes the seat back.
 /// An unreadable journal warns and means nobody parked (the count's rule: an
 /// unreadable source never produces a smaller number).
 pub(crate) fn watched_ids(
@@ -594,12 +523,14 @@ pub(crate) fn watched_ids(
     let Some(home) = registry_path.parent().map(crate::paths::AgentsHome::at) else {
         return BTreeMap::new();
     };
-    let evidence = match crate::watch_expiry::read_evidence_since(
-        &home,
-        crate::watch_expiry::millis_now(),
-        SEAT_WATCH_WINDOW_MS,
-    ) {
-        Ok(evidence) => evidence,
+    let now_ms = crate::watch_expiry::millis_now();
+    let read = crate::watch_expiry::read_evidence_since(&home, now_ms, SEAT_WATCH_WINDOW_MS)
+        .and_then(|evidence| {
+            let hosts = crate::watch_expiry::host_facts(&home, now_ms)?;
+            Ok((evidence, hosts))
+        });
+    let (evidence, hosts) = match read {
+        Ok(read) => read,
         Err(error) => {
             warnings.push(format!(
                 "watch idles unreadable ({error}); watched workers counted"
@@ -607,7 +538,21 @@ pub(crate) fn watched_ids(
             return BTreeMap::new();
         }
     };
-    crate::watch_expiry::watch_blockers(&evidence)
+    let mut parked = crate::watch_expiry::watch_blockers(&evidence, &hosts);
+    // A wait on a person has no watch row, and it holds no working seat either.
+    match crate::park_sweep::idle_parks(&home, now_ms) {
+        Ok(parks) => {
+            parked.extend(
+                parks
+                    .into_iter()
+                    .map(|park| (park.session_id, "person".into())),
+            );
+        }
+        Err(error) => warnings.push(format!(
+            "person parks unreadable ({error}); parked workers counted"
+        )),
+    }
+    parked
 }
 
 /// The same count over a pre-read journal, so a caller counting MANY providers
@@ -1121,7 +1066,6 @@ pub(crate) fn check_account_quota_lock(
     account: &str,
     warnings: &mut Vec<String>,
 ) -> Result<(), crate::spawn_gate::Refusal> {
-    use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
     if account.is_empty() || account == "default" {
         return Ok(());
     }
@@ -1137,15 +1081,19 @@ pub(crate) fn check_account_quota_lock(
     warnings.push(format!(
         "spawn-gate: account {account} is rate-limited until {when}; refusing; no worker launched"
     ));
-    Err(Refusal::with_receipt(
-        EXIT_PROVIDER_CAP,
+    Err(quota_lock_refusal(account, resets_at))
+}
+
+pub(crate) fn quota_lock_refusal(account: &str, resets_at: f64) -> crate::spawn_gate::Refusal {
+    crate::spawn_gate::Refusal::with_receipt(
+        crate::spawn_gate::EXIT_PROVIDER_CAP,
         serde_json::json!({
             "status": "refused",
             "reason": "provider_quota_lock",
             "account": account,
             "resets_at": resets_at,
         }),
-    ))
+    )
 }
 
 /// The auth wall beside the quota lock: a spawn naming an account whose
@@ -1368,7 +1316,6 @@ pub(crate) fn check_lane_meter(
     use crate::accounts::state::{
         parse_snapshot, parse_usage, DEFAULT_THRESHOLD_PCT, DEFAULT_USAGE_TTL_SECONDS,
     };
-    use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
     if !crate::accounts::usage::LANE_VENDORS.contains(&provider) {
         return Ok(());
     }
@@ -1389,26 +1336,35 @@ pub(crate) fn check_lane_meter(
     let Some(window) = meter_binding_window(&snap, now, DEFAULT_THRESHOLD_PCT) else {
         return Ok(());
     };
-    let resets = window.resets_at.map(chrono_like_iso);
     warnings.push(format!(
         "spawn-gate: provider lane {provider} {} window is {:.0}% used; refusing; no worker launched",
         window.label, window.used_pct
     ));
-    Err(Refusal::with_receipt(
-        EXIT_PROVIDER_CAP,
+    Err(meter_refusal(provider, window, snap.probed_at))
+}
+
+/// The meter arm's refusal: the receipt whose verdict line the eval runner
+/// reads back to hold a seat.
+pub(crate) fn meter_refusal(
+    provider: &str,
+    window: &crate::accounts::state::Window,
+    read_at: f64,
+) -> crate::spawn_gate::Refusal {
+    crate::spawn_gate::Refusal::with_receipt(
+        crate::spawn_gate::EXIT_PROVIDER_CAP,
         serde_json::json!({
             "status": "refused",
             "reason": "provider_meter_low",
             "provider": provider,
             "window": window.label,
             "used_pct": window.used_pct,
-            "threshold_pct": DEFAULT_THRESHOLD_PCT,
+            "threshold_pct": crate::accounts::state::DEFAULT_THRESHOLD_PCT,
             "resets_at": window.resets_at,
-            "resets_at_iso": resets,
-            "read_at": snap.probed_at,
+            "resets_at_iso": window.resets_at.map(chrono_like_iso),
+            "read_at": read_at,
             "remedy": "read fno config accounts usage --refresh; dispatch resumes when the window resets",
         }),
-    ))
+    )
 }
 
 fn runtime_state_payload(config_cwd: &Path) -> Value {

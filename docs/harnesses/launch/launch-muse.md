@@ -1,12 +1,12 @@
 # Launch a Muse Code worker
 
-Muse Code runs one-shot work in fno today. It uses the headless lane, `muse exec --json`:
+Muse Code supports a persistent thread or one-shot headless work:
 
 ```bash
-fno agent spawn -H muse --as headless --name <name> 'Summarize the open PRs.'
+fno agent spawn -H muse --as thread --name <name> 'Summarize the open PRs.'
 ```
 
-Muse has no pane lane. A thread spawn refuses with `the muse thread lane is not seatable; add --as headless`. An fno host for threads exists: it holds one `muse serve` session over MSP. The capability table marks that lane `capable`, not `native`, so no spawn starts it yet. The thread notes below describe that host.
+Muse has no pane lane. The thread host holds one `muse serve` session over MSP. Use `--as headless` for one `muse exec --json` turn. Select a lane explicitly. A spawn without `--as` refuses.
 
 Every token after `--` reaches `muse serve` or `muse exec` unchanged. Use it for `--provider`, `--model` or `--preset`. Muse refuses a flag it does not know.
 
@@ -28,7 +28,7 @@ The default Muse sandbox refuses writes outside the workspace, `~/.fno` included
 ## Known refusals
 
 - `sessionInUse`: another host, such as a Muse TUI, holds the session.
-- `--as thread`, and a spawn with no `--as`: the thread lane is not seatable. Use `--as headless`.
+- A spawn with no `--as`: select `--as thread` or `--as headless`.
 - An unmeasured substrate, such as `--as pane`. Spawn names it and stops.
 
 Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

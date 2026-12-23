@@ -210,7 +210,8 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     let tmp = TempDir::new().unwrap();
     let log = tmp.path().join("idea.log");
     let script = format!(
-        "#!/bin/sh\ncase \"$1/$2\" in\n  backlog/idea)\n    echo \"$*\" >> '{}'\n    ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1/$2\" in\n  backlog/idea)\n    echo \"$*\" >> '{}'\n    printf '%s\\n' \"$@\" > '{}.args'\n    ;;\nesac\n",
+        log.to_string_lossy(),
         log.to_string_lossy()
     );
     crate::write_exec_stub(tmp.path(), "fno-bin.sh", &script);
@@ -243,7 +244,26 @@ fn graded_failure_files_one_node_and_an_open_node_holds_the_next() {
     assert_eq!(filed, vec!["real-fail".to_string()], "refused: {refused:?}");
     let logged = std::fs::read_to_string(&log).unwrap();
     assert_eq!(logged.lines().count(), 1);
+    let captured = std::fs::read_to_string(log.with_extension("log.args")).unwrap();
+    let argv: Vec<String> = captured.lines().skip(2).map(str::to_string).collect();
+    assert!(
+        matches!(
+            crate::backlog::create_cli::parse_idea(&argv),
+            crate::backlog::create_cli::ParsedIdea::Args(_)
+        ),
+        "machine argv must parse: {captured}"
+    );
     assert!(logged.contains("--origin-evidence evals-regression:real-fail"));
+    assert!(logged.contains("--audience internal"), "{logged}");
+    assert!(logged.contains("--machine-filing"), "{logged}");
+    assert!(
+        logged.contains("--why Repair failed evaluation coverage"),
+        "{logged}"
+    );
+    assert!(
+        !logged.contains("--no-epic"),
+        "machine orphans stay visible: {logged}"
+    );
     assert!(
         logged.contains("Evidence: attempt att-1234, run run-5678, ts 2026-11-14T10:48:27Z."),
         "details carry the journal anchor: {logged}"

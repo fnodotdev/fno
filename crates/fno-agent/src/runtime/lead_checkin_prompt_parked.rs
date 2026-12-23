@@ -9,7 +9,10 @@
 //! Detection reuses the bundled manifests (claude `permission_prompt`,
 //! codex `approval_prompt`, ...) through [`Manifest::evaluate_answerable`], so
 //! the pinned rules and the answer keystrokes stay in one place. A pane with
-//! no registry join or an unknown harness is skipped, never guessed. The mux
+//! no registry join or an unknown harness is skipped, never guessed. So is a
+//! codex thread's viewer pane: its prompt belongs to the thread, which answers
+//! over the app-server, so the row comes from the thread's own approval record
+//! and never from the grid. The mux
 //! being unreachable reads as no panes, not as a failed beat - a dead server
 //! has no answerable prompts - but the reading carries
 //! `server_reachable: false` so the fact stays named.
@@ -134,7 +137,7 @@ pub(crate) fn reading() -> Result<Value, String> {
     let home = crate::paths::AgentsHome::from_env();
     let reg = crate::state::load_registry(&home.registry_json())
         .map_err(|e| format!("registry unreadable: {e}"))?;
-    let mut value = reading_with(&reg, &crate::scrape::fno_bin(), Some(&home.manifests_dir()))?;
+    let mut value = reading_with(&reg, Some(&home.manifests_dir()))?;
     let now = crate::claims::now_ms();
     let snapshot = crate::claude_roster::read_all_agents_union();
     // A failed thread read never hides the pane rows already read.
@@ -142,6 +145,12 @@ pub(crate) fn reading() -> Result<Value, String> {
         Ok(waiting) => add_thread_rows(&mut value, &waiting, now),
         Err(e) => eprintln!("prompt_parked: thread prompt read failed: {e}"),
     }
+    add_codex_rows(
+        &mut value,
+        &reg,
+        &home,
+        crate::codex_approval::pending(&home),
+    );
     Ok(value)
 }
 
@@ -170,23 +179,66 @@ fn add_thread_rows(value: &mut Value, waiting: &[crate::prompt_wait::Waiting], n
     }
 }
 
-/// The injected core of [`reading`], so the composition is testable without
-/// env races over `FNO_AGENT_HOME`/`FNO_BIN`.
-fn reading_with(
+/// Fold in every approval a codex thread is waiting on, with what the server
+/// sent. A record whose thread has no live row is left out.
+fn add_codex_rows(
+    value: &mut Value,
     reg: &crate::state::Registry,
-    bin: &std::ffi::OsStr,
-    override_dir: Option<&std::path::Path>,
-) -> Result<Value, String> {
-    let mut by_fno: HashMap<&str, (&str, &str)> = HashMap::new();
-    for e in &reg.entries {
-        if row_terminal(&e.status) {
+    home: &crate::paths::AgentsHome,
+    records: Vec<crate::codex_approval::Record>,
+) {
+    let Some(rows) = value.pointer_mut("/rows").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for record in records {
+        let Some(entry) = reg.entries.iter().find(|e| {
+            crate::daemon::is_codex_thread_entry(e)
+                && !row_terminal(&e.status)
+                && e.harness_session_id.as_deref() == Some(record.thread_id.as_str())
+        }) else {
             continue;
-        }
-        if let Some(id) = e.fno_id.as_deref().filter(|s| !s.is_empty()) {
-            by_fno.insert(id, (e.name.as_str(), e.harness_name()));
+        };
+        for approval in record.pending {
+            let line = format!(
+                "WAITING ON APPROVAL: {} (codex thread {}) asks {} in turn {} item {}, offers {} - answer in the owning session",
+                entry.name,
+                approval.thread_id,
+                approval.headline(home),
+                approval.turn_id,
+                approval.item_id,
+                approval.offered()
+            );
+            rows.push(json!({
+                "holder": entry.name,
+                "harness": "codex",
+                "approval": approval,
+                "line": line,
+            }));
         }
     }
-    let Some(panes) = crate::scrape::mux_pane_ls(bin, None) else {
+}
+
+/// `fno_id` to worker name and harness, for every row whose prompt a pane
+/// answers. A codex thread's pane is only a viewer, so its row is absent.
+fn pane_workers(reg: &crate::state::Registry) -> HashMap<&str, (&str, &str)> {
+    reg.entries
+        .iter()
+        .filter(|e| !row_terminal(&e.status) && !crate::daemon::is_codex_thread_entry(e))
+        .filter_map(|e| {
+            let id = e.fno_id.as_deref().filter(|s| !s.is_empty())?;
+            Some((id, (e.name.as_str(), e.harness_name())))
+        })
+        .collect()
+}
+
+/// The injected core of [`reading`], so the composition is testable without
+/// env races over `FNO_AGENT_HOME`.
+fn reading_with(
+    reg: &crate::state::Registry,
+    override_dir: Option<&std::path::Path>,
+) -> Result<Value, String> {
+    let by_fno = pane_workers(reg);
+    let Some(panes) = crate::scrape::mux_pane_ls(None) else {
         return Ok(json!({"server_reachable": false, "rows": []}));
     };
     let mut manifests: BTreeMap<String, Option<Manifest>> = BTreeMap::new();
@@ -215,7 +267,7 @@ fn reading_with(
         let Some(manifest) = manifest else {
             continue;
         };
-        let Some(text) = crate::scrape::mux_pane_read(bin, None, row.pane_id) else {
+        let Some(text) = crate::scrape::mux_pane_read(None, row.pane_id) else {
             continue;
         };
         if let Some(parked) = classify_pane(holder, harness, row.pane_id, manifest, &text) {

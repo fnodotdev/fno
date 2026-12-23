@@ -395,7 +395,9 @@ fn status_read(root: &Path, pr: u64) -> Option<(Read, bool)> {
         settled: bool,
     }
     let payload = json!({"cwd": root.display().to_string(), "pr": pr});
-    let (code, stdout, _) = crate::pr_status::cache::run_door("status-read", &payload);
+    let (code, stdout, _) = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::pr_status::cache::run_door("status-read", &payload)
+    });
     if code > 3 {
         return None;
     }
@@ -911,7 +913,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "pr_idle", INTERVAL);
         if let Err(e) = run_pass(&home, crate::claims::now_ms()) {
             eprintln!("pr-idle: {e}");
         }

@@ -56,7 +56,7 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | "Wait for external review" | `/fno:ship pr check` |
 | "Is this PR ready to merge?" | `fno do pr status <n>` |
 | "Merge an approved PR" | `fno do pr merge` |
-| "Rebase before merge" | `fno do pr rebase --base=origin/main` |
+| "Resolve a PR conflict" | Fetch and merge `origin/main`; see the target ship-phase conflict procedure |
 
 Skills run inline by default. When a skill's instructions require dispatch, it dispatches work.
 
@@ -114,4 +114,4 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 ## fno-app
 
-fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. The next round reads its before pair from the vault instead of regenerating an old head.
+fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. Without `--head=<sha>`, the head is the node's PR head. A checkout on any other head refuses. Pass `--head` for a base-head before shot. The next round reads its before pair from the vault instead of regenerating an old head.

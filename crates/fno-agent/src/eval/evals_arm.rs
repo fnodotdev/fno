@@ -411,11 +411,15 @@ fn file_cohort_split_node(o: &Opts) {
             "The declared cohort split pins bank rev {} but the bank changed since, so the split is void. Redeclare bank_rev in evals/bank/cohorts.yaml against the current bank, then re-run: fno doctor evals run --tier regression -y",
             pinned.chars().take(12).collect::<String>()
         ),
-    ])
+    ]).args(crate::backlog::create_cli::machine_filing_args("Repair failed evaluation coverage"))
     .stdin(Stdio::null());
     match crate::bounded_cmd::output_with_timeout_result(cmd, 30) {
         Ok(out) if out.status.success() => {}
-        _ => eprintln!("evals-arm: cohort-split redeclaration node refused"),
+        Ok(out) => eprintln!(
+            "evals-arm: cohort-split redeclaration node refused: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(err) => eprintln!("evals-arm: cohort-split filing failed: {err}"),
     }
 }
 
@@ -1006,10 +1010,23 @@ pub(crate) fn file_failure_nodes(
             "--details",
             &details,
         ])
+        .args(crate::backlog::create_cli::machine_filing_args(
+            "Repair failed evaluation coverage",
+        ))
         .stdin(Stdio::null());
         match crate::bounded_cmd::output_with_timeout_result(cmd, 30) {
             Ok(out) if out.status.success() => filed.push(task),
-            _ => refused.push(task),
+            Ok(out) => {
+                eprintln!(
+                    "evals-arm: filing refused: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                refused.push(task);
+            }
+            Err(err) => {
+                eprintln!("evals-arm: filing failed: {err}");
+                refused.push(task);
+            }
         }
     }
     (filed, refused)

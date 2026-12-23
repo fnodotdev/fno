@@ -115,6 +115,8 @@ pub enum MuxCmd {
     Command(MuxCommandArgs),
     /// `mux serve --web` opens one session read-only in a browser; `--stop`
     /// ends it, `--status` reads its state.
+    /// `mux serve --gateway` is the listener a paired device reaches this
+    /// machine through; `fno config remote enable` sets it up.
     /// `mux serve --share --pane <id> [--steer] [--tunnel]` shares one masked
     /// pane with viewers you admit.
     /// `mux serve --observe --pane <id> [--name <label>]` watches one masked
@@ -766,7 +768,7 @@ pub enum PaneOp {
     /// Break a pane out into its own named tab
     #[command(disable_help_flag = true)]
     Break(MuxTail),
-    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf for the picker
+    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf [<node-token>] for the picker
     #[command(disable_help_flag = true)]
     Focus(MuxTail),
     /// Keeper-survival reads (direct socket scan, no server)
@@ -1022,7 +1024,12 @@ pub fn render_path_help(words: &[&str]) -> String {
             None => return String::new(),
         };
     }
-    cmd.render_help().to_string()
+    let name = cmd.get_name().to_string();
+    cmd.render_help().to_string().replacen(
+        &format!("Usage: {name}"),
+        &format!("Usage: fno {}", words.join(" ")),
+        1,
+    )
 }
 
 /// The typed front door: map the derive's own parse to a role. The family

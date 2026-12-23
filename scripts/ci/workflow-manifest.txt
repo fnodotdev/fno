@@ -33,3 +33,4 @@ tracker-live.yml
 ci-required.yml
 sandbox-e2e.yml
 wire-regen.yml
+crate-semver.yml

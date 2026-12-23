@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn a_finished_headless_judge_never_enters_quiet_recovery() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let sid = "3e2a23bb-5e45-4a15-963c-9a69c71ccc6e";
+    let mut entry = RegistryEntry::default();
+    entry.name = "ordinary-name".into();
+    entry.harness = Some("claude".into());
+    entry.harness_session_id = Some(sid.into());
+    entry.substrate = Some("headless".into());
+    entry.status = crate::AgentStatus::Exited;
+    entry.node = Some("x-quiet-judge".into());
+    entry.node_basis = Some("first-turn".into());
+    entry.cwd = base.path().join("gone").to_string_lossy().into_owned();
+    let registry = crate::state::Registry {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let rows = vec![json!({"id": "x-quiet-judge", "status": "in_progress"})];
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    let result = run(&home, &registry, &rows);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    result.unwrap();
+    assert!(!home
+        .root()
+        .join("quiet-recovery")
+        .join(format!("{sid}.json"))
+        .exists());
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(!events.contains("quiet_worker_"), "{events}");
+}
+
 /// One assistant row: real work, or a quota 429 naming its reset.
 fn quota_row(ts: i64, reset: Option<i64>) -> String {
     let stamp = reset
@@ -292,13 +327,61 @@ fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() 
 }
 
 #[test]
+fn replay_a_finished_session_with_no_pid_is_recovered_once() {
+    // The measured shape: a finished job session whose recovery turn says it
+    // is done and advances the transcript once, after the read is confirmed.
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut recoveries = 0;
+    for pass in 0..3 {
+        let idle = e.activity + 1000;
+        if action(&mut e, &t, idle, false, true) == Action::Recover {
+            recoveries += 1;
+            e.recovered = true;
+            e.pending = Some((format!("resume-{pass}"), idle, 3));
+        }
+        t.activity = idle + 30;
+        t.read = true;
+        action(&mut e, &t, idle + 60, false, true);
+        t.read = false;
+        t.activity = idle + 90;
+        action(&mut e, &t, idle + 120, false, true);
+    }
+    assert_eq!(recoveries, 1);
+    // Work after a quiet gap is a new episode, and its death recovers again.
+    let later = t.activity + 5000;
+    t.activity = later;
+    action(&mut e, &t, later + 1, false, true);
+    assert_eq!(
+        action(&mut e, &t, later + 1000, false, true),
+        Action::Recover
+    );
+}
+
+#[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
+    dead_worker_handoff(None);
+}
+
+#[test]
+fn a_dead_headless_worker_with_an_explicit_node_still_reaches_recovery() {
+    dead_worker_handoff(Some("headless"));
+}
+
+fn dead_worker_handoff(substrate: Option<&str>) {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
     let mut entry = RegistryEntry::default();
     entry.name = "t-quiet-help-once".into();
+    entry.substrate = substrate.map(str::to_string);
     entry.harness = Some("claude".into());
     entry.short_id = "9f1c2a44".into();
     entry.harness_session_id = Some(sid.into());
@@ -353,7 +436,16 @@ fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
     });
     for _ in 0..3 {
-        run(&home).unwrap();
+        run(
+            &home,
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+            &super::super::settle_rows::read(
+                &crate::gc_sweep::graph_path(&home),
+                &crate::state::load_registry(&home.registry_json()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     }
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     // The emitter commits rows into the events store beside the journal
@@ -514,7 +606,7 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
                 "status": "in_progress",
                 "priority": "p2",
                 "created_at": "2026-11-10T19:00:00+00:00",
-            })],
+            }), json!({"id": "x-unrelated-quiet", "status": "in_progress", "priority": "p2", "created_at": "2026-11-10T19:00:00+00:00"})],
             canonical_path: None,
             base_version: crate::graph_store::base_version(&graph).unwrap(),
             plan_rungs: None,
@@ -522,12 +614,32 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
         crate::graph_store::DEFAULT_LOCK_TIMEOUT,
     )
     .unwrap();
+    let selected = super::super::settle_rows::read(&graph, &registry).unwrap();
+    assert_eq!(selected.len(), 1);
+    #[derive(serde::Deserialize)]
+    struct SelectedNode {
+        id: String,
+    }
+    let selected: Vec<SelectedNode> =
+        serde_json::from_value(serde_json::to_value(selected).unwrap()).unwrap();
+    assert_eq!(
+        selected.first().map(|row| row.id.as_str()),
+        Some("x-quiet-stop-guard")
+    );
     VENDOR_LISTING.with(|slot| {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
             crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("stopped")),
         ]))
     });
-    let result = run(&home);
+    let result = run(
+        &home,
+        &crate::state::load_registry(&home.registry_json()).unwrap(),
+        &super::super::settle_rows::read(
+            &crate::gc_sweep::graph_path(&home),
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+        )
+        .unwrap(),
+    );
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     result.unwrap();
     let episode = home
@@ -809,6 +921,9 @@ fn watch_shield_covers_the_bound_and_one_quiet_interval_past_it() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -934,6 +1049,9 @@ fn a_superseded_watch_never_shields_the_seat() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -1101,12 +1219,12 @@ fn a_newest_terminal_row_holds_the_ladder_by_its_reason() {
         terminal_row(2_000, 1, "termination", Some("DonePRGreen"), sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("DonePRGreen"),
         "the newest terminal row names the reason the run ended"
     );
     assert_eq!(
-        terminal_run(&rows, "22222222-2222-2222-2222-222222222222"),
+        terminal_run(&rows, "22222222-2222-2222-2222-222222222222", None),
         None,
         "another session's terminal row holds nothing here"
     );
@@ -1117,11 +1235,15 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let watching = vec![terminal_row(1_000, 1, "loop_check", None, sid)];
     assert_eq!(
-        terminal_run(&watching, sid),
+        terminal_run(&watching, sid, None),
         None,
         "loop_check rows alone finalize nothing"
     );
-    assert_eq!(terminal_run(&[], sid), None, "empty evidence holds nothing");
+    assert_eq!(
+        terminal_run(&[], sid, None),
+        None,
+        "empty evidence holds nothing"
+    );
     let mut episode = Episode {
         activity: 100,
         ..Default::default()
@@ -1132,7 +1254,7 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
     };
     let (decision, skip_reason) = terminal_hold(
         action(&mut episode, &tail, 4000, true, false),
-        terminal_run(&watching, sid).as_deref(),
+        terminal_run(&watching, sid, None).as_deref(),
         &mut episode.terminal_skip,
     );
     assert_eq!(
@@ -1151,10 +1273,25 @@ fn a_newer_loop_check_row_revives_a_finalized_session() {
         terminal_row(3_000, 1, "loop_check", None, sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid),
+        terminal_run(&rows, sid, None),
         None,
         "a loop_check row newer than the termination row means the session is running again"
     );
+    // A park on a person is no finish: a turn after it, then a dead host with
+    // no stop row, must recover. A finished run's later turn lifts nothing.
+    for (reason, worked_ms, holds) in [
+        ("DoneAwaitingRuling", None, true),
+        ("DoneAwaitingRuling", Some(1_000), true),
+        ("DoneAwaitingRuling", Some(1_001), false),
+        ("DonePRGreen", Some(1_001), true),
+    ] {
+        let rows = [terminal_row(1_000, 1, "termination", Some(reason), sid)];
+        assert_eq!(
+            terminal_run(&rows, sid, worked_ms).is_some(),
+            holds,
+            "{reason} {worked_ms:?}"
+        );
+    }
 }
 
 #[test]
@@ -1162,7 +1299,7 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let rows = vec![terminal_row(5_000, 1, "mission_complete", None, sid)];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("mission_complete"),
         "a reason-less terminal row falls back to its kind"
     );
@@ -1213,4 +1350,13 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         stop_skip, None,
         "the pass-through leaves the skip state alone"
     );
+}
+
+#[test]
+fn settle_rows_rejects_an_unreadable_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.db");
+    std::fs::write(&graph, b"invalid database").unwrap();
+    let registry = crate::state::Registry::default();
+    assert!(super::super::settle_rows::read(&graph, &registry).is_err());
 }

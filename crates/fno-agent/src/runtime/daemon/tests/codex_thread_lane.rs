@@ -6,7 +6,7 @@
 //! dispatch family. Shared helpers (`tmp_home`, `rentry`, `test_ctx`, ...)
 //! stay in the parent tests module and resolve through the glob.
 use super::*;
-use crate::daemon::codex_thread_resume::recover_codex_threads;
+use crate::daemon::codex_thread_resume::{reattach_waiting_threads, recover_codex_threads};
 
 // `thread_entry` stays in the parent tests module (used by the plan_reconcile
 // liveness family too, not only this one) and reaches here through the glob.
@@ -49,9 +49,10 @@ fn reconcile_settles_an_unhosted_thread_without_a_rollout_to_exited() {
 
 /// AC16: a codex PANE row (mux ref set) must refuse from the ask lane
 /// naming the pane command, never reach ensure_codex_thread_handle and die
-/// with the confusing "is not a Codex thread".
+/// with the confusing "is not a Codex thread". A thread row refuses a grant
+/// with no user stamp, and an unknown answer word, before any resume.
 #[tokio::test(flavor = "current_thread")]
-async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
+async fn ask_refuses_a_codex_pane_row_and_an_unproven_or_unknown_answer() {
     let home = tmp_home("codex-pane-ask");
     state::update_registry(&home.registry_json(), |registry| {
         let mut entry = thread_entry("t-pane", AgentStatus::Live, None);
@@ -61,9 +62,21 @@ async fn ask_a_codex_pane_row_refuses_naming_the_pane_command() {
         });
         entry.log_path = Some("/tmp/t-pane.log".into());
         registry.entries.push(entry);
+        registry
+            .entries
+            .push(thread_entry("t-ask", AgentStatus::Live, None));
     })
     .unwrap();
     let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    for (answer, want) in [
+        ("allow_once", "only the user at their terminal"),
+        ("maybe", "allow_once, allow_always or deny"),
+    ] {
+        let params = json!({"name": "t-ask", "answer": answer, "answer_caller": "w2"});
+        let resp = handle_ask(&ctx, &Request::new(1, "agent.ask", params)).await;
+        let error = resp.error().expect("refused");
+        assert!(error.message.contains(want), "{}", error.message);
+    }
     let resp = handle_ask(
         &ctx,
         &Request::new(1, "agent.ask", json!({"name": "t-pane", "message": "hi"})),
@@ -142,6 +155,38 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
             .collect();
         assert_eq!(resumes.len(), 1, "the existing-cwd row resumed once");
         assert_eq!(resumes[0]["params"]["threadId"], live_id);
+
+        // A connection that dropped reattaches only when an approval waits.
+        ctx.codex_threads.lock().await.insert(
+            "t-here".into(),
+            std::sync::Arc::new(crate::codex_thread::CodexThreadActor::with_dead_actor()),
+        );
+        let gone = || async {
+            let threads = ctx.codex_threads.lock().await;
+            threads.get("t-here").is_none_or(|handle| handle.is_gone())
+        };
+        reattach_waiting_threads(&ctx).await;
+        assert!(gone().await, "nothing waits on it, so it stays down");
+        let records = home.root().join("codex-approvals");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(
+            records.join(format!("{live_id}.json")),
+            json!({"worker": "t-here", "thread_id": live_id, "pending": []}).to_string(),
+        )
+        .unwrap();
+        reattach_waiting_threads(&ctx).await;
+        assert!(!gone().await, "the waiting thread has a live actor again");
+        ctx.codex_threads.lock().await.remove("t-here");
+
+        // Startup can fail before a handle exists. Retry when the cwd returns.
+        let moved = home.root().join("moved");
+        std::fs::rename(&worktree, &moved).unwrap();
+        recover_codex_threads(&ctx).await;
+        assert!(crate::codex_approval::is_waiting(&home, "t-here"));
+        assert!(gone().await);
+        std::fs::rename(&moved, &worktree).unwrap();
+        reattach_waiting_threads(&ctx).await;
+        assert!(!gone().await);
         ctx.codex_threads.lock().await.remove("t-here");
         std::fs::remove_dir_all(home.root()).ok();
     })
@@ -588,6 +633,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
         let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
         let worktree = home.root().join("worktree");
         std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join("shot.png"), b"png").unwrap();
         let req = Request::new(
             1,
             "agent.spawn",
@@ -602,6 +648,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                 "harness_args": [
                     "-c", "sandbox_workspace_write.network_access=true",
                     "--add-dir", "/tmp/x",
+                    "--image=shot.png",
                 ],
             }),
         );
@@ -651,6 +698,13 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                 .any(|root| root == "/tmp/x"),
             "the add-dir rides the state-root grant: {turn}"
         );
+        assert_eq!(
+            turn.pointer("/params/input/1"),
+            Some(
+                &json!({"type": "localImage", "path": worktree.join("shot.png").to_string_lossy()})
+            ),
+            "--image rides the seed turn, resolved against the cwd: {turn}"
+        );
 
         // The row keeps the raw tokens so startup recovery re-parses them.
         let registry = load_registry_offloaded(home.registry_json())
@@ -666,6 +720,7 @@ async fn codex_thread_spawn_carries_harness_args_config_add_dir_and_effort() {
                     "sandbox_workspace_write.network_access=true".to_string(),
                     "--add-dir".to_string(),
                     "/tmp/x".to_string(),
+                    "--image=shot.png".to_string(),
                 ][..]
             ),
             "the row stores the fenced tokens verbatim"
@@ -913,5 +968,46 @@ async fn codex_thread_lane_refuses_a_live_holder_before_the_driver_starts() {
     );
     worker.kill().unwrap();
     worker.wait().unwrap();
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forced_codex_stop_preserves_a_recent_typed_turn() {
+    let _guard = crate::path_test_guard();
+    let _daemon =
+        crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior::quick());
+    let home = tmp_home("attended-codex-stop");
+    let entry = thread_entry("attended", AgentStatus::Live, None);
+    let sid = entry.harness_session_id.as_deref().unwrap();
+    let sessions = crate::client_commands::codex_home()
+        .unwrap()
+        .join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join(format!("rollout-{sid}.jsonl")), format!("{}\n{}\n",
+        json!({"type":"session_meta","payload":{"id":sid,"cwd":"/tmp"}}),
+        json!({"type":"response_item","timestamp":chrono::Utc::now().to_rfc3339(),
+            "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"keep working here"}]}})
+    )).unwrap();
+    state::update_registry(&home.registry_json(), |registry| {
+        registry.entries.push(entry)
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    let response = handle_stop(
+        &ctx,
+        &Request::new(2, "agent.stop", json!({"name":"attended","force":true})),
+    )
+    .await;
+    let words = serde_json::to_string(&response).unwrap();
+    assert!(words.contains("typed user turn"), "{words}");
+    assert!(words.contains("--force does not bypass"), "{words}");
+    assert_eq!(
+        state::load_registry(&home.registry_json())
+            .unwrap()
+            .find("attended")
+            .unwrap()
+            .status,
+        AgentStatus::Live
+    );
     std::fs::remove_dir_all(home.root()).ok();
 }

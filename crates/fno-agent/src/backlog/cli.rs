@@ -92,9 +92,10 @@ fn resolve_head(args: &[String]) -> Result<Resolved<'_>, String> {
 }
 
 fn help_text() -> String {
-    let mut out = String::from("fno backlog <group> <action> [args...]\n");
+    let mut out = String::from("Usage: fno backlog <group> <action> [args...]\n");
     out.push_str("       fno backlog <legacy-command> [args...]  (compatibility spelling)\n");
     out.push_str("       --tracker-backend <graph|github|linear>  select the tracker backend for this invocation\n\n");
+    out.push_str("Commands:\n");
     for g in GROUPS {
         out.push_str(&format!(
             "  {:<8} {:<32} {}\n",
@@ -151,6 +152,22 @@ pub fn run(args: &[String]) -> i32 {
         println!("{}", help_text());
         return 0;
     }
+    if let [name, flag] = args.as_slice() {
+        if matches!(flag.as_str(), "--help" | "-h") {
+            if let Some(group) = GROUPS.iter().find(|group| {
+                group.name == name.as_str() && commands::from_legacy(group.name).is_none()
+            }) {
+                println!(
+                    "Usage: fno backlog {} <command> [args]\n\n{}\n\nCommands:",
+                    group.name, group.purpose
+                );
+                for (action, _) in group.actions {
+                    println!("  {action}  fno backlog {} {action}", group.name);
+                }
+                return 0;
+            }
+        }
+    }
     // A leading option is the backlog app's own flag (`fno backlog --json
     // decompose ...`): the one app flag rides to the command's own tail.
     if is_app_option_head(args) {
@@ -174,6 +191,22 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if matches!(resolved.tail, [flag] if flag == "--help" || flag == "-h") {
+        let usage = match resolved.legacy {
+            "comment" => Some("fno backlog note comment <id> [text] [--list]"),
+            "relatedness" => Some("fno backlog link relatedness <build|get> [options]"),
+            "epic" => Some("fno backlog link epic status <epic> [--json] [--verify-merges]"),
+            "audience-backfill" => {
+                Some("fno backlog triage audience-backfill [--apply] [--persona-retired <slug>]")
+            }
+            "decide-reindex" => Some("fno backlog admin decide-reindex"),
+            _ => None,
+        };
+        if let Some(usage) = usage {
+            println!("Usage: {usage}");
+            return 0;
+        }
+    }
     // The ported tracker-owned commands own graph state: under an external
     // backend they refuse before any read or write. Help still answers.
     if matches!(

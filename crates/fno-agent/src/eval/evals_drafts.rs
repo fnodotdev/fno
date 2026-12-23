@@ -261,14 +261,17 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "evals_drafts", DAILY);
         let Some(state) = home.root().parent().map(Path::to_path_buf) else {
             return;
         };
         let journal = state.join("events.jsonl");
         let dir = drafts_dir(&state);
         match pass(&journal, &dir, SystemTime::now()) {
-            Ok(_) => crate::golden_drafter::daily(&dir),
+            Ok(_) => match crate::evals::daemon_repo_root() {
+                Ok(repo) => crate::golden_drafter::daily(&dir, &repo),
+                Err(error) => eprintln!("golden drafts: {error}"),
+            },
             Err(e) => eprintln!("golden drafts: {e}"),
         }
     });

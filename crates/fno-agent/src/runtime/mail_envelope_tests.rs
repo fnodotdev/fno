@@ -169,6 +169,21 @@ fn envelopes_render_the_header_line_over_the_body() {
     )
     .unwrap();
     assert!(renamed.contains("@renamed-folio"), "{renamed}");
+    std::fs::write(
+        tmp.path().join("wake_names.json"),
+        json!([{"session_id":"retired-session", "name":"retired-worker"}]).to_string(),
+    )
+    .unwrap();
+    let retired = render_at(
+        &json!({"mode":"wrap", "body":"hello", "from":"retired-id",
+            "from_session":"retired-session", "id":"msg-10"}),
+        &path,
+    )
+    .unwrap();
+    assert!(
+        retired.starts_with("`@retired-worker · msg-10`"),
+        "{retired}"
+    );
 }
 
 #[test]

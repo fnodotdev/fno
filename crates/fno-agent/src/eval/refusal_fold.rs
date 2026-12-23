@@ -262,6 +262,9 @@ fn file_nodes(
             "--details",
             &details,
         ])
+        .args(crate::backlog::create_cli::machine_filing_args(
+            "Repair repeated filing refusals",
+        ))
         .stdin(Stdio::null());
         let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
             .map_err(|e| format!("refusal fold idea {key}: {e}"))?;
@@ -364,7 +367,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "refusal_fold", DAILY);
         let Some(state) = home.root().parent().map(Path::to_path_buf) else {
             return;
         };

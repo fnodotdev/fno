@@ -17,7 +17,7 @@ Use Muse for one-shot work today:
 fno agent spawn -H muse --as headless --name once "Summarize the open PRs."
 ```
 
-This runs one turn of `muse exec --json` and ends. Without `--as headless`, the command refuses: `the muse thread lane is not seatable; add --as headless`. Fno has a host for Muse threads, but the capability table marks it `capable`, and only a `native` harness can start a thread. Muse has no pane. [The Muse launch guide](harnesses/launch/launch-muse.md) covers the sandbox and the known refusals.
+This runs one turn of `muse exec --json` and ends. Use `--as thread` for a persistent session. A spawn without `--as` refuses, and Muse has no pane. [The Muse launch guide](harnesses/launch/launch-muse.md) covers the sandbox and the known refusals.
 
 Before calling a newly declared lane supported, run `fno doctor harness <name> --live`. The probe reads eight behaviors on the real lane: SPAWN, IDENTITY, CLAIM, MAIL BOTH WAYS, VIEW, SURVIVE, ROW MATCHES, and MANIFEST PINNED. The capability table is input only to ROW MATCHES. It is evidence for no other line. Without `--live`, the probe prints all eight markers and its no-spawn argv.
 
@@ -236,7 +236,7 @@ You rarely type these by hand - hooks and drivers do - but they live under `fno 
 | `drive` | `fno mux pane send <pane> --raw ...`, or type into the pane in `fno mux`. `--raw` sends keystrokes verbatim; without it the payload is wrapped in an `<fno_mail>` envelope. `--text` fills the composer without submitting - see [Submitting a pane send](#submitting-a-pane-send). |
 | `host` | `fno agent spawn --name <n> --as pane`. |
 | `promote` | Same - the mux hosts agent panes now. |
-| `send` / `inbox` / `ack` | The `fno agent mail` namespace (`fno agent mail send`, `fno agent mail inbox`, ...). |
+| `send` / `inbox` / `ack` | The `fno agent mail` namespace (`fno agent mail send`, `fno agent mail unread`, ...). |
 
 Retired commands print these pointers and exit non-zero, so scripts fail loud rather than silently succeeding.
 
