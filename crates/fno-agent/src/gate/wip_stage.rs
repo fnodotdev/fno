@@ -126,12 +126,12 @@ fn new_files(top: &Path, listing: &[u8], staged: bool) -> Vec<NewFile> {
         .collect()
 }
 
-/// Run a git verb on paths given in a file: thousands of names do not fit in
+/// Run a git command on paths given in a file: thousands of names do not fit in
 /// an argument list, and a name with `*` in it is not a pattern.
 fn on_paths<'a>(
     top: &Path,
     index: Option<&Path>,
-    verb: &[&str],
+    command: &[&str],
     files: impl Iterator<Item = &'a NewFile>,
 ) -> Option<()> {
     let mut names: Vec<u8> = Vec::new();
@@ -146,7 +146,7 @@ fn on_paths<'a>(
     list.write_all(&names).ok()?;
     let from = format!("--pathspec-from-file={}", list.path().display());
     let mut args = vec!["--literal-pathspecs"];
-    args.extend(verb);
+    args.extend(command);
     args.extend([from.as_str(), "--pathspec-file-nul"]);
     git(top, index, &args).map(|_| ())
 }
