@@ -7,6 +7,22 @@ the source file stays under its line budget. Each section is the full
 contract of one helper; the code carries a one-line summary and points
 here. Internal tracker ids from the original comments are dropped.
 
+## What one write reads
+
+`fno backlog update` reads the rows its change can move, not the whole graph. The code is `crates/fno-agent/src/backlog/write_scope.rs`.
+
+- **Rows that can change:** the node, the rows the call names, and the rows the node blocks. The ancestors of each count too. So does each open row with a plan under them, at any depth, and the rows between. A parent takes its status from its children.
+- **Rows read as context:** the other children and the blockers of those rows. They feed the rollup and the readiness overlay. A context row never changes.
+- **Plans opened:** only for a row that can change. If a completion, deferral, lock, open execute row or PR outranks the plan, it stays closed.
+- **At the commit:** every row read must hold its version, and each parent must hold the same children. If one moved, the same small read runs again.
+- **The whole graph still answers** a call that the small set refuses. It also answers a token that is not an exact id or a display number.
+
+A plan can change with no graph write. Three things cover that:
+
+- A picker opens the plan of a row it is about to offer. The pickers are `select`, `undispatched`, `pick`, `next` and the lead check-in.
+- `fno do plan stamp`, `graduate` and `reconcile-status` store the status of the nodes bound to the plans they changed.
+- A full `fno backlog reconcile` stores the status of every other row whose plan moved.
+
 ## _has_unmerged_open_pr
 
 True when a node already carries a PR but is not yet closed (done) - i.e. work is in flight / in review, so it must NOT be re-selected for dispatch .

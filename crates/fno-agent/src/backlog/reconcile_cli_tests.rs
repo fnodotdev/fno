@@ -701,3 +701,24 @@ fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
         "a foreign PR never stamps"
     );
 }
+
+#[test]
+fn the_sweep_stores_a_status_its_plan_outran() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join("plan.md");
+    std::fs::write(&plan, "---\nstatus: ready\n---\n").unwrap();
+    let graph = dir.path().join("graph.json");
+    let row = json!({
+        "id": "x-0001", "slug": "one", "title": "One", "status": "design",
+        "type": "feature", "priority": "p2",
+        "plan_path": plan.display().to_string(),
+    });
+    crate::graph_store::seed_rows(&graph, &[row]).unwrap();
+    let read = || crate::graph_store::read_rows(&graph).unwrap();
+    let drift = status_drift(&read());
+    let named = ["x-0001", "design", "ready"].map(str::to_string);
+    assert_eq!(drift, vec![<(String, String, String)>::from(named)]);
+    let repaired = write_status_drift(&graph, &drift, &mut Vec::new());
+    assert!(repaired.contains("x-0001"));
+    assert!(status_drift(&read()).is_empty());
+}

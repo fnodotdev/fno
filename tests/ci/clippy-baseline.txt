@@ -817,7 +817,7 @@ crates/fno-agent/src/backlog/graph_store.rs	clippy::let_underscore_must_use	let 
 crates/fno-agent/src/backlog/graph_store.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(old);
 crates/fno-agent/src/backlog/graph_store.rs	clippy::too_many_lines	fn apply_defaults_inner(entries: &mut Vec<Value>, keep_malformed: bool, readiness_overlay: bool) {
 crates/fno-agent/src/backlog/graph_store.rs	clippy::too_many_lines	fn prepare_mutate(
-crates/fno-agent/src/backlog/graph_store.rs	clippy::too_many_lines	pub fn recompute_statuses_with_plan_rungs(
+crates/fno-agent/src/backlog/graph_store.rs	clippy::too_many_lines	pub(crate) fn recompute_statuses_within(
 crates/fno-agent/src/backlog/graph_store.rs	clippy::too_many_lines	pub fn settle_blocked_by_edges(
 crates/fno-agent/src/backlog/graph_store.rs	clippy::unwrap_used	e.as_object_mut()
 crates/fno-agent/src/backlog/graph_store.rs	clippy::unwrap_used	e.as_object_mut().unwrap().insert(
@@ -1236,7 +1236,7 @@ crates/fno-agent/src/backlog/patch.rs	clippy::indexing_slicing	let why = holding
 crates/fno-agent/src/backlog/patch.rs	clippy::indexing_slicing	match flat[i].as_str() {
 crates/fno-agent/src/backlog/patch.rs	clippy::indexing_slicing	return Ok(id_hits[0]);
 crates/fno-agent/src/backlog/patch.rs	clippy::indexing_slicing	stamp_deferred(&mut rows[idx], &id, &mut changes)?;
-crates/fno-agent/src/backlog/patch.rs	clippy::too_many_lines	fn plan(mut rows: Vec<Value>, req: &PatchRequest) -> Result<Planned, PatchRefusal> {
+crates/fno-agent/src/backlog/patch.rs	clippy::too_many_lines	fn plan(
 crates/fno-agent/src/backlog/patch.rs	clippy::unwrap_used	let obj = entries[idx].as_object_mut().unwrap();
 crates/fno-agent/src/backlog/patch.rs	clippy::unwrap_used	let obj = entry.as_object_mut().unwrap();
 crates/fno-agent/src/backlog/patch.rs	clippy::unwrap_used	let obj = rows[idx].as_object_mut().unwrap();
