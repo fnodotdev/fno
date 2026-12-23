@@ -370,7 +370,7 @@ struct ReviewSubject {
     #[serde(default)]
     verdict: Option<String>,
     #[serde(default)]
-    findings: Value,
+    findings: Option<Value>,
     #[serde(default)]
     finding_id: Option<String>,
     #[serde(default)]
@@ -409,7 +409,7 @@ impl ReviewEnvelope {
                     head: row.head_sha?.to_string(),
                     reviewer: self.data.reviewer.clone()?,
                     passed: self.data.verdict.as_deref() == Some("pass"),
-                    findings: self.data.findings.clone(),
+                    findings: self.data.findings.clone().unwrap_or(Value::Null),
                 })
             }
             ReviewKind::FindingResolve => Some(Ask::Resolve {
