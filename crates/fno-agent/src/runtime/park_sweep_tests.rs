@@ -146,12 +146,14 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     std::env::set_var("FNO_CLAIMS_ROOT", &claims_root);
     let home = AgentsHome::at(td.path().join("agents"));
     home.ensure_root().unwrap();
-    let mut entry = crate::state::RegistryEntry::default();
-    entry.name = "t-worker".into();
-    entry.harness = Some("claude".into());
-    entry.harness_session_id = Some("s-worker".into());
     let mut registry = crate::state::Registry::default();
-    registry.entries.push(entry);
+    for sid in ["s-worker", "s-finished"] {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = format!("t-{sid}");
+        entry.harness = Some("claude".into());
+        entry.harness_session_id = Some(sid.into());
+        registry.entries.push(entry);
+    }
     crate::registry_store::seed_raw(
         &home.registry_json(),
         serde_json::to_vec(&registry).unwrap(),
@@ -168,14 +170,33 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
         writeln!(file, "{row}").unwrap();
     };
     let global = crate::daemon::global_events_path(&home);
+    // The parks' project keeps its graph beside this test, and x-2 is done.
+    std::fs::create_dir_all(td.path().join(".fno")).unwrap();
+    std::fs::write(
+        td.path().join(".fno/config.toml"),
+        format!("state_dir = \"{}\"\n", td.path().join("state").display()),
+    )
+    .unwrap();
+    let graph = crate::graph_get::graph_path_for(td.path());
+    std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            json!({"id": "x-2", "slug": "shipped", "title": "shipped", "type": "feature",
+            "priority": "p2", "status": "done"}),
+        ],
+    )
+    .unwrap();
     // Parked for more than a day, the window the watch readers stop at.
-    stage(
-        &global,
-        json!({"ts": at(30), "type": GATE_EVENT, "source": "hook", "data": {
-            "session_id": "run-1", "harness_session_id": "s-worker", "gate": "person_park",
-            "held": ["D3990"], "node": "x-1", "pr": 428, "branch": "feature/x",
-            "cwd": td.path(), "lead_session": null}}),
-    );
+    for (run, sid, node) in [("run-1", "s-worker", "x-1"), ("run-2", "s-finished", "x-2")] {
+        stage(
+            &global,
+            json!({"ts": at(30), "type": GATE_EVENT, "source": "hook", "data": {
+                "session_id": run, "harness_session_id": sid, "gate": "person_park",
+                "held": ["D3990"], "node": node, "pr": 428, "branch": "feature/x",
+                "cwd": td.path(), "lead_session": null}}),
+        );
+    }
     let questions = crate::provider_cap::questions_path(&home);
     stage(
         &questions,
@@ -190,7 +211,7 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     };
     let now_ms = now.timestamp_millis() + 1_000;
     run_pass_with(&home, now_ms, &mut runner).unwrap();
-    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 1);
+    assert_eq!(current_parks(&home, now_ms).unwrap().len(), 2);
     stage(
         &questions,
         json!({"ts": at(1), "type": CLOSED_EVENT, "source": "target", "data": {
@@ -199,6 +220,8 @@ fn replay_the_answer_to_another_sessions_question_wakes_the_parked_worker() {
     );
     run_pass_with(&home, now_ms, &mut runner).unwrap();
     run_pass_with(&home, now_ms, &mut runner).unwrap();
+    assert!(crate::gate::loopcheck::node_is_done(td.path(), "x-2"));
+    // The session on the done node gets nothing.
     assert_eq!(mails.len(), 1, "one wake for one answer: {mails:?}");
     assert_eq!(mails[0].0, "s-worker");
     assert!(mails[0].1.contains("Approve, merge and deploy."));
@@ -364,10 +387,17 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
         .any(|(_, text)| text.contains("take x-9 next") && text.contains("approves nothing")));
     // The twin's answer is the copy's answer.
     stage(&index, close("q-1", json!({"answer": "Use the blue one"})));
+    let why = "withdrawn by lead c94993f1: PR 1606 was merged";
+    stage(&index, close("q-3", json!({"reason": why})));
     let records = Records::read(&home, &current_parks(&home, now_ms).unwrap(), now_ms).unwrap();
     let text = records.answered("q-2", "x-1").unwrap().text;
     assert!(
         text.contains("duplicate of") && text.contains("Use the blue one"),
         "{text}"
     );
+    // A withdrawal carries the closer's reason to the parked session.
+    for over in [records.answered("q-3", "x-1"), records.lead_reply("q-3")] {
+        let text = over.unwrap().text;
+        assert!(text.contains(why), "{text}");
+    }
 }

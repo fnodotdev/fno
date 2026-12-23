@@ -316,8 +316,20 @@ fn two_beats_missed(park: &Park, facts: &Facts, now_ms: i64) -> bool {
 struct Close {
     /// Empty for a withdrawal.
     answer: String,
+    /// Why it closed with no answer, in the closer's words.
+    reason: String,
     duplicate_of: Option<String>,
     at_ms: i64,
+}
+
+impl Close {
+    /// `with no <what>`, then the closer's reason when it gave one.
+    fn with_no(&self, what: &str) -> String {
+        match self.reason.trim().trim_end_matches('.') {
+            "" => format!("with no {what}"),
+            reason => format!("with no {what}: {reason}"),
+        }
+    }
 }
 
 /// The stores the parks are compared with, read once per pass.
@@ -361,6 +373,7 @@ impl Records {
                 CLOSED_EVENT => {
                     records.closed.entry(id).or_insert(Close {
                         answer: row.data.answer.unwrap_or_default(),
+                        reason: row.data.reason.unwrap_or_default(),
                         duplicate_of: row.data.duplicate_of,
                         at_ms: ts_ms,
                     });
@@ -432,11 +445,13 @@ impl Records {
                     format!("{shown} is answered: {answer}\nAct on it and continue {node}.")
                 }
                 (true, true) => format!(
-                    "{shown} was withdrawn with no answer. Ask again if you still need one."
+                    "{shown} closed {}. Ask again if you still need one.",
+                    close.with_no("answer")
                 ),
-                (true, false) => {
-                    format!("{shown} was withdrawn with no answer. Continue {node}, or ask again.")
-                }
+                (true, false) => format!(
+                    "{shown} closed {}. Continue {node}, or ask again.",
+                    close.with_no("answer")
+                ),
             },
             at_ms: Some(close.at_ms),
         })
@@ -450,8 +465,9 @@ impl Records {
         Some(Over {
             text: if answer.is_empty() {
                 format!(
-                    "Your lead closed {shown}, the blocker raised about your wait, with no \
-                     reply. Ask your lead for your next order."
+                    "Your lead closed {shown}, the blocker raised about your wait, {}. Ask \
+                     your lead for your next order.",
+                    close.with_no("reply")
                 )
             } else {
                 format!(
@@ -622,8 +638,9 @@ fn run_pass_with(
             Seat::NoRow if records.raises.contains_key(&park.event_id) => Step::Hold,
             Seat::NoRow => Step::NoRow,
         };
-        // A finished node needs nobody, so nothing is raised about it.
-        if matches!(next, Step::Raise | Step::Unanswered | Step::NoRow)
+        // A finished node needs nobody, so its session gets no wake and
+        // nothing is raised about it.
+        if next != Step::Hold
             && crate::gate::loopcheck::node_is_done(Path::new(&park.cwd), &park.node)
         {
             settle(&park.event_id);
