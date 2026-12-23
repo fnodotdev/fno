@@ -248,7 +248,17 @@ mod detail_tests {
         );
         let tokens = serde_json::json!({"tokens": {"input": 10}, "cost_usd": 0.5});
         apply_tokens(&mut d, &tokens);
-        assert_eq!(d.values[4..], ["10", "$0.5000"]);
+        assert_eq!(
+            d.values,
+            [
+                "fno-1",
+                "abcdef0123456789",
+                "abcdef01",
+                "claude",
+                "10",
+                "$0.5000"
+            ]
+        );
         assert_eq!(d.popup.targets().len(), d.values.len());
         for _ in 0..d.values.len() {
             d.on_key(ModalKey::Down, term);
