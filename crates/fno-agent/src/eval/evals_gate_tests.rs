@@ -390,6 +390,27 @@ fn a_crate_head_runs_only_the_tasks_covering_it_and_an_uncovered_one_posts_nothi
         let posts = w.posts.borrow();
         assert_eq!(posts.len(), posted, "{files}: {posts:?}");
     }
+
+    // The live bank keeps to it too: the gate selects by tag and by `covers:`,
+    // so no task it can reach may need a compile on the daemon's machine.
+    let bank = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/bank");
+    let tasks = crate::evals::bank::discover_bank(&bank).unwrap();
+    let reached: Vec<_> = tasks
+        .iter()
+        .filter(|t| {
+            !t.covers.is_empty()
+                || t.tags
+                    .iter()
+                    .any(|tag| [GATE_TAG, GOLDEN_TAG, LEAD_TAG].contains(&tag.as_str()))
+        })
+        .collect();
+    assert!(!reached.is_empty(), "the live bank holds gate tasks");
+    let building: Vec<&str> = reached
+        .iter()
+        .filter(|t| needs_build(t))
+        .map(|t| t.id.as_str())
+        .collect();
+    assert!(building.is_empty(), "move to a CI test: {building:?}");
 }
 
 #[test]
@@ -552,30 +573,6 @@ fn a_failed_head_slot_is_tried_once_an_hour_and_heads_still_grade() {
     let launched = w.spawns.borrow()[3].join(" ");
     assert!(launched.contains("--bank"), "{launched}");
     assert!(open_keys(&store).is_empty(), "the notice closes");
-}
-
-/// The gate selects by tag and by `covers:`, so no task it can reach in the
-/// live bank may need a compile on the daemon's machine.
-#[test]
-fn no_live_task_the_gate_can_run_needs_a_build() {
-    let bank = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/bank");
-    let tasks = crate::evals::bank::discover_bank(&bank).unwrap();
-    let reached: Vec<_> = tasks
-        .iter()
-        .filter(|t| {
-            !t.covers.is_empty()
-                || t.tags
-                    .iter()
-                    .any(|tag| [GATE_TAG, GOLDEN_TAG, LEAD_TAG].contains(&tag.as_str()))
-        })
-        .collect();
-    assert!(!reached.is_empty(), "the live bank holds gate tasks");
-    let building: Vec<&str> = reached
-        .iter()
-        .filter(|t| needs_build(t))
-        .map(|t| t.id.as_str())
-        .collect();
-    assert!(building.is_empty(), "move to a CI test: {building:?}");
 }
 
 #[test]
