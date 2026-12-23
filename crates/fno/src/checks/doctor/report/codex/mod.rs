@@ -60,8 +60,9 @@ pub(crate) fn codex_app_server_report() -> Value {
     });
     if present {
         let login = fno_agent::codex_daemon_login::login();
-        if let Some(line) = fno_agent::codex_daemon_login::report(&login) {
-            row["login_lost"] = json!(line);
+        let lost = fno_agent::codex_daemon_login::report(&login);
+        if let (Some(line), Some(map)) = (lost, row.as_object_mut()) {
+            map.insert("login_lost".into(), json!(line));
         }
         if let Some(identity) =
             daemon_identity_at(&codex_home().join("app-server-daemon/daemon.pid"))
