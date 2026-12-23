@@ -20,11 +20,13 @@ pub(crate) fn harness_surface_report() -> Value {
     if dual {
         report["codex_hooks_dual"] = Value::Bool(true);
     }
-    if foreign.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-        report["codex_hooks_foreign_json"] = foreign;
-    }
-    if let Some(trust) = trust {
-        report["codex_plugin_hooks"] = trust;
+    if let Some(rows) = report.as_object_mut() {
+        if foreign.as_array().is_some_and(|a| !a.is_empty()) {
+            rows.insert("codex_hooks_foreign_json".into(), foreign);
+        }
+        if let Some(trust) = trust {
+            rows.insert("codex_plugin_hooks".into(), trust);
+        }
     }
     report["codex_app_server"] = super::codex_app_server_report();
     if which("codex").is_some() {

@@ -13318,7 +13318,6 @@ crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	let pres
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_app_server"] = super::codex_app_server_report();
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_context_window"] = super::codex_context_window_report(Some(present));
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_hooks_dual"] = Value::Bool(true);
-crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_hooks_foreign_json"] = dual.1;
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["codex_plugin"] = super::codex::codex_plugin_report();
 crates/fno/src/checks/doctor/report/surface.rs	clippy::indexing_slicing	report["opencode_doctor_lines"] = lines;
 crates/fno/src/checks/doctor_cost.rs	clippy::indexing_slicing	.then(|| args[2..].to_vec())
