@@ -38,6 +38,8 @@ pub(super) fn remote_root(window: &mut Window, cx: &mut Context<Root>) -> Root {
 
 #[gpui::test]
 fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
+    // Returning to This Mac starts the real HQ poll thread.
+    cx.executor().allow_parking();
     let (client, mut server) = UnixStream::pair().unwrap();
     server
         .set_read_timeout(Some(Duration::from_millis(50)))
