@@ -740,3 +740,30 @@ fn path_winner_outside_the_deploy_reach_refuses_and_reached_admits() {
     ];
     assert!(unreached_path_winner(winner, install, &reached).is_none());
 }
+
+#[test]
+fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let verdict_after = |restart: &str, limit: Duration| {
+        let bin = dir.path().join("fno-agent");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in\nrestart) {restart} ;;\nversion) echo '{{\"git_rev\":\"abc123\"}}' ;;\nstatus) echo '{{\"daemon\":{{\"pid\":7}},\"drift\":\"fresh\"}}' ;;\nesac\n"
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = ["restart".to_string(), "--if-drifted".to_string()];
+        daemon_verdict(&bin, restart_failure(&bin, &args, limit).as_ref())
+    };
+    let ample = Duration::from_secs(60);
+
+    let line = verdict_after("exec sleep 30", Duration::from_millis(300)).unwrap_err();
+    assert!(line.contains("timed out"), "{line}");
+    assert!(line.contains("run `fno restart`"), "{line}");
+
+    let line = verdict_after("echo 'a keeper is busy' >&2; exit 1", ample).unwrap();
+    assert!(line.contains("exited 1: a keeper is busy"), "{line}");
+
+    let line = verdict_after("exit 0", ample).unwrap();
+    assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
+}

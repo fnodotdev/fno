@@ -11,6 +11,12 @@ use crate::drift::DriftState;
 use crate::paths::AgentsHome;
 use crate::AgentStatus;
 
+/// How long an installer waits for one `restart` child: two minutes for the
+/// other legs, plus the Codex swap. The gated forms reach the swap too, and a
+/// shorter wait kills it halfway.
+pub const RESTART_LIMIT: std::time::Duration =
+    std::time::Duration::from_secs(120 + crate::codex_daemon_upgrade::SWAP_LIMIT_SECS);
+
 /// One live thread row, read from the registry before and after the daemon
 /// swap: the preserved/lost comparison keys on the FULL harness session id,
 /// never the name (a row that comes back under the same name with a

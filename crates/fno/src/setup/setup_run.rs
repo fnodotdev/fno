@@ -1064,9 +1064,7 @@ fn step_daemon(rep: &mut Report) {
         "restart",
         "--if-down",
     ];
-    // 60s: the ensure budget (10s worst case) plus the quiet fleet tail a
-    // fresh machine no-ops through.
-    match crate::setup_detect::bounded_for(&argv, std::time::Duration::from_secs(60)) {
+    match crate::setup_detect::bounded_for(&argv, fno_agent::restart_run::RESTART_LIMIT) {
         Ok(_) => rep.done.push("daemon: fno-agent daemon serving".into()),
         Err(restart_err) => {
             // A nonzero restart folds every fleet leg into one exit: a
