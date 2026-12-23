@@ -473,10 +473,34 @@ fn a_hold_declared_on_an_ancestor_survives_the_narrowed_read() {
                 json!({"parent": "x-00aa", "pr_number": 9,
                        "pr_url": "https://github.com/o/r/pull/9"}),
             ),
+            node(
+                "x-00cc",
+                json!({"status": "done", "tags": ["main-repair"],
+                       "completed_at": "2026-10-01T00:00:00+00:00"}),
+            ),
+            // No title: the typed table cannot hold it, so it is kept raw.
+            json!({"id": "x-00dd", "cwd": "/repo", "project": "fno", "status": "done"}),
         ],
     )
     .unwrap();
+    let links = |id: &str| crate::backlog::node_pr_links(&graph, id).unwrap();
+    let url = "https://github.com/o/r/pull/9".to_string();
+    assert_eq!(links("x-00bb"), Some(vec![(9, Some(url))]));
+    assert_eq!(links("x-00cc"), Some(Vec::new()));
+    assert_eq!(links("x-00ee"), None);
+    let whole = crate::gc_sweep::graph_snapshot::whole_reads();
     let light = crate::authorized_merge::node_projection(&graph).unwrap();
+    assert_eq!(
+        crate::gc_sweep::graph_snapshot::whole_reads(),
+        whole,
+        "the binding fields never load node bodies"
+    );
+    let fields = ["id", "cwd", "project", "tags", "status"].map(str::to_string);
+    let mut full = crate::graph_store::read_rows(&graph).unwrap();
+    for row in &mut full {
+        crate::backlog::keep_fields(row, &fields);
+    }
+    assert_eq!(*light, full, "the light read answers what the full rows do");
     let out = dispatch_hold_narrowed(Path::new("/repo"), &facts(9), &graph, &light, false);
     assert!(
         matches!(&out, ProbeOutcome::Refused(why) if why.contains("dispatch-hold:x-00aa")),

@@ -548,7 +548,7 @@ fn uncovered_row_overtaken(data: &Value, row_ts: &str, inputs: &ReviewInputs, he
     let row_at = crate::event_store::parse_rfc3339_ms(row_ts);
     let later = |journal: &Path, repo_scope: Option<&str>| -> bool {
         let text = crate::event_store::journal_text(journal, &["review_attestation"]);
-        for line in text.lines() {
+        for line in text.lines().filter(|line| line.contains(head)) {
             let Ok(ev) = serde_json::from_str::<Value>(line) else {
                 continue;
             };

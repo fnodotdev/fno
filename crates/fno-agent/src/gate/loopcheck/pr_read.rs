@@ -360,7 +360,16 @@ fn repo_slug_from_row_url(url: Option<&str>) -> Option<String> {
 /// node's only numbered row is its fno-web docs PR.
 pub(crate) fn session_node_pr_repo(cwd: &Path, pr: u64) -> Option<String> {
     let node_id = session_node_id(cwd)?;
-    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    let graph = crate::graph_get::graph_path_for(cwd);
+    if let Ok(Some(links)) = crate::backlog::node_pr_links(&graph, &node_id) {
+        let rows: Vec<_> = links
+            .iter()
+            .map(|(number, url)| (*number, None, false, url.as_deref()))
+            .collect();
+        return pr_repo_from_rows(&rows, pr);
+    }
+    // A slug, or a node the typed table does not hold.
+    let store = crate::backlog::api::Store::new(&graph);
     let node = match crate::backlog::api::node(&store, &node_id) {
         Ok(Some(n)) => n,
         _ => return None,

@@ -569,8 +569,49 @@ pub fn default_store_live() -> Result<Index, String> {
 /// keeps: the same rows survive, but the pass loads only this subject's
 /// nodes instead of every node a decision names. A per-tick caller (the PR
 /// wait's cache key) would otherwise hold a few hundred MB per read.
+///
+/// Most subjects have no ruling, and a store that never names one answers
+/// without parsing a row. That answer counts no damaged lines.
 pub fn default_store_live_for_subject(subject: &str) -> Option<Index> {
-    live_where(|s| s == subject)
+    let graph = crate::graph_get::default_graph_path();
+    let jsonl = default_state_path("decisions.jsonl");
+    if store_names(&graph, &jsonl, subject) == Some(false) {
+        return Some(Index {
+            rows: Vec::new(),
+            damaged: 0,
+        });
+    }
+    live_where(&graph, &jsonl, |s| s == subject)
+}
+
+/// Whether the text of either store leg holds `subject`. None when the text
+/// cannot settle it: a leg is unreadable, both are absent, or JSON would
+/// escape the subject.
+fn store_names(graph: &Path, jsonl: &Path, subject: &str) -> Option<bool> {
+    let plain = |byte: u8| byte.is_ascii_graphic() && byte != b'"' && byte != b'\\';
+    if subject.is_empty() || !subject.bytes().all(plain) {
+        return None;
+    }
+    let db = crate::backlog::database_path(graph).exists();
+    let journal = jsonl.exists() || crate::event_store::store_path(jsonl).exists();
+    if !db && !journal {
+        return None;
+    }
+    if db
+        && crate::backlog::decisions::any_names(
+            &crate::backlog::read_connection(graph).ok()?,
+            subject,
+        )
+        .ok()?
+    {
+        return Some(true);
+    }
+    if !journal {
+        return Some(false);
+    }
+    crate::event_store::journal_text_checked(jsonl, &crate::event_store::EventQuery::of_types(&[]))
+        .ok()
+        .map(|text| text.contains(subject))
 }
 
 /// What the store says at a few subjects, compared case-insensitively. A
@@ -597,16 +638,15 @@ pub(crate) fn rows_at(rows: Vec<Value>, damaged: usize, subjects: &[&str]) -> Su
     SubjectRows { live, retractions }
 }
 
-fn live_where(keep: impl Fn(&str) -> bool) -> Option<Index> {
-    let graph = crate::graph_get::default_graph_path();
-    let (rows, damaged) = read_store_rows(&graph, &default_state_path("decisions.jsonl")).ok()?;
+fn live_where(graph: &Path, jsonl: &Path, keep: impl Fn(&str) -> bool) -> Option<Index> {
+    let (rows, damaged) = read_store_rows(graph, jsonl).ok()?;
     let mut index = derive_rows(rows, damaged);
     index.rows.retain(|row| {
         row.get("subject")
             .and_then(Value::as_str)
             .is_some_and(&keep)
     });
-    drop_expired(&mut index, &graph);
+    drop_expired(&mut index, graph);
     Some(index)
 }
 
@@ -1323,6 +1363,18 @@ mod tests {
             .filter_map(|r| r.get("decision_id").and_then(Value::as_str))
             .collect();
         assert_eq!(ids, vec!["d-aaaa0001", "d-bbbb0002", "d-ffff0006"]);
+        let graph = dir.path().join("graph.json");
+        assert_eq!(store_names(&graph, &path, "topic-a"), Some(true));
+        assert_eq!(store_names(&graph, &path, "topic-z"), Some(false));
+        assert_eq!(store_names(&graph, &path, "topic \"a\""), None);
+        assert_eq!(
+            store_names(&graph, &dir.path().join("none.jsonl"), "topic-a"),
+            None,
+            "a missing store is never read as no ruling"
+        );
+        crate::graph_store::seed_rows(&graph, &[]).expect("seeds the db leg");
+        assert_eq!(store_names(&graph, &path, "topic-a"), Some(true));
+        assert_eq!(store_names(&graph, &path, "topic-z"), Some(false));
     }
 
     #[test]

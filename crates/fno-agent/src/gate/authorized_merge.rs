@@ -3351,11 +3351,7 @@ pub(crate) fn pr_bound_entry(cwd: &Path, pr: u64) -> Option<Value> {
 /// owns the id universe. `None` when any leg errors, the same answer the
 /// whole-graph read gave an unreadable graph.
 fn pr_bound_rows(graph_path: &Path, pr: u64) -> Option<Vec<Value>> {
-    let mut ids: Vec<String> = crate::backlog::read_pr_entries(graph_path, Some(pr as i64))
-        .ok()?
-        .iter()
-        .filter_map(|row| RowFacts::id_of(row).map(str::to_string))
-        .collect();
+    let mut ids = crate::backlog::read_pr_entry_ids(graph_path, pr as i64).ok()?;
     ids.extend(crate::graph_store::read_pr_bound_candidate_ids(graph_path, pr).ok()?);
     ids.sort();
     ids.dedup();
@@ -3550,30 +3546,17 @@ fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>
     Some(entries)
 }
 
-/// The projection borrows the shared source. Exact callers require a full
-/// token match; advisory callers reuse its bounded-age rows.
+/// Exact callers get the store's current rows; advisory callers can get rows
+/// of a bounded age.
 pub(crate) fn node_projection(
     graph_path: &Path,
 ) -> Result<std::sync::Arc<Vec<Value>>, crate::graph_store::StoreError> {
-    let fields = ["id", "cwd", "project", "tags", "status"];
-    let rows = crate::gc_sweep::graph_snapshot::working_rows(graph_path).map_err(|error| {
-        crate::graph_store::StoreError::Unreadable(graph_path.display().to_string(), error.0)
-    })?;
-    Ok(std::sync::Arc::new(
-        rows.iter()
-            .map(|row| {
-                Value::Object(
-                    fields
-                        .iter()
-                        .filter_map(|field| {
-                            row.get(*field)
-                                .map(|value| ((*field).to_string(), value.clone()))
-                        })
-                        .collect(),
-                )
-            })
-            .collect(),
-    ))
+    crate::gc_sweep::graph_snapshot::binding_rows(graph_path).map_err(|error| {
+        crate::graph_store::StoreError::Unreadable(
+            graph_path.display().to_string(),
+            error.to_string(),
+        )
+    })
 }
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests

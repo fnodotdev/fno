@@ -613,7 +613,8 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
+    let tries = busy_tries(&dir, &slug_key, pr, refresh);
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, tries) {
         Ok(MissLock::Acquired(lock)) => Some(lock),
         Ok(MissLock::RefreshUnlocked) => None,
         Ok(MissLock::Unavailable) => {
@@ -657,6 +658,12 @@ enum MissLock {
     Acquired(crate::gh_budget::FileLock),
     RefreshUnlocked,
     Unavailable,
+}
+
+/// One try when a cached row can answer in place of the wait. With no row the
+/// wait can still end in the holder's answer, and `refresh` never takes a row.
+fn busy_tries(dir: &Path, slug_key: &str, pr: u64, refresh: bool) -> Option<u32> {
+    (!refresh && newest_row(dir, slug_key, &pr.to_string()).is_some()).then_some(1)
 }
 
 fn miss_lock(
