@@ -369,6 +369,44 @@ fn parked_block(inp: &Inputs) -> String {
     out
 }
 
+/// The watchdog's part of the status, for stdout and stderr. Empty when it is off.
+fn watchdog_lines(inp: &Inputs) -> (String, String) {
+    let mut out = String::new();
+    let mut err = String::new();
+    if watchdog_armed(&inp.cwd) {
+        let sweep = sweep_staleness(
+            &inp.cwd,
+            inp.now,
+            (2 * inp.cfg.interval_seconds.max(1)) as f64,
+        );
+        let age = match sweep.age_s {
+            Some(age) => format!("{}m", age / 60),
+            None => "?".to_string(),
+        };
+        if sweep.stale {
+            err.push_str(&format!(
+                "FLEET WATCHDOG STALE: last sweep {age} old (interval {}s, source {}). \
+                 A dead cadence reads as a healthy fleet. \
+                 Sweep manually: fno agent watchdog\n",
+                inp.cfg.interval_seconds,
+                sweep.source.as_deref().unwrap_or("none")
+            ));
+        } else {
+            out.push_str(&format!(
+                "Watchdog:     fresh ({age} old, source {})\n",
+                sweep.source.as_deref().unwrap_or_default()
+            ));
+        }
+        let file = crate::state_layout::place(&state_root(&inp.cwd), "watchdog-sweep.json");
+        let last = std::fs::read_to_string(file).unwrap_or_default();
+        out.push_str(&unfinished_line(&last).unwrap_or_default());
+        if crate::watchdog::tick::wake_armed() {
+            out.push_str(&wake_line().unwrap_or_default());
+        }
+    }
+    (out, err)
+}
+
 /// The human readout: stdout text plus the watchdog STALE line, which goes to
 /// stderr the way the Python `typer.echo(..., err=True)` sent it.
 pub(crate) fn render_text(inp: &Inputs, marks: &Marks, verdict: &Verdict) -> (String, String) {
@@ -438,37 +476,9 @@ pub(crate) fn render_text(inp: &Inputs, marks: &Marks, verdict: &Verdict) -> (St
         )),
         None => out.push_str("Merge scan:   (no scan receipt from a merge_scan-capable tick)\n"),
     }
-    if watchdog_armed(&inp.cwd) {
-        let sweep = sweep_staleness(
-            &inp.cwd,
-            inp.now,
-            (2 * inp.cfg.interval_seconds.max(1)) as f64,
-        );
-        let age = match sweep.age_s {
-            Some(age) => format!("{}m", age / 60),
-            None => "?".to_string(),
-        };
-        if sweep.stale {
-            err.push_str(&format!(
-                "FLEET WATCHDOG STALE: last sweep {age} old (interval {}s, source {}). \
-                 A dead cadence reads as a healthy fleet. \
-                 Sweep manually: fno agent watchdog\n",
-                inp.cfg.interval_seconds,
-                sweep.source.as_deref().unwrap_or("none")
-            ));
-        } else {
-            out.push_str(&format!(
-                "Watchdog:     fresh ({age} old, source {})\n",
-                sweep.source.as_deref().unwrap_or_default()
-            ));
-        }
-        let file = crate::state_layout::place(&state_root(&inp.cwd), "watchdog-sweep.json");
-        let last = std::fs::read_to_string(file).unwrap_or_default();
-        out.push_str(&unfinished_line(&last).unwrap_or_default());
-        if crate::watchdog::tick::wake_armed() {
-            out.push_str(&wake_line().unwrap_or_default());
-        }
-    }
+    let (watchdog_out, watchdog_err) = watchdog_lines(inp);
+    out.push_str(&watchdog_out);
+    err.push_str(&watchdog_err);
     out.push_str(&format!(
         "Open PRs:     {}\n",
         observed_open_pr_count(&inp.watcher_state)

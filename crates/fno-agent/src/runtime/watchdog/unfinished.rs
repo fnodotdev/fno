@@ -303,10 +303,8 @@ const DONE_AHEAD: usize = 1;
 const DIRTY: usize = 2;
 const PR: usize = 3;
 
-/// The pure classifier: observations in, one snapshot out.
-pub fn classify(obs: &Observations) -> Snapshot {
-    let mut warnings: Vec<String> = obs.warnings.clone();
-    let mut findings: Vec<Finding> = Vec::new();
+/// The dimensions this pass cannot answer, each with the source it could not read.
+fn unread_sources(obs: &Observations) -> [Option<String>; 4] {
     let mut unknown: [Option<String>; 4] = [None, None, None, None];
 
     if !obs.graph_ok {
@@ -344,6 +342,14 @@ pub fn classify(obs: &Observations) -> Snapshot {
         mark_unknown(&mut unknown, DIRTY, reason.clone());
         mark_unknown(&mut unknown, DONE_AHEAD, reason);
     }
+    unknown
+}
+
+/// The pure classifier: observations in, one snapshot out.
+pub fn classify(obs: &Observations) -> Snapshot {
+    let mut warnings: Vec<String> = obs.warnings.clone();
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut unknown = unread_sources(obs);
 
     let mut worktree_by_node: HashMap<&str, &WorktreeObs> = HashMap::new();
     for w in &obs.worktrees {
