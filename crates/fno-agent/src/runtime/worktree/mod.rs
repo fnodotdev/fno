@@ -10,6 +10,7 @@
 //! ops through `worktree_parity.rs`.
 
 pub mod ensure;
+pub(crate) mod heads;
 pub mod init_lock;
 pub mod overlaps;
 pub mod policy;

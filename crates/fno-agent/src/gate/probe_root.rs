@@ -9,6 +9,7 @@
 //! the caller said.
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -16,6 +17,21 @@ use crate::bounded_cmd::output_with_timeout;
 use crate::canonical_check::{is_canonical_checkout, probe};
 
 const GIT_SECS: u64 = 30;
+
+/// Run git in `dir`. An inherited `GIT_DIR` would win over `-C` and move that
+/// repo's HEAD, so none of its kind gets through.
+fn git_ok<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> bool {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR");
+    output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
+}
 
 /// A temporary checkout of `canonical`. Dropping it removes it.
 struct Tree {
@@ -89,38 +105,28 @@ impl Tree {
     /// Put the tree at `target` with nothing left of the last probe list.
     /// `--detach` moves no branch a probe checked out. The ceiling keeps git
     /// out of a repo around the temp dir if a probe removed the tree's `.git`.
-    /// An inherited `GIT_DIR` would win over `-C` and move that repo's HEAD.
     fn reset_to(&self, target: &str) -> bool {
-        let git = |args: &[&str]| {
-            let mut cmd = Command::new("git");
-            cmd.arg("-C").arg(&self.dir).args(args);
-            cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .env_remove("GIT_COMMON_DIR");
-            output_with_timeout(cmd, GIT_SECS).is_some_and(|o| o.status.success())
-        };
+        let git = |args: &[&str]| git_ok(&self.dir, args);
         git(&["checkout", "--quiet", "--force", "--detach", target]) && git(&["clean", "-ffdxq"])
     }
 }
 
 impl Drop for Tree {
+    /// An add that was killed leaves its entry locked, and `prune` skips a
+    /// locked entry. The second `--force` is for that lock. Git refuses a tree
+    /// with no `.git` and takes one with no folder, so the folder goes first
+    /// on the second try.
     fn drop(&mut self) {
-        let mut rm = Command::new("git");
-        rm.arg("-C")
-            .arg(&self.canonical)
-            .args(["worktree", "remove", "--force"])
-            .arg(&self.dir);
-        let removed = output_with_timeout(rm, GIT_SECS).is_some_and(|o| o.status.success());
-        if !removed {
+        let remove = || {
+            let mut args = ["worktree", "remove", "--force", "--force"]
+                .map(OsStr::new)
+                .to_vec();
+            args.push(self.dir.as_os_str());
+            git_ok(&self.canonical, &args)
+        };
+        if !remove() {
             remove_tree(&self.dir);
-            let mut prune = Command::new("git");
-            prune
-                .arg("-C")
-                .arg(&self.canonical)
-                .args(["worktree", "prune"]);
-            let _ = output_with_timeout(prune, GIT_SECS);
+            remove();
         }
     }
 }
@@ -161,21 +167,19 @@ pub(crate) fn resolve(cwd: &Path) -> ProbeRoot {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    let mut add = Command::new("git");
-    add.arg("-C")
-        .arg(cwd)
-        .args(["worktree", "add", "--detach", "--quiet"])
-        .arg(&dir)
-        .arg(&target);
-    match output_with_timeout(add, GIT_SECS) {
-        Some(out) if out.status.success() => ProbeRoot::in_tree(Tree {
-            dir,
-            canonical: cwd.to_path_buf(),
-        }),
-        _ => {
-            remove_tree(&dir);
-            ProbeRoot::as_given(cwd)
-        }
+    // Built before the add: a failed or killed add drops it, entry and all.
+    let tree = Tree {
+        dir,
+        canonical: cwd.to_path_buf(),
+    };
+    let mut args = ["worktree", "add", "--detach", "--quiet"]
+        .map(OsStr::new)
+        .to_vec();
+    args.extend([tree.dir.as_os_str(), OsStr::new(&target)]);
+    if git_ok(cwd, &args) {
+        ProbeRoot::in_tree(tree)
+    } else {
+        ProbeRoot::as_given(cwd)
     }
 }
 

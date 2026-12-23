@@ -15,6 +15,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 const MAX_AGE: Duration = Duration::from_secs(120);
+/// How old a background read of the shared rows can be. A reader that acts
+/// on what it finds reads its rows again from the store first.
+pub(crate) const BACKGROUND_MAX_AGE: Duration = Duration::from_secs(180);
 
 type FileStamp = Option<(SystemTime, u64)>;
 
@@ -132,7 +135,7 @@ impl<T: Clone> Snapshot<T> {
             let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((held, at, value)) = slot.as_ref() {
                 let valid = if background {
-                    held.graph == token.graph && at.elapsed() < Duration::from_secs(180)
+                    held.graph == token.graph && at.elapsed() < BACKGROUND_MAX_AGE
                 } else {
                     *held == token && at.elapsed() < MAX_AGE
                 };
@@ -372,7 +375,7 @@ mod tests {
             Ok(3)
         );
         if let Some((_, at, _)) = snap.slot.lock().unwrap().as_mut() {
-            *at = Instant::now() - Duration::from_secs(180);
+            *at = Instant::now() - BACKGROUND_MAX_AGE;
         }
         assert_eq!(
             snap.read_with_age(Some(tok(2)), true, || Ok::<_, ()>(4)),

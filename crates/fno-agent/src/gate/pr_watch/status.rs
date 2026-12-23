@@ -432,6 +432,18 @@ pub(crate) fn broken_streak(ends: &[EndRec]) -> usize {
     ends.iter().rev().take_while(|end| end.broken()).count()
 }
 
+/// Why a watcher with a fresh watermark reads wedged: a streak of broken
+/// ticks, else the arm whose newest run failed. None when neither holds.
+fn wedged_cause(streak: usize, wedged_after: usize, failing: Option<&str>) -> Option<String> {
+    if streak >= wedged_after {
+        return Some(format!(
+            "each of the last {streak} ticks ended broken; \
+             the watermark is fresh, so the watcher is up and delivering nothing"
+        ));
+    }
+    failing.map(|arm| format!("the newest run of {arm} failed"))
+}
+
 /// This many cut runs of one fleet-tail arm in a row read unhealthy, so a
 /// broken tail arm still surfaces under a verdict that forgives one cut.
 const FLEET_TAIL_CUT_STREAK: usize = 3;
@@ -559,7 +571,8 @@ pub(crate) fn launchctl_is_loaded() -> bool {
 /// probe, and every daemon-conditional rule keeps the row untouched.
 pub(crate) struct LegFacts {
     pub stale: bool,
-    pub failing: bool,
+    /// The failing arm with its skip reason, or None when neither row failed.
+    pub failing: Option<String>,
 }
 
 pub(crate) fn leg_facts(inp: &Inputs) -> LegFacts {
@@ -582,7 +595,11 @@ pub(crate) fn leg_facts(inp: &Inputs) -> LegFacts {
         stale: rows.iter().any(|r| is_watch(&r.arm) && r.stale),
         failing: rows
             .iter()
-            .any(|r| is_watch(&r.arm) && r.failing && !is_cut(r)),
+            .find(|r| is_watch(&r.arm) && r.failing && !is_cut(r))
+            .map(|r| {
+                let reason = r.skip_reason.as_deref().unwrap_or("no reason");
+                format!("{} ({reason})", r.arm)
+            }),
     }
 }
 
@@ -746,14 +763,11 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
         };
     }
     let streak = broken_streak(&marks.recent_ends);
-    if streak >= inp.cfg.wedged_after_ticks.max(1) as usize || leg.failing {
+    let wedged_after = inp.cfg.wedged_after_ticks.max(1) as usize;
+    if let Some(cause) = wedged_cause(streak, wedged_after, leg.failing.as_deref()) {
         return Verdict {
             word: "wedged".into(),
-            detail: format!(
-                "last tick {}s ago but each of the last {streak} ticks ended broken; \
-                 the watermark is fresh, so the watcher is up and delivering nothing",
-                age as i64
-            ),
+            detail: format!("last tick {}s ago but {cause}", age as i64),
             fix: Some("fno do pr watch refresh".into()),
             ..base
         };

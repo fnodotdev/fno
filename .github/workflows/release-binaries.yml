@@ -93,33 +93,14 @@ jobs:
         with:
           targets: ${{ matrix.target.rust-target }}
 
-      # Each crate is its own workspace with its own target dir, and the front
-      # door compiles fno-agent again as a library, so a cold build pays the
-      # dependency graph twice per platform. Restoring the release target dirs
-      # leaves cargo only the crates whose sources changed. Only the two macOS
-      # legs cache: the Linux zigbuild legs finish cold well under the job cap
-      # and measured saves landed nothing, and the repo's 10 GB cache cap is
-      # shared with far larger cli-ci entries that PR CI depends on. The key
-      # carries the matrix target so the two macOS legs never share one, and
-      # github.sha so each commit saves its own entry: an exact primary-key hit
-      # skips the save, so the rarely-changing lockfile hash would freeze one
-      # snapshot forever. restore-keys matches the newest entry under the bare
-      # prefix, so the first run after this change still restores the
-      # lockfile-keyed snapshot saved before it. The trim-cache job bounds the
-      # growth to one entry per leg. Stamped release builds (version set)
-      # compile cold: what ships to users never links artifacts from a cache.
-      - name: Cache Cargo registry + release artifacts
+      # Only the two macOS legs cache: the Linux zigbuild legs finish cold well
+      # under the job cap. Stamped release builds (version set) compile cold:
+      # what ships to users never links artifacts from a cache.
+      - name: Restore compiled dependencies
         if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
-        uses: actions/cache@v5
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno-agent/target
-            crates/fno/target
-          key: release-cargo-${{ matrix.target.name }}-${{ github.sha }}
-          restore-keys: |
-            release-cargo-${{ matrix.target.name }}-
+          name: release-${{ matrix.target.rust-target }}
 
       - name: Install musl tools (linux)
         if: startsWith(matrix.target.name, 'linux')
@@ -258,7 +239,10 @@ jobs:
           # durable copy is the bin-cache or release asset.
           retention-days: 1
 
-  # The cache trim job lives in main-binaries.yml, not here: a reusable
-  # workflow's token is capped by what its callers grant (main-binaries pins
-  # contents: read; release.yml pins contents: write + actions: read), so an
-  # actions: write request in this file would fail both callers at startup.
+      - name: Save compiled dependencies
+        if: inputs.version == '' && startsWith(matrix.target.name, 'macos')
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: release-${{ matrix.target.rust-target }}
+          save: true
+          target: ${{ matrix.target.rust-target }}

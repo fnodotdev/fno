@@ -5638,7 +5638,6 @@ crates/fno-agent/src/runtime/burn_watch.rs	clippy::indexing_slicing	let bin = ar
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::indexing_slicing	let refs: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::let_underscore_must_use	let _ = std::fs::create_dir_all(dir);
-crates/fno-agent/src/runtime/burn_watch.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(entry.path());
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::let_underscore_must_use	let _ = std::fs::write(path, bytes);
 crates/fno-agent/src/runtime/burn_watch.rs	clippy::too_many_lines	fn run_pass(
 crates/fno-agent/src/runtime/cargo_build_dirs.rs	clippy::indexing_slicing	candidates.sort_by(|a, b| rows[*b].quiet.cmp(&rows[*a].quiet));

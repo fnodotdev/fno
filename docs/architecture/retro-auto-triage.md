@@ -30,7 +30,7 @@ no trigger at all:   `fno backlog retro sweep-carveouts` reads the ledger direct
 
 `fno backlog reconcile` closes nodes whose PR merged outside the ship gate and drops a retro sentinel, but nothing invoked it. Two throttled surfaces now do:
 
-- **`hooks/reconcile-session-start.sh`** (SessionStart): renders the *prior* sweep's result as a reminder (only when a node was closed), then launches a fresh reconcile detached via `nohup` so session start never blocks.
+- **`hooks/reconcile-session-start.sh`** (SessionStart): launches a fresh reconcile detached via `nohup` so session start never blocks. It names a retro sentinel only after 24 hours without a harvest. The [notice router](notice-routing.md) reports the sweep's result.
 - **The megawalk stop hook** (between iterations): fired the same throttled reconcile so long autonomous runs reconciled without a fresh session. Removed with the megawalk walker; the SessionStart hook and the `/loop 30m fno backlog reconcile` cadence cover long-running work now.
 
 Both source `scripts/lib/reconcile-throttle.sh` and share one throttle stamp (`.fno/.reconcile-stamp`, ~15 min, `RECONCILE_THROTTLE_SECONDS` override) so parallel sessions don't hammer `gh`. Reconcile always runs in mutate mode here — writing the retro sentinel is the point. AGENTS.md documents the `/loop 30m fno backlog reconcile` cadence for all terminals.

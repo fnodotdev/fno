@@ -51,3 +51,15 @@ fn a_fleet_tail_streak_counts_runs_and_a_lane_cut_stays_named_beside_it() {
         CutReport::Tail(Some("stranded cut: x".to_string()))
     );
 }
+
+#[test]
+fn a_failing_arm_under_a_clean_streak_is_named_and_never_reads_as_zero_broken_ticks() {
+    let failing = Some("pr_watch_sweep (sweep_failed)");
+    assert_eq!(
+        wedged_cause(0, 3, failing).as_deref(),
+        Some("the newest run of pr_watch_sweep (sweep_failed) failed")
+    );
+    let streak = wedged_cause(3, 3, failing).expect("a full streak reads wedged");
+    assert!(streak.contains("each of the last 3 ticks"), "{streak}");
+    assert_eq!(wedged_cause(2, 3, None), None);
+}

@@ -274,6 +274,8 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         "park_sweep" => 30 * MINUTE,
         // A runaway, a full account, a lost worker or a red main waits here.
         "machine_watch" => 15 * MINUTE,
+        // Other machines call this one offline after 5 minutes without a beat.
+        "fleet_touch" => 4 * MINUTE,
         "provider_cap_commands" | "node_liveness" | "slot_cutover" | "main_revert" => 10 * MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
         _ => return None,
@@ -600,6 +602,7 @@ mod tests {
             ("worktree_sweep", 600, 7_200),
             ("park_sweep", 600, 1_800),
             ("machine_watch", 300, 900),
+            ("fleet_touch", 240, 240),
             ("provider_cap_commands", 120, 600),
             ("node_liveness", 300, 600),
             ("slot_cutover", 120, 600),
