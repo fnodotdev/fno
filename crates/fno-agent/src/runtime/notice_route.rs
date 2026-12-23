@@ -1427,13 +1427,21 @@ fn execute_fold(
     detail: &mut Vec<String>,
 ) -> u64 {
     let mut acted = 0u64;
+    // One graph read per pass, and the daemon's shared copy of it: a fresh
+    // parse per filing would hold a second whole graph in the daemon.
+    let mut graph_rows: Option<Result<Arc<Vec<Value>>, String>> = None;
     for action in actions {
         match action {
             FoldAction::FileNode { key, first_ts, last_ts, count, hint } => {
                 let tag = failure_tag(&key);
-                let graph = crate::backlog::settings::graph_path();
-                let known = match crate::graph_store::read_rows(&graph) {
-                    Ok(rows) => node_tagged(&rows, &tag),
+                let rows = graph_rows.get_or_insert_with(|| {
+                    crate::gc_sweep::graph_snapshot::working_rows(
+                        &crate::backlog::settings::graph_path(),
+                    )
+                    .map_err(|e| e.0)
+                });
+                let known = match rows {
+                    Ok(rows) => node_tagged(rows.as_slice(), &tag),
                     Err(e) => {
                         detail.push(format!("fold: {tag} not filed, graph unread: {e}"));
                         continue;
