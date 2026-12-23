@@ -710,6 +710,11 @@ pub(crate) fn project_events_path() -> PathBuf {
     space_dir().join("events.jsonl")
 }
 
+/// The agents home's journal: the daemon's rows and the mail receipts.
+pub(crate) fn agents_events_path() -> PathBuf {
+    crate::agents_view::runtime_home().join("events.jsonl")
+}
+
 /// `fno.paths.global_events_json()`: the retired root journal family's
 /// anchor and stray-hunt root, a read-only resident the writers abandoned
 /// for the routed store. It resolves without the root fence the same way
