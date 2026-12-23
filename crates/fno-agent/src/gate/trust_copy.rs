@@ -151,7 +151,7 @@ fn copy(again: bool) -> Result<(), TrustError> {
         &crate::decision_index::default_state_path("decisions.jsonl"),
         &crate::event_store::EventQuery::of_types(&["operator_decision"]),
     )
-    .map_err(TrustError::Store)?;
+    .map_err(|e| TrustError::Store(e.to_string()))?;
     let (rulings, rulings_left_out) = pick_rulings(&journal, &stored);
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     for (node, session) in &picked.grants {
@@ -218,5 +218,6 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing)] // asserts read JSON rows by key
 #[path = "trust_copy_tests.rs"]
 mod tests;

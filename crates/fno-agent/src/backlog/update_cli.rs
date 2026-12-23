@@ -1251,7 +1251,8 @@ fn write_update(
                         // and stamping inside the mutator would deadlock.
                         let linked = args.pr_url.is_some() || args.pr_number.is_some();
                         let url = crate::backlog::question_intake::str_field(&stored, "pr_url");
-                        if let Some(url) = url.filter(|_| linked || ship_stamp.is_some()) {
+                        let url = url.filter(|_| linked || ship_stamp.is_some());
+                        for url in url.into_iter().chain(args.add_pr_url.as_deref()) {
                             crate::trust_store::record_pr_link(&node_id, url);
                         }
                         if let Some(target) = ship_stamp {

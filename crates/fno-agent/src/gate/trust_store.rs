@@ -64,6 +64,9 @@ impl TrustStore {
     /// a plain file answers first whether this process may write the folder.
     pub fn open_at(root: &Path) -> Result<Self, TrustError> {
         let dir = root.join("trust");
+        // Before the probe, which would leave a file in a live store's folder.
+        crate::live_store_fence::refuse_worktree_build_on_operator_store(&dir)
+            .map_err(TrustError::Store)?;
         let probe = std::fs::create_dir_all(&dir).and_then(|()| {
             std::fs::OpenOptions::new()
                 .append(true)
