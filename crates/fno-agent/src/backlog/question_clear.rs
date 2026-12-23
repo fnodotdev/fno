@@ -2261,7 +2261,7 @@ fn perform_retraction(
         crate::law_match::RetractOutcome::IndexFailed(e) => {
             answer.exit_code = 1;
             answer.lines.push(format!(
-                "outstanding: {shown_target} is retracted to the project journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
+                "outstanding: {shown_target} is retracted to the machine journal, but the recall index write failed ({e}); run `fno backlog decide-reindex`, do not re-answer"
             ));
         }
         crate::law_match::RetractOutcome::GraphRefused(e) => answer.lines.push(format!(
