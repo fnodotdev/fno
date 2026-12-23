@@ -151,8 +151,10 @@ fn on_paths<'a>(
     git(top, index, &args).map(|_| ())
 }
 
+/// Nobody is present when a save runs, so no hook runs either.
 fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
+    cmd.args(["-c", crate::git_paths::NO_HOOKS]);
     cmd.args(args).current_dir(dir);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);

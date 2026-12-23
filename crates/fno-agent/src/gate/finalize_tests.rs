@@ -409,3 +409,32 @@ fn project_id_rejects_invalid_chars() {
     assert_eq!(read_project_id(&f), None);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The rescue commit is made with nobody present, so no hook runs. The salvage
+/// ref that the post-commit hook writes for other commits is still written.
+#[test]
+fn the_wip_commit_runs_no_hook_and_keeps_its_salvage_ref() {
+    let tmp = tempfile::tempdir().unwrap();
+    // git refuses a leading dot in a ref, and a folder name can have one.
+    let d = &tmp.path().join(".w");
+    fs::create_dir(d).unwrap();
+    git_fixture(d);
+    commit_at(d, "base", 1000, 1000);
+    let ran = d.join(".git/hook-ran");
+    let hooks = d.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["pre-commit", "post-commit"] {
+        let body = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        crate::write_exec_stub(&hooks, hook, &body);
+    }
+    fs::write(d.join("work.txt"), "in flight").unwrap();
+
+    let rescue = commit_wip_in_place(d, "NoProgress", "work.txt").expect("the work is committed");
+
+    assert_eq!(head_of(d), rescue.sha);
+    assert!(!ran.exists(), "a hook ran on a commit nobody started");
+    assert_eq!(
+        git_capture(d, &["rev-parse", "refs/fno/salvage/-w"]),
+        Some(rescue.sha)
+    );
+}

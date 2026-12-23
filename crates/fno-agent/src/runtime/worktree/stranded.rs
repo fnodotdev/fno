@@ -379,13 +379,15 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
 /// call wrote it.
 fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
     let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
-    let name = dir.file_name()?.to_string_lossy();
-    let own = format!("refs/fno/salvage/{name}");
+    let write = |reference: &str, old: &str| {
+        let no_hooks = ["-c", crate::git_paths::NO_HOOKS];
+        git(&[no_hooks.as_slice(), &["update-ref", reference, sha, old]].concat())
+    };
+    let own = crate::finalize::salvage_ref(dir, &dir.file_name()?.to_string_lossy());
     let second = format!("{own}-{}", sha.get(..8)?);
     for reference in [own, second] {
         let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
-            let absent = "0".repeat(sha.len());
-            git(&["update-ref", &reference, sha, &absent])?;
+            write(&reference, &"0".repeat(sha.len()))?;
             return Some((reference, true));
         };
         let held = String::from_utf8_lossy(&held.stdout).trim().to_string();
@@ -393,7 +395,7 @@ fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
             return Some((reference, false));
         }
         if git(&["merge-base", "--is-ancestor", &held, sha]).is_some() {
-            git(&["update-ref", &reference, sha, &held])?;
+            write(&reference, &held)?;
             return Some((reference, true));
         }
     }

@@ -3335,8 +3335,9 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     // failure never fails the update (the inline chain ignored it too), and
     // the receipt lives in <state>/state/reclaim/last-run.json.
     if codex_refresh_ran {
-        let args: Vec<String> = vec!["reclaim".into(), "--apply".into(), "--no-uv-prune".into()];
-        let _ = run_bounded(&fno_agent_bin(), &args, Duration::from_secs(600), None);
+        for line in run_janitor() {
+            println!("{line}");
+        }
     }
     // One summary line, always last: the daemon verdict, then any failed step.
     // A skipped rust leg installed nothing, so the line says so.
@@ -3362,6 +3363,21 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     } else {
         code
     }
+}
+
+/// The cleanup at the end of an update. Its output stays out of the update's,
+/// except the lines about work it left for a person.
+pub(crate) fn run_janitor() -> Vec<String> {
+    let args: Vec<String> = std::iter::once("reclaim")
+        .chain(fno_agent::reclaim::AFTER_INSTALL)
+        .map(String::from)
+        .collect();
+    let ran = run_bounded(&fno_agent_bin(), &args, Duration::from_secs(600), None);
+    let out = ran.map(|(_, out, _)| out).unwrap_or_default();
+    out.lines()
+        .filter(|line| line.starts_with(fno_agent::reclaim::WAITS))
+        .map(str::to_string)
+        .collect()
 }
 
 /// `fno doctor update --check`: readiness as JSON on stdout, exit 0. The

@@ -599,6 +599,54 @@ fn the_cap_leaves_a_tree_in_use_and_a_cut_over_the_limit_waits() {
     assert!(!held.exists());
 }
 
+/// An update and an install run the full cleanup, and nobody read a list: a
+/// cut over the limit waits. The same command by name is a person's, and goes.
+#[test]
+fn an_update_leaves_a_cut_over_the_limit_to_a_person() {
+    use crate::reclaim::tests::{install_fake_uv, ReclaimTestEnv};
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup("update-limit", "never-broken");
+    init_git_repo(&env.root);
+    let _restore = ReclaimTestEnv::new();
+    let state = env.fb_parent.join("state");
+    let temp = env.fb_parent.join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    install_fake_uv(&env.fb_parent);
+    std::env::set_var("HOME", env.fb_parent.join("home"));
+    std::env::set_var("CODEX_HOME", state.join("codex"));
+    std::env::set_var("FNO_RECLAIM_STATE_ROOT", &state);
+    std::env::set_var("FNO_RECLAIM_TEMP_ROOT", &temp);
+    std::env::set_var("FNO_TEST_LIVE_CARGO_CWDS", &env.fb_parent);
+    std::env::set_current_dir(&env.root).unwrap();
+    let orphan = plant(&env.fb_base, "00", "cafefe12", seven_h(), true);
+    // Sparse: over the limit in length, nothing on the disk.
+    std::fs::File::options()
+        .write(true)
+        .open(orphan.join("debug/deps/payload"))
+        .and_then(|file| file.set_len(CAP_CEILING_BYTES + (1 << 30)))
+        .unwrap();
+    age_every(&orphan, seven_h());
+    let home = crate::paths::AgentsHome::at(state.join("agents"));
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        crate::reclaim::run_reclaim(&args, &home)
+    };
+
+    assert_eq!(run(&crate::reclaim::AFTER_INSTALL), 0);
+    assert!(orphan.exists(), "nobody has seen this cut");
+    let receipt = std::fs::read_to_string(state.join("state/reclaim/last-run.json")).unwrap();
+    for part in [
+        "mode=waiting",
+        "25.0 GB of cargo build folders, over the 24 GB",
+        "fno agent internal fleet reclaim cargo-build-dirs --apply",
+    ] {
+        assert!(receipt.contains(part), "{part}: {receipt}");
+    }
+
+    assert_eq!(run(&["cargo-build-dirs", "--apply"]), 0);
+    assert!(!orphan.exists(), "a person asked for this lane by name");
+}
+
 /// AC2-EDGE: quiet 2h is fresh; no fingerprint under the fallback base is
 /// foreign; a held `.cargo-lock` is build-in-progress. Nothing is reaped.
 #[test]

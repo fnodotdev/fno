@@ -361,24 +361,8 @@ impl AttachForm {
         if self.pre_exec.is_empty() {
             return attach;
         }
-        let script = format!(
-            "{}; exec {}",
-            shell_join(&self.pre_exec),
-            shell_join(&attach)
-        );
-        vec!["sh".to_string(), "-c".to_string(), script]
+        fno_agent::harness_capabilities::pre_exec_argv(&self.pre_exec, &attach)
     }
-}
-
-/// Single-quote each token for `sh -c`. Every token here comes from the
-/// capability contract or a session id, but quoting is the property that keeps
-/// that true of a contract someone edits later.
-pub(crate) fn shell_join(tokens: &[String]) -> String {
-    tokens
-        .iter()
-        .map(|token| format!("'{}'", token.replace('\'', r"'\''")))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// The two interactive-form lanes [`declared_form`] serves. The lane names

@@ -25,7 +25,12 @@
 # `git for-each-ref refs/fno/salvage` plus `update-ref -d`.
 
 toplevel="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
-ref="refs/fno/salvage/$(basename "$toplevel")"
+name="$(basename "$toplevel")"
+# git refuses some folder names in a ref, such as one that starts with a dot.
+# finalize.rs applies the same rule to its rescue commit.
+git check-ref-format "refs/fno/salvage/$name" \
+  || name="$(printf '%s' "$name" | LC_ALL=C tr -c 'A-Za-z0-9_-' '-')"
+ref="refs/fno/salvage/$name"
 
 git update-ref "$ref" HEAD || exit 0
 

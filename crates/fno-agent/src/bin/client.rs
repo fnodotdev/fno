@@ -135,6 +135,9 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
+    // git replace refs show other content than a commit holds. Every git this
+    // process starts ignores them.
+    std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -25,6 +25,40 @@ Every thread now carries `granted_roots` on every `turn/start`. The roots are th
 
 The grant rides every turn rather than only the first, because a turn-level policy becomes the thread default and a resumed thread re-resolves its posture. Sending it per turn makes resume carry it for free.
 
+## The bounded profile
+
+A bounded codex worker can no longer change repository settings. fno gives it a codex permission profile in place of the older sandbox setting. The worker still adds, commits, rebases, fetches, pushes and tags. `spawn/codex_profile.rs` builds the profile, and every bounded lane uses it: thread start and resume, exec, exec resume, pane, and the spawn probe.
+
+- **Turns.** A turn on a thread with the profile sends no `sandboxPolicy`. codex uses such a policy in place of the profile. Another client can take the profile off. codex tells fno, and the next turn carries the older policy. That bounds the thread as before. The registry row then records `turn_policy_source: profile`. The grant described above applies to threads without the profile.
+- **Resume.** codex saves the name of the profile with the thread, not its contents. fno sends a definition again on each resume. A resume without them fails with an error. The resumed profile holds what the folder is granted today, as far as the thread's row already had it. An older and wider grant is cut to that. Folders that a person added to the spawn stay. When a bounded thread comes back with full access, its turns carry the bounded setting that the row recorded.
+- **Panes.** A pane that resumes a thread on the shared server cannot carry the profile. fno loads the thread there first, then starts the pane.
+- **A restart of the codex server.** An open pane of a bounded worker then stops. Its codex client cannot load the thread again. Before a send types mail into such a pane, it asks the server whether the thread is loaded. It also compares the start times of the client and the server. Mail for a stopped pane goes to the thread, and the receipt says `pane-screen-stopped`. When the two start times do not settle it, the mail goes to the thread too. A pane that still works shows the message. When the server gives no answer, nothing is typed. The mail stays queued, and the receipt says `codex-server-gave-no-answer`. A send with `--force` still types.
+- **An older codex server.** A pane worker attaches to the shared codex server. When that server is older than the profile, the pane keeps the older setting, and the spawn prints a line. A thread does not start there.
+- **Other worktrees.** The folders where fno places worktrees for workers are read-only, except the worker's own worktree. The list comes from `worktree::policy::every_base`, beside the resolver that places them. A pane worker gets its node's worktree before it starts, as a thread worker does.
+- **Your codex config.** Under a profile codex ignores the table `[sandbox_workspace_write]`. fno asks codex what that table allows, with one short command in the older sandbox. The question repeats the config settings and the `--profile` typed on the spawn. The profile then opens `/tmp` and `$TMPDIR` only where codex says they are open. A headless or pane worker gets its network the same way, and a thread always has it.
+- **A repo that codex does not trust yet.** The start of a thread makes codex trust its repo. From then on codex reads the repo's own config. For a thread fno asks both ways and keeps the stricter answer.
+- **No answer.** A headless or pane worker starts without temp folders and without network, and the spawn prints a line. A thread does not start or load. fno asks twice before that. Mail for such a thread stays queued, and the receipt says `codex-gave-no-sandbox-answer`.
+- **A folder that is gone.** A bounded thread without its worktree does not load. fno does not resume it either. Its profile has nothing to build on. Mail for it stays queued, and the receipt says `thread-folder-missing`. Once the folder is back, the thread loads again. Another client can load a thread first, without its profile. That message stays queued with `thread-loaded-without-profile`. All of this holds for a thread without a registry row too. When codex does not know a session id, or no codex server runs, the send is refused as unknown.
+- **A saved thread.** It keeps what its last turn had, from the rollout. A temp folder that the config closes later is closed on the next load.
+- **The name.** Each launch gives its profile a new random name after `fno-bounded-`. codex merges the tables of its config files. A config file with a fixed name in it can thus add to that profile. A saved thread takes the new name on a resume.
+- **Your codex config files.** A worker cannot change the codex config that applies to it. That is each `.codex` folder from the top of its worktree down to its folder, and your own `config.toml`. The files that these link to are read-only too.
+- **Folders in your codex config.** The profile does not take `writable_roots` from the config. Name the folder with `--add-dir`. A pane takes no typed folder.
+- **fno's own container.** A headless worker that runs in the container of `[sandbox] provider` gets no profile. The container is the boundary there, and codex's own sandbox is off in it.
+- **Subfolders.** A worker can start below the top of its worktree. When a grant reaches that worktree, it writes the whole worktree. In any other worktree folder it writes only that subfolder.
+- **Git settings.** The worker's shell gets `branch.autoSetupMerge=false` and `rerere.enabled=false`. Without them git writes where the profile refuses. It then stops half way through a checkout or a merge.
+- **The probe.** Before a code spawn on a thread or pane, the probe tries two writes. The profile must refuse both. If one lands, no worker starts.
+- **Where it applies.** macOS, codex 0.179.0 or later, and a folder in a git repo. Anywhere else the older setting stays, and the spawn and `fno doctor` print a line that says so. Outside a git repo, that line names the folder. A thread that already ran keeps its setting until the server loads it again.
+
+A bounded worker cannot run `git gc`, `git worktree add` or `git fetch --unshallow`. `git push -u` pushes and does not save the upstream. `git branch -m` renames the branch and prints an error about the config. `git checkout --track` and `git sparse-checkout set` fail. A `GIT_CONFIG_COUNT` list from your own environment does not reach the worker. An `--add-dir` on a thread takes a full path. In a repo with submodules it cannot commit inside a submodule. In a repo that stores refs as reftable it cannot commit at all. The spawn prints a line for these two.
+
+The profile protects the settings of the worker's own repository and the worktrees that fno places for other workers. What a worker leaves in its own workspace is code that nobody reviewed yet. The profile uses no wildcard rule. codex takes a wildcard only to deny, and such a rule blocks folder renames. npm and cargo then fail.
+
+## Commits and pushes with nobody present
+
+fno sometimes commits or pushes for a worker that stopped, or repairs a pull request in the background. Your git hooks do not run on those commits and pushes. A pre-push check of your own does not run on them either. CI still checks the pushed commit. Hooks run as before on each commit and push that you or a worker starts, and that includes a worker that a background run dispatches.
+
+fno never pushes the unfinished work of a worker that stopped. The work stays on its branch and under a local `refs/fno/salvage/` ref.
+
 ## Network access
 
 Bounded thread turns carry `networkAccess: true`. The keeper socket and `gh` egress share one seatbelt switch. With network left off, a directory grant cannot claim a node. Every graph-keeper call dies on `graph store unavailable (unreachable): [Errno 1] Operation not permitted` before the worker changes anything. Operator ruling 2026-09-10: grant network on the turn policy and keep `workspaceWrite`.
