@@ -245,6 +245,8 @@ const BUDGET_PREFIX: &str = "budget:";
 const MAIN_MAX_TRIES: u32 = 3;
 const MAIN_RETRY_S: i64 = 3600;
 const ADMISSION_RETRY_S: i64 = 600;
+/// A slot that failed its checkout fails it for every head, so one try an hour.
+const SLOT_RETRY_S: i64 = 3600;
 const MAIN_LOG: &str = "main.log";
 const HEAD_LOG: &str = "head.log";
 const CAUSE_MAX: usize = 300;
@@ -340,6 +342,15 @@ struct State {
     streak_paged: bool,
     #[serde(default)]
     stall_paged: bool,
+    /// The epoch second the head slot may try a checkout again. Set by a failed
+    /// checkout, cleared by one that lands.
+    #[serde(default)]
+    slot_retry: Option<i64>,
+    /// Heads that need their own build while the slot is held.
+    #[serde(default)]
+    slot_waiting: BTreeSet<String>,
+    #[serde(default)]
+    slot_paged: bool,
 }
 
 impl State {
@@ -1829,12 +1840,14 @@ fn queue_head(state: &mut State, sha: &str, at: i64) {
     state.queued_at.insert(sha.to_string(), at);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn head_leg(
     p: &Paths,
     d: &Deps,
     state: &mut State,
     slug: &str,
     prs: &[Pr],
+    rows: &[Value],
     can_launch: bool,
     daily_usd: f64,
 ) -> String {
@@ -1905,6 +1918,7 @@ fn head_leg(
             state,
             slug,
             pr,
+            rows,
             baseline.as_deref(),
             daily_usd,
             &today,
@@ -2144,22 +2158,37 @@ fn launch_head(
     state: &mut State,
     slug: &str,
     pr: &Pr,
+    rows: &[Value],
     baseline: Option<&str>,
     daily_usd: f64,
     today: &str,
 ) -> String {
+    let held = state.slot_retry.is_some_and(|at| d.now.timestamp() < at);
+    if held && state.slot_waiting.contains(&pr.sha) {
+        return format!("head {} waits for the head slot", short(&pr.sha));
+    }
+    // A sha never changes, so one the repo holds needs no fetch. One a fetch
+    // cannot bring is that head's failure, never the slot's.
     let refspec = format!("pull/{}/head", pr.number);
-    if !fetch(p, d, &refspec) {
+    if !commit_present(p, d, &pr.sha) && !(fetch(p, d, &refspec) && commit_present(p, d, &pr.sha)) {
         return format!("head {} fetch failed", short(&pr.sha));
     }
     // The gate-tagged set is read at the head sha: the checkout can sit behind it.
-    let arg_bank = ref_checkout(p, d, "head", &pr.sha, Some(&refspec))
-        .map(|root| root.join("evals").join("bank"));
+    let root = if held {
+        None
+    } else {
+        let root = ref_checkout(p, d, "head", &pr.sha, Some(&refspec));
+        state.slot_retry = root.is_none().then(|| d.now.timestamp() + SLOT_RETRY_S);
+        state.slot_waiting.clear();
+        // Saved here: a pass killed at its deadline never reaches the last save.
+        save_state(&p.state_dir, state);
+        root
+    };
+    let arg_bank = root.map(|root| root.join("evals").join("bank"));
     let bank_dir = arg_bank
         .clone()
         .unwrap_or_else(|| p.repo.join("evals").join("bank"));
-    let rows = history_rows(p.history);
-    let slow = baseline.map(|b| slow_tasks(&rows, b)).unwrap_or_default();
+    let slow = baseline.map(|b| slow_tasks(rows, b)).unwrap_or_default();
     // An unreadable bank at the head is red, never green: a PR that broke
     // its bank file must not pass for want of tasks. A check kind newer
     // than this binary is the one exception: the readable tasks still run,
@@ -2202,7 +2231,7 @@ fn launch_head(
     }
     let lane = config_lane(p.repo);
     let price = |l: &str| lane_attempt_usd(p.repo, l);
-    let spent = spent_today(&rows, d.now, &price);
+    let spent = spent_today(rows, d.now, &price);
     if spent > daily_usd {
         finish(
             "failure",
@@ -2257,10 +2286,12 @@ fn launch_head(
     );
     if builds {
         let Some(root) = arg_bank.as_deref().and_then(checkout_of) else {
-            // A failed slot swap heals by the next tick: skip instead of
-            // spending a terminal red on plumbing.
+            // A failed slot is no verdict on the head: it waits for the slot
+            // instead of spending a terminal red on plumbing.
+            state.slot_waiting.insert(pr.sha.clone());
+            save_state(&p.state_dir, state);
             return format!(
-                "head {} has no checkout to build; the next tick retries",
+                "head {} has no checkout to build; it waits for the head slot",
                 short(&pr.sha)
             );
         };
@@ -2312,6 +2343,7 @@ const DROUGHT_LANE: &str = "evals";
 const DROUGHT_KEY: &str = "gate-grade-drought";
 const STREAK_KEY: &str = "gate-no-result-streak";
 const STALL_KEY: &str = "gate-state-stall";
+const SLOT_KEY: &str = "gate-head-slot";
 /// Heads in a row that post no result before the gate pages.
 const NO_RESULT_PAGE: usize = 3;
 /// A head leg holding the same shape this long, with a head still owed a
@@ -2417,7 +2449,8 @@ fn head_shape(state: &State) -> String {
 }
 
 /// Pages a streak of no-result heads, and a head leg that owes a verdict
-/// but has held one shape for `STALL_S`. Each clears when the cause does.
+/// but has held one shape for `STALL_S`, and a head slot that cannot be
+/// checked out. Each clears when the cause does.
 fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
     let streak = state.no_result_heads.len() >= NO_RESULT_PAGE;
     if streak {
@@ -2460,6 +2493,21 @@ fn alarms(store: &Path, p: &Paths, state: &mut State, now: i64) {
         close_page(store, p.repo, STALL_KEY, "the head leg moved");
     }
     state.stall_paged = stalled;
+    let stuck = state.slot_retry.is_some();
+    if stuck {
+        page(
+            store,
+            p.repo,
+            SLOT_KEY,
+            &format!(
+                "evals gate: git cannot rebuild the head checkout at {}, so a head that needs its own build is not graded. The gate tries again once an hour. The git error is in {REF_LOG} beside that folder.",
+                p.state_dir.join("ref-head").display()
+            ),
+        );
+    } else if state.slot_paged {
+        close_page(store, p.repo, SLOT_KEY, "the head checkout landed");
+    }
+    state.slot_paged = stuck;
 }
 
 fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
@@ -2472,10 +2520,12 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
     };
     let mut state = load_state(&p.state_dir);
     let main_note = main_leg(p, d, &mut state, can_launch, daily_usd);
+    // One parse serves the whole pass: the history runs past 100 MB.
+    let rows = history_rows(p.history);
     let (head_note, disarm_notes) = match crate::stacked_base_stamp::origin_slug(p.repo, d.run) {
         Some(slug) => match open_prs(p, d, &slug) {
             Some(prs) => {
-                let note = head_leg(p, d, &mut state, &slug, &prs, can_launch, daily_usd);
+                let note = head_leg(p, d, &mut state, &slug, &prs, &rows, can_launch, daily_usd);
                 let disarms = disarm_sweep(p, d, &slug, &prs);
                 (note, disarms)
             }
@@ -2488,7 +2538,7 @@ fn tick_with(p: &Paths, d: &Deps, can_launch: bool) -> String {
         note.push_str("; ");
         note.push_str(&disarm_notes.join("; "));
     }
-    let (overdue, cleared) = drought(&mut state, &history_rows(p.history), d.now.timestamp());
+    let (overdue, cleared) = drought(&mut state, &rows, d.now.timestamp());
     if let Some(since) = overdue {
         page_drought(p.repo, since, d.now.timestamp());
     } else if cleared {
@@ -2744,6 +2794,7 @@ fn run_head_with(
             &mut state,
             &slug,
             pr,
+            &history_rows(p.history),
             baseline.as_deref(),
             daily_usd,
             &today,

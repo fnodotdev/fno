@@ -482,6 +482,64 @@ fn the_head_leg_reads_the_bank_at_the_head_sha_not_the_checkout() {
     );
 }
 
+/// A stuck head slot is tried once an hour, not once a head. The head that
+/// needs a build waits for it, the head that needs none still grades, and one
+/// notice names the folder until a checkout lands.
+#[test]
+fn a_stuck_head_slot_is_tried_once_an_hour_and_holds_only_heads_that_build() {
+    let mut w = World::new_git("crates/x/a.rs\n");
+    w.files_b = "skills/t\n".into();
+    w.with_baseline();
+    let slot = dir_of(&w).join("ref-head");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join(".git"), "gitdir: /nonexistent/ref-head\n").unwrap();
+    let store = w.dir.path().join("questions.jsonl");
+    // Noon, so three hours of passes stay inside the baseline's day.
+    let start = Utc::now()
+        .date_naive()
+        .and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_utc();
+    let mut seen = State::default();
+    let mut pass = |after_s: i64| {
+        let now = start + chrono::Duration::seconds(after_s);
+        w.tick(true, now);
+        seen.slot_retry = load_state(&dir_of(&w)).slot_retry;
+        w.drive(true, now, |p, _| {
+            alarms(&store, p, &mut seen, now.timestamp())
+        });
+        w.adds.borrow().len()
+    };
+    let settle_second_head = || {
+        w.state(|s| {
+            s.head_run = None;
+            s.heads.insert(SHA2.into(), DONE.into());
+        })
+    };
+
+    assert_eq!(pass(0), 1, "two due heads share one checkout try");
+    let launched = w.spawns.borrow().last().unwrap().join(" ");
+    assert!(launched.contains(&format!("--ref {SHA2}")), "{launched}");
+    assert_eq!(w.spawns.borrow().len(), 1, "the build head waits");
+    assert_eq!(open_keys(&store), [SLOT_KEY]);
+    let notice = crate::fleet_task::open_tasks(&store).unwrap().remove(0);
+    assert!(
+        notice.text.contains(&slot.display().to_string()),
+        "{notice:?}"
+    );
+
+    settle_second_head();
+    assert_eq!(pass(SLOT_RETRY_S - 60), 1, "no try inside the hour");
+    assert_eq!(pass(SLOT_RETRY_S + 60), 2, "one try after it");
+    assert_eq!(w.spawns.borrow().len(), 1);
+    assert_eq!(open_keys(&store), [SLOT_KEY], "still one notice");
+
+    std::fs::remove_dir_all(&slot).unwrap();
+    assert_eq!(pass(2 * SLOT_RETRY_S + 120), 3);
+    assert_eq!(w.spawns.borrow().len(), 2, "the build head launches");
+    assert!(open_keys(&store).is_empty(), "the notice closes");
+}
+
 #[test]
 fn a_main_run_with_no_grade_keeps_its_cause_and_retries_up_to_the_cap() {
     let w = World::new("crates/x.rs\n");
