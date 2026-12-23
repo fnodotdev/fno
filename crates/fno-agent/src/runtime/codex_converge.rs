@@ -1875,7 +1875,8 @@ pub fn run_release(json: bool) -> i32 {
         i32::from(!json)
     };
     let verdict = inspect(runner, &home);
-    let fresh = verdict["status"] == "fresh";
+    let status = verdict.pointer("/status").and_then(Value::as_str);
+    let fresh = status == Some("fresh");
     let staged = fresh
         && verdict
             .pointer("/cache_version")
@@ -1896,7 +1897,7 @@ pub fn run_release(json: bool) -> i32 {
         channel: "release",
         // A stale install keeps its marketplace, so only a refresh moves it.
         // So does a fresh version whose bytes are not the staged ones.
-        refresh: fresh || verdict.pointer("/status").and_then(Value::as_str) == Some("stale"),
+        refresh: fresh || status == Some("stale"),
         source: None,
         validate_candidate: true,
     };

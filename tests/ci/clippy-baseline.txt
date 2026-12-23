@@ -5906,7 +5906,6 @@ crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	&& match
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	cmd.args(&argv[1..]).env("CODEX_HOME", home);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	fresh["issue"] = Value::Null;
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	if verdict["channel"] == "dev" {
-crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	if verdict["status"] == "fresh" {
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	let mut cmd = std::process::Command::new(&argv[0]);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	let version = selected[0].version.clone();
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::let_underscore_must_use	let _ = fs::remove_dir_all(&q.quarantine);

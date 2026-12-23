@@ -52,7 +52,9 @@ fn staged_home(home: &Path) -> std::path::PathBuf {
 
 fn staged_row(key: &str, hooks: &Path, status: &str, enabled: bool) -> Value {
     let mut row = hook_row(key, "fno@fno", status, enabled);
-    row["sourcePath"] = json!(hooks);
+    row.as_object_mut()
+        .unwrap()
+        .insert("sourcePath".into(), json!(hooks));
     row
 }
 
