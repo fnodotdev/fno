@@ -189,8 +189,4 @@ fn a_scoped_write_leaves_an_unrelated_plan_to_the_refresh() {
 
     refresh_plans(&graph, &[world.plan("far", "design")]);
     assert_eq!(status_of(&graph, "x-0012"), "ready");
-    assert!(
-        !refresh_status(&graph, "x-0012").unwrap(),
-        "nothing left to store"
-    );
 }

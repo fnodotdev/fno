@@ -710,6 +710,7 @@ fn the_sweep_stores_a_status_its_plan_outran() {
     let graph = dir.path().join("graph.json");
     let row = json!({
         "id": "x-0001", "slug": "one", "title": "One", "status": "design",
+        "type": "feature", "priority": "p2",
         "plan_path": plan.display().to_string(),
     });
     crate::graph_store::seed_rows(&graph, &[row]).unwrap();

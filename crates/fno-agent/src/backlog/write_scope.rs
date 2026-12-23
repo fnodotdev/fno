@@ -1,10 +1,11 @@
 //! The rows one backlog write can change, read without the rest of the graph.
 //!
 //! A light index of every row (ids and edges, no bodies) names them: the
-//! node, the rows the call refers to, the ancestors of each, and the rows the
-//! node blocks. Their children and blockers load as context, because the
-//! rollup and the readiness overlay read them. A context row never derives a
-//! status and never publishes.
+//! node, the rows the call refers to, the ancestors of each, the rows the node
+//! blocks, and each child of those that has a plan of its own. The other
+//! children and the blockers load as context, because the rollup and the
+//! readiness overlay read them. A context row never derives a status and never
+//! publishes.
 //!
 //! The answer is exact or absent. A token the index cannot name, a row carried
 //! verbatim, or a planner that refuses sends the write to the whole graph.
@@ -239,6 +240,15 @@ impl Index {
         for dependent in self.dependents(&node) {
             self.climb(dependent, &mut derive);
         }
+        // A parent rolls up its children, and a child's plan can move with no
+        // graph write. Frozen, such a child would give the parent an old word.
+        let planned: Vec<String> = derive
+            .iter()
+            .flat_map(|id| self.kids(id))
+            .filter(|kid| self.has_plan(kid))
+            .cloned()
+            .collect();
+        derive.extend(planned);
 
         let mut load = derive.clone();
         for id in &derive {
@@ -273,6 +283,12 @@ impl Index {
 
     fn has(&self, id: &str) -> bool {
         self.rows.contains_key(id)
+    }
+
+    fn has_plan(&self, id: &str) -> bool {
+        self.rows
+            .get(id)
+            .is_some_and(|edges| edges.plan_path.is_some())
     }
 
     fn bound_to<'a>(&'a self, plan: &'a str) -> impl Iterator<Item = &'a String> {
@@ -381,7 +397,8 @@ pub(crate) fn repaint_rows(graph: &Path, nodes: &[String]) -> Option<Vec<Value>>
 }
 
 /// Derive one node's status again from its plan file and store it if it moved.
-/// Answers whether anything was written.
+/// Answers whether the stored status is now the derived one: false when the
+/// store holds a row carried verbatim, which only a whole-graph write repairs.
 pub(crate) fn refresh_status(graph: &Path, node: &str) -> Result<bool, StoreError> {
     const ATTEMPTS: usize = 5;
     let ask = ScopeAsk {
@@ -404,7 +421,7 @@ pub(crate) fn refresh_status(graph: &Path, node: &str) -> Result<bool, StoreErro
             .zip(&snapshot.rows)
             .all(|(now, before)| status(now) == status(before))
         {
-            return Ok(false);
+            return Ok(true);
         }
         let input = MutateInput {
             entries,
