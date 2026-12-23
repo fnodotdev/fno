@@ -211,6 +211,16 @@ impl ClaudeAgentsSnapshot {
         warnings.join("; ")
     }
 
+    /// Every live process behind the session `id` names. A resumed session can
+    /// list the finished row it continues beside its working one.
+    pub(crate) fn live_pids(&self, id: &str) -> Vec<u32> {
+        self.rows_named(id)
+            .into_iter()
+            .filter(|row| row.has_live_process(true))
+            .filter_map(|row| row.pid)
+            .collect()
+    }
+
     /// The pid of this short id's row IF the measured listing shows it as a
     /// currently-live process, else `None`. Requires a concrete pid: when the
     /// listing carries no pid anywhere (`carries_pids() == false`), a row can

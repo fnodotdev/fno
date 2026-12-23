@@ -36,7 +36,7 @@ fn fixture_read(
     move |_, _| RungFacts {
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
-        raw: raw.clone(),
+        raw: raw.as_str().into(),
         ..Default::default()
     }
 }
@@ -54,7 +54,7 @@ fn fixture_read_merged(
         RungFacts {
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
-            raw: raw.clone(),
+            raw: raw.as_str().into(),
             ..Default::default()
         }
     }
@@ -163,7 +163,7 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     let raw = r#"{"ts":"2026-10-18T21:33:38Z","type":"operator_question","source":"target","data":{"question_id":"q-land","question":"Close PR 3212 (x-gone)?","cwd":"/repo","node":"x-gone"}}"#;
     let read = |_: &Path, _: &AgentsHome| {
         let mut facts = RungFacts {
-            raw: raw.to_string(),
+            raw: raw.into(),
             ..Default::default()
         };
         facts.statuses.insert("x-gone".into(), "done".into());

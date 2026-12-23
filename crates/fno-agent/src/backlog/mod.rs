@@ -2365,12 +2365,22 @@ fn query_rows(
     }
     if let Some(fields) = &query.fields {
         for row in &mut rows {
-            if let Some(object) = row.as_object_mut() {
-                object.retain(|key, _| fields.contains(key));
-            }
+            keep_fields(row, fields);
         }
     }
     Ok(rows)
+}
+
+/// Keep only `fields` of a row object. The kept map is built fresh: a map
+/// trimmed in place keeps the full row's capacity, and every clone of it
+/// reserves that capacity again.
+pub(crate) fn keep_fields(row: &mut Value, fields: &[String]) {
+    if let Some(object) = row.as_object_mut() {
+        *object = std::mem::take(object)
+            .into_iter()
+            .filter(|(key, _)| fields.contains(key))
+            .collect();
+    }
 }
 
 pub(crate) fn meta(connection: &Connection, key: &str) -> Result<Option<String>, StoreDbError> {
@@ -2862,5 +2872,19 @@ mod tests {
 
     fn entry_id_from(row: &Value) -> Option<&str> {
         row.get("id").and_then(Value::as_str)
+    }
+
+    /// The projection keeps the named fields in the row's own order and
+    /// leaves a row that is no object as it came.
+    #[test]
+    fn keep_fields_keeps_the_named_fields_in_row_order() {
+        let fields = ["status".to_string(), "id".to_string()];
+        let mut row =
+            serde_json::json!({"id": "x-1", "title": "t", "status": "ready", "sessions": []});
+        keep_fields(&mut row, &fields);
+        assert_eq!(row.to_string(), r#"{"id":"x-1","status":"ready"}"#);
+        let mut bare = serde_json::json!("x-1");
+        keep_fields(&mut bare, &fields);
+        assert_eq!(bare, serde_json::json!("x-1"));
     }
 }
