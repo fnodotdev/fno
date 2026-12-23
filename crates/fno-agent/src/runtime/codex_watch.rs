@@ -305,7 +305,11 @@ fn deliver_settle(watch: &SettleWatch, text: &str) -> Delivered {
             Some(thread) => thread,
             None => return Err("codex watch lost its thread id".into()),
         };
-        return match crate::codex_inject::deliver_via_codex_daemon_sync(thread, text) {
+        return match crate::codex_inject::deliver_via_codex_daemon_sync(
+            thread,
+            "settle-watch",
+            text,
+        ) {
             Ok(()) => Ok(("codex_daemon", true)),
             // The wire send succeeded and only the response was lost, so
             // the turn may already run: a receipt here suppresses the

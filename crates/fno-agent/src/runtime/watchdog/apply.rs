@@ -321,7 +321,7 @@ pub(crate) fn confirm_in_records(
     before_epoch: Option<f64>,
 ) -> bool {
     records.iter().any(|(epoch, text)| {
-        text == message
+        crate::mail_header::display_body(text) == message
             && match before_epoch {
                 None => true,
                 Some(before) => epoch.is_some_and(|e| e > before),

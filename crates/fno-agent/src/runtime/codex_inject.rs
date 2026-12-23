@@ -1405,8 +1405,30 @@ pub async fn deliver_state_via_codex_daemon(
 }
 
 /// Sync form of [`deliver_via_codex_daemon`] for the daemon's blocking arms
-/// (the codex-watch waker). Same try-current guard as [`thread_loaded`].
-pub fn deliver_via_codex_daemon_sync(thread_id: &str, text: &str) -> Result<(), ReviewStartError> {
+/// (the codex-watch waker). The text lands under `sender`'s mail header; only
+/// a raw command goes bare.
+pub fn deliver_via_codex_daemon_sync(
+    thread_id: &str,
+    sender: &str,
+    text: &str,
+) -> Result<(), ReviewStartError> {
+    if fno_mail::turn::RawCommand::parse(text).is_ok() {
+        return deliver_text_sync(thread_id, text);
+    }
+    let headed = crate::burn_watch::HeadedTurn::new(thread_id, sender, text)
+        .map_err(|why| ReviewStartError::Server(why.to_string()))?;
+    let sent = deliver_text_sync(thread_id, headed.text());
+    if matches!(
+        sent,
+        Ok(()) | Err(ReviewStartError::Reason("turn-start-unacked"))
+    ) {
+        headed.landed();
+    }
+    sent
+}
+
+/// Same try-current guard as [`thread_loaded`].
+fn deliver_text_sync(thread_id: &str, text: &str) -> Result<(), ReviewStartError> {
     if tokio::runtime::Handle::try_current().is_ok() {
         let (id, body) = (thread_id.to_string(), text.to_string());
         return std::thread::spawn(move || deliver_sync_inner(&id, &body))

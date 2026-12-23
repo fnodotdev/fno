@@ -954,6 +954,7 @@ async fn registry_doors(command: &str, args: &[String]) -> Option<i32> {
             match std::thread::spawn(move || {
                 let code = fno_agent::client_commands::run_resume(&rest, &home);
                 fno_agent::resume_gate::settle_reserved(code);
+                fno_agent::resume_wake::settle_headed(code);
                 code
             })
             .join()

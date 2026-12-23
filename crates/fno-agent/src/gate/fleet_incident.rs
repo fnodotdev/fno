@@ -1194,6 +1194,7 @@ fn deliver_resume(row: &Parked) -> Result<(), &'static str> {
         &row.session,
         PARKED_RESUME_TEXT,
         row.cwd.as_deref(),
+        Some("fno/fleet-incident"),
     );
     if sent {
         Ok(())
