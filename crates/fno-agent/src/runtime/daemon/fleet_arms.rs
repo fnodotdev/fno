@@ -86,6 +86,7 @@ pub(super) struct FleetArms {
     spawn_watch: crate::first_check::Arm,
     prompt_wait: crate::first_check::Arm,
     headless_exit: crate::first_check::Arm,
+    codex_trust: crate::first_check::Arm,
     lease_heartbeat: crate::lease_heartbeat::Arm,
     backlog_share: crate::backlog_share::Arm,
     mail: crate::mail_arm::Arm,
@@ -221,6 +222,11 @@ impl FleetArms {
                 "headless-exit",
                 crate::runtime::headless_exit_watch::run_pass,
             ),
+            codex_trust: crate::first_check::Arm::new(
+                "codex-trust",
+                crate::runtime::codex_trust_watch::run_pass,
+            )
+            .every(crate::runtime::codex_trust_watch::INTERVAL),
             lease_heartbeat: crate::lease_heartbeat::Arm::default(),
             backlog_share: crate::backlog_share::Arm::default(),
             mail: crate::mail_arm::Arm::default(),
@@ -690,6 +696,12 @@ impl FleetArms {
             && crate::runtime::arm_pass::admit_on("headless_exit", &ctx.home)
         {
             self.headless_exit.tick(ctx.home.clone());
+        }
+        // Codex workers run with no guard while Codex refuses the fno hooks;
+        // one mail tells the head lead.
+        if warm.admit("codex_trust") && crate::runtime::arm_pass::admit_on("codex_trust", &ctx.home)
+        {
+            self.codex_trust.tick(ctx.home.clone());
         }
         // With a shared primary set, renew this machine's dispatch leases.
         crate::lease_heartbeat::maybe_tick(&self.lease_heartbeat);

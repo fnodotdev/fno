@@ -104,6 +104,10 @@ Codex fingerprints the whole installed plugin directory each time a hook runs. O
 
 Each install records a digest of the bytes it staged in `$CODEX_HOME/footnote/plugin-channel.json`. The trust refresh writes `fno@fno` rows only, and only while the installed bundle still matches that digest. A bundle that differs stays refused, and the message names the command that installs it again.
 
+A Claude session that started on the Codex cache keeps loading it. Claude Code writes type files into the folder of a plugin whose `hooks/hooks.json` has a `modules` key. The Codex dev stage leaves that key out. Such a session keeps every fno hook and loses the mail pane. A release install is cloned by Codex and keeps the key.
+
+Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
+
 The install and `fno doctor update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the

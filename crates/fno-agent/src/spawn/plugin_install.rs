@@ -363,6 +363,16 @@ fn codex_dropped_tree(rel: &str) -> bool {
         .any(|tree| rel == *tree || rel.starts_with(&format!("{tree}/")))
 }
 
+/// `hooks/hooks.json` without its Claude `modules`. Claude Code writes type
+/// files into the folder of a plugin that names one, and codex refuses every
+/// hook of a bundle that gained a file. Codex reads `hooks/codex-hooks.json`,
+/// so a Claude session on this copy keeps the hooks and loses the Claude UI.
+fn without_claude_modules(text: &str) -> serde_json::Result<String> {
+    let mut doc: serde_json::Map<String, Value> = serde_json::from_str(text)?;
+    doc.retain(|key, _| key != "modules");
+    serde_json::to_string_pretty(&doc).map(|s| s + "\n")
+}
+
 /// First `PLUGIN_ROOT/<dropped tree>` read in `text`. The regex crate has no
 /// look-around, so the "not followed by `-` or a word character" boundary is
 /// checked by hand after each match.
@@ -589,6 +599,13 @@ fn build_stage_as(
                     .map_err(|e| format!("stage: {rel}: {e}"))?;
                 std::fs::write(&path, filtered).map_err(|e| format!("stage: {rel}: {e}"))?;
             }
+        }
+        let claude_hooks = new_dir.join("hooks/hooks.json");
+        if matches!(profile, Profile::Codex) && claude_hooks.is_file() {
+            std::fs::read_to_string(&claude_hooks)
+                .and_then(|text| Ok(without_claude_modules(&text)?))
+                .and_then(|text| std::fs::write(&claude_hooks, text))
+                .map_err(|e| format!("stage: hooks/hooks.json: {e}"))?;
         }
         Ok(copied)
     };
@@ -4197,6 +4214,26 @@ mod tests {
         assert_eq!(again, 0, "the rebuilt stage skips on the next build");
         let _ = stage;
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_the_codex_stage_drops_the_claude_module() {
+        let base = tempfile::tempdir().unwrap();
+        let source = base.path().join("source");
+        new_repo(&source);
+        let config =
+            r#"{"modules":["./register.mjs"],"hooks":{"Stop":[{"hooks":[{"command":"x"}]}]}}"#;
+        fs::write(source.join("hooks/hooks.json"), config).unwrap();
+        let staged = |profile| -> Value {
+            let (stage, _) = build_stage_as(&source, base.path(), profile).unwrap();
+            serde_json::from_slice(&fs::read(stage.join("hooks/hooks.json")).unwrap()).unwrap()
+        };
+        let full: Value = serde_json::from_str(config).unwrap();
+        assert_eq!(staged(Profile::Full), full);
+        assert_eq!(
+            staged(Profile::Codex),
+            json!({"hooks": {"Stop": [{"hooks": [{"command": "x"}]}]}})
+        );
     }
 
     #[test]
