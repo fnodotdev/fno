@@ -426,59 +426,46 @@ mod tests {
         branch: "feature/x",
     };
 
-    fn refusal(r: Option<Receipt>, session: &str, scope: &Scope, fresh: Option<&str>) -> String {
-        check(r.as_ref(), session, scope, fresh, &CLAIM).unwrap_or_default()
-    }
-
     #[test]
-    fn a_matching_receipt_passes() {
-        assert!(check(Some(&receipt()), "s1", &scope(), Some("sha"), &CLAIM).is_none());
-    }
-
-    #[test]
-    fn no_receipt_is_refused() {
-        assert!(refusal(None, "s1", &scope(), Some("sha")).contains("no receipt for this head"));
-    }
-
-    #[test]
-    fn another_sessions_receipt_is_refused() {
-        let why = refusal(Some(receipt()), "s2", &scope(), Some("sha"));
-        assert!(why.contains("another session"));
-    }
-
-    #[test]
-    fn an_older_heads_receipt_is_refused() {
-        let mut older = receipt();
-        older.head = "h1".into();
-        assert!(refusal(Some(older), "s1", &scope(), Some("sha")).contains("older head"));
-    }
-
-    #[test]
-    fn a_changed_diff_is_refused() {
-        let why = refusal(Some(receipt()), "s1", &scope(), Some("other"));
-        assert!(why.contains("diff changed"));
-    }
-
-    #[test]
-    fn no_git_answer_is_refused_even_with_a_receipt() {
-        let why = refusal(Some(receipt()), "s1", &scope(), None);
-        assert!(why.contains("no answer"));
-    }
-
-    #[test]
-    fn an_emit_naming_another_head_or_branch_is_refused() {
+    fn only_a_receipt_for_this_session_head_branch_and_diff_passes() {
+        let older = Receipt {
+            head: "h1".into(),
+            ..receipt()
+        };
         let other_head = Claim {
             head: "h9",
-            branch: "feature/x",
+            ..CLAIM
         };
-        let why = check(Some(&receipt()), "s1", &scope(), Some("sha"), &other_head);
-        assert!(why.unwrap_or_default().contains("head_sha"));
         let no_branch = Claim {
-            head: "h2",
             branch: "",
+            ..CLAIM
         };
-        let why = check(Some(&receipt()), "s1", &scope(), Some("sha"), &no_branch);
-        assert!(why.unwrap_or_default().contains("branch"));
+        let sha = Some("sha");
+        for (held, session, fresh, claim, why) in [
+            (Some(receipt()), "s1", sha, &CLAIM, None),
+            (None, "s1", sha, &CLAIM, Some("no receipt for this head")),
+            (Some(receipt()), "s2", sha, &CLAIM, Some("another session")),
+            (Some(older), "s1", sha, &CLAIM, Some("older head")),
+            (
+                Some(receipt()),
+                "s1",
+                Some("other"),
+                &CLAIM,
+                Some("diff changed"),
+            ),
+            (Some(receipt()), "s1", None, &CLAIM, Some("no answer")),
+            (Some(receipt()), "s1", sha, &other_head, Some("head_sha")),
+            (Some(receipt()), "s1", sha, &no_branch, Some("branch")),
+        ] {
+            let refusal = check(held.as_ref(), session, &scope(), fresh, claim);
+            match why {
+                None => assert_eq!(refusal, None),
+                Some(why) => {
+                    let text = refusal.unwrap_or_default();
+                    assert!(text.contains(why), "{why:?} in {text:?}");
+                }
+            }
+        }
     }
 
     #[test]
