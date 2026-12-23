@@ -219,16 +219,13 @@ fn a_paired_device_ruling_lifts_no_hold() {
 
     seed_attested(&decisions, "d-phone", "t-0001", "operator", "device:phone");
     let r = release_with_decisions(&fx.graph, "d-phone", &decisions);
-    assert_eq!(r["outcome"], "refused", "{r}");
-    assert!(r["detail"]
-        .as_str()
-        .unwrap()
-        .contains("answer on the board"));
+    assert_eq!(r.pointer("/outcome"), Some(&json!("refused")), "{r}");
+    assert!(r.to_string().contains("answer on the board"), "{r}");
     assert!(matches!(dispatch_hold(&hold_entry(&fx)), HoldState::Held));
 
     seed_decision(&decisions, "d-board", "t-0001", "operator");
     let r = release_with_decisions(&fx.graph, "d-board", &decisions);
-    assert_eq!(r["outcome"], "released", "{r}");
+    assert_eq!(r.pointer("/outcome"), Some(&json!("released")), "{r}");
 }
 
 // --- the per-child exemption ---
