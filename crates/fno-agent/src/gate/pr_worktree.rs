@@ -40,7 +40,7 @@ fn parse_worktrees(stdout: &str) -> Vec<(PathBuf, Option<String>)> {
 /// The checkout on `branch` as git's own files name it: `Some(None)` when no
 /// checkout is on it, None when the files are not the plain layout and git
 /// has to answer.
-fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<PathBuf>> {
+pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<PathBuf>> {
     let root = crate::paths::canonical_repo_root(cwd)?;
     let common = root.join(".git");
     if !common.join("HEAD").is_file() || common.join("reftable").exists() {

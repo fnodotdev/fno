@@ -518,30 +518,43 @@ pub(crate) fn main_ci_reading(cwd: &Path) -> Result<Value, String> {
             .unwrap_or_default();
         Ok(runs)
     };
-    let at_sha = read_runs(&format!(
-        "repos/{{owner}}/{{repo}}/actions/runs?head_sha={head_sha}&event=push&per_page=100"
-    ))?;
-    let mut on_main = read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100")?;
     // The verdict only needs the head rows, but the stale report owes the
     // whole window: when the newest 100 rows end inside it, a burst has
     // pushed in-window failures onto page 2. One extra page, and no more -
     // a burst past two pages outruns the stale report, never the verdict.
     let window_start = chrono::Utc::now() - chrono::Duration::days(STALE_REPORT_WINDOW_DAYS);
-    let covers_window = on_main
-        .iter()
-        .filter_map(|run| {
-            run.get("created_at")
-                .and_then(Value::as_str)
-                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-        })
-        .min()
-        .map(|oldest| oldest.with_timezone(&chrono::Utc) <= window_start)
-        .unwrap_or(true);
-    if !covers_window {
-        on_main.extend(read_runs(
-            "repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2",
-        )?);
-    }
+    let read_main = || -> Result<Vec<Value>, String> {
+        let mut on_main = read_runs("repos/{owner}/{repo}/actions/runs?branch=main&per_page=100")?;
+        let covers_window = on_main
+            .iter()
+            .filter_map(|run| {
+                run.get("created_at")
+                    .and_then(Value::as_str)
+                    .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            })
+            .min()
+            .map(|oldest| oldest.with_timezone(&chrono::Utc) <= window_start)
+            .unwrap_or(true);
+        if !covers_window {
+            on_main.extend(read_runs(
+                "repos/{owner}/{repo}/actions/runs?branch=main&per_page=100&page=2",
+            )?);
+        }
+        Ok(on_main)
+    };
+    // GitHub can take tens of seconds on one listing, so the head's rows and
+    // the branch pages are read side by side.
+    let (at_sha, on_main) = std::thread::scope(|scope| {
+        let on_main = scope.spawn(crate::runtime::arm_pass::inherit_work(read_main));
+        let at_sha = read_runs(&format!(
+            "repos/{{owner}}/{{repo}}/actions/runs?head_sha={head_sha}&event=push&per_page=100"
+        ));
+        let on_main = on_main
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (at_sha, on_main)
+    });
+    let (at_sha, on_main) = (at_sha?, on_main?);
     let mut token = main_ci_token_from_pages(&head_sha, &at_sha, &on_main, chrono::Utc::now());
     if let Some(root) = crate::paths::canonical_repo_root(cwd) {
         let ran: Vec<&str> = at_sha

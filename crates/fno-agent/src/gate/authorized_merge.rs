@@ -3770,6 +3770,30 @@ pub fn facts_from_pulls(pulls: &Value, fallback_pr: Option<u64>) -> Result<PrFac
     })
 }
 
+/// The same facts from GitHub's own `pulls/{n}` payload. A null body there is
+/// an empty body; a payload with no body key is no such payload.
+pub(crate) fn facts_from_rest(pulls: &Value) -> Result<PrFacts, String> {
+    let at = |path: &str| pulls.pointer(path).cloned().unwrap_or(Value::Null);
+    let body = match pulls.get("body") {
+        Some(Value::Null) => Value::String(String::new()),
+        Some(body) => body.clone(),
+        None => Value::Null,
+    };
+    facts_from_pulls(
+        &serde_json::json!({
+            "number": at("/number"),
+            "headRefOid": at("/head/sha"),
+            "headRefName": at("/head/ref"),
+            "baseRefName": at("/base/ref"),
+            "html_url": at("/html_url"),
+            "body": body,
+            "auto_merge": at("/auto_merge"),
+            "state": crate::pr_status::cache::pr_state_word(pulls),
+        }),
+        None,
+    )
+}
+
 /// Parse `fno do pr info`. An error field, a missing number, or a missing head
 /// sha is a dead instrument, never a PR with no head.
 pub fn parse_pr_facts(payload: &Value) -> Result<PrFacts, String> {

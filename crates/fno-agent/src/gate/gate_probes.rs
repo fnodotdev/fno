@@ -534,25 +534,43 @@ pub(crate) enum RefReads {
     Reuse,
 }
 
-/// How long one base fetch serves the previews of this process. A pass over
-/// the open PRs asks for the same base once per PR, seconds apart.
+/// How long one base fetch serves previews. A pass over the open PRs asks for
+/// the same base once per PR, seconds apart, and so do the status reads of
+/// every worker on the repo, which share its refs: a stamp file carries the
+/// window between processes.
 const BASE_FRESH: Duration = Duration::from_secs(120);
+
+fn younger_than(path: &Path, max: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < max))
+}
 
 fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
     type Fetched = std::collections::BTreeMap<(PathBuf, String), Instant>;
     static FETCHED: std::sync::Mutex<Fetched> = std::sync::Mutex::new(Fetched::new());
     let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let stamp = crate::agents_config::pr_status_cache_dir(&repo).map(|dir| {
+        let id = blake3::hash(format!("{}\n{base}", repo.display()).as_bytes()).to_hex();
+        dir.join(format!("base-fetch-{}", &id[..16]))
+    });
     let key = (repo, base.to_string());
     let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
     if reads == RefReads::Reuse
-        && fetched()
+        && (fetched()
             .get(&key)
             .is_some_and(|at| at.elapsed() < BASE_FRESH)
+            || stamp
+                .as_deref()
+                .is_some_and(|stamp| younger_than(stamp, BASE_FRESH)))
     {
         return true;
     }
     let ok = fetch_ref(cwd, base, run);
     if ok {
+        if let Some(stamp) = stamp {
+            std::fs::write(stamp, b"").ok();
+        }
         fetched().insert(key, Instant::now());
     }
     ok
@@ -685,15 +703,14 @@ const MERGE_MEMO_MAX: Duration = Duration::from_secs(3_600);
 
 /// The answer for `inputs`, from `memo` when it holds one. The script's answer
 /// is a pure read of two commits, and a status read repeats it each minute
-/// while neither moves. An `unknown` is never kept.
+/// while neither moves. An `unknown` is a fault and is not kept, except the
+/// one that states a fact about the tree: it holds no Python to check.
 fn remembered_merge(
     memo: &Path,
     inputs: &str,
     merge: impl FnOnce() -> (String, String),
 ) -> (String, String) {
-    let fresh = std::fs::metadata(memo)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < MERGE_MEMO_MAX));
+    let fresh = younger_than(memo, MERGE_MEMO_MAX);
     let held = std::fs::read(memo)
         .ok()
         .filter(|_| fresh)
@@ -703,7 +720,7 @@ fn remembered_merge(
         return (held.verdict, held.reason);
     }
     let (verdict, reason) = merge();
-    if verdict != "unknown" {
+    if verdict != "unknown" || reason.contains("python-static: no Python files") {
         let row = MergeMemo {
             inputs: inputs.to_string(),
             verdict: verdict.clone(),

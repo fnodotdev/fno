@@ -280,11 +280,14 @@ pub(crate) enum HoldVerdict {
 
 /// The PR's dispatch-hold word through the same probe the merge path reads.
 /// The binding facts ride the caller's own PR read when it has one, so the
-/// common path runs in process; a read without the fields (a projection
-/// older than the facts keys) falls back to the spawned command.
+/// common path runs in process: the status projection, or the REST payload
+/// the key-minting read holds. A read without the fields falls back to the
+/// spawned command.
 pub(crate) fn hold_verdict(cwd: &Path, pr: u64, pr_json: Option<&Value>) -> HoldVerdict {
     if let Some(payload) = pr_json {
-        if let Ok(facts) = crate::authorized_merge::facts_from_pulls(payload, Some(pr)) {
+        let facts = crate::authorized_merge::facts_from_pulls(payload, Some(pr))
+            .or_else(|_| crate::authorized_merge::facts_from_rest(payload));
+        if let Ok(facts) = facts {
             return match crate::gate_probes::dispatch_hold_read(cwd, &facts) {
                 crate::authorized_merge::ProbeOutcome::Clear => HoldVerdict::Clear,
                 crate::authorized_merge::ProbeOutcome::Refused(r) => HoldVerdict::Held(r),

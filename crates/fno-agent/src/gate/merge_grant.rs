@@ -894,6 +894,9 @@ pub(crate) fn branch_bound_manifest(cwd: &Path, branch: &str) -> BoundRead {
     if branch.is_empty() {
         return BoundRead::None;
     }
+    if let Some(found) = crate::pr_worktree::resolve_from_files(cwd, branch) {
+        return found.map_or(BoundRead::None, |path| read_bound_manifest(&path));
+    }
     let Some(listed) = git_cmd(cwd, &["worktree", "list", "--porcelain"]) else {
         return BoundRead::Unreadable(
             "git worktree list did not answer inside its budget".to_string(),

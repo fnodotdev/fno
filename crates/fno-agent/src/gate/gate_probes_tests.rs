@@ -38,6 +38,20 @@ fn facts_parse_from_the_status_projection() {
     // guessing.
     let old = serde_json::json!({"number": 9, "headRefOid": "h"});
     assert!(facts_from_pulls(&old, None).is_err());
+    let rest = |body: Value| {
+        let raw = json!({"number": 9, "state": "open", "html_url": "https://github.com/o/r/pull/9",
+            "body": body, "auto_merge": {"merge_method": "squash"},
+            "head": {"sha": "abc", "ref": "feature/x"}, "base": {"ref": "main"}});
+        crate::authorized_merge::facts_from_rest(&raw).unwrap()
+    };
+    let raw = rest(json!("Fixes"));
+    assert_eq!(
+        (raw.number, raw.head_sha.as_str(), raw.head_ref.as_str()),
+        (9, "abc", "feature/x")
+    );
+    assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
+    assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
+    assert!(crate::authorized_merge::facts_from_rest(&old).is_err());
 }
 
 fn facts_with_base(f: &PrFacts, base: &str) -> PrFacts {
@@ -559,17 +573,24 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
     let dir = tempfile::tempdir().unwrap();
     let memo = dir.path().join("merge-result-9.json");
     let runs = std::cell::Cell::new(0);
-    let ask = |inputs: &str, verdict: &str| {
+    let because = |inputs: &str, verdict: &str, why: &str| {
         remembered_merge(&memo, inputs, || {
             runs.set(runs.get() + 1);
-            (verdict.to_string(), "why".to_string())
+            (verdict.to_string(), why.to_string())
         })
         .0
     };
+    let ask = |inputs: &str, verdict: &str| because(inputs, verdict, "why");
     assert_eq!(ask("b1 h1 s", "unknown"), "unknown");
     assert_eq!(ask("b1 h1 s", "red"), "red", "an unknown is asked again");
     assert_eq!(ask("b1 h1 s", "ok"), "red", "the same inputs answer alike");
     assert_eq!(runs.get(), 2);
     assert_eq!(ask("b2 h1 s", "ok"), "ok", "a moved base asks again");
     assert_eq!(runs.get(), 3);
+    because(
+        "b3 h1 s",
+        "unknown",
+        "python-static: no Python files under /t",
+    );
+    assert_eq!(ask("b3 h1 s", "ok"), "unknown", "a fact about the tree");
 }

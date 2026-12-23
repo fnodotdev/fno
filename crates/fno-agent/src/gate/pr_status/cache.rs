@@ -1319,7 +1319,7 @@ fn live_through(
             "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
             "architect": {"repo": repo, "material": material},
-            "branch": pulls.and_then(|p| p.get("headRefName")),
+            "branch": pulls.and_then(|p| p.pointer("/head/ref")),
         });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");
