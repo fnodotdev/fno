@@ -433,6 +433,26 @@ struct Memo {
 
 static MEMO: std::sync::OnceLock<Mutex<HashMap<(String, u64), Memo>>> = std::sync::OnceLock::new();
 
+/// A PR that is not green cannot alarm: its read only drops the clock. So the
+/// full read, which builds the whole merge preview, runs for a green PR alone.
+fn read_past_ci(
+    pr: u64,
+    ci: crate::pr_status::cache::CiRead,
+    full: impl FnOnce() -> Option<(Read, bool)>,
+) -> Option<(Read, bool)> {
+    if ci.green {
+        return full();
+    }
+    let read = Read {
+        pr,
+        head: ci.head,
+        ready: false,
+        green: false,
+        held: false,
+    };
+    Some((read, ci.settled))
+}
+
 /// The status read the alarm clocks, reused while the PR is unchanged. Each
 /// door read walks the whole merge decision, and every pass re-read every open
 /// PR whose cache row had long expired: most of the daemon's idle CPU. A push,
@@ -451,7 +471,8 @@ fn memo_read(slug: &str, root: &Path, pr: u64, listed: Option<&(String, String)>
             }
         }
     }
-    let (read, settled) = status_read(root, pr)?;
+    let ci = crate::pr_status::cache::ci_read(root, slug, pr)?;
+    let (read, settled) = read_past_ci(pr, ci, || status_read(root, pr))?;
     if let Ok(mut map) = memo.lock() {
         match listed {
             Some((head, updated_at)) if settled && read.head == *head => {

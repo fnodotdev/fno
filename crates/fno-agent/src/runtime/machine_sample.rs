@@ -538,20 +538,15 @@ impl MachineSample {
     }
 }
 
-/// How far back the cheap tail read reaches before falling back to the full
-/// journal: machine_sample rows land once per daemon tick (300s), so the
-/// window holds the newest row unless other events outgrow 8MB between two
-/// ticks. The full-read fallback is correct but slow; the window only has
-/// to be generous, never exact.
-const NEWEST_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+/// The rows of one type from the last `hours`. The bound keeps the read an
+/// index seek; both readers below want only the newest rows.
+fn recent_text(journal: &Path, kind: &str, hours: i64) -> String {
+    let since = Utc::now() - chrono::Duration::hours(hours);
+    crate::event_store::journal_text_since(journal, &[kind], since.timestamp_millis())
+}
 
 pub fn newest(journal: &Path) -> Option<(String, Value)> {
-    if let Some(text) = newest_tail_text(journal) {
-        if let Some(row) = newest_row(&text) {
-            return Some(row);
-        }
-    }
-    newest_row(&std::fs::read_to_string(journal).ok()?)
+    newest_row(&recent_text(journal, "machine_sample", 24))
 }
 
 fn newest_row(text: &str) -> Option<(String, Value)> {
@@ -574,34 +569,13 @@ fn newest_row(text: &str) -> Option<(String, Value)> {
     })
 }
 
-fn newest_tail_text(journal: &Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let len = std::fs::metadata(journal).ok()?.len();
-    if len <= NEWEST_TAIL_BYTES {
-        return None;
-    }
-    let mut file = std::fs::File::open(journal).ok()?;
-    file.seek(SeekFrom::Start(len - NEWEST_TAIL_BYTES)).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    match text.find('\n') {
-        Some(pos) => Some(text[pos + 1..].to_string()),
-        None => None,
-    }
-}
-
 /// The live pane count the newest `mux_pane_counters` event per session
 /// reports, summed across sessions. The mux server emits one every 30 s
 /// (`PANE_STATS_CADENCE` in the server); `None` when the journal holds no
 /// such event, because an idle mux emits nothing and "no event" is not "zero
 /// panes".
 pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
-    if let Some(text) = newest_tail_text(journal) {
-        if let Some(count) = pane_count_from_text(&text) {
-            return Some(count);
-        }
-    }
-    pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
+    pane_count_from_text(&recent_text(journal, "mux_pane_counters", 1))
 }
 
 /// One `mux_pane_counters` journal row, parsed at the boundary (R1): the

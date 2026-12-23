@@ -230,6 +230,39 @@ fn a_held_or_unmeasured_read_starts_no_clock_and_never_alarms() {
     );
 }
 
+/// A PR that is not green skips the full read and still resets: its clock
+/// goes, its consumed order stays, and a green one takes the full answer.
+#[test]
+fn a_pr_that_is_not_green_resets_without_the_full_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let open: HashSet<u64> = [7].into();
+    let ci = |green| crate::pr_status::cache::CiRead {
+        head: "def".into(),
+        green,
+        settled: true,
+    };
+    let clock = file(&home, "o/r", 7);
+    let cursor = order_file(&home, "o/r", 7);
+    let started = Seen {
+        head: "abc".into(),
+        ready_since_ms: 1,
+        ..Seen::default()
+    };
+    state::write_json_atomic(&clock, &started).unwrap();
+    state::write_json_atomic(&cursor, &OrderCursor { hold_comment_id: 9 }).unwrap();
+
+    let (read, settled) =
+        read_past_ci(7, ci(false), || panic!("a red PR needs no preview")).unwrap();
+    assert_eq!((read.head.as_str(), settled), ("def", true));
+    assert_eq!(sends(&home, RAISE_AFTER_MS * 9, &open, &[read]), (0, 0));
+    assert!(!clock.exists(), "a PR that is not green starts over");
+    assert_eq!(order_cursor(&home, "o/r", 7), 9);
+
+    let full = read_past_ci(7, ci(true), || Some((ready(7, "def"), false)));
+    assert_eq!(full, Some((ready(7, "def"), false)));
+}
+
 /// A PR whose body names a merge hold leaves the open set the way a draft
 /// does, loses its clock, and starts a fresh one when the words go. The
 /// order "do not merge" holds a PR the same way. The phrase "merge hold"

@@ -1674,7 +1674,8 @@ pub(crate) fn checkin_journals(home: &AgentsHome) -> Vec<PathBuf> {
     if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
         for entry in &registry.entries {
             let journal = crate::paths::space_dir(Path::new(&entry.cwd)).join("events.jsonl");
-            if journal.exists() && !journals.contains(&journal) {
+            let wrote = journal.exists() || crate::event_store::store_path(&journal).exists();
+            if wrote && !journals.contains(&journal) {
                 journals.push(journal);
             }
         }
