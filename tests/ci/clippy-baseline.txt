@@ -3762,7 +3762,7 @@ crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	blo
 crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	calls[1]
 crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	calls[1].contains(&"sha=abc123".to_string()),
 crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	fake.gh_calls.borrow().iter().all(|c| c[0] != "api"),
-crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	if args.len() >= 2 && args[0] == "backlog" && args[1] == "decisions" {
+crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	if args.len() >= 2 && args[0] == "inbox" && args[1] == "decisions" {
 crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	let first = blockers[0].code.clone();
 crates/fno-agent/src/gate/authorized_merge/tests.rs	clippy::indexing_slicing	receipt["merge_grant"],
 crates/fno-agent/src/gate/autonomy_status.rs	clippy::indexing_slicing	.map(|(i, _)| "-".repeat(widths[i]))
@@ -4456,7 +4456,7 @@ crates/fno-agent/src/gate/pr_idle_tests.rs	clippy::indexing_slicing	assert!(mail
 crates/fno-agent/src/gate/pr_idle_tests.rs	clippy::indexing_slicing	assert!(mail[0].1.contains("`fno do pr merge 7`"), "{}", mail[0].1);
 crates/fno-agent/src/gate/pr_idle_tests.rs	clippy::indexing_slicing	assert!(mail[0].1.contains("for 2h00m"), "{}", mail[0].1);
 crates/fno-agent/src/gate/pr_idle.rs	clippy::indexing_slicing	if argv[8] == "lead-b" {
-crates/fno-agent/src/gate/pr_idle_tests.rs	clippy::indexing_slicing	mail.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+crates/fno-agent/src/gate/pr_idle_tests.rs	clippy::indexing_slicing	mail.borrow_mut().push((argv[7].clone(), argv[8].clone()));
 crates/fno-agent/src/gate/pr_idle.rs	clippy::indexing_slicing	sent.borrow_mut().push(argv[8].clone());
 crates/fno-agent/src/gate/pr_idle.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(&path);
 crates/fno-agent/src/gate/pr_idle.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(entry.path());
@@ -5627,7 +5627,7 @@ crates/fno-agent/src/runtime/boot_revival_tests.rs	clippy::indexing_slicing	skip
 crates/fno-agent/src/runtime/boot_revival.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/boot_revival.rs	clippy::let_underscore_must_use	let _ = std::fs::rename(&tmp, receipt);
 crates/fno-agent/src/runtime/boot_revival.rs	clippy::too_many_lines	pub(crate) fn plan(
-crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	.map(|argv| argv[8].clone())
+crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	.map(|argv| argv[7].clone())
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	assert!(overdue[0].overdue_ms > 0);
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	assert_eq!(overdue[0].session_id, "s-legacy");
 crates/fno-agent/src/runtime/burn_watch_tests.rs	clippy::indexing_slicing	if argv.len() > 2 && argv[1] == "mail" {
