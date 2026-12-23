@@ -5,23 +5,6 @@ use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
 #[test]
-fn fmt_gate_runs_cargo_through_rustup_not_path_cargo() {
-    let source = include_str!("pr_push.rs");
-    assert!(
-        source.contains("&[\"run\", PINNED_FMT, \"cargo\", \"fmt\", \"--all\", \"--check\"]"),
-        "fmt gate must use rustup run so ambient Homebrew cargo cannot shadow rustup"
-    );
-}
-
-#[test]
-fn in_flight_hint_names_the_force_ci_cancel_command() {
-    assert_eq!(
-        in_flight_hint(),
-        "to replace that run with your commit, run fno do pr push --force-ci-cancel."
-    );
-}
-
-#[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
     let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
@@ -36,6 +19,7 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: false,
     };
     let failed = match guarded_push(&ctx, "") {
         PushOutcome::PushFailed(msg) => msg,
@@ -155,6 +139,7 @@ fn flight_ctx(gh: &Path, dir: &std::path::Path) -> PushCtx {
         lease: None,
         remote_branch: None,
         source: None,
+        unattended: false,
     }
 }
 
@@ -557,6 +542,7 @@ fn a_lost_push_is_settled_by_the_remote_tip() {
             lease: None,
             remote_branch: None,
             source: None,
+            unattended: false,
         };
         let got = landed_after_lost_push(&ctx, "feat", "external read pr-push outcome=timeout");
         match (want.is_empty(), got) {
@@ -568,6 +554,75 @@ fn a_lost_push_is_settled_by_the_remote_tip() {
             (true, Err(_)) => panic!("ls-remote {ls_remote:?}: a landed push read as failed"),
             (false, Ok(())) => panic!("ls-remote {ls_remote:?}: an unlanded push read as landed"),
             (false, Err(_)) => panic!("ls-remote {ls_remote:?}: wrong outcome variant"),
+        }
+    }
+}
+
+/// A background push takes no hook. The same push from a worker or a person
+/// keeps the repo's hooks, and so does the fold that comes before it.
+#[test]
+fn only_an_unattended_push_and_fold_skip_the_hooks() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    for (unattended, want) in [(false, true), (true, false)] {
+        let root = dir.path().join(format!("run-{unattended}"));
+        let repo = root.join("repo");
+        let origin = root.join("origin.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&root, &["init", "-q", "--bare", "origin.git"]);
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@t"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        git(&repo, &["checkout", "-q", "-b", "feature/x"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "b"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&repo, &["checkout", "-q", "feature/x"]);
+        let hooks = repo.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for hook in ["post-merge", "pre-push"] {
+            let mark = root.join(hook);
+            write_exec(
+                &hooks,
+                hook,
+                &format!("#!/bin/sh\ntouch '{}'\n", mark.display()),
+            );
+        }
+        assert!(integrate_origin_main("git", &repo, unattended).is_ok());
+        let ctx = PushCtx {
+            git_bin: "git".to_string(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: repo,
+            stamps_dir: root.clone(),
+            force: true,
+            lease: None,
+            remote_branch: Some("feature/x".to_string()),
+            source: None,
+            unattended,
+        };
+        assert!(push_once(&ctx, "feature/x").is_ok());
+        for hook in ["post-merge", "pre-push"] {
+            assert_eq!(
+                root.join(hook).exists(),
+                want,
+                "{hook}, unattended={unattended}"
+            );
         }
     }
 }

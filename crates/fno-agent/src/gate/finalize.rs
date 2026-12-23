@@ -2607,6 +2607,48 @@ fn rescue_wip_to_branch(
     })
 }
 
+/// A folder name that git refuses in a ref, with each odd byte as a dash. The
+/// post-commit hook applies the same rule.
+fn ref_safe(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => char::from(byte),
+            _ => '-',
+        })
+        .collect()
+}
+
+/// The salvage ref of the worktree folder `name`.
+pub(crate) fn salvage_ref(cwd: &Path, name: &str) -> String {
+    let salvage = format!("refs/fno/salvage/{name}");
+    match git_capture(cwd, &["check-ref-format", &salvage]) {
+        Some(_) => salvage,
+        None => format!("refs/fno/salvage/{}", ref_safe(name)),
+    }
+}
+
+/// The ref the post-commit hook would have written: it keeps the commit from
+/// git's cleanup and names it for a later recovery.
+fn keep_salvage_ref(cwd: &Path, sha: &str) {
+    let Some(top) = git_capture(cwd, &["rev-parse", "--show-toplevel"]) else {
+        return;
+    };
+    let Some(name) = Path::new(&top).file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let salvage = salvage_ref(cwd, name);
+    let update = [
+        "-c",
+        crate::git_paths::NO_HOOKS,
+        "update-ref",
+        &salvage,
+        sha,
+    ];
+    if git_capture(cwd, &update).is_none() {
+        eprintln!("finalize: could not write {salvage}; the WIP commit is on the branch only");
+    }
+}
+
 /// Today's in-place WIP commit, kept for a linked worktree on a named feature
 /// branch - the one branch a session owns, where committing is safe.
 fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipRescue> {
@@ -2619,7 +2661,7 @@ fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipResc
     );
     let add_ok = Command::new("git")
         .current_dir(cwd)
-        .args(["add", "-A"])
+        .args(["-c", crate::git_paths::NO_HOOKS, "add", "-A"])
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
@@ -2627,37 +2669,25 @@ fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipResc
         eprintln!("finalize: WIP git add failed; leaving worktree dirty");
         return None;
     }
-    // Try the repo's own commit hooks + signing config first; a hook
-    // rejection or an unavailable gpg key must never be the reason in-flight
-    // work is lost, so fall back to skipping both rather than leaving the
-    // tree uncommitted. This rescue commit is clearly labeled WIP, never
-    // mistaken for an authored, reviewed change.
-    let committed = Command::new("git")
-        .current_dir(cwd)
-        .args(["commit", "-q", "-m", &message])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        || Command::new("git")
+    // Nobody is present, so no hook runs. A signing key that is not available
+    // must never cost the work, so the second try goes unsigned.
+    let commit = |config: &[&str]| {
+        Command::new("git")
             .current_dir(cwd)
-            .args([
-                "commit",
-                "-q",
-                "--no-verify",
-                "-c",
-                "commit.gpgsign=false",
-                "-m",
-                &message,
-            ])
+            .args(["-c", crate::git_paths::NO_HOOKS])
+            .args(config)
+            .args(["commit", "-q", "-m", &message])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|status| status.success())
+    };
+    let committed = commit(&[]) || commit(&["-c", "commit.gpgsign=false"]);
     if !committed {
         eprintln!("finalize: WIP git commit failed");
         return None;
     }
     match git_capture(cwd, &["rev-parse", "HEAD"]) {
         Some(sha) => {
+            keep_salvage_ref(cwd, &sha);
             eprintln!("finalize: WIP commit {sha} saved uncommitted work ({reason})");
             Some(WipRescue { sha, branch: None })
         }

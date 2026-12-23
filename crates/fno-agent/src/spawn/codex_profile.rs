@@ -1,0 +1,860 @@
+//! The permission profile of a bounded codex worker, and the one place that
+//! builds it. Every bounded lane carries it: thread start and resume, exec,
+//! exec resume, pane, pane relaunch and the spawn probe.
+//!
+//! The worker commits, fetches and pushes. The repository's settings stay
+//! read-only, and so does every part of a shared git dir that those three do
+//! not need. The folder that holds every other worktree is read-only too.
+//!
+//! No rule here is a wildcard. codex takes one only to deny, and a denied name
+//! also blocks a rename of every folder that could hold it, so npm and cargo
+//! fail in the workspace.
+//!
+//! A turn that carries a `sandboxPolicy` replaces the profile, so a bounded
+//! turn on a fenced thread sends none. It does not name the profile either:
+//! codex would build the profile again, from config that can differ by then.
+
+use serde_json::{json, Map, Value};
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+
+/// Each profile's name starts with this. The rest is random: codex merges the
+/// tables of its config layers, so a config that knew the name could add an
+/// entry to the profile.
+const PREFIX: &str = "fno-bounded";
+
+/// How long one question to codex can take. It is asked twice at most.
+pub(crate) const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// A profile as a launch carries it.
+#[derive(Clone, Debug)]
+pub(crate) struct Profile {
+    pub(crate) name: String,
+    pub(crate) table: Value,
+}
+
+impl Profile {
+    fn new(table: Value) -> Option<Self> {
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).ok()?;
+        let name = format!("{PREFIX}-{:016x}", u64::from_ne_bytes(random));
+        Some(Self { name, table })
+    }
+}
+
+/// The lowest codex-cli measured to hold the profile on every lane.
+pub(crate) const MIN_VERSION: &str = "0.179.0";
+
+/// What stays read-only in the git dir a worker works from.
+const OWN_READ_ONLY: &[&str] = &[
+    "config",
+    "config.worktree",
+    "hooks",
+    "info",
+    "modules",
+    "worktrees",
+    "branches",
+    "remotes",
+    "commondir",
+    "gitdir",
+    "refs/replace",
+    "objects/info/alternates",
+];
+
+/// What a worker in a linked worktree writes in the shared git dir. The lock
+/// files are named because git makes them beside the file they guard.
+const SHARED_WRITABLE: &[&str] = &[
+    "objects",
+    "refs",
+    "logs",
+    "packed-refs",
+    "packed-refs.lock",
+    "packed-refs.new",
+    "fno-review-reads",
+    "lfs",
+];
+
+/// Git settings for the worker's shell. A new branch that tracks a remote one
+/// and a recorded conflict each write where the profile refuses, and git then
+/// stops half way through the checkout or the merge.
+const GIT_SETTINGS: [(&str, &str); 5] = [
+    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_KEY_0", "branch.autoSetupMerge"),
+    ("GIT_CONFIG_VALUE_0", "false"),
+    ("GIT_CONFIG_KEY_1", "rerere.enabled"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+];
+
+/// The codex config table that sets a worker's environment.
+const SHELL_ENV: &str = "shell_environment_policy";
+
+/// The exceptions inside [`SHARED_WRITABLE`].
+const SHARED_READ_ONLY: &[&str] = &["refs/replace", "objects/info/alternates"];
+
+/// Whether this machine's codex takes the profile. macOS only: the Linux
+/// sandbox mounts each writable path, and a lock file that does not exist yet
+/// has nothing to mount.
+#[cfg(not(test))]
+pub(crate) fn supported() -> bool {
+    cfg!(target_os = "macos")
+        && version_supported(crate::codex_ask::installed_codex_version().as_deref())
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static IN_FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// A test turns the profile on for its own thread, on any system.
+#[cfg(test)]
+pub(crate) fn supported() -> bool {
+    IN_FORCE.get()
+}
+
+/// [`supported`] for the thread lane. A codex that did not tell its version in
+/// time is asked for the profile too, because the server's reply shows whether
+/// it took it.
+pub(crate) fn worth_asking() -> bool {
+    supported()
+        || (cfg!(all(target_os = "macos", not(test)))
+            && crate::codex_ask::installed_codex_version().is_none())
+}
+
+fn version_supported(installed: Option<&str>) -> bool {
+    installed
+        .and_then(|v| crate::codex_daemon_readiness::compare_versions(v, MIN_VERSION))
+        .is_some_and(|order| order != Ordering::Less)
+}
+
+/// [`older_setting_note`] for the doctor, which says nothing where no codex is
+/// installed.
+pub fn doctor_note(cwd: &Path) -> Option<String> {
+    crate::codex_ask::installed_codex_version()?;
+    older_setting_note(cwd)
+}
+
+/// The line a spawn in `cwd` and the doctor print when the older setting stays
+/// in use there.
+pub(crate) fn older_setting_note(cwd: &Path) -> Option<String> {
+    if supported() {
+        return git_dirs(cwd).is_none().then(|| no_profile_note(cwd));
+    }
+    Some(if cfg!(target_os = "macos") {
+        format!(
+            "bounded codex workers use the older sandbox setting, which lets them change \
+             repository settings; update codex to {MIN_VERSION} or later"
+        )
+    } else {
+        "bounded codex workers use the older sandbox setting on this system, which lets them \
+         change repository settings"
+            .to_string()
+    })
+}
+
+/// The line for a folder that gets no profile on a machine that has it.
+fn no_profile_note(cwd: &Path) -> String {
+    if is_in_a_repo(cwd) {
+        return "git gave no answer, so a bounded codex worker uses the older sandbox setting, \
+                which lets it change repository settings"
+            .to_string();
+    }
+    format!(
+        "{} is not in a git repo: a bounded codex worker started there uses the older sandbox \
+         setting, which lets it change the settings of repositories below that folder",
+        cwd.display()
+    )
+}
+
+/// Whether a repo is there, without asking git.
+pub(crate) fn is_in_a_repo(cwd: &Path) -> bool {
+    cwd.ancestors().any(|dir| dir.join(".git").exists())
+}
+
+/// What a worker loses in this repo, one line each for the spawn.
+pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
+    let shared = crate::provider::git_common_dir(cwd).map(PathBuf::from);
+    let mut lost = Vec::new();
+    if cwd.join(".gitmodules").is_file() {
+        lost.push("this repo has submodules: a bounded codex worker cannot commit inside one");
+    }
+    if shared.is_some_and(|dir| dir.join("reftable").is_dir()) {
+        lost.push("this repo stores refs as reftable: a bounded codex worker cannot commit in it");
+    }
+    lost.into_iter().map(String::from).collect()
+}
+
+/// The git dirs of a checkout, links followed, and where worktrees are.
+struct GitDirs {
+    shared: PathBuf,
+    own: PathBuf,
+    /// The folders where fno places worktrees.
+    homes: Vec<PathBuf>,
+    /// The worktrees this repo has now, less the worker's own and those that
+    /// `homes` covers.
+    others: Vec<PathBuf>,
+    /// The worker's own worktree, when it is in one of `homes`.
+    top: Option<PathBuf>,
+    /// The codex config that applies to the worker.
+    config: Vec<PathBuf>,
+}
+
+/// What a caller typed that shapes the sandbox: the folders, and the config
+/// tokens that the question to codex repeats.
+#[derive(Default)]
+pub(crate) struct Typed {
+    pub(crate) roots: Vec<String>,
+    pub(crate) config: Vec<String>,
+}
+
+impl Typed {
+    /// The settings in a thread's config map.
+    pub(crate) fn in_map(config: Option<&Map<String, Value>>) -> Self {
+        let mut typed = Self::default();
+        for (key, value) in config.into_iter().flatten() {
+            typed.add(key, format!("{key}={}", toml_inline(value)));
+        }
+        typed.finish()
+    }
+
+    /// Keep a `-c` value. The question sets the sandbox itself.
+    fn add(&mut self, key: &str, setting: String) {
+        if key.starts_with(TABLE) || !is_sandbox_key(key) {
+            self.config.extend(["-c".to_string(), setting]);
+        }
+    }
+
+    /// Take the folder list from the settings. As in codex, a later list or
+    /// table replaces the one before it.
+    fn finish(mut self) -> Self {
+        #[derive(Default, serde::Deserialize)]
+        struct Config {
+            sandbox_workspace_write: Table,
+        }
+        #[derive(Default, serde::Deserialize)]
+        struct Table {
+            #[serde(default)]
+            writable_roots: Vec<String>,
+        }
+        let lists = |setting: &&String| {
+            let key = setting.split('=').next().unwrap_or_default().trim();
+            key == TABLE || key == format!("{TABLE}.writable_roots")
+        };
+        if let Some(last) = self.config.iter().rev().find(lists) {
+            let config: Config = toml::from_str(last).unwrap_or_default();
+            self.roots
+                .extend(config.sandbox_workspace_write.writable_roots);
+        }
+        self
+    }
+}
+
+/// codex's older sandbox table.
+const TABLE: &str = "sandbox_workspace_write";
+
+/// The check that [`Open::answer`] runs inside the older sandbox. codex's own
+/// `TMPDIR` is a new folder in a new folder, and comes as an argument, because
+/// a config can give the command another `TMPDIR`. When the outer folder is
+/// open too, something else opened both, and that says nothing about the temp
+/// folder setting. With
+/// codex's network proxy only the proxy is reachable, and codex marks a sandbox
+/// without network.
+const ASK: &str = r#"test -w /tmp && echo "open slash_tmp"
+test -w "$1" && ! test -w "${1%/*}" && echo "open tmpdir"
+proxied() { case "$HTTPS_PROXY" in http://127.0.0.1:*) test -z "$CODEX_SANDBOX_NETWORK_DISABLED" ;; *) false ;; esac; }
+{ (exec 3<>/dev/udp/127.0.0.1/9) || proxied; } && echo "open network"
+echo asked"#;
+
+/// What the older setting leaves open. codex reads none of its table under a
+/// profile, so a limit that a person set there has to go into the definition.
+/// The default is closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Open {
+    pub(crate) slash_tmp: bool,
+    pub(crate) tmpdir: bool,
+    pub(crate) network: bool,
+}
+
+impl Open {
+    /// What a headless or pane worker in `cwd` gets. All of it is closed when
+    /// codex gives no answer.
+    pub(crate) fn asked(cwd: &Path, typed: &Typed) -> Self {
+        Self::answer(cwd, &typed.config).unwrap_or_else(|| {
+            eprintln!(
+                "sandbox-probe: codex did not say what your sandbox settings allow: this worker \
+                 gets no temp folder and no network"
+            );
+            Self::default()
+        })
+    }
+
+    /// What a new or resumed thread gets. codex trusts the repo when a thread
+    /// starts there, and from then on reads the repo's own config, so the
+    /// question goes out both ways. A thread always has its network, which its
+    /// claim and `gh` need. `None` when codex gives no answer.
+    pub(crate) fn thread(cwd: &Path, typed: &Typed) -> Option<Self> {
+        let top = crate::paths::worktree_repo_root(cwd);
+        let trust = json!({top.to_string_lossy(): {"trust_level": "trusted"}});
+        let mut trusted = typed.config.clone();
+        trusted.extend([
+            "-c".to_string(),
+            format!("projects={}", toml_inline(&trust)),
+        ]);
+        let (before, after) = (
+            Self::answer(cwd, &typed.config)?,
+            Self::answer(cwd, &trusted)?,
+        );
+        Some(Self {
+            slash_tmp: before.slash_tmp && after.slash_tmp,
+            tmpdir: before.tmpdir && after.tmpdir,
+            network: true,
+        })
+    }
+
+    /// codex's own answer for a worker in `cwd` with this typed config: only
+    /// codex knows its config layers, their order and which it trusts. A codex
+    /// that gives none is asked once more.
+    fn answer(cwd: &Path, config: &[String]) -> Option<Self> {
+        Self::ask(cwd, config).or_else(|| Self::ask(cwd, config))
+    }
+
+    fn ask(cwd: &Path, config: &[String]) -> Option<Self> {
+        let own = tempfile::Builder::new().prefix("fno-ask-").tempdir().ok()?;
+        let inner = own.path().join("in");
+        std::fs::create_dir(&inner).ok()?;
+        let mut argv = vec![
+            "/usr/bin/env".to_string(),
+            format!("TMPDIR={}", inner.display()),
+        ];
+        let mode = r#"sandbox_mode="workspace-write""#;
+        argv.extend(["codex", "sandbox", "-c", mode].map(String::from));
+        argv.extend(config.iter().cloned());
+        argv.push("--".into());
+        let inner = inner.to_string_lossy();
+        let script = ["/bin/bash", "-c", ASK, "ask", &inner];
+        let (_, report, _) =
+            crate::sandbox_probe::run_bounded(&argv, &script, true, cwd, ASK_LIMIT);
+        let has = |wanted: &str| report.lines().any(|line| line == wanted);
+        has("asked").then(|| Self {
+            slash_tmp: has("open slash_tmp"),
+            tmpdir: has("open tmpdir"),
+            network: has("open network"),
+        })
+    }
+
+    /// What a saved thread in `cwd` keeps of what its last turn `had`. The
+    /// config can close a temp folder since then. The network was typed on the
+    /// first launch, and codex does not know it here. `None` when codex gives
+    /// no answer: the thread then does not load, and keeps what it had for the
+    /// next try.
+    pub(crate) fn saved(cwd: &Path, had: Self) -> Option<Self> {
+        let now = Self::answer(cwd, &[])?;
+        Some(Self {
+            slash_tmp: had.slash_tmp && now.slash_tmp,
+            tmpdir: had.tmpdir && now.tmpdir,
+            network: had.network,
+        })
+    }
+
+    /// What the last turn of a saved thread had, from its `workspaceWrite`
+    /// policy.
+    pub(crate) fn recorded(policy: Option<&Value>) -> Self {
+        let is = |key: &str, wanted: bool| {
+            let flag = policy.and_then(|policy| policy.get(key));
+            flag.and_then(Value::as_bool) == Some(wanted)
+        };
+        Self {
+            slash_tmp: is("excludeSlashTmp", false),
+            tmpdir: is("excludeTmpdirEnvVar", false),
+            network: is("networkAccess", true),
+        }
+    }
+}
+
+/// The folders where fno places worktrees: from the resolver, for this repo and
+/// for each state root the worker has grants in.
+pub(crate) fn worktree_homes(cwd: &Path) -> Vec<PathBuf> {
+    let top = crate::paths::canonical_repo_root(cwd)
+        .unwrap_or_else(|| crate::paths::worktree_repo_root(cwd));
+    let mut bases = crate::worktree::policy::every_base(&top);
+    for state in crate::spawn_seam::worker_state_roots(cwd) {
+        bases.push(crate::paths_cli::default_worktrees_base(&state));
+        bases.push(crate::paths_cli::legacy_worktrees_base(&state));
+    }
+    bases
+        .iter()
+        .map(|base| crate::paths::resolve_loose(base))
+        .collect()
+}
+
+/// The worktrees git lists in the shared git dir, less those that are gone:
+/// each entry of the profile costs every command time.
+fn listed_worktrees(shared: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(shared.join("worktrees"));
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            // The pointer names the worktree's `.git` file, and git can write
+            // it relative to this folder.
+            let pointer = std::fs::read_to_string(entry.path().join("gitdir")).ok()?;
+            let file = entry.path().join(pointer.trim());
+            file.parent()?.canonicalize().ok()
+        })
+        .collect()
+}
+
+/// The codex config that applies in `cwd`, links followed. A worker that could
+/// write it would set the limits of its own next load.
+fn codex_config(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let real = crate::paths::resolve_loose;
+    let cwd = real(cwd);
+    let folders = cwd.ancestors().take_while(|dir| dir.starts_with(top));
+    let mut config: Vec<PathBuf> = folders
+        .map(|dir| dir.join(".codex"))
+        .flat_map(|dir| [real(&dir), real(&dir.join("config.toml")), dir])
+        .collect();
+    let home = crate::codex_store::codex_home();
+    config.extend(home.map(|home| real(&home.join("config.toml"))));
+    // A folder that holds the worker itself stays as it is.
+    config.retain(|path| !cwd.starts_with(path));
+    config.sort();
+    config.dedup_by(|path, before| path.starts_with(before));
+    config
+}
+
+fn git_dirs(cwd: &Path) -> Option<GitDirs> {
+    let roots = crate::provider::git_write_roots(cwd);
+    let real = |dir: &String| std::fs::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
+    let shared = real(roots.first()?);
+    let own = roots.get(1).map(real).unwrap_or_else(|| shared.clone());
+    let homes = worktree_homes(cwd);
+    let is_in_a_home = |dir: &Path| homes.iter().any(|home| dir.starts_with(home));
+    let top = crate::paths::worktree_repo_root(cwd);
+    let others = listed_worktrees(&shared)
+        .into_iter()
+        .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
+        .collect();
+    Some(GitDirs {
+        config: codex_config(cwd, &top),
+        top: is_in_a_home(&top).then_some(top),
+        shared,
+        own,
+        homes,
+        others,
+    })
+}
+
+/// The profile for a worker in `cwd` that is granted `roots`. `None` outside a
+/// repo, where the older setting stays.
+pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Profile> {
+    let git = git_dirs(cwd)?;
+    let full = |root: &String| crate::paths::resolve_loose(&cwd.join(root));
+    let roots: Vec<String> = roots
+        .iter()
+        .map(|root| full(root).to_string_lossy().into_owned())
+        .collect();
+    let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
+    let cwd = crate::paths::resolve_loose(cwd);
+    Profile::new(definition_for(&git, &cwd, &roots, open))
+}
+
+/// The roots of a saved thread's profile: what a worker in `cwd` is granted
+/// today, as far as the thread's row already had it. `typed` are the folders a
+/// person added to the spawn.
+pub(crate) fn saved_roots(cwd: &Path, recorded: &[String], typed: &[String]) -> Vec<String> {
+    let today = crate::provider::codex_writable_roots_for(cwd, recorded.is_empty());
+    common_roots(&today, recorded, typed)
+}
+
+/// The folders that both sides grant. A folder one side names inside a folder
+/// of the other is common, and nothing wider is.
+fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<String> {
+    let real = |root: &String| crate::paths::resolve_loose(Path::new(root));
+    let is_within = |root: &String, side: &[String]| {
+        let root = real(root);
+        side.iter().any(|outer| root.starts_with(real(outer)))
+    };
+    let kept = today.iter().filter(|&root| is_within(root, recorded));
+    let own = recorded
+        .iter()
+        .filter(|&root| is_within(root, today) || is_within(root, typed));
+    let mut out: Vec<String> = Vec::new();
+    for root in kept.chain(own) {
+        if !out.contains(root) {
+            out.push(root.clone());
+        }
+    }
+    out
+}
+
+fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Value {
+    let mut files = Map::from_iter([(":root".to_string(), json!("read"))]);
+    for (path, is_open) in [(":tmpdir", open.tmpdir), (":slash_tmp", open.slash_tmp)] {
+        if is_open {
+            files.insert(path.into(), json!("write"));
+        }
+    }
+    for dir in git.homes.iter().chain(&git.others) {
+        files.insert(dir.to_string_lossy().into_owned(), json!("read"));
+    }
+    for root in roots {
+        let real = crate::paths::resolve_loose(Path::new(root));
+        // A grant inside a git dir, or on a folder of worktrees, is this
+        // function's to give, never a caller's.
+        if real.starts_with(&git.shared) || real.starts_with(&git.own) || git.homes.contains(&real)
+        {
+            continue;
+        }
+        files.insert(real.to_string_lossy().into_owned(), json!("write"));
+    }
+    let mut set = |dir: &Path, name: &str, access: &str| {
+        let path = if name.is_empty() {
+            dir.to_path_buf()
+        } else {
+            dir.join(name)
+        };
+        files.insert(path.to_string_lossy().into_owned(), json!(access));
+    };
+    if let Some(top) = &git.top {
+        // A worker below the top writes the whole worktree only when a grant
+        // reaches it.
+        let is_granted = roots.iter().any(|root| top.starts_with(root));
+        let workspace: &Path = if is_granted { top } else { cwd };
+        set(workspace, "", "write");
+        set(workspace, ".git", "read");
+    }
+    if git.own != git.shared {
+        set(&git.shared, "", "read");
+        SHARED_WRITABLE
+            .iter()
+            .for_each(|name| set(&git.shared, name, "write"));
+        SHARED_READ_ONLY
+            .iter()
+            .for_each(|name| set(&git.shared, name, "read"));
+    }
+    set(&git.own, "", "write");
+    OWN_READ_ONLY
+        .iter()
+        .for_each(|name| set(&git.own, name, "read"));
+    for path in &git.config {
+        files.insert(path.to_string_lossy().into_owned(), json!("read"));
+    }
+    files.insert(
+        ":workspace_roots".into(),
+        json!({".": "write", ".git": "read"}),
+    );
+    json!({"filesystem": files, "network": {"enabled": open.network}})
+}
+
+/// Put the profile on a `thread/start` or `thread/resume` frame. It goes on
+/// last, so a request that carries its own config cannot replace it.
+pub(crate) fn fence_params(params: &mut Value, profile: &Profile) {
+    let Some(params) = params.as_object_mut() else {
+        return;
+    };
+    params.remove("sandbox");
+    params.insert("permissions".into(), json!(profile.name));
+    let config = params.entry("config").or_insert_with(|| json!({}));
+    if let Some(config) = config.as_object_mut() {
+        config.retain(|key, _| !is_sandbox_key(key));
+        add_profile(config, profile);
+    }
+}
+
+/// The config a resume of a saved thread needs. codex refuses to load a thread
+/// whose profile has no definition, and takes one under a new name. Only for a
+/// thread that has the profile: any other thread would load under it too.
+/// codex saves no environment, so that goes along.
+pub(crate) fn resume_config(profile: &Profile) -> Map<String, Value> {
+    let mut config = Map::new();
+    config.insert("default_permissions".to_string(), json!(profile.name));
+    add_profile(&mut config, profile);
+    config
+}
+
+fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
+    let table = json!({profile.name.as_str(): profile.table});
+    config.insert("permissions".to_string(), table);
+    let set = format!("{SHELL_ENV}.set");
+    for (name, value) in GIT_SETTINGS {
+        // codex applies a table and a dotted key for the same table in no
+        // fixed order, so a table that is there takes the names itself.
+        let table = if config.get(&set).is_some_and(Value::is_object) {
+            config.get_mut(&set)
+        } else {
+            config
+                .get_mut(SHELL_ENV)
+                .and_then(Value::as_object_mut)
+                .map(|policy| policy.entry("set").or_insert_with(|| json!({})))
+        };
+        match table.and_then(Value::as_object_mut) {
+            Some(table) => table.insert(name.to_string(), json!(value)),
+            None => config.insert(format!("{set}.{name}"), json!(value)),
+        };
+    }
+}
+
+/// The command that loads a saved thread on the shared server before a pane
+/// resumes it there. codex takes no profile on a remote resume, and a server
+/// that dropped the thread refuses one without a definition. The command does
+/// nothing for a thread without the profile, so no codex runs here to ask its
+/// version: the mux composes a pane on its core loop.
+pub(crate) fn load_command(argv: &[String]) -> Option<Vec<String>> {
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return None;
+    }
+    let thread = remote_resume_thread(argv)?;
+    let agent = crate::agent_binary::resolve();
+    let mut load = vec![agent.to_string_lossy().into_owned()];
+    load.extend(["sandbox-probe", "--load-thread", thread].map(String::from));
+    Some(load)
+}
+
+fn remote_resume_thread(argv: &[String]) -> Option<&str> {
+    let codex = argv.iter().any(|token| token == "codex");
+    let remote = argv.iter().any(|token| token == "--remote");
+    let at = argv.iter().position(|token| token == "resume")?;
+    (codex && remote)
+        .then(|| argv.get(at + 1))
+        .flatten()
+        .map(String::as_str)
+}
+
+/// Whether a start or resume reply names the profile as the active one. The name
+/// is enough: a worker cannot write the config that could define it otherwise.
+pub(crate) fn reply_is_fenced(raw: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        result: Active,
+    }
+    #[derive(serde::Deserialize)]
+    struct Active {
+        #[serde(rename = "activePermissionProfile")]
+        profile: Option<Named>,
+    }
+    serde_json::from_str::<Reply>(raw)
+        .ok()
+        .and_then(|reply| reply.result.profile)
+        .is_some_and(|profile| profile.is_ours())
+}
+
+/// Whether `frame` tells that thread `thread_id` no longer has the profile, or
+/// that the server no longer holds the thread as it was.
+pub(crate) fn profile_ended(frame: &Value, thread_id: &str) -> bool {
+    use serde::Deserialize;
+    let text = |at: &str| frame.pointer(at).and_then(Value::as_str);
+    if text("/params/threadId") != Some(thread_id) {
+        return false;
+    }
+    match text("/method") {
+        Some("thread/archived" | "thread/closed") => true,
+        Some("thread/settings/updated") => {
+            let active = frame.pointer("/params/threadSettings/activePermissionProfile");
+            let named = active.and_then(|active| Named::deserialize(active).ok());
+            !named.is_some_and(|named| named.is_ours())
+        }
+        _ => false,
+    }
+}
+
+/// A profile as codex names it, in a reply and in a rollout's turn context.
+#[derive(serde::Deserialize)]
+pub(crate) struct Named {
+    id: String,
+}
+
+impl Named {
+    pub(crate) fn is_ours(&self) -> bool {
+        // A thread of the first builds has the bare name.
+        let rest = self.id.strip_prefix(PREFIX);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    }
+}
+
+fn is_sandbox_key(key: &str) -> bool {
+    let head = key.split('.').next().unwrap_or(key);
+    matches!(
+        head,
+        "permissions" | "default_permissions" | "sandbox_mode" | TABLE
+    )
+}
+
+/// The `-c` tokens that carry the profile on an argv lane.
+pub(crate) fn argv_tokens(profile: &Profile) -> Vec<String> {
+    let env = GIT_SETTINGS.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
+    [
+        format!("default_permissions={}", json!(profile.name)),
+        definition_token(profile),
+    ]
+    .into_iter()
+    .chain(env)
+    .flat_map(|setting| ["-c".to_string(), setting])
+    .collect()
+}
+
+pub(crate) fn definition_token(profile: &Profile) -> String {
+    format!(
+        "permissions.{}={}",
+        profile.name,
+        toml_inline(&profile.table)
+    )
+}
+
+/// `value` as one inline TOML value. JSON strings are valid basic strings.
+fn toml_inline(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let pairs: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{}={}", json!(key), toml_inline(value)))
+                .collect();
+            format!("{{{}}}", pairs.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(toml_inline).collect();
+            format!("[{}]", items.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Move a finished codex argv from the older sandbox setting to the profile.
+/// The `--add-dir` grants become profile entries. Any other posture keeps its
+/// argv, and so does a machine or folder the profile does not serve, which
+/// prints a line. A worker in fno's own container keeps its argv too: the
+/// container is the boundary, and the relay turns codex's sandbox off there.
+pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
+    if crate::sandbox_launch::armed() {
+        return argv;
+    }
+    fence_argv_with(argv, |typed| definition_or_note(cwd, &typed))
+}
+
+fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Profile> {
+    let definition = supported()
+        .then(|| definition(cwd, &typed.roots, Open::asked(cwd, typed)))
+        .flatten();
+    if definition.is_none() {
+        let note = older_setting_note(cwd).unwrap_or_else(|| no_profile_note(cwd));
+        eprintln!("sandbox-probe: {note}");
+    }
+    definition
+}
+
+/// [`fence_argv`] for a pane. A pane attaches to the shared server, whose
+/// argv takes no `--add-dir`, so the grants come from the folder itself.
+pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
+    // The spawn client printed the line for an older codex already.
+    if !supported() {
+        return argv;
+    }
+    fence_argv_with(argv, |mut typed| {
+        if server_is_older() {
+            return None;
+        }
+        typed.roots = crate::provider::codex_writable_roots(cwd);
+        definition_or_note(cwd, &typed)
+    })
+}
+
+/// Whether the shared server is too old for the profile, which prints a line.
+/// Such a server ignores the profile, and the pane does not show that.
+fn server_is_older() -> bool {
+    let Some(server) = crate::codex_inject::server_version() else {
+        return false;
+    };
+    let is_older = !version_supported(Some(&server));
+    if is_older {
+        eprintln!(
+            "sandbox-probe: the codex server runs {server}: this pane worker uses the older \
+             sandbox setting, which lets it change repository settings; restart the server with \
+             codex {MIN_VERSION} or later"
+        );
+    }
+    is_older
+}
+
+/// A token as its flag and the value attached to it: `--sandbox=x`, `-sx` and
+/// `-s=x` are one spelling each of the same setting.
+fn split_flag(token: &str) -> (&str, Option<String>) {
+    if token.starts_with("--") {
+        return match token.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (token, None),
+        };
+    }
+    for flag in ["-s", "-c", "-p"] {
+        if let Some(value) = token.strip_prefix(flag).filter(|value| !value.is_empty()) {
+            let value = value.strip_prefix('=').unwrap_or(value);
+            return (flag, Some(value.to_string()));
+        }
+    }
+    (token, None)
+}
+
+fn fence_argv_with(
+    argv: Vec<String>,
+    define: impl FnOnce(Typed) -> Option<Profile>,
+) -> Vec<String> {
+    let fence = argv
+        .iter()
+        .position(|token| token == "--")
+        .unwrap_or(argv.len());
+    let (flags, prompt) = argv.split_at(fence);
+    let mut kept = Vec::with_capacity(flags.len());
+    let mut typed = Typed::default();
+    // codex reads the flag before the config key, whatever their order.
+    let mut flag_mode: Option<String> = None;
+    let mut config_mode: Option<String> = None;
+    let mut flags = flags.iter();
+    while let Some(token) = flags.next() {
+        let (flag, inline) = split_flag(token);
+        match flag {
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" | "--full-auto" => return argv,
+            "--sandbox" | "-s" | "--add-dir" | "-c" | "--config" => {}
+            // These bring settings of their own.
+            "--profile" | "-p" | "--enable" | "--disable" => {}
+            _ => {
+                kept.push(token.clone());
+                continue;
+            }
+        }
+        let Some(value) = inline.or_else(|| flags.next().cloned()) else {
+            return argv;
+        };
+        match flag {
+            // codex refuses the flag twice, so that argv goes to it unchanged.
+            "--sandbox" | "-s" if flag_mode.is_some() => return argv,
+            "--sandbox" | "-s" => flag_mode = Some(value),
+            "--add-dir" => typed.roots.push(value),
+            "--profile" | "-p" | "--enable" | "--disable" => {
+                let pair = [flag.to_string(), value];
+                typed.config.extend(pair.clone());
+                kept.extend(pair);
+            }
+            _ => {
+                let (key, setting) = value.split_once('=').unwrap_or((value.as_str(), ""));
+                let setting = setting.trim().trim_matches(['"', '\'']);
+                match key.trim() {
+                    "sandbox_mode" => config_mode = Some(setting.to_string()),
+                    key => {
+                        typed.add(key, value.clone());
+                        if !is_sandbox_key(key) {
+                            kept.extend(["-c".to_string(), value]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let bounded = flag_mode.or(config_mode).as_deref() == Some("workspace-write");
+    let Some(definition) = bounded.then(|| define(typed.finish())).flatten() else {
+        return argv;
+    };
+    kept.extend(argv_tokens(&definition));
+    kept.extend(prompt.iter().cloned());
+    kept
+}
+
+#[cfg(test)]
+#[path = "codex_profile_tests.rs"]
+mod tests;

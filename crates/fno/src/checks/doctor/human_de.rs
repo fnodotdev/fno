@@ -542,6 +542,8 @@ pub(crate) struct CodexAppServer {
     pub(crate) present: Option<bool>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) login_lost: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) sandbox_note: Option<String>,
 }
 
 /// The `--codex-hooks` arm's result payload.

@@ -5,7 +5,7 @@
 //! `sweep_*` and `apply_*` goldens.
 
 use super::heads::Heads;
-use super::{git_bounded, git_out, sorted_json};
+use super::{git_bounded, git_out, git_unattended, sorted_json};
 use crate::AgentStatus;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -356,6 +356,35 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
     crate::event_store::append_envelope(&journal, &envelope.to_string(), None).is_ok()
 }
 
+/// Push a stranded tree's HEAD, and say which branch took it.
+fn push_stranded(
+    path: &Path,
+    branch: Option<&str>,
+    node: &str,
+) -> (String, Option<std::process::Output>) {
+    // The default branch takes no direct push; its work goes to a recovery
+    // branch. A checkout can name the wrong default, so the usual two names
+    // count as one too.
+    let default = crate::canonical_check::default_branch(path);
+    match branch.filter(|br| *br != default && !matches!(*br, "main" | "master")) {
+        Some(br) => (
+            br.to_string(),
+            git_unattended(path, &["push", "-u", "origin", br], PUSH_TIMEOUT_SECS),
+        ),
+        None => {
+            let recovered = format!("recovered/{node}");
+            (
+                recovered.clone(),
+                git_unattended(
+                    path,
+                    &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
+                    PUSH_TIMEOUT_SECS,
+                ),
+            )
+        }
+    }
+}
+
 pub fn act_on_stranded(row: &Row) -> Value {
     let path = row.facts.get("path").and_then(Value::as_str).unwrap_or("");
     let branch = row.facts.get("branch").and_then(Value::as_str);
@@ -363,27 +392,7 @@ pub fn act_on_stranded(row: &Row) -> Value {
     let sha = git_out(Path::new(path), &["rev-parse", "HEAD"])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let (push_branch, push) = match branch {
-        Some(br) => (
-            br.to_string(),
-            git_bounded(
-                Path::new(path),
-                &["push", "-u", "origin", br],
-                PUSH_TIMEOUT_SECS,
-            ),
-        ),
-        None => {
-            let recovered = format!("recovered/{node}");
-            (
-                recovered.clone(),
-                git_bounded(
-                    Path::new(path),
-                    &["push", "origin", &format!("HEAD:refs/heads/{recovered}")],
-                    PUSH_TIMEOUT_SECS,
-                ),
-            )
-        }
-    };
+    let (push_branch, push) = push_stranded(Path::new(path), branch, &node);
     let push_ok = push.as_ref().map(|o| o.status.success()).unwrap_or(false);
     let detail = push
         .map(|o| {
@@ -630,3 +639,7 @@ fn bare_hex_tier(q: &str, rows: &[Value]) -> Option<(String, Value)> {
     }
     None
 }
+
+#[cfg(test)]
+#[path = "stranded_tests.rs"]
+mod tests;
