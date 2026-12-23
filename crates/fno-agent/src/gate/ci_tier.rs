@@ -588,10 +588,11 @@ fn rerun_stale_aggregates(
         if !first {
             continue;
         }
-        for mut post in act(root, &[(pr, vec![run])], "rerun", "ci_tier") {
-            post["cause"] = json!(causes);
-            posts.push(post);
+        let mut acts = act(root, &[(pr, vec![run])], "rerun", "ci_tier");
+        for post in acts.iter_mut().filter_map(Value::as_object_mut) {
+            post.insert("cause".into(), json!(causes));
         }
+        posts.append(&mut acts);
     }
     posts
 }

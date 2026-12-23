@@ -1103,17 +1103,7 @@ pub(crate) fn cancel_in_flight(
         return None;
     }
     // An unreadable runs listing proves nothing stale: the law's cancel runs.
-    let listing: Vec<Value> = crate::pr_push::gh_api_pages_conditional(
-        gh_bin,
-        cwd,
-        &format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100"),
-    )
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|page| page.get("workflow_runs").and_then(Value::as_array))
-    .flatten()
-    .cloned()
-    .collect();
+    let listing = crate::pr_push::head_runs(gh_bin, cwd, head).unwrap_or_default();
     if red_is_stale(
         latest.as_array().map(Vec::as_slice).unwrap_or(&[]),
         &listing,
